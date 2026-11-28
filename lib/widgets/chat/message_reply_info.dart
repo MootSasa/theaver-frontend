@@ -143,6 +143,7 @@ class MessageReplyInfo extends StatelessWidget {
       quoteLength,
       baseStyle.color,
       baseStyle.fontSize,
+      baseStyle.fontFamily,
       accentColor,
       isDark,
       prefix,
@@ -457,7 +458,8 @@ class MessageReplyInfo extends StatelessWidget {
     final effectiveEntities = entitiesOverride.isNotEmpty
         ? entitiesOverride
         : (replyInfo?.entities ?? const <MessageEntity>[]);
-    final basePreviewStyle = TextStyle(
+    final defaultTextStyle = DefaultTextStyle.of(context).style;
+    final basePreviewStyle = defaultTextStyle.copyWith(
       color: textColor,
       fontSize: 12,
     );
@@ -707,7 +709,7 @@ class MessageReplyInfo extends StatelessWidget {
               ? buildFormattedPreviewSpan(
                   rawText: contentOverride!,
                   entities: effectiveEntities,
-                  baseStyle: TextStyle(
+                  baseStyle: DefaultTextStyle.of(context).style.copyWith(
                     color: fwdPreviewTextColor,
                     fontSize: 12,
                   ),
