@@ -17,7 +17,6 @@ import 'package:theaver/models/call_models.dart';
 import 'package:theaver/models/chat_folder.dart';
 import 'package:theaver/screens/call/group_call_screen.dart';
 import 'package:theaver/screens/chat/private_chat_screen.dart';
-import 'package:theaver/screens/chat/user_profile_screen.dart';
 import 'package:theaver/screens/main/main_screen.dart';
 import 'package:theaver/services/account_manager.dart';
 import 'package:theaver/services/app_lock_service.dart';
@@ -40,6 +39,7 @@ import 'package:theaver/services/privacy_settings_provider.dart';
 import 'package:theaver/services/profile_instant_cache.dart';
 import 'package:theaver/services/profile_theme_provider.dart';
 import 'package:theaver/services/settings_service.dart';
+import 'package:theaver/services/tiling_layout_controller.dart';
 import 'package:theaver/services/unread_count_provider.dart';
 import 'package:theaver/services/wallpaper_provider.dart';
 import 'package:theaver/services/wallet_security_provider.dart';
@@ -49,6 +49,7 @@ import 'package:theaver/utils/emoji_utils.dart';
 import 'package:theaver/utils/image_utils.dart';
 import 'package:theaver/widgets/bot/mini_app_webview_sheet.dart';
 import 'package:theaver/widgets/tiling/tile_viewport_scope.dart';
+import 'package:theaver/widgets/tiling/tiling_workspace_scaffold.dart';
 
 class JsonAssetLocalizations extends AppLocalizations {
   JsonAssetLocalizations(
@@ -672,6 +673,8 @@ class _LocaleFixture {
     required this.kiraChatDetails,
     required this.kiraViewportMessages,
     required this.kiraSharedMediaMessages,
+    required this.groupWeekendDetails,
+    required this.groupWeekendMessages,
     required this.botMessages,
     required this.httpRoutes,
   });
@@ -680,6 +683,8 @@ class _LocaleFixture {
   final ChatDetails kiraChatDetails;
   final List<Message> kiraViewportMessages;
   final List<Message> kiraSharedMediaMessages;
+  final ChatDetails groupWeekendDetails;
+  final List<Message> groupWeekendMessages;
   final List<Message> botMessages;
   final Map<String, dynamic> httpRoutes;
 }
@@ -950,6 +955,168 @@ _LocaleFixture _buildLocaleFixture({
     botWelcome,
   ];
 
+  final sofaName = ru ? 'Софа Ларина' : 'Sofa Larina';
+  final maksName = ru ? 'Макс Чернов' : 'Maks Chernov';
+  final lenaName = ru ? 'Лена Морозова' : 'Lena Morozova';
+  final danilName = ru ? 'Данил Орлов' : 'Danil Orlov';
+  final groupName = ru ? 'Крыша и винил' : 'Weekend Rooftop';
+
+  final groupMsg400 = Message(
+    id: '400',
+    chatId: 'group_weekend',
+    senderId: 'lena',
+    content: ru
+        ? 'Записала! И взяла стаканчики и пару гирлянд на случай, если станет прохладно.'
+        : 'Got it! Also packed cups and an extra warm light strand in case it gets breezy.',
+    messageType: 'text',
+    isEdited: false,
+    createdAt: '2026-11-28T15:28:00Z',
+    senderName: lenaName,
+    senderAvatarUrl: uris.lenaAvatar,
+    isRead: true,
+  );
+
+  final groupMsg401 = Message(
+    id: '401',
+    chatId: 'group_weekend',
+    senderId: 'sofa',
+    content: ru
+        ? 'Плейлист на закат собрала — две пластинки фанка и инди-электроника 💿'
+        : 'Sunset crate is ready — two funk records and warm synth-pop 💿',
+    messageType: 'text',
+    isEdited: false,
+    createdAt: '2026-11-28T15:31:00Z',
+    senderName: sofaName,
+    senderAvatarUrl: uris.sofaAvatar,
+    isRead: true,
+  );
+
+  final groupMsg402 = Message(
+    id: '402',
+    chatId: 'group_weekend',
+    senderId: 'kira',
+    content: ru
+        ? 'Мы уже наверху, гирлянды зажгли и пледы разложили ✨'
+        : 'Already upstairs — string lights are on and blankets are out ✨',
+    messageType: 'text',
+    isEdited: false,
+    createdAt: '2026-11-28T15:35:00Z',
+    senderName: kiraName,
+    senderAvatarUrl: uris.kiraAvatar,
+    reactions: const {'🔥': 3},
+    myReactions: const {'🔥'},
+    isRead: true,
+  );
+
+  final groupMsg403 = Message(
+    id: '403',
+    chatId: 'group_weekend',
+    senderId: 'me',
+    content: ru
+        ? 'Идеально, поднимаюсь с катушками плёнки!'
+        : 'Perfect, heading up with the film rolls!',
+    messageType: 'text',
+    isEdited: false,
+    createdAt: '2026-11-28T15:37:00Z',
+    senderName: artemShort,
+    senderAvatarUrl: uris.artemAvatar,
+    replyToMessageId: '401',
+    replyInfo: ReplyInfo(
+      messageId: '401',
+      senderId: 'sofa',
+      senderName: sofaName,
+      content: groupMsg401.content,
+      messageType: 'text',
+    ),
+    isRead: true,
+    isOwn: true,
+    mediaPayload: const {'is_own': true},
+  );
+
+  final groupMsg404 = Message(
+    id: '404',
+    chatId: 'group_weekend',
+    senderId: 'maksim',
+    content: ru
+        ? 'Беру проектор и акустику, через 10 минут у входа 🔊'
+        : 'Bringing projector + speakers, ten minutes out 🔊',
+    messageType: 'text',
+    isEdited: false,
+    createdAt: '2026-11-28T15:39:00Z',
+    senderName: maksName,
+    senderAvatarUrl: uris.maksimAvatar,
+    isRead: true,
+  );
+
+  final groupWeekendMessages = <Message>[
+    groupMsg404,
+    groupMsg403,
+    groupMsg402,
+    groupMsg401,
+    groupMsg400,
+  ];
+
+  final groupWeekendDetails = ChatDetails(
+    id: 'group_weekend',
+    chatType: 'group',
+    name: groupName,
+    avatarUrl: uris.groupWeekendAvatar,
+    createdBy: 'kira',
+    createdAt: '2026-09-15T12:00:00Z',
+    updatedAt: '2026-11-28T15:39:00Z',
+    memberCount: 6,
+    participants: [
+      ChatParticipant(
+        id: 'me',
+        username: 'artem_dev',
+        displayName: artemShort,
+        avatarUrl: uris.artemAvatar,
+        role: 'member',
+        isOnline: true,
+      ),
+      ChatParticipant(
+        id: 'kira',
+        username: 'kira_wave',
+        displayName: kiraName,
+        avatarUrl: uris.kiraAvatar,
+        role: 'member',
+        isOnline: true,
+      ),
+      ChatParticipant(
+        id: 'sofa',
+        username: 'sofa_l',
+        displayName: sofaName,
+        avatarUrl: uris.sofaAvatar,
+        role: 'member',
+        isOnline: true,
+      ),
+      ChatParticipant(
+        id: 'maksim',
+        username: 'maks_c',
+        displayName: maksName,
+        avatarUrl: uris.maksimAvatar,
+        role: 'member',
+        isOnline: true,
+      ),
+      ChatParticipant(
+        id: 'lena',
+        username: 'lena_m',
+        displayName: lenaName,
+        avatarUrl: uris.lenaAvatar,
+        role: 'member',
+        isOnline: false,
+      ),
+      ChatParticipant(
+        id: 'danil',
+        username: 'danil_o',
+        displayName: danilName,
+        avatarUrl: uris.danilAvatar,
+        role: 'member',
+        isOnline: false,
+      ),
+    ],
+  );
+
   final chats = <Chat>[
     Chat(
       id: 'saved_me',
@@ -1216,6 +1383,81 @@ _LocaleFixture _buildLocaleFixture({
       'has_more': false,
       'has_more_newer': false,
     },
+    '/api/chats/group_weekend': {
+      'success': true,
+      'chat': {
+        'id': 'group_weekend',
+        'chat_type': 'group',
+        'name': groupName,
+        'avatar_url': uris.groupWeekendAvatar,
+        'created_by': 'kira',
+        'member_count': 6,
+        'participants': [
+          {
+            'id': 'me',
+            'username': 'artem_dev',
+            'display_name': artemShort,
+            'avatar_url': uris.artemAvatar,
+            'role': 'member',
+            'is_online': true,
+          },
+          {
+            'id': 'kira',
+            'username': 'kira_wave',
+            'display_name': kiraName,
+            'avatar_url': uris.kiraAvatar,
+            'role': 'member',
+            'is_online': true,
+          },
+          {
+            'id': 'sofa',
+            'username': 'sofa_l',
+            'display_name': sofaName,
+            'avatar_url': uris.sofaAvatar,
+            'role': 'member',
+            'is_online': true,
+          },
+          {
+            'id': 'maksim',
+            'username': 'maks_c',
+            'display_name': maksName,
+            'avatar_url': uris.maksimAvatar,
+            'role': 'member',
+            'is_online': true,
+          },
+          {
+            'id': 'lena',
+            'username': 'lena_m',
+            'display_name': lenaName,
+            'avatar_url': uris.lenaAvatar,
+            'role': 'member',
+            'is_online': false,
+          },
+          {
+            'id': 'danil',
+            'username': 'danil_o',
+            'display_name': danilName,
+            'avatar_url': uris.danilAvatar,
+            'role': 'member',
+            'is_online': false,
+          },
+        ],
+      },
+    },
+    '/api/chats/group_weekend/messages': {
+      'success': true,
+      'messages': groupWeekendMessages.map(msgToJson).toList(),
+      'has_more': true,
+      'has_more_newer': false,
+    },
+    '/api/chats/group_weekend/pinned-messages': {
+      'success': true,
+      'pinned_messages': <dynamic>[],
+    },
+    '/api/chats/group_weekend/call': {
+      'success': true,
+      'active_call': null,
+    },
     '/api/users/kira': {
       'success': true,
       'user': {
@@ -1258,6 +1500,8 @@ _LocaleFixture _buildLocaleFixture({
     kiraChatDetails: kiraDetails,
     kiraViewportMessages: kiraViewport,
     kiraSharedMediaMessages: kiraSharedMedia,
+    groupWeekendDetails: groupWeekendDetails,
+    groupWeekendMessages: groupWeekendMessages,
     botMessages: botViewport,
     httpRoutes: routes,
   );
@@ -1357,6 +1601,11 @@ Future<void> _seedLocaleState({
         .toList(),
   );
   await db.saveMessages(
+    fixture.groupWeekendMessages
+        .map((m) => m.toCompanion(fallbackChatId: 'group_weekend'))
+        .toList(),
+  );
+  await db.saveMessages(
     fixture.botMessages
         .map((m) => m.toCompanion(fallbackChatId: 'chat_bot'))
         .toList(),
@@ -1367,6 +1616,8 @@ Future<void> _seedLocaleState({
   ChatInstantCache.instance.putChatSummaries(fixture.chats);
   ChatInstantCache.instance.putMessages('chat_kira', fixture.kiraViewportMessages);
   ChatInstantCache.instance.putChatDetails(fixture.kiraChatDetails);
+  ChatInstantCache.instance.putMessages('group_weekend', fixture.groupWeekendMessages);
+  ChatInstantCache.instance.putChatDetails(fixture.groupWeekendDetails);
   ChatInstantCache.instance.putMessages('chat_bot', fixture.botMessages);
   ChatInstantCache.instance.putPrivatePeerMeta(
     'chat_bot',
@@ -1513,9 +1764,40 @@ Future<void> _precacheSceneImages(
     }
     for (final mediaUri in [uris.rooftopSunset, uris.profileMedia2, uris.profileMedia3]) {
       final path = Uri.parse(mediaUri).toFilePath();
-      final fImg = FileImage(File(path));
-      for (final cacheW in const [360, 640, 680, 688, 700, 720, 760]) {
-        await precacheImage(ResizeImage.resizeIfNeeded(cacheW, null, fImg), ctx);
+      final cached = await MediaCacheManager.instance.getCachedFile(mediaUri);
+      final providers = <FileImage>[
+        FileImage(File(path)),
+        if (cached != null && cached.path != path) FileImage(cached),
+      ];
+      for (final fImg in providers) {
+        await precacheImage(fImg, ctx);
+        for (final cacheW in const [
+          360,
+          440,
+          480,
+          520,
+          560,
+          600,
+          616,
+          618,
+          619,
+          620,
+          621,
+          622,
+          623,
+          624,
+          632,
+          636,
+          640,
+          660,
+          680,
+          688,
+          700,
+          720,
+          760,
+        ]) {
+          await precacheImage(ResizeImage.resizeIfNeeded(cacheW, null, fImg), ctx);
+        }
       }
     }
     for (final bytes in miniAppPngs.values) {
@@ -1685,6 +1967,8 @@ Future<void> _renderAndSaveScene({
         uris.artemAvatar,
         uris.sofaAvatar,
         uris.maksimAvatar,
+        uris.lenaAvatar,
+        uris.danilAvatar,
       ]) {
         for (final dim in const [200, 240]) {
           final p = avatarImageProvider(uriStr, maxDecodeDimension: dim);
@@ -1696,6 +1980,7 @@ Future<void> _renderAndSaveScene({
     }
   });
   await tester.pump();
+  await tester.pump(const Duration(milliseconds: 250));
 
   final dynamic thrown = tester.takeException();
   if (thrown != null) {
@@ -1881,78 +2166,13 @@ Future<void> exportRealMarketingScenes(
             ? Colors.white.withValues(alpha: 0.08)
             : Colors.black.withValues(alpha: 0.08);
         final kiraName = ru ? 'Кира Волкова' : 'Kira Volkova';
+        final tiling = TilingLayoutController.instance;
 
-        // 1. hero-desktop (1200x750): [320 MainScreen | 580 PrivateChatScreen | 300 UserProfileScreen]
-        await _renderAndSaveScene(
-          tester: tester,
-          sceneSlug: 'hero-desktop',
-          localeCode: localeCode,
-          themeSlug: themeSlug,
-          logicalSize: const Size(1200, 750),
-          viewportPadding: EdgeInsets.zero,
-          brightness: brightness,
-          glassMode: glassMode,
-          l10n: l10n,
-          uris: uris,
-          outPath: '${outLocaleDir.path}/hero-desktop-$themeSlug@2x.png',
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const SizedBox(
-                width: 320,
-                child: HeroControllerScope.none(
-                  child: TileViewportScope(
-                    tileId: 'hero_chats',
-                    isChatTile: false,
-                    child: MainScreen(),
-                  ),
-                ),
-              ),
-              Container(
-                width: 580,
-                decoration: BoxDecoration(
-                  border: Border.symmetric(
-                    vertical: BorderSide(color: dividerColor, width: 1),
-                  ),
-                ),
-                child: HeroControllerScope.none(
-                  child: TileViewportScope(
-                    tileId: 'hero_dialog',
-                    isChatTile: true,
-                    child: PrivateChatScreen(
-                      chatId: 'chat_kira',
-                      otherUserId: 'kira',
-                      otherUserName: kiraName,
-                      otherUserAvatar: uris.kiraAvatar,
-                      otherUserOnline: true,
-                      initialChatType: 'private',
-                    ),
-                  ),
-                ),
-              ),
-              SizedBox(
-                width: 300,
-                child: HeroControllerScope.none(
-                  child: TileViewportScope(
-                    tileId: 'hero_inspector',
-                    isChatTile: false,
-                    child: UserProfileScreen(
-                      userId: 'kira',
-                      chatId: 'chat_kira_media',
-                      initialName: kiraName,
-                      initialAvatarUrl: uris.kiraAvatar,
-                      isOnline: true,
-                      heroTag: 'inspector_kira_${localeCode}_$themeSlug',
-                      initialSectionIndexOverride: 2,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-
-        // 2. chats-mobile (390x780): real MainScreen mobile layout
+        // 1. chats-mobile (390x780): real MainScreen mobile layout (rendered BEFORE
+        // GroupChatScreen mounts so unreadCount badges stay intact)
+        tiling.closeAllChats();
+        tiling.closeEmojiSidecar();
+        tiling.updateWindowMetrics(const Size(390, 780));
         await _renderAndSaveScene(
           tester: tester,
           sceneSlug: 'chats-mobile',
@@ -1973,6 +2193,54 @@ Future<void> exportRealMarketingScenes(
             ),
           ),
         );
+
+        // 2. hero-desktop (1200x750): real TilingWorkspaceScaffold
+        // [320 MainScreen | 440 PrivateChatScreen | 438 GroupChatScreen]
+        tiling.closeAllChats();
+        tiling.closeEmojiSidecar();
+        tiling.updateWindowMetrics(const Size(1200, 750));
+        tiling.updateLeftTileWidth(320.0 - tiling.leftTileWidth);
+        tiling.openChatInActiveTile(
+          chatId: 'chat_kira',
+          chatType: 'private',
+          chatName: kiraName,
+          avatarUrl: uris.kiraAvatar,
+          otherUserId: 'kira',
+          otherUserOnline: true,
+        );
+        tiling.openChatInAdjacentTile(
+          chatId: 'group_weekend',
+          chatType: 'group',
+          chatName: ru ? 'Крыша и винил' : 'Weekend Rooftop',
+          avatarUrl: uris.groupWeekendAvatar,
+          splitAxis: Axis.horizontal,
+        );
+        tiling.updateChatSplitRatio(440.0 - tiling.chatSplitRatio * 878.0, 878.0);
+        tiling.setFocusedTile(tiling.chatTiles.first.tileId);
+
+        await _renderAndSaveScene(
+          tester: tester,
+          sceneSlug: 'hero-desktop',
+          localeCode: localeCode,
+          themeSlug: themeSlug,
+          logicalSize: const Size(1200, 750),
+          viewportPadding: EdgeInsets.zero,
+          brightness: brightness,
+          glassMode: glassMode,
+          l10n: l10n,
+          uris: uris,
+          outPath: '${outLocaleDir.path}/hero-desktop-$themeSlug@2x.png',
+          child: const TilingWorkspaceScaffold(),
+        );
+
+        tiling.closeAllChats();
+        tiling.closeEmojiSidecar();
+        await tester.runAsync(() async {
+          await AppDatabase().saveChats(
+            fixture.chats.map((c) => c.toCompanion()).toList(),
+          );
+          ChatInstantCache.instance.putChatSummaries(fixture.chats);
+        });
 
         // 3. calls-stream (880x550): real GroupCallScreen with 1080p60 stream & 4 participants
         final callProvider = CallStateProvider();
@@ -2212,6 +2480,8 @@ Future<void> exportRealMarketingScenes(
       }
     }
   } finally {
+    TilingLayoutController.instance.closeAllChats();
+    TilingLayoutController.instance.closeEmojiSidecar();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 6));
     WebSocketService().setConnectedForTesting(null);
