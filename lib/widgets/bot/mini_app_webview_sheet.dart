@@ -12400,6 +12400,14 @@ class _MiniAppWebViewSheetState extends State<MiniAppWebViewSheet>
             ),
         ],
       );
+    } else if (_session.fullViewportPreviewProvider != null) {
+      viewportContent = Image(
+        key: const ValueKey('mini_app_preview_standin'),
+        image: _session.fullViewportPreviewProvider!,
+        fit: BoxFit.cover,
+        alignment: Alignment.topCenter,
+        filterQuality: FilterQuality.high,
+      );
     } else {
       viewportContent = _buildDesktopOrTestFallback(
         context,

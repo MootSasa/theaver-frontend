@@ -122,6 +122,7 @@ class ProfileScreen extends StatefulWidget {
   final VoidCallback? onVideoCall;
   final VoidCallback? onSearchInChat;
   final ValueChanged<String>? onJumpToMessageId;
+  final int? initialSectionIndexOverride;
 
   const ProfileScreen({
     Key? key,
@@ -138,6 +139,7 @@ class ProfileScreen extends StatefulWidget {
     this.onVideoCall,
     this.onSearchInChat,
     this.onJumpToMessageId,
+    this.initialSectionIndexOverride,
   }) : super(key: key);
 
   @override
@@ -381,6 +383,7 @@ class ProfileScreenState extends State<ProfileScreen>
   @override
   void initState() {
     super.initState();
+    _selectedSectionIndex = widget.initialSectionIndexOverride ?? 0;
     _entityType = _resolveEntityType();
     _showAuthorProfiles = !_isChannel;
     _resolvedChatId = widget.chatId;

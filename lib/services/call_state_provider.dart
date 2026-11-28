@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show MaterialPageRoute;
+import 'package:flutter/material.dart' show ImageProvider, MaterialPageRoute;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -362,6 +362,47 @@ class CallStateProvider extends ChangeNotifier {
   CallStream? _activeLocalStreamInfo;
   CallStream? _focusedStream;
   ViewerSubscriptionQuality _viewerQuality = ViewerSubscriptionQuality.auto;
+  ImageProvider? _screenSharePreviewOverride;
+  ImageProvider? get screenSharePreviewOverride => _screenSharePreviewOverride;
+
+  /// Seeds a deterministic call & screen-share preview state for tests and
+  /// offline marketing scene exports without spawning WebRTC or periodic timers.
+  @visibleForTesting
+  void seedCallSessionForTesting({
+    CallSession? session,
+    String currentUserId = 'me',
+    Duration elapsed = Duration.zero,
+    bool isMuted = false,
+    bool isDeafened = false,
+    bool isScreenSharing = false,
+    bool previewOwnScreenShare = false,
+    bool highFidelityAudio = false,
+    bool isRecording = false,
+    CallStream? focusedStream,
+    List<FloatingCallReaction> reactions = const [],
+    ImageProvider? screenSharePreviewOverride,
+  }) {
+    _timer?.cancel();
+    _timer = null;
+    _ringingTimeoutTimer?.cancel();
+    _ringingTimeoutTimer = null;
+    _activeCall = session;
+    _incomingCall = null;
+    _currentUserId = currentUserId;
+    _elapsed = elapsed;
+    _isMuted = isMuted;
+    _isDeafened = isDeafened;
+    _isScreenSharing = isScreenSharing;
+    _previewOwnScreenShare = previewOwnScreenShare;
+    _highFidelityAudio = highFidelityAudio;
+    _isRecording = isRecording;
+    _focusedStream = focusedStream;
+    _screenSharePreviewOverride = screenSharePreviewOverride;
+    _reactions
+      ..clear()
+      ..addAll(reactions);
+    notifyListeners();
+  }
 
   MediaStream? _localUserStream;
   MediaStream? _localCameraStream;

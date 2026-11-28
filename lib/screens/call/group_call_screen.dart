@@ -257,6 +257,12 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
                 renderer,
                 objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
               )
+            else if (callProvider.screenSharePreviewOverride != null)
+              Image(
+                image: callProvider.screenSharePreviewOverride!,
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.high,
+              )
             else
               Center(
                 child: Column(
@@ -959,6 +965,12 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
                                   callProvider.screenShareRenderer,
                               objectFit: RTCVideoViewObjectFit
                                   .RTCVideoViewObjectFitContain,
+                            )
+                          else if (callProvider.screenSharePreviewOverride != null)
+                            Image(
+                              image: callProvider.screenSharePreviewOverride!,
+                              fit: BoxFit.cover,
+                              filterQuality: FilterQuality.high,
                             )
                           else
                             Center(
