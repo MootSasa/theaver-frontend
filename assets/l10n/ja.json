@@ -880,6 +880,8 @@
   "devices_active_now": "現在アクティブ",
   "devices_auto_terminate_section": "自動終了",
   "devices_auto_terminate_title": "非アクティブ時のセッション終了",
+  "devices_client_app_label": "クライアントアプリ",
+  "devices_custom_client_badge": "サードパーティ",
   "devices_days_ago": "日前",
   "devices_error": "エラー: {error}",
   "devices_hours_ago": "時間前",

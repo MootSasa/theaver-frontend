@@ -880,6 +880,8 @@
   "devices_active_now": "Ativo agora",
   "devices_auto_terminate_section": "Encerramento automático",
   "devices_auto_terminate_title": "Encerrar sessões se inativo",
+  "devices_client_app_label": "App cliente",
+  "devices_custom_client_badge": "Terceiros",
   "devices_days_ago": "d atrás",
   "devices_error": "Erro: {error}",
   "devices_hours_ago": "h atrás",

@@ -880,6 +880,8 @@
   "devices_active_now": "Attivo ora",
   "devices_auto_terminate_section": "Terminazione automatica",
   "devices_auto_terminate_title": "Termina sessioni per inattività",
+  "devices_client_app_label": "App client",
+  "devices_custom_client_badge": "Terze parti",
   "devices_days_ago": "g fa",
   "devices_error": "Errore: {error}",
   "devices_hours_ago": "h fa",

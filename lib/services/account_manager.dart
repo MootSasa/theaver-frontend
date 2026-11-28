@@ -652,6 +652,9 @@ class DeviceSession {
   final String? country;
   final String? countryCode;
   final String? appVersion;
+  final int? apiId;
+  final String? clientAppName;
+  final bool isOfficialClient;
 
   DeviceSession({
     required this.id,
@@ -669,6 +672,9 @@ class DeviceSession {
     this.country,
     this.countryCode,
     this.appVersion,
+    this.apiId,
+    this.clientAppName,
+    this.isOfficialClient = true,
   });
 
   Map<String, dynamic> toJson() {
@@ -688,6 +694,9 @@ class DeviceSession {
       'country': country,
       'countryCode': countryCode,
       'appVersion': appVersion,
+      'apiId': apiId,
+      'clientAppName': clientAppName,
+      'isOfficialClient': isOfficialClient,
     };
   }
 
@@ -708,6 +717,9 @@ class DeviceSession {
       country: json['country'] as String?,
       countryCode: json['countryCode'] as String?,
       appVersion: json['appVersion'] as String?,
+      apiId: (json['apiId'] as num?)?.toInt(),
+      clientAppName: json['clientAppName'] as String?,
+      isOfficialClient: json['isOfficialClient'] as bool? ?? true,
     );
   }
 
@@ -727,6 +739,9 @@ class DeviceSession {
     String? country,
     String? countryCode,
     String? appVersion,
+    int? apiId,
+    String? clientAppName,
+    bool? isOfficialClient,
   }) {
     return DeviceSession(
       id: id ?? this.id,
@@ -744,6 +759,9 @@ class DeviceSession {
       country: country ?? this.country,
       countryCode: countryCode ?? this.countryCode,
       appVersion: appVersion ?? this.appVersion,
+      apiId: apiId ?? this.apiId,
+      clientAppName: clientAppName ?? this.clientAppName,
+      isOfficialClient: isOfficialClient ?? this.isOfficialClient,
     );
   }
 

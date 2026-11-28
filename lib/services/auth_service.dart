@@ -1590,6 +1590,25 @@ class AuthService {
     return cleaned.isEmpty ? fallback : cleaned;
   }
 
+  /// Returns the official platform client identifier sent in `X-Api-Id`.
+  static int platformSystemApiId(DeviceType type) {
+    switch (type) {
+      case DeviceType.android:
+        return 1;
+      case DeviceType.ios:
+        return 2;
+      case DeviceType.windows:
+        return 3;
+      case DeviceType.macos:
+        return 4;
+      case DeviceType.linux:
+        return 5;
+      case DeviceType.web:
+      case DeviceType.unknown:
+        return 6;
+    }
+  }
+
   static Future<Map<String, String>> _buildDeviceHeaders({
     String? token,
     String? overrideDeviceId,
@@ -1620,6 +1639,7 @@ class AuthService {
         fallback: '1.0.0',
       ),
       'X-App-Locale': _sanitizeHeaderValue(locale, fallback: 'en'),
+      'X-Api-Id': platformSystemApiId(deviceInfo.deviceType).toString(),
       if (extra != null) ...extra,
     };
   }

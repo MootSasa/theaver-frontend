@@ -880,6 +880,8 @@
   "devices_active_now": "지금 활동 중",
   "devices_auto_terminate_section": "자동 종료",
   "devices_auto_terminate_title": "미사용 시 세션 자동 종료",
+  "devices_client_app_label": "클라이언트 앱",
+  "devices_custom_client_badge": "서드파티",
   "devices_days_ago": "일 전",
   "devices_error": "오류: {error}",
   "devices_hours_ago": "시간 전",
