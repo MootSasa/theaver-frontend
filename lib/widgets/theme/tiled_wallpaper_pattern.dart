@@ -8,7 +8,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 /// Renders an SVG wallpaper pattern tiled seamlessly at a delicate, refined scale
 /// (~360-390px per tile) matching preview cards and preventing oversized doodles on full screens.
 ///
-/// Uses Telegram's architecture: rasterizes a single pattern tile (with [colorFilter] baked in)
+/// Uses Theaver's architecture: rasterizes a single pattern tile (with [colorFilter] baked in)
 /// into a cached GPU [ui.Image] once, then draws the entire viewport in a single
 /// `canvas.drawRect` call with a hardware-repeated [ui.ImageShader].
 class TiledWallpaperPattern extends StatefulWidget {

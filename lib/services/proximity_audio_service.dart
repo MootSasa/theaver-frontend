@@ -6,7 +6,7 @@ import 'settings_service.dart';
 import 'voice_playback_service.dart';
 
 /// Manages proximity sensor monitoring, earpiece audio routing, and
-/// Telegram-style "Raise to Listen" behavior for voice messages.
+/// Theaver "Raise to Listen" behavior for voice messages.
 class ProximityAudioService {
   ProximityAudioService._internal() {
     _init();

@@ -399,7 +399,7 @@ class TheavSegmentedControl<T> extends StatelessWidget {
   }
 }
 
-/// Tactile Telegram-grade pill toggle switch working consistently in both
+/// Tactile Theaver pill toggle switch working consistently in both
 /// Liquid Glass and Material Matte modes without depending on [LiquidGlassProvider].
 class TheavSwitch extends StatelessWidget {
   final bool value;
@@ -631,7 +631,7 @@ class TheavCheckCircle extends StatelessWidget {
 }
 
 /// Discrete stepped slider with header value readout and tactile ticks
-/// (e.g. Telegram slowmode interval selector).
+/// (e.g. Theaver slowmode interval selector).
 class TheavSteppedSlider extends StatelessWidget {
   final int selectedIndex;
   final List<String> labels;

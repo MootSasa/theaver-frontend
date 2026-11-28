@@ -9,7 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../services/chat_service.dart';
 import '../../services/glass_toast_service.dart';
 
-/// Telegram-style compact OpenStreetMap preview for `location`, `live_location`, and `venue` messages.
+/// Theaver compact OpenStreetMap preview for `location`, `live_location`, and `venue` messages.
 class LocationMessageWidget extends StatefulWidget {
   final Message message;
   final bool isMe;

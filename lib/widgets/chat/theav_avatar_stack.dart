@@ -2,17 +2,17 @@ import 'package:flutter/material.dart';
 import '../../services/contacts_service.dart';
 import '../../utils/image_utils.dart';
 
-/// Telegram-style overlapping avatar stack using true boolean crescent cutouts
+/// Theaver overlapping avatar stack using true boolean crescent cutouts
 /// (`PathOperation.difference`) so the gap between avatars is genuinely
 /// transparent rather than painted with a solid border color.
-class TelegramAvatarStack extends StatelessWidget {
+class TheavAvatarStack extends StatelessWidget {
   final List<Map<String, dynamic>> users;
   final int maxCount;
   final double size;
   final double? step;
   final double gap;
 
-  const TelegramAvatarStack({
+  const TheavAvatarStack({
     Key? key,
     required this.users,
     this.maxCount = 3,
@@ -53,7 +53,7 @@ class TelegramAvatarStack extends StatelessWidget {
                   left: i * effectiveStep,
                   top: 0,
                   child: ClipPath(
-                    clipper: _TelegramAvatarCrescentClipper(
+                    clipper: _TheavAvatarCrescentClipper(
                       hasLeftNeighbor: i > 0,
                       step: effectiveStep,
                       gap: gap,
@@ -147,12 +147,12 @@ class TelegramAvatarStack extends StatelessWidget {
   }
 }
 
-class _TelegramAvatarCrescentClipper extends CustomClipper<Path> {
+class _TheavAvatarCrescentClipper extends CustomClipper<Path> {
   final bool hasLeftNeighbor;
   final double step;
   final double gap;
 
-  const _TelegramAvatarCrescentClipper({
+  const _TheavAvatarCrescentClipper({
     required this.hasLeftNeighbor,
     required this.step,
     this.gap = 2.0,
@@ -181,7 +181,7 @@ class _TelegramAvatarCrescentClipper extends CustomClipper<Path> {
   }
 
   @override
-  bool shouldReclip(covariant _TelegramAvatarCrescentClipper oldClipper) {
+  bool shouldReclip(covariant _TheavAvatarCrescentClipper oldClipper) {
     return oldClipper.hasLeftNeighbor != hasLeftNeighbor ||
         oldClipper.step != step ||
         oldClipper.gap != gap;

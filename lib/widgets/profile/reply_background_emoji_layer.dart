@@ -138,7 +138,7 @@ class _ReplyWatermarkSlot {
   });
 }
 
-/// Renders Telegram Premium-style fixed-spacing monotone background emojis in
+/// Renders Animated Premium-style fixed-spacing monotone background emojis in
 /// the upper right area of a reply/quote block, fading inward and clipping
 /// excess lower rows cleanly when the container is short.
 class ReplyBackgroundEmojiLayer extends StatelessWidget {
@@ -243,7 +243,7 @@ class ReplyBackgroundEmojiLayer extends StatelessWidget {
     ),
   ];
 
-  /// Exposed for testing: tilt angles of all watermark slots (all 0.0 per Telegram design).
+  /// Exposed for testing: tilt angles of all watermark slots (all 0.0 per Theaver design).
   static List<double> get slotAngles => _slots.map((s) => s.angle).toList();
 
   @override

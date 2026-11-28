@@ -12,7 +12,7 @@ import '../../utils/haptic_utils.dart';
 
 /// Floating Link Preview Configuration Bar above the chat input field.
 ///
-/// Gives the user full Telegram-like control over:
+/// Gives the user full classic control over:
 /// 1. Preview position (above or below text)
 /// 2. Media size (large banner vs compact thumbnail)
 /// 3. Selecting which URL to preview when multiple exist

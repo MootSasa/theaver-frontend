@@ -590,7 +590,7 @@ class ChatSettingsScreen extends StatelessWidget {
 
             const SizedBox(height: 12),
 
-            // Chat Swipe Gesture Setting (Telegram style)
+            // Chat Swipe Gesture Setting (Theaver style)
             const ChatSwipeSettingCard(),
 
             const SizedBox(height: 12),

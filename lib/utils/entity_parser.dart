@@ -41,10 +41,10 @@ class _RawEntity {
       );
 }
 
-/// Utility for parsing Markdown into Telegram-style [MessageEntity] lists and vice versa.
+/// Utility for parsing Markdown into Theaver [MessageEntity] lists and vice versa.
 ///
 /// Ensures offsets and lengths are computed precisely in UTF-16 code units,
-/// compatible with Dart strings, emoji surrogate pairs, and the Telegram Bot API standard.
+/// compatible with Dart strings, emoji surrogate pairs, and the Bot API standard.
 class EntityParser {
   static final RegExp _urlRegex = RegExp(
     r'(?:https?:\/\/|www\.)[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b(?:[-a-zA-Z0-9()@:%_\+.~#?&//=]*)'

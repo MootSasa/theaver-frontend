@@ -1499,7 +1499,7 @@ class NotificationService with WidgetsBindingObserver {
   /// Device-local sound URI of a chat channel (null = default, '' = silent).
   Future<String?> chatSoundUri(String chatId) => NotificationChannels.customSoundFor(chatId);
 
-  /// Creates/updates the per-chat Android channel (Telegram-style) and tells the
+  /// Creates/updates the per-chat Android channel (Theaver) and tells the
   /// server which channel to reference in pushes for this chat on this device.
   ///
   /// Pass [useCustomChannel] = false to drop the custom channel and fall back to

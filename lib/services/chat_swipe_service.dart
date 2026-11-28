@@ -29,7 +29,7 @@ enum ChatSwipeAction {
       case ChatSwipeAction.pin:
         return const Color(0xFFF59E0B); // Amber / orange
       case ChatSwipeAction.read:
-        return const Color(0xFF3B82F6); // Telegram blue
+        return const Color(0xFF3B82F6); // Classic blue
       case ChatSwipeAction.archive:
         return const Color(0xFF06B6D4); // Cyan / teal
       case ChatSwipeAction.mute:

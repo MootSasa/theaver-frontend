@@ -24,7 +24,7 @@ import '../call/group_call_screen.dart';
 import '../chat/group_chat_screen.dart';
 import 'community_settings_sheet.dart';
 
-/// Adaptive dual-mode Community screen blending Telegram's floating HUD and
+/// Adaptive dual-mode Community screen blending Theaver's floating HUD and
 /// inset-group hierarchy with full Discord server structure (categories, text,
 /// announcement, forum, whiteboard, voice & stage rooms, hoisted members).
 class CommunityScreen extends StatefulWidget {
@@ -1871,7 +1871,7 @@ class _DockIconBtn extends StatelessWidget {
   }
 }
 
-/// Mobile wrapper around [GroupChatScreen] providing a Telegram-styled left
+/// Mobile wrapper around [GroupChatScreen] providing a Theaverd left
 /// swipeable drawer for seamless Community channel switching, plus menu hooks
 /// into Community Channels, Members, and Settings.
 class _MobileCommunityChatWrapper extends StatefulWidget {

@@ -289,7 +289,7 @@ void main() {
     });
   });
 
-  group('TelegramTextSelectionToolbar Widget Tests', () {
+  group('TheavTextSelectionToolbar Widget Tests', () {
     testWidgets('Toggles between horizontal pill and expanded vertical menu',
         (WidgetTester tester) async {
       final controller = RichTextEditingController(text: 'Hello world');
@@ -300,7 +300,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: Center(
-              child: TelegramTextSelectionToolbar(
+              child: TheavTextSelectionToolbar(
                 anchors: const TextSelectionToolbarAnchors(
                     primaryAnchor: Offset(100, 100)),
                 buttonItems: const [],
@@ -353,7 +353,7 @@ void main() {
 
       Widget buildToolbar() {
         return createTestApp(
-          TelegramTextSelectionToolbar(
+          TheavTextSelectionToolbar(
             anchors: const TextSelectionToolbarAnchors(primaryAnchor: Offset(100, 100)),
             buttonItems: const [],
             controller: controller,
@@ -474,7 +474,7 @@ void main() {
     });
 
     testWidgets(
-        'Assigns TelegramTextSelectionControls with TextSelectionHandleControls to TextField',
+        'Assigns TheavTextSelectionControls with TextSelectionHandleControls to TextField',
         (WidgetTester tester) async {
       final controller = TextEditingController(text: 'Hello world');
       await tester.pumpWidget(
@@ -490,7 +490,7 @@ void main() {
 
       final textField = tester.widget<TextField>(find.byType(TextField));
       expect(textField.selectionControls, isA<TextSelectionHandleControls>());
-      expect(textField.selectionControls, isA<TelegramTextSelectionControls>());
+      expect(textField.selectionControls, isA<TheavTextSelectionControls>());
     });
   });
 
@@ -1000,7 +1000,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Verify BackdropFilter is present for Telegram iOS blur effect
+      // Verify BackdropFilter is present for Theaver iOS blur effect
       expect(find.byType(BackdropFilter), findsWidgets);
       expect(find.byType(MessageBubble), findsOneWidget);
 

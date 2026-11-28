@@ -7,7 +7,7 @@ import '../../services/contacts_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../utils/image_utils.dart';
 
-/// Telegram-style shared contact card inside a message bubble.
+/// Theaver shared contact card inside a message bubble.
 class ContactMessageWidget extends StatelessWidget {
   final Message message;
   final bool isMe;

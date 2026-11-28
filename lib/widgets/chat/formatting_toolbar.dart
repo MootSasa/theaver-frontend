@@ -8,7 +8,7 @@ import 'rich_text_editing_controller.dart';
 
 /// Floating Liquid Glass Formatting Toolbar for message input.
 ///
-/// Provides Telegram-like quick actions for rich text formatting:
+/// Provides classic quick actions for rich text formatting:
 /// Bold, Italic, Strikethrough, Underline, Spoiler, Code, Quote,
 /// Collapsible Quote, Link, and Caption Move (invert media).
 class FormattingToolbar extends StatelessWidget {

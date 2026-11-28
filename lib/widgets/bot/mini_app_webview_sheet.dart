@@ -2182,7 +2182,7 @@ class MiniAppSession {
       rootStyle.setProperty('--tg-content-safe-area-inset-left', '0px');
       rootStyle.setProperty('--tg-content-safe-area-inset-right', '0px');
 
-      var tg = window.Telegram && window.Telegram.WebApp;
+      var tg = (window.Theaver && window.Theaver.WebApp) || (window.Telegram && window.Telegram.WebApp);
       if (tg) {
         var nextSysInset = { top: m.sysTop, bottom: m.sysBottom, left: 0, right: 0 };
         var nextContentInset = {
@@ -5714,7 +5714,7 @@ class _MinimizedMiniAppHostScope extends InheritedWidget {
   bool updateShouldNotify(_MinimizedMiniAppHostScope oldWidget) => false;
 }
 
-/// Wraps the app navigator subtree to present a Telegram-style minimized bottom
+/// Wraps the app navigator subtree to present a Theaver minimized bottom
 /// Mini App bar (including stacked counter indicator when 2+ apps are open) and
 /// the full-screen 3D Mini App tabs switcher.
 class MinimizedMiniAppHost extends StatefulWidget {
@@ -6289,7 +6289,7 @@ class _DockUpwardFilletsPainter extends CustomPainter {
   }
 }
 
-/// Telegram-style minimized bottom bar (`[ x BotName (и ещё N) ^ ]`) supporting
+/// Theaver minimized bottom bar (`[ x BotName (и ещё N) ^ ]`) supporting
 /// stacked back-card rim indicators when 2+ Mini Apps are minimized.
 class MinimizedMiniAppBar extends StatelessWidget {
   final List<MiniAppSession> sessions;
@@ -6524,7 +6524,7 @@ class MinimizedMiniAppBar extends StatelessWidget {
   }
 }
 
-/// Telegram-style full-screen 3D perspective card switcher for multiple open
+/// Theaver full-screen 3D perspective card switcher for multiple open
 /// minimized Mini Apps and browser tabs.
 class MiniAppTabsSwitcher extends StatefulWidget {
   final List<MiniAppSession> sessions;
@@ -9449,7 +9449,7 @@ class WebViewFloatingHeader extends StatelessWidget {
   }
 }
 
-/// Telegram-style scalloped verified seal with rounded checkmark.
+/// Theaver scalloped verified seal with rounded checkmark.
 class MiniAppVerifiedSeal extends StatelessWidget {
   final double size;
   final Color color;
@@ -9538,7 +9538,7 @@ class _MiniAppVerifiedSealPainter extends CustomPainter {
       oldDelegate.color != color || oldDelegate.checkColor != checkColor;
 }
 
-/// Telegram-style 2x2 rounded squares Mini App placeholder / loading emblem.
+/// Theaver 2x2 rounded squares Mini App placeholder / loading emblem.
 class MiniAppGridPlaceholder extends StatefulWidget {
   final Color bodyColor;
   final Color? foregroundColor;
@@ -9662,7 +9662,7 @@ class _MiniAppGridPlaceholderState extends State<MiniAppGridPlaceholder>
   }
 }
 
-/// Full-screen Telegram-style Mini App container with theme-derived palette,
+/// Full-screen Theaver Mini App container with theme-derived palette,
 /// centered title + verified seal, 2x2 placeholder loader, minimize-to-bottom-bar
 /// support, and targeted Liquid Glass on transient overflow menu & secondary button.
 class MiniAppWebViewSheet extends StatefulWidget {
@@ -12839,7 +12839,7 @@ class _MiniAppWebViewSheetState extends State<MiniAppWebViewSheet>
                       ? _session.launchError!
                       : context.trOr(
                           'miniapp_desktop_fallback_desc',
-                          'Подпись Telegram.WebApp initData сформирована. Встроенный WebView недоступен на текущей платформе — откройте Mini App во внешнем браузере.',
+                          'Подпись Theaver.WebApp initData сформирована. Встроенный WebView недоступен на текущей платформе — откройте Mini App во внешнем браузере.',
                         ),
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(

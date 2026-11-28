@@ -29,7 +29,7 @@ String _tr(
   return translated;
 }
 
-/// Telegram-style vertical rolling counter for selected chats (`Выбрано: N` or compact `N`).
+/// Theaver vertical rolling counter for selected chats (`Выбрано: N` or compact `N`).
 class AnimatedRollingCountText extends StatefulWidget {
   final int count;
   final bool compact;
@@ -134,7 +134,7 @@ class _AnimatedRollingCountTextState extends State<AnimatedRollingCountText> {
   }
 }
 
-/// Telegram-style vertical top-to-bottom title switcher (`сверху вниз`) for header navigation.
+/// Theaver vertical top-to-bottom title switcher (`сверху вниз`) for header navigation.
 /// Incoming title slides down from above (`-0.85 -> 0.0`) while outgoing title slides down
 /// toward the bottom (`0.0 -> +0.85`) in synchronized lockstep.
 class AnimatedVerticalTitleText extends StatelessWidget {
@@ -272,7 +272,7 @@ class SelectionQuickActionsConfig {
 }
 
 /// Adaptive 3-pill floating top header supporting both normal navigation/menus
-/// and animated Telegram-style multi-select morphing in Liquid Glass and Classic modes.
+/// and animated Theaver multi-select morphing in Liquid Glass and Classic modes.
 class ChatListAdaptiveTopBar extends StatelessWidget {
   final bool isSelectMode;
   final int selectedCount;
@@ -1889,7 +1889,7 @@ class _AdaptiveMorphMenu extends StatelessWidget {
   }
 }
 
-/// Telegram Variant A 2-island `44dp` floating header for message multi-select mode.
+/// Theaver Variant A 2-island `44dp` floating header for message multi-select mode.
 ///
 /// Renders strictly two floating islands without a middle chat-title pill:
 /// 1. Left pill (`44dp` height): `[✕  Выбрано: N]` (tapping cancels selection)

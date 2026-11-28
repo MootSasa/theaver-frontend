@@ -38,7 +38,7 @@ import '../../l10n/app_localizations.dart';
 import '../theme/viewport_gradient_box.dart';
 import 'poll_message_widget.dart';
 import 'call_message_widget.dart';
-import 'telegram_upload_progress.dart';
+import 'theav_upload_progress.dart';
 import 'unsupported_message_widget.dart';
 import 'contact_message_widget.dart';
 import 'location_message_widget.dart';
@@ -2965,11 +2965,11 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
                   ),
                 ),
 
-              // 4a. Inline Telegram upload progress overlay when sending or failed
+              // 4a. Inline Theaver upload progress overlay when sending or failed
               if (isUploadingOrFailed &&
                   widget.localId != null &&
                   widget.localId!.isNotEmpty)
-                TelegramMediaUploadOverlay(
+                TheavMediaUploadOverlay(
                   localId: widget.localId!,
                   chatId: widget.chatId,
                   fileSize: widget.fileSize,
@@ -3035,7 +3035,7 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
   }
 }
 
-/// Telegram-style circular checkbox for message multi-selection.
+/// Theaver circular checkbox for message multi-selection.
 class MessageSelectionCheckbox extends StatelessWidget {
   final bool isSelected;
 

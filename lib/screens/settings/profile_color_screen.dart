@@ -19,7 +19,7 @@ import '../../widgets/profile/profile_segmented_control.dart';
 import '../../widgets/profile/reply_message_preview_card.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 
-/// Экран изменения цвета профиля в стиле Telegram.
+/// Экран изменения цвета профиля в фирменном стиле.
 class ProfileColorScreen extends StatefulWidget {
   const ProfileColorScreen({Key? key}) : super(key: key);
 

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../../models/theav_theme.dart';
 import '../tiling/tile_viewport_scope.dart';
 
-/// Telegram-style shimmer skeleton for chat messages when loading a chat
+/// Theaver shimmer skeleton for chat messages when loading a chat
 /// that has no local cached messages yet.
 class ChatMessagesShimmerSkeleton extends StatefulWidget {
   final double topPadding;
@@ -192,7 +192,7 @@ class _ChatMessagesShimmerSkeletonState
   }
 }
 
-/// Compact Telegram-style shimmer skeleton shown at the top of the reversed
+/// Compact Theaver shimmer skeleton shown at the top of the reversed
 /// message list when loading older messages (`isLoadingMore == true`).
 class ChatHistoryLoadMoreShimmer extends StatefulWidget {
   const ChatHistoryLoadMoreShimmer({super.key});
@@ -585,15 +585,15 @@ class _ShimmerBubbleBox extends StatelessWidget {
   }
 }
 
-/// Telegram-style entrance animation for newly arriving or newly sent messages
+/// Theaver entrance animation for newly arriving or newly sent messages
 /// in the chat list (smooth slide up + subtle scale + fade).
-class TelegramMessageEntrance extends StatefulWidget {
+class TheavMessageEntrance extends StatefulWidget {
   final Widget child;
   final bool animate;
   final bool isMe;
   final Duration duration;
 
-  const TelegramMessageEntrance({
+  const TheavMessageEntrance({
     super.key,
     required this.child,
     this.animate = true,
@@ -602,11 +602,11 @@ class TelegramMessageEntrance extends StatefulWidget {
   });
 
   @override
-  State<TelegramMessageEntrance> createState() =>
-      _TelegramMessageEntranceState();
+  State<TheavMessageEntrance> createState() =>
+      _TheavMessageEntranceState();
 }
 
-class _TelegramMessageEntranceState extends State<TelegramMessageEntrance>
+class _TheavMessageEntranceState extends State<TheavMessageEntrance>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _fadeAnimation;

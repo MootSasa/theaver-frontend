@@ -6,7 +6,7 @@ import 'package:theaver/services/chat_service.dart';
 import 'package:theaver/utils/entity_parser.dart';
 import 'package:theaver/widgets/chat/chat_selection_header.dart';
 import 'package:theaver/widgets/chat/pinned_message_banner.dart';
-import 'package:theaver/widgets/chat/telegram_delete_messages_sheet.dart';
+import 'package:theaver/widgets/chat/theav_delete_messages_sheet.dart';
 import 'package:theaver/widgets/user/avatar_decoration_frame.dart';
 import 'package:theaver/widgets/user/avatar_with_status.dart';
 
@@ -27,7 +27,7 @@ bool _hasUnpairedUtf16Surrogate(String value) {
 }
 
 void main() {
-  group('Telegram parity models & EntityParser', () {
+  group('Parity models & EntityParser', () {
     test('Chat.fromJson and ChatDetails.fromJson parse protected content & multi-pins', () {
       final chat = Chat.fromJson({
         'id': '101',
@@ -115,7 +115,7 @@ void main() {
     });
   });
 
-  group('Telegram parity UI widgets', () {
+  group('Parity UI widgets', () {
     testWidgets('ChatMessageSelectionHeader Variant A renders 2 islands and hides copy/forward when protected',
         (tester) async {
       var cancelled = false;
@@ -235,10 +235,10 @@ void main() {
       expect(find.byKey(const Key('pinned_banner_list_btn')), findsNothing);
     });
 
-    testWidgets('showTelegramDeleteMessagesSheet handles DM revoke toggle and Group moderation options',
+    testWidgets('showTheavDeleteMessagesSheet handles DM revoke toggle and Group moderation options',
         (tester) async {
-      TelegramDeleteMessagesResult? dmResult;
-      TelegramDeleteMessagesResult? modResult;
+      TheavDeleteMessagesResult? dmResult;
+      TheavDeleteMessagesResult? modResult;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -248,7 +248,7 @@ void main() {
                 children: [
                   ElevatedButton(
                     onPressed: () async {
-                      dmResult = await showTelegramDeleteMessagesSheet(
+                      dmResult = await showTheavDeleteMessagesSheet(
                         context: context,
                         messageCount: 1,
                         chatType: 'private',
@@ -261,7 +261,7 @@ void main() {
                   ),
                   ElevatedButton(
                     onPressed: () async {
-                      modResult = await showTelegramDeleteMessagesSheet(
+                      modResult = await showTheavDeleteMessagesSheet(
                         context: context,
                         messageCount: 2,
                         chatType: 'group',

@@ -10,7 +10,7 @@ import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/websocket_service.dart';
 import 'package:theaver/widgets/message/contact_message_widget.dart';
 import 'package:theaver/widgets/message/location_message_widget.dart';
-import 'package:theaver/widgets/message/telegram_service_message_widget.dart';
+import 'package:theaver/widgets/message/theav_service_message_widget.dart';
 import 'package:theaver/widgets/message/view_once_media_widget.dart';
 
 void main() {
@@ -347,7 +347,7 @@ void main() {
     });
 
     testWidgets(
-        'TelegramServiceMessageWidget renders auto-delete and screenshot service pills',
+        'TheavServiceMessageWidget renders auto-delete and screenshot service pills',
         (tester) async {
       final autoDeleteMsg = Message(
         id: 'sys_1',
@@ -368,7 +368,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: TelegramServiceMessageWidget(message: autoDeleteMsg),
+            body: TheavServiceMessageWidget(message: autoDeleteMsg),
           ),
         ),
       );
@@ -395,7 +395,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: TelegramServiceMessageWidget(message: screenshotMsg),
+            body: TheavServiceMessageWidget(message: screenshotMsg),
           ),
         ),
       );

@@ -38,7 +38,7 @@ import 'safari_element_context_sheet.dart';
 import 'safari_library_sheet.dart';
 import 'safari_reader_mode_view.dart';
 
-/// Opens [url] inside Theaver's Telegram-style full-screen WebView browser,
+/// Opens [url] inside Theaver's Theaver full-screen WebView browser,
 /// or restores an already minimized browser tab with the same URL.
 Future<void> openInAppBrowser(
   BuildContext context, {

@@ -34,7 +34,7 @@ import '../message/inline_keyboard_widget.dart';
 import '../message/location_message_widget.dart';
 import '../message/media_album_widget.dart';
 import '../message/media_download_button.dart';
-import '../message/telegram_upload_progress.dart';
+import '../message/theav_upload_progress.dart';
 import '../message/media_spoiler_overlay.dart';
 import '../message/message_bubble.dart';
 import '../message/message_interactive_state.dart';
@@ -53,9 +53,9 @@ import '../user/emoji_status_badge.dart';
 import 'forward_chat_picker_sheet.dart';
 import 'message_reply_info.dart';
 import 'reactions_panel.dart';
-import 'telegram_avatar_stack.dart';
+import 'theav_avatar_stack.dart';
 
-/// Telegram-style broadcast post card for channel feeds (single post or media album).
+/// Theaver broadcast post card for channel feeds (single post or media album).
 ///
 /// Always left-aligned (`Alignment.centerLeft`) without a left avatar gutter,
 /// supporting edge-to-edge top media, two-level author attribution
@@ -1903,7 +1903,7 @@ class ChannelPostCard extends StatelessWidget {
             child: Row(
               children: [
                 if (count > 0 && repliers.isNotEmpty)
-                  TelegramAvatarStack(
+                  TheavAvatarStack(
                     users: repliers,
                     maxCount: 3,
                     size: 22.0,
@@ -2159,7 +2159,7 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
                   ),
                 ),
               if (isUploadingOrFailed)
-                TelegramMediaUploadOverlay(
+                TheavMediaUploadOverlay(
                   localId: widget.localId ?? widget.messageId,
                   chatId: widget.chatId,
                   fileSize: widget.fileSize,

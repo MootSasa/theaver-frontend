@@ -599,7 +599,7 @@ void main() {
       });
 
       testWidgets(
-          'MiniAppWebViewSheet matches Telegram chrome, minimizes to bottom bar, restores, and closes cleanly',
+          'MiniAppWebViewSheet matches Mini App sheet chrome, minimizes to bottom bar, restores, and closes cleanly',
           (tester) async {
         addTearDown(MiniAppSessionController.instance.resetForTesting);
 
@@ -856,7 +856,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(menuFinder, findsNothing);
 
-        // Minimize via downward chevron -> collapses into Telegram-style bottom bar.
+        // Minimize via downward chevron -> collapses into Theaver bottom bar.
         await tester.tap(
           find.byKey(const ValueKey('mini_app_collapse_expand_button')),
         );

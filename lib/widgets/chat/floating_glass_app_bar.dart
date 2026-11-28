@@ -499,7 +499,7 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                       ),
               ),
 
-              // 2. Center Pill: Avatar + Name & Status Pill (Telegram Style + Drag Handle for Tile)
+              // 2. Center Pill: Avatar + Name & Status Pill (Theaver Style + Drag Handle for Tile)
               Positioned(
                 key: const ValueKey<String>('chat_appbar_center_pill'),
                 top: statusBarHeight + _kAppBarVerticalPadding,

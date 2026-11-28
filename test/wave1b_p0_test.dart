@@ -162,7 +162,7 @@ void main() {
       expect(markupOnlyEdit?['reply_markup'], isMap);
     });
 
-    test('ContactItem.fromJson & effectiveName follow Telegram priority order',
+    test('ContactItem.fromJson & effectiveName follow standard priority order',
         () {
       final customNamed = ContactItem.fromJson({
         'id': '1',

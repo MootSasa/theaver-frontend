@@ -14,7 +14,7 @@ import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import 'chat_input_bar.dart';
 
-/// Bottom action bar for channel screens supporting three Telegram-accurate states:
+/// Bottom action bar for channel screens supporting three Theaver-accurate states:
 /// 1. Guest (`!isMember || myRole == 'guest'`): 44dp stadium capsule «Подписаться».
 /// 2. Subscriber / non-posting participant: 44dp stadium «Выключить звук» / «Включить звук»
 ///    capsule plus an optional 44x44dp circular discussion button when [linkedChatId] exists.

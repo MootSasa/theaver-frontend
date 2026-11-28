@@ -195,7 +195,7 @@ class ReplyPreviewBar extends StatelessWidget {
           isMirroredChannelPost: replyToMessage.isMirroredChannelPost,
         );
 
-    // Telegram-style: Color and style of original message in reply preview match what that user selected in their settings
+    // Theaver: Color and style of original message in reply preview match what that user selected in their settings
     final NameColorPreset authorPreset;
     final ReplyStripStyle authorStripStyle;
     if (isSenderMe) {

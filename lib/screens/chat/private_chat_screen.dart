@@ -62,7 +62,7 @@ import '../../services/message_context_menu_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../widgets/chat/forward_options_sheet.dart';
 import '../../widgets/chat/send_options_popup.dart';
-import '../../widgets/chat/telegram_delete_messages_sheet.dart';
+import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import 'pinned_messages_screen.dart';
 import 'scheduled_messages_screen.dart';
@@ -105,7 +105,7 @@ import '../../widgets/chat/location_picker_sheet.dart';
 import '../../widgets/chat/pinned_message_banner.dart';
 import '../../widgets/chat/forward_chat_picker_sheet.dart';
 import '../../widgets/chat/suggested_photo_bubble_card.dart';
-import '../../widgets/message/telegram_service_message_widget.dart';
+import '../../widgets/message/theav_service_message_widget.dart';
 import '../../widgets/chat/bot_welcome_card.dart';
 import '../../widgets/chat/bot_commands_popup.dart';
 import '../../widgets/chat/mention_and_bot_popup.dart';
@@ -1714,7 +1714,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       setState(() {
         _unreadCount = newUnreadCount;
         // Keep _showUnreadDivider and _firstUnreadMessageId during the active chat session
-        // (Telegram behavior: unread banner stays until user sends a message or re-enters chat)
+        // (Theaver behavior: unread banner stays until user sends a message or re-enters chat)
       });
       try {
         _unreadCountProvider?.setCount(widget.chatId, newUnreadCount);
@@ -2002,7 +2002,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         _typingAction = action;
       });
 
-      // Clear typing indicator after 4 seconds (Telegram-like smooth safety window)
+      // Clear typing indicator after 4 seconds (classic smooth safety window)
       _typingTimer?.cancel();
       _typingTimer = Timer(const Duration(seconds: 4), () {
         if (mounted) {
@@ -3226,7 +3226,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         _updateFeedItems();
       });
     } else {
-      // Deep history jump: switch to isolated history window (Telegram-style)
+      // Deep history jump: switch to isolated history window (Theaver)
       setState(() {
         if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
           _detachedLatestBackup = List<Message>.from(_messages);
@@ -3369,7 +3369,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
   }
 
-  /// Scroll to a specific message and highlight it using Telegram-style anchor navigation.
+  /// Scroll to a specific message and highlight it using Theaver anchor navigation.
   Future<void> _scrollToMessage(
     String messageId, {
     int retryCount = 0,
@@ -3713,7 +3713,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
   }
 
-  /// Opens the Telegram-style chat media calendar at [initialDate] and jumps to the selected day.
+  /// Opens the Theaver chat media calendar at [initialDate] and jumps to the selected day.
   Future<void> _openCalendarForDate(DateTime initialDate) async {
     _dismissKeyboardAndEmoji();
     final selectedDay = await ChatHistoryCalendar.show(
@@ -4638,7 +4638,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         }
         _attachedFiles.clear();
         _attachedFileNames.clear();
-        // Clear unread banner on user sending a message (Telegram behavior)
+        // Clear unread banner on user sending a message (Theaver behavior)
         _showUnreadDivider = false;
         _firstUnreadMessageId = null;
         _firstUnreadFeedIndex = -1;
@@ -5840,7 +5840,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                           ),
                         ),
                       ),
-                    // Полноэкранный Telegram-оверлей записи видеосообщения («кружочка»)
+                    // Полноэкранный Theaver-оверлей записи видеосообщения («кружочка»)
                     if (_isVideoRecording)
                       Positioned.fill(
                         child: RoundVideoRecordingOverlay(
@@ -5855,7 +5855,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                           onCancelReply: _cancelReply,
                         ),
                       ),
-                    // Полноэкранный Telegram-оверлей записи голосового сообщения
+                    // Полноэкранный Theaver-оверлей записи голосового сообщения
                     if (_isVoiceRecording)
                       Positioned.fill(
                         child: VoiceRecordingOverlay(
@@ -6105,7 +6105,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
     }
 
-    // Place UnreadSeparator below DateSeparator (Telegram layout: Date pill -> Unread banner -> First unread message)
+    // Place UnreadSeparator below DateSeparator (Theaver layout: Date pill -> Unread banner -> First unread message)
     if (_showUnreadDivider && index == _firstUnreadFeedIndex) {
       items.add(UnreadSeparator(key: _unreadSeparatorKey));
     }
@@ -6139,7 +6139,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           currentUserId: _currentUserId ?? '',
         );
       } else {
-        systemWidget = TelegramServiceMessageWidget(
+        systemWidget = TheavServiceMessageWidget(
           key: key,
           message: message,
           isChannel: false,
@@ -6386,7 +6386,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
     }
 
-    // Place UnreadSeparator below DateSeparator (Telegram layout: Date pill -> Unread banner -> First unread message)
+    // Place UnreadSeparator below DateSeparator (Theaver layout: Date pill -> Unread banner -> First unread message)
     if (_showUnreadDivider && index == _firstUnreadFeedIndex) {
       items.add(UnreadSeparator(key: _unreadSeparatorKey));
     }
@@ -6398,7 +6398,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     .isAfter(DateTime.now().subtract(const Duration(seconds: 2))) ??
                 false));
     items.add(
-      TelegramMessageEntrance(
+      TheavMessageEntrance(
         key: ValueKey('entrance_${message.localId ?? message.id}'),
         animate: isNewMessage,
         isMe: isMe,
@@ -9599,7 +9599,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     final bool isSaved = _chatType == 'saved';
     final bool isSingleParty = isSaved || _isReadOnlySystemChat;
-    final res = await showTelegramDeleteMessagesSheet(
+    final res = await showTheavDeleteMessagesSheet(
       context: context,
       messageCount: targets.length,
       chatType: isSaved ? 'saved' : (_isSystemChat ? 'system' : 'private'),

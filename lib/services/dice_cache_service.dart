@@ -7,7 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../config/app_config.dart';
 import '../utils/emoji_utils.dart';
 
-/// Resolved asset indices for the 5 composited layers of the Telegram slot machine (1f3b0).
+/// Resolved asset indices for the 5 composited layers of the Theaver slot machine (1f3b0).
 class SlotReelIndices {
   final int backgroundIndex; // 1 (idle) or 2 (win)
   final int leverIndex; // 3 (front-pull)
@@ -34,7 +34,7 @@ class SlotReelIndices {
   });
 }
 
-/// Service managing client-side disk & RAM caching of interactive Telegram dice
+/// Service managing client-side disk & RAM caching of interactive Theaver dice
 /// animations (🎲, 🎯, 🏀, ⚽, 🎳, 🎰) fetched on-demand from the backend server.
 class DiceCacheService {
   static final DiceCacheService instance = DiceCacheService._internal();
@@ -66,7 +66,7 @@ class DiceCacheService {
     return dir;
   }
 
-  /// Calculates the asset indices for the 5 layers of the Telegram slot machine (🎰).
+  /// Calculates the asset indices for the 5 layers of the Theaver slot machine (🎰).
   /// [value] is in the range 1..64.
   static SlotReelIndices getSlotIndices(int value) {
     final int raw = (value - 1).clamp(0, 63);
