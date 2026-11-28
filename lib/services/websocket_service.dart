@@ -298,8 +298,35 @@ class WebSocketService {
       StreamController<WebSocketEvent>.broadcast();
   Stream<WebSocketEvent> get eventStream => _eventController.stream;
 
+  bool? _forcedConnectedForTesting;
+
   @visibleForTesting
   void emitForTesting(WebSocketEvent event) => _eventController.add(event);
+
+  @visibleForTesting
+  void setConnectedForTesting(bool? connected) {
+    _forcedConnectedForTesting = connected;
+    if (connected != null) {
+      _reconnectTimer?.cancel();
+      _reconnectTimer = null;
+      _pingTimer?.cancel();
+      _pingTimer = null;
+      _onlineRefreshTimer?.cancel();
+      _onlineRefreshTimer = null;
+      _isConnecting = false;
+      _setConnected(connected);
+      if (connected) {
+        _eventController.add(
+          WebSocketEvent(
+            type: WebSocketEventType.connected,
+            rawType: 'connected',
+            data: const {},
+            timestamp: 0,
+          ),
+        );
+      }
+    }
+  }
 
   final Map<WebSocketEventType, List<WebSocketEventCallback>> _callbacks = {};
 
@@ -327,6 +354,22 @@ class WebSocketService {
 
   /// Connect to WebSocket server
   Future<bool> connect() async {
+    if (_forcedConnectedForTesting != null) {
+      final forced = _forcedConnectedForTesting!;
+      _setConnected(forced);
+      if (forced) {
+        _eventController.add(
+          WebSocketEvent(
+            type: WebSocketEventType.connected,
+            rawType: 'connected',
+            data: const {},
+            timestamp: 0,
+          ),
+        );
+      }
+      return forced;
+    }
+
     if (_isSessionTerminated) {
       debugPrint('WebSocket: Session was terminated, connect() skipped');
       return false;
@@ -616,6 +659,7 @@ class WebSocketService {
 
   /// Schedule reconnection attempt
   void _scheduleReconnect() {
+    if (_forcedConnectedForTesting != null) return;
     if (_reconnectAttempts >= _maxReconnectAttempts) {
       debugPrint('WebSocket: Max reconnect attempts reached — will retry on app resume');
       return;
@@ -636,6 +680,10 @@ class WebSocketService {
 
   /// Try to reconnect (called when app comes to foreground or needs manual reconnect)
   Future<void> tryReconnect() async {
+    if (_forcedConnectedForTesting != null) {
+      _setConnected(_forcedConnectedForTesting!);
+      return;
+    }
     _reconnectAttempts = 0; // Reset attempt counter for fresh try
     if (!_isConnected && !_isConnecting) {
       await connect();

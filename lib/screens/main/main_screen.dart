@@ -363,7 +363,7 @@ class _MainScreenState extends State<MainScreen>
   // WebSocket
   final WebSocketService _wsService = WebSocketService();
   StreamSubscription<WebSocketEvent>? _wsSubscription;
-  bool _isWsConnected = false;
+  late bool _isWsConnected = _wsService.isConnected;
   Timer? _connectionCheckTimer;
   Timer? _updateCheckTimer;
   DateTime? _lastUpdateCheckAt;
