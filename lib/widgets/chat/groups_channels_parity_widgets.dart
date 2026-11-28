@@ -76,7 +76,7 @@ BuildContext? _lastTappedSendAsAnchor;
 VoidCallback? _activeSenderSelectDismiss;
 
 /// Inline `36x36` circular "Send As" button rendered inside the left edge of
-/// [LiquidGlassInputField], matching Telegram Android's `SenderSelectView`:
+/// [LiquidGlassInputField], matching Theaver Android's `SenderSelectView`:
 /// spring-morphs (`menuProgress: 0.0 <-> 1.0`) between the active [SendAsPeer]
 /// circular avatar and a solid primary accent circle with a crisp white `×`
 /// close cross while the floating [showSenderSelectPopup] menu is open.
@@ -430,7 +430,7 @@ class SendAsPeerSelectorPill extends StatelessWidget {
   }
 }
 
-/// Opens a Telegram-Android-style (`SenderSelectPopup`) anchored floating menu
+/// Opens a Theaver-Android-style (`SenderSelectPopup`) anchored floating menu
 /// positioned right above the bottom-left of the input bar via a non-route
 /// [OverlayEntry] (preserving the active [FocusNode] and soft keyboard) using
 /// glass-safe [LiquidGlassLens] (`LiquidGlassBatch.exclude` + pure `Transform.scale`,
@@ -1139,7 +1139,7 @@ class _SenderSelectPeerRow extends StatelessWidget {
   }
 }
 
-/// Opens a Telegram-style anchored popup (delegating to [showSenderSelectPopup]
+/// Opens a Theaver anchored popup (delegating to [showSenderSelectPopup]
 /// using the active inline button anchor when available) to pick the posting
 /// identity ("Send As") for a group or channel comment thread.
 Future<SendAsPeer?> showSendAsPeerSheet({

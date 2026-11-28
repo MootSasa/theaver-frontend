@@ -693,7 +693,7 @@ class _DirectEntityMessageRendererState
 
   /// Builds an inline [RichText] widget for the range `[rangeStart, rangeEnd]`
   /// with full support for nested/overlapping formatting, links, tap-to-copy code,
-  /// inline LaTeX formulas, emojis, and Telegram-style inline spoilers.
+  /// inline LaTeX formulas, emojis, and Theaver inline spoilers.
   Widget _buildInlineRangeWidget({
     required String fullText,
     required int rangeStart,

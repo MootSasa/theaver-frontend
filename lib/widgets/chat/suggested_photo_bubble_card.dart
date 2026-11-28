@@ -27,7 +27,7 @@ import '../avatar_editor/theav_avatar_editor_screen.dart';
 import '../design_system/theav_design_system.dart';
 import '../media_viewer/theav_media_viewer.dart';
 
-/// Telegram-style centered service card rendered inside private chats when a
+/// Theaver centered service card rendered inside private chats when a
 /// peer suggests a profile photo (`system_action == 'suggest_profile_photo'`).
 class SuggestedPhotoBubbleCard extends StatelessWidget {
   final Message message;

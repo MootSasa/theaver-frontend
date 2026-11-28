@@ -3,15 +3,15 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
 import '../design_system/theav_design_system.dart';
 
-/// Result returned by [showTelegramDeleteMessagesSheet].
-class TelegramDeleteMessagesResult {
+/// Result returned by [showTheavDeleteMessagesSheet].
+class TheavDeleteMessagesResult {
   final bool confirmed;
   final bool revoke;
   final bool reportSpam;
   final bool banUser;
   final bool deleteAllFromUser;
 
-  const TelegramDeleteMessagesResult({
+  const TheavDeleteMessagesResult({
     this.confirmed = false,
     this.revoke = false,
     this.reportSpam = false,
@@ -20,11 +20,11 @@ class TelegramDeleteMessagesResult {
   });
 }
 
-/// Telegram-style bottom sheet for single or batch message deletion:
+/// Theaver bottom sheet for single or batch message deletion:
 /// - In DMs: option to also delete for peer (`revoke`).
 /// - In groups when an admin deletes another member's message(s):
 ///   moderation checkboxes (`reportSpam`, `deleteAllFromUser`, `banUser`).
-Future<TelegramDeleteMessagesResult?> showTelegramDeleteMessagesSheet({
+Future<TheavDeleteMessagesResult?> showTheavDeleteMessagesSheet({
   required BuildContext context,
   required int messageCount,
   required String chatType,
@@ -35,14 +35,14 @@ Future<TelegramDeleteMessagesResult?> showTelegramDeleteMessagesSheet({
   bool canModerateOther = false,
   String? targetAuthorName,
 }) {
-  return showTheavModalSheet<TelegramDeleteMessagesResult>(
+  return showTheavModalSheet<TheavDeleteMessagesResult>(
     context: context,
     title: messageCount <= 1
         ? 'Удалить сообщение?'
         : 'Удалить сообщения ($messageCount)?',
     showCloseButton: true,
     padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
-    builder: (ctx) => _TelegramDeleteSheetBody(
+    builder: (ctx) => _TheavDeleteSheetBody(
       messageCount: messageCount,
       chatType: chatType,
       peerName: peerName,
@@ -55,7 +55,7 @@ Future<TelegramDeleteMessagesResult?> showTelegramDeleteMessagesSheet({
   );
 }
 
-class _TelegramDeleteSheetBody extends StatefulWidget {
+class _TheavDeleteSheetBody extends StatefulWidget {
   final int messageCount;
   final String chatType;
   final String? peerName;
@@ -65,7 +65,7 @@ class _TelegramDeleteSheetBody extends StatefulWidget {
   final bool canModerateOther;
   final String? targetAuthorName;
 
-  const _TelegramDeleteSheetBody({
+  const _TheavDeleteSheetBody({
     required this.messageCount,
     required this.chatType,
     this.peerName,
@@ -77,11 +77,11 @@ class _TelegramDeleteSheetBody extends StatefulWidget {
   });
 
   @override
-  State<_TelegramDeleteSheetBody> createState() =>
-      _TelegramDeleteSheetBodyState();
+  State<_TheavDeleteSheetBody> createState() =>
+      _TheavDeleteSheetBodyState();
 }
 
-class _TelegramDeleteSheetBodyState extends State<_TelegramDeleteSheetBody> {
+class _TheavDeleteSheetBodyState extends State<_TheavDeleteSheetBody> {
   late bool _revoke;
   bool _reportSpam = false;
   bool _deleteAllFromUser = false;
@@ -270,7 +270,7 @@ class _TelegramDeleteSheetBodyState extends State<_TelegramDeleteSheetBody> {
                   isDestructive: true,
                   onTap: () {
                     Navigator.of(context).pop(
-                      TelegramDeleteMessagesResult(
+                      TheavDeleteMessagesResult(
                         confirmed: true,
                         revoke: _revoke,
                         reportSpam: _reportSpam,

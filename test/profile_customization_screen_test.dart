@@ -340,7 +340,7 @@ void main() {
       );
       await tester.pump();
 
-      // 1. Emoji Status row on Profile tab opens Telegram-style floating menu WITHOUT short-note input
+      // 1. Emoji Status row on Profile tab opens Theaver floating menu WITHOUT short-note input
       final statusRow = find.byKey(
         const ValueKey<String>('profile_emoji_status_row'),
       );

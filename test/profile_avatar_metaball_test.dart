@@ -822,7 +822,7 @@ void main() {
       expect(radiusAt75, greaterThan(30.0));
     });
 
-    testWidgets('Telegram two-phase avatar: damped pull-to-expand and slide-up crop before circle collapse', (tester) async {
+    testWidgets('Theaver two-phase avatar: damped pull-to-expand and slide-up crop before circle collapse', (tester) async {
       final glassProvider = LiquidGlassProvider();
       await glassProvider.setMode(GlassMode.disabled);
 
@@ -831,7 +831,7 @@ void main() {
           glassProvider: glassProvider,
           child: const ProfileScreen(
             userId: 'tg_morph_peer',
-            initialName: 'Telegram Morph',
+            initialName: 'Theaver Morph',
             initialIsOnline: true,
             heroTag: 'tg_morph_peer',
           ),

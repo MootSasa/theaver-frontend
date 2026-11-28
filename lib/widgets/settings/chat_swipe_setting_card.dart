@@ -3,7 +3,7 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../services/chat_swipe_service.dart';
 import '../../utils/haptic_utils.dart';
 
-/// Interactive Telegram-style Chat Swipe gesture setting card
+/// Interactive Theaver Chat Swipe gesture setting card
 /// matching the user's mockup design.
 class ChatSwipeSettingCard extends StatefulWidget {
   const ChatSwipeSettingCard({Key? key}) : super(key: key);

@@ -1423,7 +1423,7 @@ class _AttachmentPickerBottomSheetState
         ),
         const SizedBox(width: 10),
 
-        // Send Button (flat solid Telegram blue)
+        // Send Button (flat solid Classic blue)
         GestureDetector(
           onTap: _isConverting ? null : _sendSelected,
           child: Container(

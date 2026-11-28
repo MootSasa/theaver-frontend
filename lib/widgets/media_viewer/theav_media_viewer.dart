@@ -36,7 +36,7 @@ import 'theav_media_video_surface.dart';
 import 'theav_media_viewer_route.dart';
 import 'theav_zoomable_media_stage.dart';
 
-/// Unified 120 FPS Telegram-style fullscreen media viewer for photos, videos,
+/// Unified 120 FPS Theaver fullscreen media viewer for photos, videos,
 /// GIFs, and profile/suggested avatars across the entire application.
 ///
 /// Architectural guarantees:

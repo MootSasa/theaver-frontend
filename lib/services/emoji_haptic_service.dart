@@ -62,7 +62,7 @@ class HapticBinding {
   }
 }
 
-/// Service responsible for authentic Telegram-like haptic feedback
+/// Service responsible for authentic classic haptic feedback
 /// for interactive emojis, animated stickers, and dice games.
 /// Supports both frame-accurate AnimationController bindings and standalone playback.
 class EmojiHapticService extends ChangeNotifier {
@@ -181,7 +181,7 @@ class EmojiHapticService extends ChangeNotifier {
     final trimmed = emoji.trim();
     final Map<int, VoidCallback> actions = {};
 
-    // 1. ❤️ Hearts: canonical Telegram HeartbeatHaptic (3 heartbeat cycles: 6 pulses)
+    // 1. ❤️ Hearts: canonical Theaver HeartbeatHaptic (3 heartbeat cycles: 6 pulses)
     if (_isHeart(trimmed)) {
       // 3 double heartbeats ("tuk-tuk") on the scale peaks of the heart Lottie.
       actions[5] = () => _pulse(HapticType.impact);
@@ -209,7 +209,7 @@ class EmojiHapticService extends ChangeNotifier {
       );
     }
 
-    // 3. ⚰️ Coffin: canonical Telegram CoffinHaptic (creak, swing open, lid slam shut)
+    // 3. ⚰️ Coffin: canonical Theaver CoffinHaptic (creak, swing open, lid slam shut)
     if (trimmed == '⚰️' || trimmed == '⚰' || trimmed == '26b0' || trimmed == '26b0-fe0f') {
       actions[24] = () => _pulse(HapticType.impact);
       actions[36] = () => _pulse(HapticType.heavy);
@@ -6806,7 +6806,7 @@ class EmojiHapticService extends ChangeNotifier {
   // Standalone playback (fallback for non-controller callers)
   // ---------------------------------------------------------------------------
 
-  /// Plays authentic Telegram haptic feedback for interactive emojis based on millisecond timers.
+  /// Plays authentic Theaver haptic feedback for interactive emojis based on millisecond timers.
   void playInteractiveEmojiHaptic(String emoji) {
     cancelAll();
     final trimmed = emoji.trim();

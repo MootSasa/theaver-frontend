@@ -4,7 +4,7 @@ import 'package:video_player/video_player.dart';
 import '../../services/media_playback_coordinator.dart';
 import '../../services/video_note_playback_service.dart';
 
-/// Draggable, Telegram-style floating circular video note overlay (PiP).
+/// Draggable, Theaver floating circular video note overlay (PiP).
 /// Displays in the corner when the actively playing video note scrolls out of view.
 class FloatingVideoNoteOverlay extends StatefulWidget {
   const FloatingVideoNoteOverlay({Key? key}) : super(key: key);

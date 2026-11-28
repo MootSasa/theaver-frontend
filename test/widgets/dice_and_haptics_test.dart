@@ -15,7 +15,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Dice Emojis & Haptics Tests', () {
-    test('EmojiUtils recognizes all 6 Telegram dice emojis and codepoints', () {
+    test('EmojiUtils recognizes all 6 dice emojis and codepoints', () {
       const dice = ['🎲', '🎯', '🏀', '⚽', '🎳', '🎰'];
       const codepoints = ['1f3b2', '1f3af', '1f3c0', '26bd', '1f3b3', '1f3b0'];
 

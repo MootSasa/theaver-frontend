@@ -37,7 +37,7 @@ bool _parityBool(dynamic raw, {bool defaultValue = false}) {
   return defaultValue;
 }
 
-/// A Telegram-style topic inside a Forum Supergroup.
+/// A Theaver topic inside a Forum Supergroup.
 class ForumTopic {
   final int id;
   final String chatId;
@@ -794,7 +794,7 @@ class UnreadBadgeItemsResult {
   }
 }
 
-/// REST client for Wave 3B Telegram Groups, Forums, Channels & Stats endpoints.
+/// REST client for Wave 3B Theaver Groups, Forums, Channels & Stats endpoints.
 class GroupsChannelsParityService {
   GroupsChannelsParityService._();
 

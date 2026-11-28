@@ -471,7 +471,7 @@ class EmojiUtils {
     }
   }
 
-  /// Supported Telegram dice game emojis.
+  /// Supported Theaver dice game emojis.
   static const Set<String> diceEmojis = {'🎲', '🎯', '🏀', '⚽', '🎳', '🎰'};
 
   /// Mapping from dice emoji to its hex codepoint.
@@ -866,7 +866,7 @@ class EmojiUtils {
   /// Helper widget to display multiple large emojis (2–9 emoji-only message).
   /// - On Apple devices (iOS/macOS), uses the native local 'Apple Color Emoji' font directly.
   /// - On non-Apple native devices, loads the high-resolution 160x160 PNGs from the server
-  ///   with a Telegram-style silhouette shimmer while downloading.
+  ///   with a Theaver silhouette shimmer while downloading.
   static Widget emojiOnlyText(
     String text, {
     required double fontSize,
@@ -1217,7 +1217,7 @@ class EmojiUtils {
 }
 
 /// A widget that displays a Lottie animated emoji with interactive tap & auto-play effects,
-/// showing a Telegram-style silhouette + moving shimmer while downloading from the server.
+/// showing a Theaver silhouette + moving shimmer while downloading from the server.
 class LottieEmoji extends StatefulWidget {
   final String? assetPath;
   final String emoji;
@@ -1559,7 +1559,7 @@ class _LottieEmojiState extends State<LottieEmoji> with SingleTickerProviderStat
 /// - On Apple devices (iOS/macOS), uses the local system 'Apple Color Emoji' font directly.
 /// - On non-Apple native devices, loads the original 160x160 PNG from the server
 ///   (`/api/static-emojis/:codepoint`) with disk + RAM caching, displaying the
-///   Telegram-style silhouette + moving shimmer (`_EmojiSilhouetteShimmer`) while loading,
+///   Theaver silhouette + moving shimmer (`_EmojiSilhouetteShimmer`) while loading,
 ///   and falling back to the compact bundled font if offline.
 class HighResStaticEmoji extends StatefulWidget {
   final String emoji;
@@ -1789,7 +1789,7 @@ class EmojiEffectOverlay {
     );
   }
 
-  /// Displays a full-screen Telegram-compatible effect anchored to a sticker or custom emoji.
+  /// Displays a full-screen Theaver-compatible effect anchored to a sticker or custom emoji.
   /// Uses [effectUrl] (`.tgs` or `.json` 512x512 composition) if non-empty, otherwise falls back
   /// to the standard emoji effect for [fallbackEmoji] if available.
   /// Guarantees at most 1 active effect per [layerLink] at any moment and zero random offset.
@@ -1975,7 +1975,7 @@ class _EmojiEffectWidgetState extends State<_EmojiEffectWidget> with SingleTicke
   Widget build(BuildContext context) {
     final double effectSize = widget.customEffectSize;
 
-    // In Telegram's 512x512 emoji & premium sticker effect compositions, the emitter origin sits
+    // In Theaver's 512x512 emoji & premium sticker effect compositions, the emitter origin sits
     // at x ≈ 392 (+0.265 * effectSize from horizontal center) and y = 256 (center).
     final double hShift = widget.isMe
         ? -effectSize * 0.265

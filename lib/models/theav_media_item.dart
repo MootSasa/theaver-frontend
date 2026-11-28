@@ -459,7 +459,7 @@ List<TheavMediaItem> buildChatMediaTimeline(
   if (eligible.isEmpty) return const <TheavMediaItem>[];
 
   // Collect shared captions & entities per groupedId so every tile in an album
-  // shows the album caption in the viewer HUD just like Telegram.
+  // shows the album caption in the viewer HUD smoothly.
   final Map<String, ({String caption, List<MessageEntity> entities})>
       albumCaptions = <String, ({String caption, List<MessageEntity> entities})>{};
   for (final m in eligible) {

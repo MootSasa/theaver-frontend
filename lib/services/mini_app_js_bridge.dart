@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import '../models/theav_theme.dart';
 import 'bot_service.dart';
 
-/// Parsed inbound message posted from `Telegram.WebApp` JS code to Flutter
+/// Parsed inbound message posted from `Theaver.WebApp` JS code to Flutter
 /// via `TheaverWebAppBridge.postMessage(...)`.
 class MiniAppBridgeEvent {
   final String eventType;
@@ -21,7 +21,7 @@ class MiniAppBridgeEvent {
 }
 
 /// Opaque theme colors resolved dynamically from the active app [ThemeData] / [TheavPalette]
-/// for [MiniAppWebViewSheet] chrome, placeholder, and `Telegram.WebApp.themeParams`.
+/// for [MiniAppWebViewSheet] chrome, placeholder, and `Theaver.WebApp.themeParams`.
 class MiniAppThemeColors {
   final TheavPalette palette;
   final Color bodyBg;
@@ -42,7 +42,7 @@ class MiniAppThemeColors {
   });
 }
 
-/// Builds the full `window.Telegram.WebApp` (Bot API v8.0) JS injection bridge,
+/// Builds the full `window.Theaver.WebApp` (Bot API v8.0) JS injection bridge,
 /// builds CSS/JS `themeParams` and launch hash URLs from [ThemeData], and parses
 /// bridge callbacks.
 class MiniAppJsBridge {
@@ -55,7 +55,7 @@ class MiniAppJsBridge {
     return math.sqrt(dr * dr + dg * dg + db * db);
   }
 
-  /// Numeric `major.minor` version comparison matching `Telegram.WebApp.isVersionAtLeast`.
+  /// Numeric `major.minor` version comparison matching `Theaver.WebApp.isVersionAtLeast`.
   static bool isVersionAtLeast(String currentVersion, String requiredVersion) {
     List<int> parseParts(String raw) {
       final cleaned = raw.trim().replaceFirst(RegExp(r'^v', caseSensitive: false), '');
@@ -193,7 +193,7 @@ class MiniAppJsBridge {
     );
   }
 
-  /// Maps current [ThemeData] & [TheavThemeExtension] colors to opaque Telegram `ThemeParams`.
+  /// Maps current [ThemeData] & [TheavThemeExtension] colors to opaque Theaver `ThemeParams`.
   static Map<String, String> buildThemeParams(ThemeData theme) {
     final c = resolveThemeColors(theme);
     final p = c.palette;
@@ -260,7 +260,7 @@ class MiniAppJsBridge {
     return mergedTokens.join('&');
   }
 
-  /// Appends or merges standard Telegram launch hash parameters
+  /// Appends or merges standard Theaver launch hash parameters
   /// (`#tgWebAppData=...&tgWebAppVersion=8.0&tgWebAppPlatform=...&tgWebAppThemeParams=...`)
   /// into [rawUrl] while safely preserving existing hash routes or custom params.
   static Uri buildLaunchUriWithHashParams(
@@ -301,7 +301,7 @@ class MiniAppJsBridge {
         mergedFragment = _mergeFragmentQuery(existingFragment, tgParams);
       } else {
         // Hash route (e.g. `#/shop`) or anchor (`#section`): keep prefix before `?`
-        // so both official `telegram-web-app.js` `_path` and SPA HashRouters work.
+        // so both official `WebApp JS` `_path` and SPA HashRouters work.
         mergedFragment =
             '$existingFragment?${_mergeFragmentQuery('', tgParams)}';
       }
@@ -358,8 +358,8 @@ class MiniAppJsBridge {
     }
   }
 
-  /// Generates JS code injecting `window.TelegramWebviewProxy`, `window.Telegram.WebView`,
-  /// and `window.Telegram.WebApp` v8.0.
+  /// Generates JS code injecting `window.TheaverWebviewProxy`, `window.Theaver.WebView`,
+  /// and `window.Theaver.WebApp` v8.0.
   static String buildInjectionScript(
     MiniAppLaunchData launch,
     Map<String, String> themeParams, {
@@ -409,9 +409,12 @@ class MiniAppJsBridge {
     return '''
 (function() {
   var _theme = $themeJson;
+  if (!window.Theaver) window.Theaver = {};
   if (!window.Telegram) window.Telegram = {};
-  if (!window.TelegramWebviewProxy) window.TelegramWebviewProxy = {};
-  if (!window.Telegram.WebView) window.Telegram.WebView = {};
+  if (!window.TheaverWebviewProxy) window.TheaverWebviewProxy = window.TelegramWebviewProxy || {};
+  window.TelegramWebviewProxy = window.TheaverWebviewProxy;
+  if (!window.Theaver.WebView) window.Theaver.WebView = window.Telegram.WebView || {};
+  window.Telegram.WebView = window.Theaver.WebView;
 
   var _listeners = window.__theaverWaListeners || {};
   var _pendingCallbacks = window.__theaverWaPending || {};
@@ -419,13 +422,13 @@ class MiniAppJsBridge {
   window.__theaverWaListeners = _listeners;
   window.__theaverWaPending = _pendingCallbacks;
 
-  var existingWa = window.Telegram.WebApp;
+  var existingWa = (window.Theaver && window.Theaver.WebApp) || window.Telegram.WebApp;
   var hasOfficialWa = !!(existingWa && !existingWa.__theaverInjected);
   var origOffEvent = (hasOfficialWa && typeof existingWa.offEvent === 'function')
     ? existingWa.offEvent.bind(existingWa)
     : null;
 
-  var existingWv = window.Telegram.WebView;
+  var existingWv = window.Theaver.WebView;
   if (typeof existingWv.receiveEvent === 'function' && !existingWv.receiveEvent.__theaverWrapped) {
     window.__theaverOrigWebViewReceive = existingWv.receiveEvent;
   }
@@ -537,7 +540,7 @@ class MiniAppJsBridge {
     return true;
   }
 
-  window.TelegramWebviewProxy.postEvent = function(eventType, eventData) {
+  window.TheaverWebviewProxy.postEvent = function(eventType, eventData) {
     var parsed = eventData;
     if (typeof eventData === 'string') {
       try { parsed = JSON.parse(eventData); } catch (e) { parsed = { value: eventData }; }
@@ -551,6 +554,7 @@ class MiniAppJsBridge {
       : '';
     _postToNative(eventType, parsed, reqId);
   };
+  window.TelegramWebviewProxy.postEvent = window.TheaverWebviewProxy.postEvent;
 
   if (typeof existingWv.postEvent !== 'function') {
     existingWv.postEvent = function(eventType, callback, eventData) {
@@ -558,7 +562,7 @@ class MiniAppJsBridge {
         eventData = callback;
         callback = null;
       }
-      window.TelegramWebviewProxy.postEvent(eventType, eventData || {});
+      window.TheaverWebviewProxy.postEvent(eventType, eventData || {});
       if (typeof callback === 'function') {
         try { callback(); } catch (e) {}
       }
@@ -670,6 +674,7 @@ class MiniAppJsBridge {
     window.__theaverWebAppReceive(eventType, eventData, '');
   }
   _wrappedWebViewReceive.__theaverWrapped = true;
+  window.Theaver.WebView.receiveEvent = _wrappedWebViewReceive;
   window.Telegram.WebView.receiveEvent = _wrappedWebViewReceive;
 
   function _safeAssign(obj, key, val) {
@@ -683,7 +688,7 @@ class MiniAppJsBridge {
   }
 
   window.__theaverWebAppReceive = function(eventType, eventData, reqId) {
-    var curWv = window.Telegram && window.Telegram.WebView;
+    var curWv = (window.Theaver && window.Theaver.WebView) || (window.Telegram && window.Telegram.WebView);
     if (curWv && typeof curWv.receiveEvent === 'function' && !curWv.receiveEvent.__theaverWrapped) {
       window.__theaverOrigWebViewReceive = curWv.receiveEvent;
       curWv.receiveEvent = _wrappedWebViewReceive;
@@ -1236,6 +1241,9 @@ class MiniAppJsBridge {
     openLink: function(url, options) {
       _postToNative('web_app_open_link', { url: String(url || ''), try_instant_view: !!(options && options.try_instant_view) }, '');
     },
+    openTheaverLink: function(url) {
+      _postToNative('web_app_open_tg_link', { url: String(url || '') }, '');
+    },
     openTelegramLink: function(url) {
       _postToNative('web_app_open_tg_link', { url: String(url || '') }, '');
     },
@@ -1372,7 +1380,7 @@ class MiniAppJsBridge {
 
   var webApp;
   if (hasOfficialWa) {
-    // Preserve official telegram-web-app.js object identity and pre-registered handlers,
+    // Preserve official WebApp JS object identity and pre-registered handlers,
     // while wiring host theme/insets and backfilling any missing v8.0 APIs.
     webApp = existingWa;
     var defKeys = Object.keys(webAppDefaults);
@@ -1405,6 +1413,7 @@ class MiniAppJsBridge {
   }
 
   _safeAssign(webApp, '__theaverInjected', true);
+  window.Theaver.WebApp = webApp;
   window.Telegram.WebApp = webApp;
   window.__theaverWebAppInitialized = true;
   try {

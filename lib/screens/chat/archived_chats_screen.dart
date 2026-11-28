@@ -43,7 +43,7 @@ String _tr(
   return translated;
 }
 
-/// Telegram-style Archived Chats list screen with adaptive floating header,
+/// Theaver Archived Chats list screen with adaptive floating header,
 /// animated multi-select morphing, live previews/drafts/typing indicators,
 /// unarchive swipe override, independent archive pinning, and modal Archive Settings.
 class ArchivedChatsScreen extends StatefulWidget {

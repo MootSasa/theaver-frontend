@@ -236,11 +236,11 @@ class _SwipeBackPopScopeState extends State<SwipeBackPopScope> {
   Widget build(BuildContext context) => widget.child;
 }
 
-/// Shared Telegram-grade [PageTransitionsBuilder] providing full-screen
+/// Shared Theaver [PageTransitionsBuilder] providing full-screen
 /// interactive swipe-back, `-0.28` underlying parallax, and top-mounted scrim
 /// dimming for all [MaterialPageRoute]s.
-class TelegramSwipeBackPageTransitionsBuilder extends PageTransitionsBuilder {
-  const TelegramSwipeBackPageTransitionsBuilder();
+class TheavSwipeBackPageTransitionsBuilder extends PageTransitionsBuilder {
+  const TheavSwipeBackPageTransitionsBuilder();
 
   @override
   Duration get transitionDuration => SwipeBackPageRoute.kPushDuration;
@@ -271,7 +271,7 @@ class TelegramSwipeBackPageTransitionsBuilder extends PageTransitionsBuilder {
 }
 
 /// PageRoute с интерактивным жестом свайпа слева направо для возврата
-/// (работает на всех платформах, кинематика идентична Telegram ActionBarLayout).
+/// (работает на всех платформах, кинематика идентична Theaver ActionBarLayout).
 ///
 /// **Push**: новый экран выезжает справа налево, предыдущий экран сдвигается
 ///           на `-28%` влево и плавно затемняется сверху (`Color(0x47000000)`).
@@ -321,7 +321,7 @@ class SwipeBackPageRoute<T> extends MaterialPageRoute<T> {
     Widget? child,
   ) {
     if (child == null) return null;
-    return _TelegramSecondaryParallaxTransition(
+    return _TheavSecondaryParallaxTransition(
       secondaryAnimation: secondaryAnimation,
       child: child,
     );
@@ -333,7 +333,7 @@ class SwipeBackPageRoute<T> extends MaterialPageRoute<T> {
     required Animation<double> secondaryAnimation,
     required Widget child,
   }) {
-    return _TelegramSecondaryParallaxTransition(
+    return _TheavSecondaryParallaxTransition(
       secondaryAnimation: secondaryAnimation,
       child: child,
     );
@@ -355,7 +355,7 @@ class SwipeBackPageRoute<T> extends MaterialPageRoute<T> {
   }
 
   /// Shared primary + secondary + interactive swipe-back transition tree used
-  /// by both [SwipeBackPageRoute] and [TelegramSwipeBackPageTransitionsBuilder].
+  /// by both [SwipeBackPageRoute] and [TheavSwipeBackPageTransitionsBuilder].
   static Widget buildSharedTransitions<R>({
     required PageRoute<R> route,
     required BuildContext context,
@@ -363,7 +363,7 @@ class SwipeBackPageRoute<T> extends MaterialPageRoute<T> {
     required Animation<double> secondaryAnimation,
     required Widget child,
   }) {
-    return _TelegramPrimaryRouteTransition<R>(
+    return _TheavPrimaryRouteTransition<R>(
       route: route,
       animationController: _controllerOf<R>(route),
       animation: animation,
@@ -389,14 +389,14 @@ class SwipeBackPageRoute<T> extends MaterialPageRoute<T> {
   }
 }
 
-class _TelegramPrimaryRouteTransition<T> extends StatefulWidget {
+class _TheavPrimaryRouteTransition<T> extends StatefulWidget {
   final PageRoute<T> route;
   final AnimationController? animationController;
   final Animation<double> animation;
   final Animation<double> secondaryAnimation;
   final Widget child;
 
-  const _TelegramPrimaryRouteTransition({
+  const _TheavPrimaryRouteTransition({
     super.key,
     required this.route,
     required this.animationController,
@@ -406,12 +406,12 @@ class _TelegramPrimaryRouteTransition<T> extends StatefulWidget {
   });
 
   @override
-  State<_TelegramPrimaryRouteTransition<T>> createState() =>
-      _TelegramPrimaryRouteTransitionState<T>();
+  State<_TheavPrimaryRouteTransition<T>> createState() =>
+      _TheavPrimaryRouteTransitionState<T>();
 }
 
-class _TelegramPrimaryRouteTransitionState<T>
-    extends State<_TelegramPrimaryRouteTransition<T>> {
+class _TheavPrimaryRouteTransitionState<T>
+    extends State<_TheavPrimaryRouteTransition<T>> {
   static final ValueNotifier<bool> _kIdleGestureNotifier =
       ValueNotifier<bool>(false);
   static final Tween<Offset> _kPrimarySlideTween = Tween<Offset>(
@@ -430,7 +430,7 @@ class _TelegramPrimaryRouteTransitionState<T>
   }
 
   @override
-  void didUpdateWidget(covariant _TelegramPrimaryRouteTransition<T> oldWidget) {
+  void didUpdateWidget(covariant _TheavPrimaryRouteTransition<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.animation, widget.animation)) {
       _curvedPrimary?.dispose();
@@ -501,7 +501,7 @@ class _TelegramPrimaryRouteTransitionState<T>
           route: widget.route,
           animationController: widget.animationController,
           animation: widget.animation,
-          child: _TelegramSecondaryParallaxTransition(
+          child: _TheavSecondaryParallaxTransition(
             secondaryAnimation: widget.secondaryAnimation,
             child: RepaintBoundary(child: widget.child),
           ),
@@ -531,22 +531,22 @@ class _TelegramPrimaryRouteTransitionState<T>
 /// dimming scrim (`Color(0x47000000)`) that sits **above** [child] as a sibling
 /// inside [SlideTransition] (never wrapping [child] in [Opacity] or
 /// [FadeTransition], keeping `LiquidGlassLens` 100% safe).
-class _TelegramSecondaryParallaxTransition extends StatefulWidget {
+class _TheavSecondaryParallaxTransition extends StatefulWidget {
   final Animation<double> secondaryAnimation;
   final Widget child;
 
-  const _TelegramSecondaryParallaxTransition({
+  const _TheavSecondaryParallaxTransition({
     required this.secondaryAnimation,
     required this.child,
   });
 
   @override
-  State<_TelegramSecondaryParallaxTransition> createState() =>
-      _TelegramSecondaryParallaxTransitionState();
+  State<_TheavSecondaryParallaxTransition> createState() =>
+      _TheavSecondaryParallaxTransitionState();
 }
 
-class _TelegramSecondaryParallaxTransitionState
-    extends State<_TelegramSecondaryParallaxTransition> {
+class _TheavSecondaryParallaxTransitionState
+    extends State<_TheavSecondaryParallaxTransition> {
   static final ValueNotifier<bool> _kIdleGestureNotifier =
       ValueNotifier<bool>(false);
   static final Tween<Offset> _kSecondarySlideTween = Tween<Offset>(
@@ -565,7 +565,7 @@ class _TelegramSecondaryParallaxTransitionState
   }
 
   @override
-  void didUpdateWidget(covariant _TelegramSecondaryParallaxTransition oldWidget) {
+  void didUpdateWidget(covariant _TheavSecondaryParallaxTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.secondaryAnimation, widget.secondaryAnimation)) {
       _curvedSecondary?.dispose();
@@ -1250,7 +1250,7 @@ class _InteractiveSwipeBackGestureDetectorState
   }
 }
 
-/// Распознаватель полноэкранного свайпа назад (паритет с Telegram `ActionBarLayout`).
+/// Распознаватель полноэкранного свайпа назад (паритет с Theaver `ActionBarLayout`).
 ///
 /// - Накапливает кумулятивное смещение `(_cumDx, _cumDy)` от точки касания без
 ///   ложных срабатываний на квантованном шуме 120–240Hz экранов.

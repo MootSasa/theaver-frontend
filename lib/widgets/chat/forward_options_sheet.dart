@@ -38,7 +38,7 @@ class StagedForwardPayload {
   }
 }
 
-/// Telegram-style preview bar mounted above the input bar when messages are
+/// Theaver preview bar mounted above the input bar when messages are
 /// staged for forwarding (tapping opens [showForwardOptionsSheet]).
 class ForwardPreviewBar extends StatelessWidget {
   final StagedForwardPayload payload;
@@ -193,7 +193,7 @@ class ForwardOptionsResult {
   });
 }
 
-/// Opens Telegram-style forward customization sheet (`Скрыть имя отправителя`,
+/// Opens Theaver forward customization sheet (`Скрыть имя отправителя`,
 /// `Скрыть подпись`, change recipient, cancel).
 Future<ForwardOptionsResult?> showForwardOptionsSheet({
   required BuildContext context,

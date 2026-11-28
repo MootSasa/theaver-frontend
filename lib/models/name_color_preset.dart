@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Стиль полоски цитирования/ответа в стиле Telegram
+/// Стиль полоски цитирования/ответа в фирменном стиле
 enum ReplyStripStyle {
   /// Одноцветная классическая линия
   solid,
@@ -132,7 +132,7 @@ class NameColorPreset {
   }
 }
 
-/// Набор классических пресетов цвета имени Telegram
+/// Набор классических пресетов цвета имени Theaver
 class NameColorPresets {
   static const red = NameColorPreset(
     id: 'name_red',

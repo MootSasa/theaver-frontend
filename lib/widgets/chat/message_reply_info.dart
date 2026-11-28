@@ -418,7 +418,7 @@ class MessageReplyInfo extends StatelessWidget {
             replyInfo!.senderId == currentUserId) ||
         (replyInfo == null && titleOverride == null && isMe);
 
-    // Telegram-style: Color and style of original message in reply preview match what that user selected in their settings
+    // Theaver: Color and style of original message in reply preview match what that user selected in their settings
     final NameColorPreset preset;
     final ReplyStripStyle stripStyle;
 

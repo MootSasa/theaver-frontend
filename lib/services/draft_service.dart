@@ -8,7 +8,7 @@ import 'chat_service.dart';
 import 'websocket_service.dart';
 
 /// DraftService manages unsent message drafts both locally (for instant UI & offline)
-/// and synchronized with the server (for multi-device sync, like Telegram).
+/// and synchronized with the server (for multi-device sync, like Theaver).
 class DraftService {
   static final DraftService _instance = DraftService._internal();
   factory DraftService() => _instance;

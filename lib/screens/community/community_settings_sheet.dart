@@ -23,7 +23,7 @@ import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/user/avatar_with_status.dart';
 import '../../widgets/user/emoji_status_badge.dart';
 
-/// Community administration sheet in dual-mode Telegram UI (`showTheavModalSheet`,
+/// Community administration sheet in dual-mode Theaver UI (`showTheavModalSheet`,
 /// `TheavInsetGroup`, `TheavSwitch`, `showTheavDialog`) supporting Overview,
 /// Invites, Categories & Channels (reorder + permission overwrites), Roles (19
 /// bitmask flags + color + hoist/mentionable), Members/Bans, and Soundboard.

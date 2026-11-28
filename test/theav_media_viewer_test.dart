@@ -220,7 +220,7 @@ Widget _wrapApp({
 }
 
 void main() {
-  group('Telegram-Style 120 FPS Media Viewer & PiP Suite', () {
+  group('Theaver 120 FPS Media Viewer & PiP Suite', () {
     test('buildChatMediaTimeline flattens photos, videos, GIFs & albums in chronological order and skips excluded types', () {
       // Simulate reversed chat feed (index 0 = newest).
       final messages = <Message>[

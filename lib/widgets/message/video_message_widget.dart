@@ -17,7 +17,7 @@ import '../../services/video_note_playback_service.dart';
 import '../../services/media_playback_coordinator.dart';
 import 'blurred_media_placeholder.dart';
 import 'message_status_widget.dart';
-import 'telegram_upload_progress.dart';
+import 'theav_upload_progress.dart';
 import '../tiling/tile_viewport_scope.dart';
 
 /// Static LRU pool for caching active video note controllers to avoid re-initialization
@@ -128,7 +128,7 @@ class VideoNoteControllerPool {
   }
 }
 
-/// Круглое видеосообщение («кружочек») в стиле Telegram.
+/// Круглое видеосообщение («кружочек») в фирменном стиле.
 /// - Автовоспроизведение без звука (mute, loop) при появлении в чате.
 /// - Тап → воспроизведение со звуком с начала, плавное увеличение размера.
 /// - Повторный тап во время звука → пауза / продолжение.
@@ -1065,7 +1065,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                           ),
                           builder: (context, progress, _) {
                             final effId = widget.localId ?? widget.messageId!;
-                            return TelegramRadialUploadIndicator(
+                            return TheavRadialUploadIndicator(
                               progress: progress,
                               size: 50,
                               onCancel: widget.onCancelUpload ??

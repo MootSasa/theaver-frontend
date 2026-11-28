@@ -17,7 +17,7 @@ class ChatAppearanceDialogResult {
   });
 }
 
-/// Telegram-style chat auto-delete preset selector.
+/// Theaver chat auto-delete preset selector.
 Future<int?> showAutoDeleteTimerSheet(
   BuildContext context, {
   int currentSeconds = 0,
@@ -74,7 +74,7 @@ Future<int?> showAutoDeleteTimerSheet(
   );
 }
 
-/// Telegram-style Pin confirmation ("Pin for both" vs "Only for me" in DMs, or silent/notify in groups).
+/// Theaver Pin confirmation ("Pin for both" vs "Only for me" in DMs, or silent/notify in groups).
 Future<({bool onlyForMe, bool notify})?> showPinOptionsSheet(
   BuildContext context, {
   required bool isPrivateChat,
@@ -122,7 +122,7 @@ Future<({bool onlyForMe, bool notify})?> showPinOptionsSheet(
   );
 }
 
-/// Telegram-style Abuse Report sheet backed by `POST /api/reports`.
+/// Theaver Abuse Report sheet backed by `POST /api/reports`.
 Future<bool> showAbuseReportSheet(
   BuildContext context, {
   String? chatId,
@@ -589,7 +589,7 @@ class _ChatAppearanceSheetBodyState extends State<_ChatAppearanceSheetBody> {
   }
 }
 
-/// Telegram-style message send effect selector (`fire`, `heart`, `confetti`, etc.).
+/// Theaver message send effect selector (`fire`, `heart`, `confetti`, etc.).
 Future<String?> showMessageEffectPickerSheet(
   BuildContext context, {
   String? currentEffectId,

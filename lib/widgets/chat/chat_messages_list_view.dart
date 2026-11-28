@@ -3,7 +3,7 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'chat_messages_shimmer.dart';
 
 /// Unified message list view for chat screens supporting reverse scrolling,
-/// top shader mask for floating glass app bar, empty state, and Telegram-style loading shimmer.
+/// top shader mask for floating glass app bar, empty state, and Theaver loading shimmer.
 class ChatMessagesListView extends StatelessWidget {
   final bool isLoading;
   final int itemCount;

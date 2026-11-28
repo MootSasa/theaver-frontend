@@ -28,7 +28,7 @@ import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/widgets/chat/chat_input_bar.dart';
 import 'package:theaver/widgets/media_viewer/theav_media_video_surface.dart';
 import 'package:theaver/widgets/message/document_message_widget.dart';
-import 'package:theaver/widgets/message/telegram_upload_progress.dart';
+import 'package:theaver/widgets/message/theav_upload_progress.dart';
 import 'package:provider/provider.dart';
 
 class _TestPathProviderPlatform extends Fake
@@ -609,8 +609,8 @@ void main() {
     });
   });
 
-  group('4. UI Widgets: TelegramRadialUploadIndicator, DocumentMessageWidget, ChatInputBar & VideoSurface', () {
-    testWidgets('TelegramMediaUploadOverlay shows byte progress, checkmark on sibling wait, and Retry on failure', (tester) async {
+  group('4. UI Widgets: TheavRadialUploadIndicator, DocumentMessageWidget, ChatInputBar & VideoSurface', () {
+    testWidgets('TheavMediaUploadOverlay shows byte progress, checkmark on sibling wait, and Retry on failure', (tester) async {
       late File f;
       final uploadGate = Completer<void>();
 
@@ -636,7 +636,7 @@ void main() {
         SizedBox(
           width: 240,
           height: 180,
-          child: TelegramMediaUploadOverlay(
+          child: TheavMediaUploadOverlay(
             localId: lid,
             chatId: 'chat_1',
             fileSize: 4096,

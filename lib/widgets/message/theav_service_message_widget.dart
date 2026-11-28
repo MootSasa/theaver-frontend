@@ -12,7 +12,7 @@ import '../../services/liquid_glass_provider.dart';
 import '../../utils/blur_utils.dart';
 import '../../utils/image_utils.dart';
 
-/// Telegram-style structured service/system message pill for groups and channels.
+/// Theaver structured service/system message pill for groups and channels.
 ///
 /// Parses `message.mediaPayload?['system_action']` and supports:
 /// - `chat_created`
@@ -22,14 +22,14 @@ import '../../utils/image_utils.dart';
 /// - `member_joined` / `member_added` (clickable actor & target user names)
 /// - `voice_chat_started` / `voice_chat_ended` (`iconoir.SoundHigh` + duration)
 /// - Fallback: centered pill with `message.content`
-class TelegramServiceMessageWidget extends StatelessWidget {
+class TheavServiceMessageWidget extends StatelessWidget {
   final Message message;
   final bool isChannel;
   final void Function(String userId)? onTapUser;
   final void Function(String messageId)? onTapPinnedMessage;
   final void Function(String photoUrl)? onTapPhoto;
 
-  const TelegramServiceMessageWidget({
+  const TheavServiceMessageWidget({
     super.key,
     required this.message,
     this.isChannel = false,
@@ -580,14 +580,14 @@ class TelegramServiceMessageWidget extends StatelessWidget {
   }
 }
 
-/// Telegram-style centered frosted/matte welcome card shown in newly created
+/// Theaver centered frosted/matte welcome card shown in newly created
 /// or empty channels and groups.
-class TelegramChatCreatedIntroCard extends StatelessWidget {
+class TheavChatCreatedIntroCard extends StatelessWidget {
   final bool isChannel;
   final String title;
   final String? description;
 
-  const TelegramChatCreatedIntroCard({
+  const TheavChatCreatedIntroCard({
     super.key,
     required this.isChannel,
     required this.title,

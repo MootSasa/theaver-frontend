@@ -816,7 +816,7 @@ void main() {
   });
 
   group('3. ContactEditScreen & SuggestedPhotoBubbleCard', () {
-    testWidgets('ContactEditScreen renders Telegram-style layout for New Contact vs Edit Contact with custom photo reset preview', (tester) async {
+    testWidgets('ContactEditScreen renders Theaver layout for New Contact vs Edit Contact with custom photo reset preview', (tester) async {
       // Case A: Non-contact viewer ("Новый контакт", no custom photo).
       await tester.pumpWidget(
         _wrapTestApp(

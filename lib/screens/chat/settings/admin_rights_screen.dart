@@ -14,7 +14,7 @@ import '../../../widgets/settings/settings_floating_header.dart';
 import '../../../widgets/user/avatar_with_status.dart';
 
 /// Screen for promoting a member or editing granular administrator permissions,
-/// rank title (`Должность`), and group anonymity, with a live Telegram-style
+/// rank title (`Должность`), and group anonymity, with a live Theaver
 /// message bubble preview.
 class AdminRightsScreen extends StatefulWidget {
   final String chatId;

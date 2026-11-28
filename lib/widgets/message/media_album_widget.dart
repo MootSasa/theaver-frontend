@@ -22,12 +22,12 @@ import 'media_spoiler_overlay.dart';
 import 'message_bubble.dart';
 import 'message_interactive_state.dart';
 import 'message_status_widget.dart';
-import 'telegram_upload_progress.dart';
+import 'theav_upload_progress.dart';
 import 'text_message_widget.dart';
 import '../chat/reactions_panel.dart';
 import '../tiling/tile_viewport_scope.dart';
 
-/// Widget rendering a Telegram-style collage bubble for 2–10 media items.
+/// Widget rendering a Theaver collage bubble for 2–10 media items.
 class MediaAlbumWidget extends StatelessWidget {
   final MediaAlbum album;
   final bool isMe;
@@ -832,9 +832,9 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
               children: [
                 visualLayer,
 
-                // 4a. Inline Telegram upload progress overlay per album tile
+                // 4a. Inline Theaver upload progress overlay per album tile
                 if (isUploadingOrFailed)
-                  TelegramMediaUploadOverlay(
+                  TheavMediaUploadOverlay(
                     localId: itemLocalId,
                     chatId: item.message.chatId,
                     groupedId: item.message.groupedId,

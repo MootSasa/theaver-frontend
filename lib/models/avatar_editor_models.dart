@@ -615,7 +615,7 @@ class AvatarEmojiConstructorConfig {
   /// 12 modern gradients curated for avatar constructor backgrounds.
   static const List<List<Color>> presetGradients = <List<Color>>[
     <Color>[Color(0xFF4FACFE), Color(0xFF00F2FE)], // Ocean Cyan
-    <Color>[Color(0xFF2B82C9), Color(0xFF1D4ED8)], // Telegram Azure
+    <Color>[Color(0xFF2B82C9), Color(0xFF1D4ED8)], // Classic Azure
     <Color>[Color(0xFF667EEA), Color(0xFF764BA2)], // Twilight Violet
     <Color>[Color(0xFFA18CD1), Color(0xFFFBC2EB)], // Lavender Bloom
     <Color>[Color(0xFFFF758C), Color(0xFFFF7EB3)], // Coral Rose

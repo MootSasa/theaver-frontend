@@ -29,7 +29,7 @@ import 'settings/chat_reactions_settings_screen.dart';
 import 'settings/group_permissions_screen.dart';
 import 'settings/invite_links_screen.dart';
 
-/// Telegram-style management and edit hub for groups and channels.
+/// Theaver management and edit hub for groups and channels.
 class EditGroupChannelScreen extends StatefulWidget {
   final String chatId;
   final bool isChannel;
@@ -1497,7 +1497,7 @@ class _EditGroupChannelScreenState extends State<EditGroupChannelScreen> {
                 ),
               ],
 
-              // Telegram-навигация управления
+              // Theaver-навигация управления
               const SizedBox(height: 8),
               TheavInsetGroup(
                 children: [

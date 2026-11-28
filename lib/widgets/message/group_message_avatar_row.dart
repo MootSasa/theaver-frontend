@@ -587,7 +587,7 @@ class SenderHeaderRow extends StatelessWidget {
   }
 }
 
-/// Telegram-style incoming group/channel/community row with a 40dp left avatar gutter
+/// Theaver incoming group/channel/community row with a 40dp left avatar gutter
 /// (`34dp` avatar + `6dp` spacing) placed outside the message bubble's `MetaData` box.
 class GroupMessageAvatarRow extends StatelessWidget {
   final Widget child;

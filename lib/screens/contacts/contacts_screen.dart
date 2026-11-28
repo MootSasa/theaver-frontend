@@ -16,7 +16,7 @@ import '../../widgets/user/avatar_with_status.dart';
 import '../chat/private_chat_screen.dart';
 import 'contact_edit_screen.dart';
 
-/// Telegram-style Contacts screen backed by `/api/contacts`, built with
+/// Theaver Contacts screen backed by `/api/contacts`, built with
 /// Theaver's Dual-Mode Liquid Glass / Material 3 Matte design system.
 class ContactsScreen extends StatefulWidget {
   const ContactsScreen({super.key});

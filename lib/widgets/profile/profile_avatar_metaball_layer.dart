@@ -103,7 +103,7 @@ class ProfileAvatarMetaballGeometry {
         p2 = Offset(halfW, math.max(6.0, cutout.bounds.bottom - 10.0));
         d2 = 18.0;
       case CutoutAnchorKind.none:
-        // Matches Telegram's ProfileGooeyView / SettingsActivity: shrinks to 24dp
+        // Matches Theaver's ProfileGooeyView / SettingsActivity: shrinks to 24dp
         // while pouring completely past y = 0 into the top screen bezel (-20dp).
         p2 = Offset(halfW, -20.0);
         d2 = 24.0;
@@ -124,7 +124,7 @@ class ProfileAvatarMetaballGeometry {
       p1 = Offset((p0.dx + p2.dx) * 0.5, (p0.dy + p2.dy) * 0.5);
     }
 
-    // Follow scroll 1:1 on vertical trajectory (matching Telegram's SettingsActivity/ProfileActivity)
+    // Follow scroll 1:1 on vertical trajectory (matching Theaver's SettingsActivity/ProfileActivity)
     // and gentle sine easing on corner Bezier arcs, with linear diameter scaling.
     final tPos = isCorner ? Curves.easeInOutSine.transform(p) : p;
     final tSize = p;
@@ -188,7 +188,7 @@ class ProfileAvatarMetaballGeometry {
 
     // Compact logical-dp Gaussian sigma (5–6dp) for physical camera cutouts so
     // hardware holes never inflate or drift, and a lush viscous 10.5dp sigma when
-    // pouring into the top screen bezel (CutoutAnchorKind.none, matching Telegram's
+    // pouring into the top screen bezel (CutoutAnchorKind.none, matching Theaver's
     // ProfileGooeyView BLACK_KING_BAR).
     final isTopEdgePour = !cutout.hasCutout;
     final scalarBlurSigma = switch (cutout.kind) {
@@ -213,7 +213,7 @@ class ProfileAvatarMetaballGeometry {
         dGap <= activationGap &&
         scalarFieldOpacity > 0.002;
 
-    // Top-rim black gradient (matching Telegram's ProfileMetaballView 16dp top gradient)
+    // Top-rim black gradient (matching Theaver's ProfileMetaballView 16dp top gradient)
     // so the upper rim of the colored avatar melts seamlessly into the black liquid neck at y = 0.
     final topEdgeRimDarken = isTopEdgePour
         ? Curves.easeInOutQuad
@@ -280,7 +280,7 @@ class ProfileAvatarMetaballGeometry {
   }
 }
 
-/// Renders the collapsed circular profile avatar with Telegram-style liquid
+/// Renders the collapsed circular profile avatar with Theaver liquid
 /// metaball suction into Dynamic Island, top notches, centered/corner punch-holes
 /// (including unified dual-camera ovals), or the top edge, while smoothly
 /// contracting custom [AvatarDecorationFrame] rings into the droplet core.
@@ -761,7 +761,7 @@ class _MetaballScalarFieldPainter extends CustomPainter {
     final n = Offset(-u.dy, u.dx);
 
     if (!cutout.hasCutout) {
-      // Top-edge bezel pour (CutoutAnchorKind.none — matching Telegram's
+      // Top-edge bezel pour (CutoutAnchorKind.none — matching Theaver's
       // ProfileGooeyView BLACK_KING_BAR + ProfileMetaballView flared shoulders):
       // 1) Solid off-screen black bezel ending at y = -0.60dp so far from the avatar
       //    at y >= 0 its blurred alpha (120/255) stays strictly below the 125/255
@@ -816,7 +816,7 @@ class _MetaballScalarFieldPainter extends CustomPainter {
         canvas.drawPath(meniscusPath, blackPaint);
 
         // 45-degree tangent cone on the avatar reaching up into y = 0
-        // (matching Telegram's ProfileGooeyView lines 401-406).
+        // (matching Theaver's ProfileGooeyView lines 401-406).
         final tangentHalfW = seedAvatarR * 0.80;
         final tangentBaseY = avatarCenter.dy - seedAvatarR * 0.58;
         final tangentTipY =

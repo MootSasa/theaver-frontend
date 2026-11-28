@@ -1052,7 +1052,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
                         controller: widget.controller,
                         focusNode: _effectiveFocusNode,
                         scrollController: _scrollController,
-                        selectionControls: telegramTextSelectionControls,
+                        selectionControls: theavTextSelectionControls,
                         readOnly: widget.isEmojiPanelOpen && _isMobilePlatform,
                         showCursor: isFocused,
                         cursorColor:
@@ -1542,7 +1542,7 @@ class InputQuotePainter extends CustomPainter {
 }
 
 /// Custom painter that overlays shimmering spoiler particles over spoiler text spans
-/// in the input field, exactly as Telegram does.
+/// in the input field, exactly smoothly.
 class InputSpoilerOverlayPainter extends CustomPainter {
   final GlobalKey fieldKey;
   final RichTextEditingController controller;
@@ -1599,7 +1599,7 @@ class InputSpoilerOverlayPainter extends CustomPainter {
         }
       }
       rects.addAll(
-        TelegramSpoilerPainterUtils.normalizeAndMergeLineRects(spanRects),
+        TheavSpoilerPainterUtils.normalizeAndMergeLineRects(spanRects),
       );
     }
 
@@ -1608,13 +1608,13 @@ class InputSpoilerOverlayPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
 
-    TelegramSpoilerPainterUtils.syncParticlesForRects(
+    TheavSpoilerPainterUtils.syncParticlesForRects(
       rects,
       _rectParticles,
       isMedia: false,
     );
 
-    TelegramSpoilerPainterUtils.paintSpoilerRects(
+    TheavSpoilerPainterUtils.paintSpoilerRects(
       canvas: canvas,
       rects: rects,
       rectParticles: _rectParticles,
@@ -1632,12 +1632,12 @@ class InputSpoilerOverlayPainter extends CustomPainter {
   }
 }
 
-/// Кастомные маркеры выделения текста в стиле Telegram.
+/// Кастомные маркеры выделения текста в фирменном стиле.
 /// Имеют размер 26px и увеличенную область нажатия, что обеспечивает
 /// комфортное и точное перетаскивание на сенсорных экранах.
-class TelegramTextSelectionControls extends MaterialTextSelectionControls
+class TheavTextSelectionControls extends MaterialTextSelectionControls
     with TextSelectionHandleControls {
-  TelegramTextSelectionControls();
+  TheavTextSelectionControls();
 
   static const double _kHandleSize = 26.0;
 
@@ -1667,7 +1667,7 @@ class TelegramTextSelectionControls extends MaterialTextSelectionControls
       width: _kHandleSize,
       height: _kHandleSize,
       child: CustomPaint(
-        painter: _TelegramSelectionHandlePainter(color: handleColor),
+        painter: _TheavSelectionHandlePainter(color: handleColor),
         child: GestureDetector(onTap: onTap, behavior: HitTestBehavior.translucent),
       ),
     );
@@ -1686,9 +1686,9 @@ class TelegramTextSelectionControls extends MaterialTextSelectionControls
   }
 }
 
-class _TelegramSelectionHandlePainter extends CustomPainter {
+class _TheavSelectionHandlePainter extends CustomPainter {
   final Color color;
-  _TelegramSelectionHandlePainter({required this.color});
+  _TheavSelectionHandlePainter({required this.color});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1703,21 +1703,21 @@ class _TelegramSelectionHandlePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_TelegramSelectionHandlePainter oldPainter) {
+  bool shouldRepaint(_TheavSelectionHandlePainter oldPainter) {
     return color != oldPainter.color;
   }
 }
 
-final TextSelectionControls telegramTextSelectionControls = TelegramTextSelectionControls();
+final TextSelectionControls theavTextSelectionControls = TheavTextSelectionControls();
 
-/// Telegram-style floating text selection toolbar with compact horizontal pill and expanded vertical menu.
-class TelegramTextSelectionToolbar extends StatefulWidget {
+/// Theaver floating text selection toolbar with compact horizontal pill and expanded vertical menu.
+class TheavTextSelectionToolbar extends StatefulWidget {
   final TextSelectionToolbarAnchors anchors;
   final List<ContextMenuButtonItem> buttonItems;
   final TextEditingController controller;
   final VoidCallback onHideToolbar;
 
-  const TelegramTextSelectionToolbar({
+  const TheavTextSelectionToolbar({
     Key? key,
     required this.anchors,
     required this.buttonItems,
@@ -1726,12 +1726,12 @@ class TelegramTextSelectionToolbar extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  State<TelegramTextSelectionToolbar> createState() =>
-      _TelegramTextSelectionToolbarState();
+  State<TheavTextSelectionToolbar> createState() =>
+      _TheavTextSelectionToolbarState();
 }
 
-class _TelegramTextSelectionToolbarState
-    extends State<TelegramTextSelectionToolbar> {
+class _TheavTextSelectionToolbarState
+    extends State<TheavTextSelectionToolbar> {
   static bool _persistedExpanded = false;
   static int _lastSelectionStart = -1;
   static int _lastSelectionEnd = -1;
@@ -2135,7 +2135,7 @@ class _TelegramTextSelectionToolbarState
   }
 }
 
-typedef ScrollableTextSelectionToolbar = TelegramTextSelectionToolbar;
+typedef ScrollableTextSelectionToolbar = TheavTextSelectionToolbar;
 
 /// Утилиты форматирования выделенного текста для контекстного меню
 class TextFormattingUtils {
@@ -2354,7 +2354,7 @@ class TextFormattingUtils {
   }
 }
 
-/// Telegram-style animated silent broadcast bell icon (`CrossOutDrawable` parity).
+/// Theaver animated silent broadcast bell icon (`CrossOutDrawable` parity).
 /// Animates `crossOutProgress` (`0.0 -> 1.0`) over `200ms` with a crisp mask gap
 /// parallel to the diagonal strike-through.
 class _CrossOutBellIcon extends StatelessWidget {

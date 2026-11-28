@@ -34,19 +34,19 @@ class _DraftStickerItem {
 }
 
 class CreateStickerPackScreen extends StatefulWidget {
-  final int initialModeIndex; // 0 = Import from Telegram, 1 = Create from scratch
-  final String? initialTelegramLink;
+  final int initialModeIndex; // 0 = Import external pack, 1 = Create from scratch
+  final String? initialPackLink;
 
   const CreateStickerPackScreen({
     super.key,
     this.initialModeIndex = 0,
-    this.initialTelegramLink,
+    this.initialPackLink,
   });
 
   static Future<StickerPack?> showModal(
     BuildContext context, {
     int initialModeIndex = 0,
-    String? initialTelegramLink,
+    String? initialPackLink,
   }) {
     return showTheavModalSheet<StickerPack>(
       context: context,
@@ -54,7 +54,7 @@ class CreateStickerPackScreen extends StatefulWidget {
       builder: (_) => const SizedBox.shrink(),
       customSheetBuilder: (_) => CreateStickerPackScreen(
         initialModeIndex: initialModeIndex,
-        initialTelegramLink: initialTelegramLink,
+        initialPackLink: initialPackLink,
       ),
     );
   }
@@ -65,7 +65,7 @@ class CreateStickerPackScreen extends StatefulWidget {
 }
 
 class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
-  late int _modeIndex; // 0 = Telegram import, 1 = Create pack
+  late int _modeIndex; // 0 = External pack import, 1 = Create pack
   late final TextEditingController _tgLinkController;
   bool _importingTg = false;
   String? _tgError;
@@ -89,7 +89,7 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
     super.initState();
     _modeIndex = widget.initialModeIndex;
     _tgLinkController = TextEditingController(
-      text: widget.initialTelegramLink ?? '',
+      text: widget.initialPackLink ?? '',
     );
     _slugController.addListener(_onSlugChanged);
   }
@@ -128,7 +128,7 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
     });
   }
 
-  Future<void> _handleTelegramImport() async {
+  Future<void> _handleExternalPackImport() async {
     final link = _tgLinkController.text.trim();
     if (link.isEmpty || _importingTg) return;
     setState(() {
@@ -136,12 +136,12 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
       _tgError = null;
     });
     try {
-      final pack = await StickerService.instance.importTelegramPack(link);
+      final pack = await StickerService.instance.importExternalStickerPack(link);
       if (!mounted) return;
       if (pack == null) {
         setState(() {
           _tgError =
-              'Не удалось импортировать набор. Проверьте ссылку или настройки TELEGRAM_BOT_TOKEN на сервере.';
+              'Не удалось импортировать набор. Проверьте ссылку на стикерпак или повторите позже.';
           _importingTg = false;
         });
         return;
@@ -388,7 +388,7 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
                   _buildSegmentTab(
                     theme: theme,
                     index: 0,
-                    label: 'Импорт из Telegram',
+                    label: 'Импорт по ссылке',
                   ),
                   _buildSegmentTab(
                     theme: theme,
@@ -403,7 +403,7 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
           Divider(height: 0.5, thickness: 0.5, color: theme.dividerColor),
           Expanded(
             child: _modeIndex == 0
-                ? _buildTelegramImportView(theme)
+                ? _buildExternalImportView(theme)
                 : _buildCreateFromScratchView(theme, isDark),
           ),
         ],
@@ -447,12 +447,12 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
     );
   }
 
-  Widget _buildTelegramImportView(TheavThemeData theme) {
+  Widget _buildExternalImportView(TheavThemeData theme) {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         Text(
-          'Ссылка или короткое имя набора Telegram',
+          'Ссылка или короткое имя набора стикеров',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w600,
@@ -464,7 +464,7 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
           controller: _tgLinkController,
           style: TextStyle(fontSize: 14, color: theme.textPrimary),
           decoration: InputDecoration(
-            hintText: 'https://t.me/addstickers/Animals или https://t.me/addemoji/...',
+            hintText: 'https://theaver.app/addstickers/... или внешняя ссылка на набор',
             hintStyle: TextStyle(fontSize: 13, color: theme.textSecondary),
             filled: true,
             fillColor: theme.inputBg,
@@ -518,7 +518,7 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
               const SizedBox(height: 6),
               _buildFeatureNote(
                 theme,
-                'Полноэкранные эффекты Telegram Premium (premium_animation .tgs) сохраняются и проигрываются при нажатии и отправке',
+                'Полноэкранные эффекты (premium_animation .tgs) сохраняются и проигрываются при нажатии и отправке',
               ),
               const SizedBox(height: 6),
               _buildFeatureNote(
@@ -546,7 +546,7 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
               final hasTotal = progress != null && progress.total > 0;
               final titleText = (progress != null && progress.title.isNotEmpty)
                   ? 'Импорт «${progress.title}»'
-                  : 'Подключение к Telegram и загрузка набора...';
+                  : 'Подключение и загрузка набора стикеров...';
               final counterText = hasTotal
                   ? '${progress.current} из ${progress.total} (${progress.percent}%)'
                   : 'Подготовка...';
@@ -614,7 +614,7 @@ class _CreateStickerPackScreenState extends State<CreateStickerPackScreen> {
         SizedBox(
           height: 50,
           child: GestureDetector(
-            onTap: _importingTg ? null : _handleTelegramImport,
+            onTap: _importingTg ? null : _handleExternalPackImport,
             child: Container(
               alignment: Alignment.center,
               decoration: BoxDecoration(

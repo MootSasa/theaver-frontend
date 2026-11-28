@@ -8,7 +8,7 @@ import '../../../widgets/chat/groups_channels_parity_widgets.dart';
 import '../../../widgets/design_system/theav_design_system.dart';
 import '../../../widgets/settings/settings_floating_header.dart';
 
-/// Opens a Telegram-style detailed post analytics modal sheet
+/// Opens a Theaver detailed post analytics modal sheet
 /// (`GET /api/chats/:id/messages/:messageId/stats`).
 Future<void> showPostStatsSheet({
   required BuildContext context,
@@ -205,7 +205,7 @@ class _PostStatsSheetBodyState extends State<_PostStatsSheetBody> {
   }
 }
 
-/// Telegram-style Channel Analytics screen (`GET /api/chats/:id/stats`)
+/// Theaver Channel Analytics screen (`GET /api/chats/:id/stats`)
 /// showing KPI summary cards, growth chart, and top posts.
 class ChannelStatsScreen extends StatefulWidget {
   final String chatId;

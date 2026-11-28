@@ -7,7 +7,7 @@ import 'package:flutter/rendering.dart';
 import '../../utils/haptic_utils.dart';
 import 'message_interactive_state.dart';
 
-/// Lightweight particle for Telegram-style spoiler dust.
+/// Lightweight particle for Theaver spoiler dust.
 ///
 /// Uses normalized coordinates [nx], [ny] in `[0.0, 1.0]` within a specific line box
 /// when idle, and transitions to physical pixel offsets during radial tap dispersion.
@@ -107,9 +107,9 @@ class SpoilerParticle {
   }
 }
 
-/// Shared batch renderer that draws Telegram-style multi-layered shimmering dust
+/// Shared batch renderer that draws Theaver multi-layered shimmering dust
 /// inside a list of [rects] without any solid background box for text spoilers.
-class TelegramSpoilerPainterUtils {
+class TheavSpoilerPainterUtils {
   static const List<double> _alphaBuckets = [0.28, 0.52, 0.76, 0.96];
 
   static void paintSpoilerRects({
@@ -341,7 +341,7 @@ class TelegramSpoilerPainterUtils {
   }
 }
 
-/// Interactive Spoiler Widget with Telegram-style dust cloud and radial tap reveal.
+/// Interactive Spoiler Widget with Theaver dust cloud and radial tap reveal.
 class SpoilerTextWidget extends StatefulWidget {
   final Widget child;
   final TextStyle? textStyle;
@@ -567,7 +567,7 @@ class _SpoilerTextWidgetState extends State<SpoilerTextWidget>
   Widget build(BuildContext context) {
     if (_isInlineHost) {
       final isDark = Theme.of(context).brightness == Brightness.dark;
-      return TelegramInlineSpoilerHost(
+      return TheavInlineSpoilerHost(
         spoilerRanges: widget.inlineRanges!,
         particleColor: widget._inlineParticleColor ??
             DefaultTextStyle.of(context).style.color ??
@@ -648,11 +648,11 @@ class _SpoilerTextWidgetState extends State<SpoilerTextWidget>
               ),
             ),
 
-            // Animated Telegram dust particle layer
+            // Animated Theaver dust particle layer
             if (!_isFullyRevealed)
               Positioned.fill(
                 child: CustomPaint(
-                  painter: _TelegramSpoilerParticlePainter(
+                  painter: _TheavSpoilerParticlePainter(
                     childKey: _childKey,
                     rectParticles: _activeRectParticles,
                     color: particleColor,
@@ -670,7 +670,7 @@ class _SpoilerTextWidgetState extends State<SpoilerTextWidget>
   }
 }
 
-class _TelegramSpoilerParticlePainter extends CustomPainter {
+class _TheavSpoilerParticlePainter extends CustomPainter {
   final GlobalKey? childKey;
   final List<List<SpoilerParticle>> rectParticles;
   final Color color;
@@ -678,7 +678,7 @@ class _TelegramSpoilerParticlePainter extends CustomPainter {
   final Animation<double>? revealAnimation;
   final Offset? revealOrigin;
 
-  _TelegramSpoilerParticlePainter({
+  _TheavSpoilerParticlePainter({
     this.childKey,
     required this.rectParticles,
     required this.color,
@@ -737,7 +737,7 @@ class _TelegramSpoilerParticlePainter extends CustomPainter {
           }
         }
         textRects.addAll(
-          TelegramSpoilerPainterUtils.normalizeAndMergeLineRects(paraRects),
+          TheavSpoilerPainterUtils.normalizeAndMergeLineRects(paraRects),
         );
       }
     }
@@ -746,13 +746,13 @@ class _TelegramSpoilerParticlePainter extends CustomPainter {
       textRects = <Rect>[Offset.zero & size];
     }
 
-    TelegramSpoilerPainterUtils.syncParticlesForRects(
+    TheavSpoilerPainterUtils.syncParticlesForRects(
       textRects,
       rectParticles,
       isMedia: isMedia,
     );
 
-    TelegramSpoilerPainterUtils.paintSpoilerRects(
+    TheavSpoilerPainterUtils.paintSpoilerRects(
       canvas: canvas,
       rects: textRects,
       rectParticles: rectParticles,
@@ -764,7 +764,7 @@ class _TelegramSpoilerParticlePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _TelegramSpoilerParticlePainter oldDelegate) {
+  bool shouldRepaint(covariant _TheavSpoilerParticlePainter oldDelegate) {
     return oldDelegate.color != color ||
         oldDelegate.revealAnimation != revealAnimation ||
         oldDelegate.revealOrigin != revealOrigin ||
@@ -786,10 +786,10 @@ class InlineSpoilerRange {
 }
 
 /// Wraps a [RichText] paragraph that contains one or more inline `spoiler` entities,
-/// drawing Telegram's floating particle cloud directly over the exact line boxes
+/// drawing Theaver's floating particle cloud directly over the exact line boxes
 /// of each spoiler range while allowing natural multi-line word wrapping and inline
 /// bubble timestamps.
-class TelegramInlineSpoilerHost extends StatefulWidget {
+class TheavInlineSpoilerHost extends StatefulWidget {
   final List<InlineSpoilerRange> spoilerRanges;
   final Color particleColor;
   final String stateKey;
@@ -799,7 +799,7 @@ class TelegramInlineSpoilerHost extends StatefulWidget {
     Set<int> hiddenSpoilerIds,
   ) builder;
 
-  const TelegramInlineSpoilerHost({
+  const TheavInlineSpoilerHost({
     Key? key,
     required this.spoilerRanges,
     required this.particleColor,
@@ -808,10 +808,10 @@ class TelegramInlineSpoilerHost extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  State<TelegramInlineSpoilerHost> createState() => _TelegramInlineSpoilerHostState();
+  State<TheavInlineSpoilerHost> createState() => _TheavInlineSpoilerHostState();
 }
 
-class _TelegramInlineSpoilerHostState extends State<TelegramInlineSpoilerHost>
+class _TheavInlineSpoilerHostState extends State<TheavInlineSpoilerHost>
     with TickerProviderStateMixin {
   final GlobalKey _richTextKey = GlobalKey();
   late Set<int> _hiddenIds;
@@ -930,7 +930,7 @@ class _TelegramInlineSpoilerHostState extends State<TelegramInlineSpoilerHost>
   }
 
   @override
-  void didUpdateWidget(covariant TelegramInlineSpoilerHost oldWidget) {
+  void didUpdateWidget(covariant TheavInlineSpoilerHost oldWidget) {
     super.didUpdateWidget(oldWidget);
     final newIds = widget.spoilerRanges.map((r) => r.id).toSet();
     final oldIds = oldWidget.spoilerRanges.map((r) => r.id).toSet();
@@ -1253,7 +1253,7 @@ class _InlineSpoilersForegroundPainter extends CustomPainter {
               rawRects.add(r);
             }
           }
-          rects = TelegramSpoilerPainterUtils.normalizeAndMergeLineRects(
+          rects = TheavSpoilerPainterUtils.normalizeAndMergeLineRects(
             rawRects,
           );
           if (rects.isNotEmpty) {
@@ -1271,7 +1271,7 @@ class _InlineSpoilersForegroundPainter extends CustomPainter {
         () => <List<SpoilerParticle>>[],
       );
 
-      TelegramSpoilerPainterUtils.syncParticlesForRects(
+      TheavSpoilerPainterUtils.syncParticlesForRects(
         rects,
         particleLists,
         isMedia: false,
@@ -1282,7 +1282,7 @@ class _InlineSpoilersForegroundPainter extends CustomPainter {
           ? (revealAnimation?.value ?? 0.0)
           : 0.0;
 
-      TelegramSpoilerPainterUtils.paintSpoilerRects(
+      TheavSpoilerPainterUtils.paintSpoilerRects(
         canvas: canvas,
         rects: rects,
         rectParticles: particleLists,

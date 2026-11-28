@@ -26,7 +26,7 @@ const double _kSectionHeaderHeight = 28.0;
 const double _kTopBarHeight = 42.0;
 const double _kAnchorGap = 18.0;
 
-/// Shows a Telegram-style Liquid Glass floating picker for monotone (adaptive)
+/// Shows a Theaver Liquid Glass floating picker for monotone (adaptive)
 /// custom emojis used as reply background watermarks.
 Future<void> showFloatingReplyEmojiMenu({
   required BuildContext context,

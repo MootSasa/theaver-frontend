@@ -40,7 +40,7 @@ class BotCommand {
       };
 }
 
-/// Telegram Bot API MenuButton configuration (`default` | `commands` | `web_app`).
+/// Bot API MenuButton configuration (`default` | `commands` | `web_app`).
 class BotMenuButton {
   final String type;
   final String text;
@@ -853,7 +853,7 @@ class BotService {
     return null;
   }
 
-  /// Sends `Telegram.WebApp.sendData(data)` from a Keyboard Mini App (`POST /api/bots/:botId/webapp/data`).
+  /// Sends `Theaver.WebApp.sendData(data)` from a Keyboard Mini App (`POST /api/bots/:botId/webapp/data`).
   static Future<Map<String, dynamic>> sendWebAppData({
     required String botId,
     required String data,
@@ -1735,7 +1735,7 @@ class BotService {
   }
 
   /// Updates the current user's emoji status via `PUT /api/user/appearance`
-  /// for Mini App v8.0 (`Telegram.WebApp.setEmojiStatus`).
+  /// for Mini App v8.0 (`Theaver.WebApp.setEmojiStatus`).
   static Future<Map<String, dynamic>> setUserEmojiStatus({
     required String customEmojiId,
     int durationSeconds = 0,

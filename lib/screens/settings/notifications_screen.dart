@@ -17,7 +17,7 @@ import 'badge_settings_screen.dart';
 import 'notification_exceptions_screen.dart';
 import 'widgets/sound_picker_sheet.dart';
 
-/// Экран настроек уведомлений — полная реализация в стиле Telegram.
+/// Экран настроек уведомлений — полная реализация в фирменном стиле.
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({Key? key}) : super(key: key);
 
@@ -564,7 +564,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         secondary: const Icon(Icons.wifi_tethering, color: Color(0xFF0088CC)),
                         title: const Text('Фоновое подключение'),
                         subtitle: const Text(
-                          'Постоянное соединение в фоне для надежной доставки сообщений и работы через VPN (как в Telegram)',
+                          'Постоянное соединение в фоне для надежной доставки сообщений и работы через VPN',
                         ),
                         value: provider.backgroundConnection,
                         onChanged: (val) {

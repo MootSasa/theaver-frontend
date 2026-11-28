@@ -6,9 +6,9 @@ import '../../services/contacts_service.dart';
 import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
-import 'telegram_avatar_stack.dart';
+import 'theav_avatar_stack.dart';
 
-/// Compact Telegram-style read/views header row embedded inside [MessageContextMenu].
+/// Compact Theaver read/views header row embedded inside [MessageContextMenu].
 ///
 /// - Channels: shows view count (`iconoir.Eye`).
 /// - Groups: lazily fetches `ChatService.getMessageReaders` and displays
@@ -168,7 +168,7 @@ class _MessageSeenViewState extends State<MessageSeenView> {
                     ),
                   ),
                   if (_readers.isNotEmpty)
-                    TelegramAvatarStack(
+                    TheavAvatarStack(
                       users: _readers,
                       maxCount: 3,
                       size: 20,

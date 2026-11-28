@@ -554,10 +554,12 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
     });
   }
 
-  bool _isTelegramPackLink(String query) {
+  bool _isExternalStickerPackLink(String query) {
     final q = query.trim().toLowerCase();
     return q.contains('t.me/addstickers/') ||
         q.contains('t.me/addemoji/') ||
+        q.contains('theaver.app/addstickers/') ||
+        q.contains('theaver.app/addemoji/') ||
         q.startsWith('tg://addstickers');
   }
 
@@ -1353,9 +1355,9 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
       cacheExtent: 180,
       slivers: [
         const SliverToBoxAdapter(child: SizedBox(height: _kEmojiHeaderHeight)),
-        if (isSearching && _isTelegramPackLink(_emojiSearchQuery))
+        if (isSearching && _isExternalStickerPackLink(_emojiSearchQuery))
           SliverToBoxAdapter(
-            child: _buildTelegramImportPromptBanner(_emojiSearchQuery.trim()),
+            child: _buildExternalImportPromptBanner(_emojiSearchQuery.trim()),
           ),
         if (isSearching && matchingCustomEmojiItems.isNotEmpty)
           ..._buildServerCustomEmojiSlivers(
@@ -2283,7 +2285,7 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
     );
   }
 
-  Widget _buildTelegramImportPromptBanner(String rawLink) {
+  Widget _buildExternalImportPromptBanner(String rawLink) {
     final theme = TheavTheme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
@@ -2291,7 +2293,7 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
         onTap: () => CreateStickerPackScreen.showModal(
           context,
           initialModeIndex: 0,
-          initialTelegramLink: rawLink,
+          initialPackLink: rawLink,
         ),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -2306,7 +2308,7 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Импортировать этот набор из Telegram',
+                  'Импортировать этот набор стикеров',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -2388,9 +2390,9 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
       cacheExtent: 180,
       slivers: [
         const SliverToBoxAdapter(child: SizedBox(height: _kEmojiHeaderHeight)),
-        if (isSearching && _isTelegramPackLink(_stickerSearchQuery))
+        if (isSearching && _isExternalStickerPackLink(_stickerSearchQuery))
           SliverToBoxAdapter(
-            child: _buildTelegramImportPromptBanner(_stickerSearchQuery.trim()),
+            child: _buildExternalImportPromptBanner(_stickerSearchQuery.trim()),
           ),
         if (isSearching) ...[
           SliverToBoxAdapter(
@@ -2500,7 +2502,7 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Импортировать из Telegram или создать набор',
+                                'Импортировать по ссылке или создать набор',
                                 style: TextStyle(
                                   fontSize: 13.5,
                                   fontWeight: FontWeight.w600,

@@ -5,7 +5,7 @@ import '../../l10n/app_localizations.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/media_cache_manager.dart';
 
-/// Interactive Telegram-style download button for media files.
+/// Interactive Theaver download button for media files.
 /// Displays downloaded byte progress (e.g. "4.2 MB / 400 MB" or "400 MB"),
 /// animated circular progress, and cancel button during active download with
 /// smooth Rive download-to-cross icon morphing.

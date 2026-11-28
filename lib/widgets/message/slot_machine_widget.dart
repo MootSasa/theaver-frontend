@@ -5,7 +5,7 @@ import '../../services/dice_cache_service.dart';
 import '../../services/emoji_haptic_service.dart';
 import '../../utils/emoji_utils.dart';
 
-/// Authentic Telegram 5-layer composite Slot Machine widget (🎰).
+/// Authentic Theaver 5-layer composite Slot Machine widget (🎰).
 ///
 /// Composites 5 synchronized layers (512x512 canvas at 60 fps):
 /// - Layer 0 (Background): casing and idle/win lights (`1f3b0_1` or `1f3b0_2`)
@@ -211,7 +211,7 @@ class _SlotMachineWidgetState extends State<SlotMachineWidget>
     _bgController.stop();
     _bgController.value = 0.0;
 
-    // Frame-accurate synchronized Telegram haptics for slot roll, stops, and jackpot
+    // Frame-accurate synchronized Theaver haptics for slot roll, stops, and jackpot
     _hapticBinding?.dispose();
     _hapticBinding = EmojiHapticService.instance.attachSlotMachine(
       _mainController,

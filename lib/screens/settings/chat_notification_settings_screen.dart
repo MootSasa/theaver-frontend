@@ -16,7 +16,7 @@ import 'widgets/sound_picker_sheet.dart';
 /// Доступен из профиля чата / информации о группе.
 ///
 /// На Android звук и вибрация чата применяются через отдельный системный
-/// канал уведомлений `chat_<id>_v<n>` (как в Telegram): звук выбирается
+/// канал уведомлений `chat_<id>_v<n>` (как в классическом мессенджере): звук выбирается
 /// системным выбором мелодии, а URI звука хранится только на устройстве.
 class ChatNotificationSettingsScreen extends StatefulWidget {
   final String chatId;

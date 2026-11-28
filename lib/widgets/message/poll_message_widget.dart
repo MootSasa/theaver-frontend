@@ -11,11 +11,11 @@ import '../../services/database/app_database.dart';
 import '../../utils/emoji_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
-import '../chat/telegram_avatar_stack.dart';
+import '../chat/theav_avatar_stack.dart';
 import '../design_system/theav_design_system.dart';
 import '../user/avatar_with_status.dart';
 
-/// Interactive Telegram-style Poll / Quiz widget rendered inside a message bubble.
+/// Interactive Theaver Poll / Quiz widget rendered inside a message bubble.
 class PollMessageWidget extends StatefulWidget {
   final String chatId;
   final String messageId;
@@ -899,7 +899,7 @@ class _PollMessageWidgetState extends State<PollMessageWidget> {
                   ),
                 ),
 
-              // Footer: Total votes count OR "View Results" button (Telegram style)
+              // Footer: Total votes count OR "View Results" button (Theaver style)
               if (canOpenResults) ...[
                 Padding(
                   padding: const EdgeInsets.only(top: 2.0, bottom: 6.0),
@@ -984,7 +984,7 @@ class _VoterAvatarStack extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TelegramAvatarStack(
+    return TheavAvatarStack(
       users: voters,
       maxCount: maxCount,
       size: size,
@@ -994,7 +994,7 @@ class _VoterAvatarStack extends StatelessWidget {
   }
 }
 
-/// Telegram-style Bottom Sheet showing full Poll Results and the list of all voters per option.
+/// Theaver Bottom Sheet showing full Poll Results and the list of all voters per option.
 class _PollResultsBottomSheet extends StatefulWidget {
   final String chatId;
   final String messageId;

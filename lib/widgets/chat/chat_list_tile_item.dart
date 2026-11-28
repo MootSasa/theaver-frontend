@@ -37,7 +37,7 @@ String _tr(BuildContext context, String key, String fallback) {
   return translated;
 }
 
-/// Shared Telegram-style chat list row with animated selection state,
+/// Shared Theaver chat list row with animated selection state,
 /// persistent timestamps/unread badges, mute indicators, drafts, typing
 /// previews, custom emojis, active call rings, group author prefixes,
 /// media thumbnails, and bounded swipe actions.

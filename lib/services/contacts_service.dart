@@ -107,7 +107,7 @@ class ContactItem {
   /// Returns true when the contact has a non-empty local custom name or nickname.
   bool get hasCustomName => customName.isNotEmpty;
 
-  /// Display name resolved in Telegram contact priority:
+  /// Display name resolved in Theaver contact priority:
   /// custom first+last name -> nickname -> originalDisplayName ?? displayName -> @username -> fallback ID.
   String get effectiveName {
     final custom = customName;
@@ -245,7 +245,7 @@ class ContactItem {
   }
 }
 
-/// Manages Telegram-style server-backed Contacts CRUD & per-user overrides (`/api/contacts`).
+/// Manages Theaver server-backed Contacts CRUD & per-user overrides (`/api/contacts`).
 class ContactsService {
   ContactsService._();
 

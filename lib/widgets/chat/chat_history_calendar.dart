@@ -10,7 +10,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/date_time_utils.dart';
 import '../design_system/theav_design_system.dart';
 
-/// Telegram-style Chat History Calendar with circular media previews for days with photos/videos,
+/// Theaver Chat History Calendar with circular media previews for days with photos/videos,
 /// highlighted badges for days with text messages, and platform-adaptive navigation
 /// (compact 6x7 card with ^/v & wheel on Desktop; smooth vertical scrolling months list on Mobile).
 class ChatHistoryCalendar extends StatefulWidget {

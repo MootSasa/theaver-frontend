@@ -308,7 +308,7 @@ void main() {
       expect(extractThvInvoiceSlug('https://example.com/normal'), isNull);
     });
 
-    test('MiniAppJsBridge injects Telegram.WebApp.openInvoice and web_app_open_invoice', () {
+    test('MiniAppJsBridge injects WebApp.openInvoice alias and web_app_open_invoice', () {
       const launch = MiniAppLaunchData(
         url: 'https://api.theaver.app/api/miniapps/wallet',
         initData: 'auth_date=1&hash=h',
@@ -1055,7 +1055,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(MiniAppWebViewSheet), findsOneWidget);
 
-        // With Telegram BackButton visible -> system Back stays open.
+        // With Mini App BackButton visible -> system Back stays open.
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(find.byType(MiniAppWebViewSheet), findsOneWidget);
@@ -1131,7 +1131,7 @@ void main() {
       );
       expect(
         SafariUrlSafetyAnalyzer.classifyExternalUri(Uri.parse('tg://resolve?domain=theaver')).kind,
-        ExternalSchemeKind.telegram,
+        ExternalSchemeKind.externalMessenger,
       );
       expect(
         SafariUrlSafetyAnalyzer.classifyExternalUri(Uri.parse('intent://scan/#Intent')).kind,
@@ -2806,7 +2806,7 @@ void main() {
         expect(miniSession.browserViewportHeight, closeTo(800.0, 0.01));
         expect(miniSession.browserForceExpanded, isFalse);
 
-        // Showing Telegram MainButton increases bottom clearance even when chrome collapses.
+        // Showing Mini App MainButton increases bottom clearance even when chrome collapses.
         miniSession.handleBridgeMessageFromJs(
           jsonEncode({
             'eventType': 'web_app_setup_main_button',

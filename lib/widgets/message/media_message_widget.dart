@@ -7,7 +7,7 @@ import '../../services/media_cache_manager.dart';
 import '../media_viewer/theav_media_viewer.dart';
 import 'blurred_media_placeholder.dart';
 import 'media_download_button.dart';
-import 'telegram_upload_progress.dart';
+import 'theav_upload_progress.dart';
 
 /// Widget for displaying photo and video message previews with blurred
 /// preview placeholder, managed progressive download, and size pill.
@@ -182,7 +182,7 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
             if (isUploadingOrFailed &&
                 widget.localId != null &&
                 widget.localId!.isNotEmpty)
-              TelegramMediaUploadOverlay(
+              TheavMediaUploadOverlay(
                 localId: widget.localId!,
                 chatId: widget.chatId,
                 fileSize: widget.fileSize,
@@ -240,7 +240,7 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
             if (isUploadingOrFailed &&
                 widget.localId != null &&
                 widget.localId!.isNotEmpty)
-              TelegramMediaUploadOverlay(
+              TheavMediaUploadOverlay(
                 localId: widget.localId!,
                 chatId: widget.chatId,
                 fileSize: widget.fileSize,

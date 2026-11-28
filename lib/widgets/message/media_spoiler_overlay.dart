@@ -8,7 +8,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import 'spoiler_text_widget.dart';
 
-/// Telegram-style animated blur + twinkling dust veil placed over photos,
+/// Theaver animated blur + twinkling dust veil placed over photos,
 /// videos, and albums when `hasMediaSpoiler == true`.
 ///
 /// Tapping anywhere on the veiled media reveals the underlying widget cleanly.

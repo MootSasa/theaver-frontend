@@ -12,7 +12,7 @@ import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
 
 /// Opens a dual-mode Liquid-Glass-safe QR scanner sheet for Mini Apps
-/// (`Telegram.WebApp.showScanQrPopup`), returning the scanned or manually
+/// (`Theaver.WebApp.showScanQrPopup`), returning the scanned or manually
 /// entered QR payload string, or `null` if cancelled.
 Future<String?> showMiniAppQrScannerSheet(
   BuildContext context, {
