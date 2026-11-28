@@ -880,6 +880,8 @@
   "devices_active_now": "Активно сейчас",
   "devices_auto_terminate_section": "Автоматическое завершение",
   "devices_auto_terminate_title": "Завершать сеансы при неактивности",
+  "devices_client_app_label": "Клиентское приложение",
+  "devices_custom_client_badge": "Сторонний клиент",
   "devices_days_ago": "дн. назад",
   "devices_error": "Ошибка: {error}",
   "devices_hours_ago": "ч. назад",

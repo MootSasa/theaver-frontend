@@ -880,6 +880,8 @@
   "devices_active_now": "当前活跃",
   "devices_auto_terminate_section": "自动终止会话",
   "devices_auto_terminate_title": "无活动时自动退出登录",
+  "devices_client_app_label": "客户端应用",
+  "devices_custom_client_badge": "第三方",
   "devices_days_ago": "天前",
   "devices_error": "错误：{error}",
   "devices_hours_ago": "小时前",
