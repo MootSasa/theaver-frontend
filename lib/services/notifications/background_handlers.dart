@@ -140,7 +140,9 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       final isVideo =
           payloadBool(data['is_video']) || data['call_type'] == 'video';
       final isGroup =
-          data['chat_type'] == 'group' || payloadBool(data['is_group']);
+          data['chat_type'] == 'group' ||
+          data['chat_type'] == 'supergroup' ||
+          payloadBool(data['is_group']);
       final canResolveCaller = ContactsService.shouldResolveUserIdentity(callerId);
       final callerName = canResolveCaller
           ? ContactsService.resolvePeerName(callerId, rawCallerName)
@@ -182,6 +184,11 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
         try {
           await const MethodChannel('app.theaver.messenger/push_detector')
               .invokeMethod('cancelChatNotifications', {'chat_id': chatId});
+        } catch (_) {}
+      } else if (Platform.isIOS) {
+        try {
+          await const MethodChannel('app.theaver.messenger/native_notifications')
+              .invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
         } catch (_) {}
       }
       return;
@@ -343,9 +350,7 @@ ChatMessageNotification _applyBackgroundContactOverrides(
     )) {
       return m;
     }
-    return ChatMessageNotification(
-      chatId: m.chatId,
-      chatName: m.chatName,
+    return m.copyWith(
       senderName: ContactsService.resolvePeerName(
         sid,
         m.senderName,
@@ -354,10 +359,6 @@ ChatMessageNotification _applyBackgroundContactOverrides(
         isMirroredChannelPost: isMirrored,
         isBot: isBot,
       ),
-      senderId: m.senderId,
-      text: m.text,
-      messageId: m.messageId,
-      avatarUrl: m.avatarUrl,
       senderAvatarUrl: ContactsService.resolvePeerAvatarUrl(
         sid,
         m.senderAvatarUrl,
@@ -366,13 +367,6 @@ ChatMessageNotification _applyBackgroundContactOverrides(
         isMirroredChannelPost: isMirrored,
         isBot: isBot,
       ),
-      mediaUrl: m.mediaUrl,
-      isGroup: m.isGroup,
-      isChannel: m.isChannel,
-      isMention: m.isMention,
-      isSilent: m.isSilent,
-      isOwn: m.isOwn,
-      messageType: m.messageType,
     );
   }
 
@@ -387,8 +381,7 @@ ChatMessageNotification _applyBackgroundContactOverrides(
   )) {
     return m;
   }
-  return ChatMessageNotification(
-    chatId: m.chatId,
+  return m.copyWith(
     chatName: ContactsService.resolvePeerName(
       peerId,
       m.chatName,
@@ -405,9 +398,6 @@ ChatMessageNotification _applyBackgroundContactOverrides(
       isMirroredChannelPost: isMirrored,
       isBot: isBot,
     ),
-    senderId: m.senderId,
-    text: m.text,
-    messageId: m.messageId,
     avatarUrl: ContactsService.resolvePeerAvatarUrl(
       peerId,
       m.avatarUrl,
@@ -424,13 +414,6 @@ ChatMessageNotification _applyBackgroundContactOverrides(
       isMirroredChannelPost: isMirrored,
       isBot: isBot,
     ),
-    mediaUrl: m.mediaUrl,
-    isGroup: m.isGroup,
-    isChannel: m.isChannel,
-    isMention: m.isMention,
-    isSilent: m.isSilent,
-    isOwn: m.isOwn,
-    messageType: m.messageType,
   );
 }
 

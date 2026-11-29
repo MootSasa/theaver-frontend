@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,6 +11,18 @@ import '../config/app_config.dart';
 /// Provider для управления настройками уведомлений.
 /// Синхронизирует глобальные и per-chat настройки с SettingsService и REST API.
 class NotificationSettingsProvider extends ChangeNotifier {
+  static NotificationSettingsProvider? _activeInstance;
+  static NotificationSettingsProvider get instance =>
+      _activeInstance ?? NotificationSettingsProvider();
+
+  NotificationSettingsProvider() {
+    _activeInstance = this;
+    _globalSettings = _settingsService.notificationSettings;
+    _chatSettings = Map<String, ChatNotificationSettings>.from(
+      _settingsService.allChatNotificationSettings,
+    );
+  }
+
   final SettingsService _settingsService = SettingsService();
   final Dio _dio = Dio();
 
@@ -33,6 +46,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Инициализация: загрузка из SettingsService, запуск NotificationService и синк с сервером
   Future<void> init() async {
+    _activeInstance = this;
     _globalSettings = _settingsService.notificationSettings;
     _chatSettings = _settingsService.allChatNotificationSettings;
 
@@ -295,6 +309,14 @@ class NotificationSettingsProvider extends ChangeNotifier {
     _chatSettings.remove(chatId);
     _exceptions.removeWhere((ex) => ex.settings.chatId == chatId);
     await _settingsService.removeChatNotificationSettings(chatId);
+    unawaited(
+      NotificationService().applyChatChannelSettings(
+        chatId: chatId,
+        chatTitle: '',
+        isGroup: false,
+        useCustomChannel: false,
+      ),
+    );
     notifyListeners();
 
     try {
@@ -318,6 +340,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
     await _settingsService.saveNotificationSettings(_globalSettings);
     await _settingsService.resetAllChatNotificationSettings();
+    unawaited(NotificationService().removeAllCustomChatChannels());
     notifyListeners();
 
     try {
@@ -343,6 +366,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
     _chatSettings = {};
     _exceptions = [];
     await _settingsService.resetAllChatNotificationSettings();
+    unawaited(NotificationService().removeAllCustomChatChannels());
     notifyListeners();
 
     try {

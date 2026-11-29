@@ -148,7 +148,9 @@ class _NotificationExceptionsScreenState
             }
 
             final privateList = exceptions.where((e) => e.chatType == 'private').toList();
-            final groupList = exceptions.where((e) => e.chatType == 'group').toList();
+            final groupList = exceptions
+                .where((e) => e.chatType == 'group' || e.chatType == 'supergroup')
+                .toList();
             final channelList = exceptions.where((e) => e.chatType == 'channel').toList();
 
             return ListView(

@@ -19,7 +19,6 @@ class PushDetectorHandler(private val context: Context) {
 
     companion object {
         private const val PUSH_DETECTOR_CHANNEL = "app.theaver.messenger/push_detector"
-        private const val HMS_PUSH_CHANNEL = "app.theaver.messenger/hms_push"
 
         fun register(flutterEngine: FlutterEngine, context: Context) {
             PushDetectorHandler(context).setup(flutterEngine)
@@ -118,19 +117,6 @@ class PushDetectorHandler(private val context: Context) {
                     else -> result.notImplemented()
                 }
             }
-
-        // HMS Push channel (placeholder — actual HMS Push handled by Flutter plugin)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, HMS_PUSH_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "requestPermission" -> result.success(true)
-                    "getToken" -> result.success(null)
-                    "deleteToken" -> result.success(true)
-                    "subscribeToTopic" -> result.success(true)
-                    "unsubscribeFromTopic" -> result.success(true)
-                    else -> result.notImplemented()
-                }
-            }
     }
 
     /**
@@ -160,8 +146,8 @@ class PushDetectorHandler(private val context: Context) {
             // GoogleApiAvailability class not found or reflection failed
         }
 
-        // 2. Fallback check for non-Huawei devices
-        if (isHuawei) return false
+        // 2. Fallback check: only treat Huawei/Honor as non-GMS when HMS Core is present
+        if (isHuawei && isHmsAvailable()) return false
         return try {
             val pm = context.packageManager
             val info = pm.getPackageInfo("com.google.android.gms", 0)
@@ -173,7 +159,7 @@ class PushDetectorHandler(private val context: Context) {
 
     /**
      * Check if HMS Core is available on this device.
-     * Uses HuaweiApiAvailability via reflection, with fallbacks to package check.
+     * Uses HuaweiApiAvailability via reflection, with fallback to HMS Core APK check.
      */
     private fun isHmsAvailable(): Boolean {
         // 1. Check via HuaweiApiAvailability (ConnectionResult.SUCCESS = 0)
@@ -190,7 +176,8 @@ class PushDetectorHandler(private val context: Context) {
             // HuaweiApiAvailability class not found or reflection failed
         }
 
-        // 2. Fallback: check PackageManager for com.huawei.hwid
+        // 2. Fallback: check PackageManager for com.huawei.hwid (never assume from brand alone,
+        // because global Honor devices ship GMS without HMS Core).
         try {
             val pm = context.packageManager
             val info = pm.getPackageInfo("com.huawei.hwid", 0)
@@ -199,8 +186,7 @@ class PushDetectorHandler(private val context: Context) {
             }
         } catch (_: Throwable) {}
 
-        // 3. Fallback: if it's a Huawei/Honor device, assume HMS capability
-        return isHuaweiDevice()
+        return false
     }
 
     /**

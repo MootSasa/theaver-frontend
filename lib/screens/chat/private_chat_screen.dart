@@ -97,6 +97,7 @@ import '../../services/deep_link_service.dart';
 import '../../services/dm_parity_service.dart';
 import '../../services/account_manager.dart';
 import '../../services/notification_settings_provider.dart';
+import '../../services/settings_service.dart';
 import '../../services/chat_instant_cache.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../widgets/chat/contact_picker_sheet.dart';
@@ -575,7 +576,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         _chatAvatar;
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
     _otherUsername = instant?.username ?? instant?.chat?.username;
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
           widget.chatId,
           chatType: _chatType,
         ) ||
@@ -7571,8 +7572,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             ? 'Notifications muted for this chat'
             : 'Notifications enabled for this chat');
 
-    // Persist mute state via ChatService
-    ChatService.setMuteNotifications(chatId: widget.chatId, muted: _isMuted);
+    // Persist mute state via NotificationSettingsProvider
+    NotificationSettingsProvider.instance.setMuteState(
+      widget.chatId,
+      _isMuted ? MuteState.muted : MuteState.notMuted,
+    );
   }
 
   /// Start a video call with the other user

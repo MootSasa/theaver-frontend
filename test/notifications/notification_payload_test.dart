@@ -110,5 +110,46 @@ void main() {
       expect(m.messageId, '55');
       expect(m.toTapPayload()['chat_type'], 'channel');
     });
+
+    test('fromWebSocket extracts supergroup, mentioned_user_ids and reply_to_sender_id', () {
+      final m = ChatMessageNotification.fromWebSocket(<String, dynamic>{
+        'chat_id': 99,
+        'chat_type': 'supergroup',
+        'chat_name': 'Разработка',
+        'message': <String, dynamic>{
+          'id': 321,
+          'sender_id': 10,
+          'sender_name': 'Анна',
+          'content': 'Ответила тебе',
+          'mentioned_user_ids': [42, '77'],
+          'reply_to_sender_id': 77,
+        },
+      })!;
+      expect(m.isGroup, isTrue);
+      expect(m.isChannel, isFalse);
+      expect(m.mentionedUserIds, <String>['42', '77']);
+      expect(m.replyToSenderId, '77');
+    });
+
+    test('fromPush distinguishes silent broadcast from muted chat sound', () {
+      final mutedChat = ChatMessageNotification.fromPush(<String, dynamic>{
+        'type': 'new_message',
+        'chat_id': '12',
+        'sound': 'none',
+        'chat_type': 'supergroup',
+      })!;
+      expect(mutedChat.isGroup, isTrue);
+      expect(mutedChat.soundDisabled, isTrue);
+      expect(mutedChat.isSilent, isFalse);
+
+      final silentMsg = ChatMessageNotification.fromPush(<String, dynamic>{
+        'type': 'new_message',
+        'chat_id': '12',
+        'silent': 'true',
+        'sound': 'none',
+      })!;
+      expect(silentMsg.isSilent, isTrue);
+      expect(silentMsg.soundDisabled, isTrue);
+    });
   });
 }

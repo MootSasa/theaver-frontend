@@ -15,6 +15,7 @@ class HuaweiAutoStartPrompt {
   HuaweiAutoStartPrompt._();
 
   static const String _prefKey = 'hms_autostart_prompt_shown_v1';
+  static const String _snoozeKey = 'hms_autostart_prompt_snooze_until';
   static const MethodChannel _channel = MethodChannel('app.theaver.messenger/native_notifications');
 
   /// Whether the device uses HMS push (the prompt / settings row is relevant).
@@ -35,8 +36,10 @@ class HuaweiAutoStartPrompt {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool(_prefKey) ?? false) return;
+      final snoozeUntil = prefs.getInt(_snoozeKey) ?? 0;
+      if (snoozeUntil > DateTime.now().millisecondsSinceEpoch) return;
       if (!context.mounted) return;
-      await prefs.setBool(_prefKey, true);
+      bool openedSettings = false;
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -54,6 +57,7 @@ class HuaweiAutoStartPrompt {
             ),
             FilledButton(
               onPressed: () {
+                openedSettings = true;
                 Navigator.of(ctx).pop();
                 openSettings();
               },
@@ -62,6 +66,15 @@ class HuaweiAutoStartPrompt {
           ],
         ),
       );
+      if (openedSettings) {
+        await prefs.setBool(_prefKey, true);
+        await prefs.remove(_snoozeKey);
+      } else {
+        await prefs.setInt(
+          _snoozeKey,
+          DateTime.now().add(const Duration(days: 3)).millisecondsSinceEpoch,
+        );
+      }
     } catch (e) {
       debugPrint('HuaweiAutoStartPrompt error: $e');
     }

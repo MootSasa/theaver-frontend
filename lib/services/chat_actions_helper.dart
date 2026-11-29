@@ -6,7 +6,9 @@ import '../widgets/design_system/theav_overlays.dart';
 import 'chat_service.dart';
 import 'draft_service.dart';
 import 'glass_toast_service.dart';
+import 'notification_settings_provider.dart';
 import 'search_service.dart';
+import 'settings_service.dart';
 import 'database/app_database.dart';
 
 /// ChatActionsHelper provides unified, tested implementations of common chat actions
@@ -156,7 +158,7 @@ class ChatActionsHelper {
     }
   }
 
-  /// Toggles mute status on server and notifies UI.
+  /// Toggles mute status via NotificationSettingsProvider and notifies UI.
   static Future<void> toggleMute({
     required String chatId,
     required bool currentMuted,
@@ -164,6 +166,9 @@ class ChatActionsHelper {
   }) async {
     final newMuted = !currentMuted;
     onMuteChanged(newMuted);
-    await ChatService.setMuteNotifications(chatId: chatId, muted: newMuted);
+    await NotificationSettingsProvider.instance.setMuteState(
+      chatId,
+      newMuted ? MuteState.muted : MuteState.notMuted,
+    );
   }
 }

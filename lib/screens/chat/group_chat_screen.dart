@@ -857,7 +857,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         widget.activeTopic != null ||
         (instant?.chatDetails?.isForum ?? instant?.chat?.isForum ?? false);
     _activeTopic = widget.activeTopic;
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
           widget.chatId,
           chatType: 'group',
         ) ||
@@ -1970,7 +1970,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     _isForum = chat.isForum || _activeTopic != null;
     _unreadMentionsCount = chat.unreadMentionsCount;
     _unreadReactionsCount = chat.unreadReactionsCount;
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
       widget.chatId,
       chatType: 'group',
     );
@@ -5916,7 +5916,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     );
     if (mounted) {
       setState(() {
-        _isMuted = NotificationSettingsProvider().isChatMuted(
+        _isMuted = NotificationSettingsProvider.instance.isChatMuted(
           widget.chatId,
           chatType: 'group',
         );

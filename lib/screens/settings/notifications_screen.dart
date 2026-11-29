@@ -187,7 +187,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             final exceptions = provider.exceptions;
 
             final privateExCount = exceptions.where((e) => e.chatType == 'private').length;
-            final groupExCount = exceptions.where((e) => e.chatType == 'group').length;
+            final groupExCount = exceptions
+                .where((e) => e.chatType == 'group' || e.chatType == 'supergroup')
+                .length;
             final channelExCount = exceptions.where((e) => e.chatType == 'channel').length;
 
             return ListView(
