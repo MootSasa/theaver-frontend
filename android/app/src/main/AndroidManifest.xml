@@ -67,6 +67,14 @@ android:networkSecurityConfig="@xml/network_security_config">
             android:name="com.google.firebase.messaging.default_notification_color"
             android:resource="@color/notification_icon_color" />
 
+        <!-- Huawei HMS Push Kit App ID & CP ID -->
+        <meta-data
+            android:name="com.huawei.hms.client.appid"
+            android:value="appid=119098155" />
+        <meta-data
+            android:name="com.huawei.hms.client.cpid"
+            android:value="cpid=20007000029702303" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

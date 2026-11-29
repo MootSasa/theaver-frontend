@@ -2,10 +2,13 @@ package app.theaver.messenger
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import app.theaver.messenger.notifications.CallNotificationRenderer
 import app.theaver.messenger.notifications.ChatNotificationRenderer
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 
 /**
  * MethodChannel handler for push service detection.
@@ -40,6 +43,9 @@ class PushDetectorHandler(private val context: Context) {
                     }
                     "isHuaweiDevice" -> {
                         result.success(isHuaweiDevice())
+                    }
+                    "getHmsToken" -> {
+                        fetchHmsToken(result)
                     }
                     "cancelChatNotifications" -> {
                         val chatId = call.argument<String>("chat_id") ?: ""
@@ -198,6 +204,60 @@ class PushDetectorHandler(private val context: Context) {
         val manufacturer = android.os.Build.MANUFACTURER.lowercase()
         val brand = android.os.Build.BRAND.lowercase()
         return manufacturer.contains("huawei") || brand.contains("huawei") || brand.contains("honor")
+    }
+
+    private fun resolveHmsAppId(): String {
+        try {
+            val clazz = Class.forName("com.huawei.agconnect.config.AGConnectServicesConfig")
+            val fromContext = clazz.getMethod("fromContext", Context::class.java)
+            val cfg = fromContext.invoke(null, context.applicationContext)
+            val getString = clazz.getMethod("getString", String::class.java)
+            val appId = (getString.invoke(cfg, "client/app_id") as? String)
+                ?.trim()
+                ?.removePrefix("appid=")
+                .orEmpty()
+            if (appId.isNotEmpty() && appId != "000000000") {
+                return appId
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            val json = context.assets.open("agconnect-services.json").bufferedReader().use { it.readText() }
+            val obj = JSONObject(json)
+            val appId = (
+                obj.optJSONObject("client")?.optString("app_id")
+                    ?: obj.optJSONObject("app_info")?.optString("app_id")
+                )
+                .orEmpty()
+                .trim()
+                .removePrefix("appid=")
+            if (appId.isNotEmpty() && appId != "000000000") {
+                return appId
+            }
+        } catch (_: Throwable) {}
+
+        return "119098155"
+    }
+
+    private fun fetchHmsToken(result: MethodChannel.Result) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        Thread {
+            val token: String? = try {
+                val appId = resolveHmsAppId()
+                val clazz = Class.forName("com.huawei.hms.aaid.HmsInstanceId")
+                val getInstance = clazz.getMethod("getInstance", Context::class.java)
+                val instance = getInstance.invoke(null, context.applicationContext)
+                val getToken = clazz.getMethod("getToken", String::class.java, String::class.java)
+                (getToken.invoke(instance, appId, "HCM") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            } catch (_: Throwable) {
+                null
+            }
+            mainHandler.post {
+                try {
+                    result.success(token)
+                } catch (_: Throwable) {}
+            }
+        }.start()
     }
 
     private fun openNotificationSettings(channelId: String?) {

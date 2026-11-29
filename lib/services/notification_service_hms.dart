@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:huawei_push/huawei_push.dart';
 
 /// Сервис Huawei Push Kit для устройств без Google Play Services.
@@ -16,6 +17,9 @@ class HMSPushService {
   }
   factory HMSPushService() => _instance;
   static final HMSPushService _instance = HMSPushService._internal();
+
+  static const MethodChannel _detectorChannel =
+      MethodChannel('app.theaver.messenger/push_detector');
 
   final StreamController<String> _tokenController =
       StreamController<String>.broadcast();
@@ -75,11 +79,34 @@ class HMSPushService {
     }
   }
 
+  Future<String?> _getNativeHmsToken() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final token = await _detectorChannel
+          .invokeMethod<String>('getHmsToken')
+          .timeout(const Duration(seconds: 6));
+      final clean = token?.trim();
+      if (clean != null && clean.isNotEmpty) {
+        _token = clean;
+        _tokenController.add(clean);
+        return clean;
+      }
+    } catch (e) {
+      debugPrint('HMSPushService: native getHmsToken error: $e');
+    }
+    return null;
+  }
+
   /// Получить HMS Push токен
   Future<String?> getToken() async {
     if (!Platform.isAndroid) return null;
     if (_token != null && _token!.isNotEmpty) {
       return _token;
+    }
+
+    final direct = await _getNativeHmsToken();
+    if (direct != null && direct.isNotEmpty) {
+      return direct;
     }
 
     final completer = Completer<String?>();
@@ -103,10 +130,14 @@ class HMSPushService {
         Push.getToken('');
       }
 
-      return await completer.future.timeout(
+      final streamToken = await completer.future.timeout(
         const Duration(seconds: 6),
         onTimeout: () => _token,
       );
+      if (streamToken != null && streamToken.isNotEmpty) {
+        return streamToken;
+      }
+      return await _getNativeHmsToken() ?? _token;
     } catch (e) {
       debugPrint('HMSPushService: getToken failed: $e');
       return _token;

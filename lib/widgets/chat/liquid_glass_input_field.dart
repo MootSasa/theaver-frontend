@@ -1206,79 +1206,81 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
           );
         }
 
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            if (widget.isSending || isSlowmodeLocked) return;
-            if (canSend) {
-              widget.onSend?.call();
-            } else {
-              _toggleMediaMode();
-            }
-          },
-          onLongPressStart: (details) {
-            if (widget.isSending) return;
-            if (canSend) {
-              if (widget.onSendLongPress != null) {
-                HapticUtils.impact();
-                widget.onSendLongPress!();
+        return TextFieldTapRegion(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              if (widget.isSending || isSlowmodeLocked) return;
+              if (canSend) {
+                widget.onSend?.call();
+              } else {
+                _toggleMediaMode();
               }
-              return;
-            }
-            if (isSlowmodeLocked) return;
-            if (_isVideoMode) {
-              widget.onStartVideoRecord?.call();
-            } else {
-              widget.onStartVoiceRecord?.call();
-              widget.onVoice?.call();
-            }
-          },
-          onLongPressMoveUpdate: (details) {
-            if (canSend || widget.isSending || isSlowmodeLocked) return;
-            if (_isVideoMode) {
-              widget.onVideoRecordMove?.call(details.offsetFromOrigin);
-            } else {
-              widget.onVoiceRecordMove?.call(details.offsetFromOrigin);
-            }
-          },
-          onLongPressEnd: (details) {
-            if (canSend || widget.isSending || isSlowmodeLocked) return;
-            if (_isVideoMode) {
-              widget.onVideoRecordEnd?.call();
-            } else {
-              widget.onVoiceRecordEnd?.call();
-            }
-          },
-          onLongPressCancel: () {
-            if (canSend || widget.isSending || isSlowmodeLocked) return;
-            if (_isVideoMode) {
-              widget.onVideoRecordCancel?.call();
-            } else {
-              widget.onVoiceRecordCancel?.call();
-            }
-          },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutCubic,
-            width: _kActionButtonSize,
-            height: _kActionButtonSize,
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: AnimatedSwitcher(
+            },
+            onLongPressStart: (details) {
+              if (widget.isSending) return;
+              if (canSend) {
+                if (widget.onSendLongPress != null) {
+                  HapticUtils.impact();
+                  widget.onSendLongPress!();
+                }
+                return;
+              }
+              if (isSlowmodeLocked) return;
+              if (_isVideoMode) {
+                widget.onStartVideoRecord?.call();
+              } else {
+                widget.onStartVoiceRecord?.call();
+                widget.onVoice?.call();
+              }
+            },
+            onLongPressMoveUpdate: (details) {
+              if (canSend || widget.isSending || isSlowmodeLocked) return;
+              if (_isVideoMode) {
+                widget.onVideoRecordMove?.call(details.offsetFromOrigin);
+              } else {
+                widget.onVoiceRecordMove?.call(details.offsetFromOrigin);
+              }
+            },
+            onLongPressEnd: (details) {
+              if (canSend || widget.isSending || isSlowmodeLocked) return;
+              if (_isVideoMode) {
+                widget.onVideoRecordEnd?.call();
+              } else {
+                widget.onVoiceRecordEnd?.call();
+              }
+            },
+            onLongPressCancel: () {
+              if (canSend || widget.isSending || isSlowmodeLocked) return;
+              if (_isVideoMode) {
+                widget.onVideoRecordCancel?.call();
+              } else {
+                widget.onVoiceRecordCancel?.call();
+              }
+            },
+            child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
-              switchInCurve: Curves.easeOutBack,
-              switchOutCurve: Curves.easeInCubic,
-              transitionBuilder: (child, animation) => ScaleTransition(
-                scale: Tween<double>(begin: 0.4, end: 1.0).animate(animation),
-                child: FadeTransition(
-                  opacity: animation,
-                  child: child,
-                ),
+              curve: Curves.easeOutCubic,
+              width: _kActionButtonSize,
+              height: _kActionButtonSize,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
               ),
-              child: activeIcon,
+              alignment: Alignment.center,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                switchInCurve: Curves.easeOutBack,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) => ScaleTransition(
+                  scale: Tween<double>(begin: 0.4, end: 1.0).animate(animation),
+                  child: FadeTransition(
+                    opacity: animation,
+                    child: child,
+                  ),
+                ),
+                child: activeIcon,
+              ),
             ),
           ),
         );

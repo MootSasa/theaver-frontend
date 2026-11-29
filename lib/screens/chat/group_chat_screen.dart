@@ -376,6 +376,9 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       ? DraftService.topicKey(widget.chatId, _activeTopicId!)
       : widget.chatId;
   bool _suppressDraftSave = false;
+  String _lastControllerDraftText = '';
+  List<MessageEntity> _lastControllerDraftEntities = const [];
+  String? _lastSyncedRemoteDraftText;
   String? _pendingDraftReplyId;
   StreamSubscription<({String chatId, ChatDraft? draft})>? _draftRemoteSub;
   ({
@@ -674,11 +677,24 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   }
 
   void _applyRemoteDraft(ChatDraft? draft) {
-    if (!mounted || _isEditing || _inputFocusNode.hasFocus) return;
+    if (!mounted || _isEditing) return;
+    final bool isClearing = draft == null || draft.isEmpty;
+    if (isClearing) {
+      final hasUnsyncedLocalEdit = _inputFocusNode.hasFocus &&
+          DraftService().hasPendingLocalChanges(_draftKey) &&
+          _messageController.cleanText.trimRight() !=
+              (_lastSyncedRemoteDraftText ?? '').trimRight();
+      if (hasUnsyncedLocalEdit) return;
+    } else if (_inputFocusNode.hasFocus) {
+      return;
+    }
     _suppressDraftSave = true;
     try {
-      if (draft == null || draft.isEmpty) {
+      if (isClearing) {
         _messageController.clear();
+        _lastControllerDraftText = '';
+        _lastControllerDraftEntities = const [];
+        _lastSyncedRemoteDraftText = null;
         setState(() {
           _replyToMessage = null;
           _pendingDraftReplyId = null;
@@ -689,6 +705,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         });
       } else {
         _messageController.loadMessage(draft.text, draft.entities);
+        _lastControllerDraftText = _messageController.cleanText;
+        _lastControllerDraftEntities =
+            List<MessageEntity>.from(_messageController.entities);
+        _lastSyncedRemoteDraftText = draft.text;
         Message? resolvedReply;
         if (draft.replyToMessageId != null &&
             draft.replyToMessageId!.isNotEmpty) {
@@ -754,6 +774,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     try {
       if (draft != null && draft.isNotEmpty) {
         _messageController.loadMessage(draft.text, draft.entities);
+        _lastControllerDraftText = _messageController.cleanText;
+        _lastControllerDraftEntities =
+            List<MessageEntity>.from(_messageController.entities);
+        _lastSyncedRemoteDraftText = draft.text;
         _replyToMessage = null;
         _pendingDraftReplyId =
             (draft.replyToMessageId != null &&
@@ -773,6 +797,9 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         }
       } else {
         _messageController.clear();
+        _lastControllerDraftText = '';
+        _lastControllerDraftEntities = const [];
+        _lastSyncedRemoteDraftText = null;
         _replyToMessage = null;
         _pendingDraftReplyId = null;
         _isQuote = false;
@@ -960,6 +987,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     if (draft != null && draft.isNotEmpty) {
       _suppressDraftSave = true;
       _messageController.loadMessage(draft.text, draft.entities);
+      _lastControllerDraftText = _messageController.cleanText;
+      _lastControllerDraftEntities =
+          List<MessageEntity>.from(_messageController.entities);
+      _lastSyncedRemoteDraftText = draft.text;
       _suppressDraftSave = false;
       if (_replyToMessage == null &&
           draft.replyToMessageId != null &&
@@ -3286,7 +3317,24 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   }
 
   void _onControllerDraftSync() {
-    _saveCurrentDraft();
+    final cleanText = _messageController.cleanText;
+    final entities = _messageController.entities;
+    if (_suppressDraftSave || _isEditing) {
+      _lastControllerDraftText = cleanText;
+      _lastControllerDraftEntities = List<MessageEntity>.from(entities);
+      _updateMentionAutocompleteState();
+      return;
+    }
+    if (cleanText != _lastControllerDraftText ||
+        !DraftService.sameEntities(entities, _lastControllerDraftEntities)) {
+      _lastControllerDraftText = cleanText;
+      _lastControllerDraftEntities = List<MessageEntity>.from(entities);
+      if (_lastSyncedRemoteDraftText != null &&
+          cleanText.trimRight() != _lastSyncedRemoteDraftText!.trimRight()) {
+        _lastSyncedRemoteDraftText = null;
+      }
+      _saveCurrentDraft();
+    }
     _updateMentionAutocompleteState();
   }
 
@@ -4077,13 +4125,19 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _firstUnreadFeedIndex = -1;
       });
       if (!preserveComposerDraft) {
+        _lastControllerDraftText = '';
+        _lastControllerDraftEntities = const [];
+        _lastSyncedRemoteDraftText = null;
         _messageController.clear();
       }
     } finally {
       _suppressDraftSave = false;
     }
     if (!preserveComposerDraft) {
-      DraftService().clearLocalDraftOnSend(_draftKey);
+      DraftService().clearLocalDraftOnSend(
+        _draftKey,
+        sentText: effectiveContentText,
+      );
     } else if (replyTo != null) {
       _saveCurrentDraft(immediate: true);
     }
@@ -8164,11 +8218,14 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           _quoteLength = 0;
         });
       }
+      _lastControllerDraftText = '';
+      _lastControllerDraftEntities = const [];
+      _lastSyncedRemoteDraftText = null;
       _messageController.clear();
     } finally {
       _suppressDraftSave = false;
     }
-    DraftService().clearLocalDraftOnSend(_draftKey);
+    DraftService().clearLocalDraftOnSend(_draftKey, sentText: parsedText);
     unawaited(_loadScheduledCount());
     if (mounted) {
       GlassToastService().show(context, 'Сообщение запланировано');
@@ -8454,6 +8511,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                 );
                 if (!ctx.mounted) return;
                 if (ok) {
+                  final sentInlineText = _messageController.cleanText;
                   _suppressDraftSave = true;
                   try {
                     if (_replyToMessage != null && mounted) {
@@ -8466,12 +8524,18 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                         _quoteLength = 0;
                       });
                     }
+                    _lastControllerDraftText = '';
+                    _lastControllerDraftEntities = const [];
+                    _lastSyncedRemoteDraftText = null;
                     _messageController.clear();
                     _inlineQueryController.clear();
                   } finally {
                     _suppressDraftSave = false;
                   }
-                  DraftService().clearLocalDraftOnSend(_draftKey);
+                  DraftService().clearLocalDraftOnSend(
+                    _draftKey,
+                    sentText: sentInlineText,
+                  );
                 } else {
                   GlassToastService().show(
                     ctx,

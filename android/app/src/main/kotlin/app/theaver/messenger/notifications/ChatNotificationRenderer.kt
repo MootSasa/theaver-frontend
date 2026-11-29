@@ -548,16 +548,38 @@ object ChatNotificationRenderer {
     fun cancelChat(context: Context, chatId: String) {
         val store = NotificationStore(context)
         store.clearChat(chatId)
+        val tag = tagFor(chatId)
         val nm = NotificationManagerCompat.from(context)
-        nm.cancel(tagFor(chatId), 0)
+        nm.cancel(tag, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                sysNm?.activeNotifications?.forEach { sbn ->
+                    if (sbn.tag == tag) {
+                        nm.cancel(sbn.tag, sbn.id)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
         updateSummary(context, store)
     }
 
     fun cancelAll(context: Context) {
         val store = NotificationStore(context)
-        store.activeNotificationChats.forEach { NotificationManagerCompat.from(context).cancel(tagFor(it), 0) }
+        val nm = NotificationManagerCompat.from(context)
+        store.activeNotificationChats.forEach { nm.cancel(tagFor(it), 0) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                sysNm?.activeNotifications?.forEach { sbn ->
+                    if (sbn.tag?.startsWith("chat_") == true) {
+                        nm.cancel(sbn.tag, sbn.id)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
         store.clearAll()
-        NotificationManagerCompat.from(context).cancel(SUMMARY_TAG, SUMMARY_ID)
+        nm.cancel(SUMMARY_TAG, SUMMARY_ID)
     }
 
     // ======================= Intents =======================
