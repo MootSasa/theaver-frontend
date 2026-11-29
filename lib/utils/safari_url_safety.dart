@@ -17,7 +17,7 @@ enum ExternalSchemeKind {
   tel,
   mailto,
   sms,
-  telegram,
+  externalMessenger,
   appIntent,
   customApp,
 }
@@ -479,7 +479,7 @@ abstract final class SafariUrlSafetyAnalyzer {
 
     if (scheme == 'tg' || scheme == 'ton') {
       return SafariExternalSchemeInfo(
-        kind: ExternalSchemeKind.telegram,
+        kind: ExternalSchemeKind.externalMessenger,
         scheme: scheme,
         title: AppLocalizations.trStatic(
           'browser_ext_other_app_title',

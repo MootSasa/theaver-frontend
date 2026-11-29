@@ -19,5 +19,7 @@ class WebNotificationHelper {
     bool requireInteraction = false,
   }) {}
 
+  static void updateBadgeCount(int count) {}
+
   static void playNotificationSound() {}
 }

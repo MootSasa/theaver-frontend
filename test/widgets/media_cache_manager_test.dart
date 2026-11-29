@@ -117,7 +117,7 @@ void main() {
     });
   });
 
-  group('Canonical Cache Keys, Cross-Extension Aliasing & Telegram Auto-Download Rules', () {
+  group('Canonical Cache Keys, Cross-Extension Aliasing & Auto-Download Rules', () {
     test('equivalent media URL forms map to one canonical key and hit seeded cache', () async {
       final src = File('${testDir.path}/demo_src.mp4');
       await src.writeAsBytes([7, 8, 9, 10, 11]);
@@ -192,7 +192,7 @@ void main() {
       expect(await hit.readAsBytes(), [1, 2, 3, 4, 5, 6]);
     });
 
-    test('shouldAutoDownload enforces Telegram null/zero size guards per media type', () async {
+    test('shouldAutoDownload enforces null/zero size guards per media type', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       await SettingsService().init();
       await SettingsService().saveStorageSettings(

@@ -11,7 +11,7 @@ import 'package:flutter/services.dart';
 import '../../services/glass_toast_service.dart';
 import '../../widgets/chat/forward_options_sheet.dart';
 import '../../widgets/chat/send_options_popup.dart';
-import '../../widgets/chat/telegram_delete_messages_sheet.dart';
+import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import 'pinned_messages_screen.dart';
 import 'scheduled_messages_screen.dart';
@@ -95,7 +95,7 @@ import '../../widgets/chat/forward_chat_picker_sheet.dart';
 import '../../widgets/chat/live_chat_call_banner.dart';
 import '../../widgets/chat/message_reply_info.dart';
 import '../../widgets/chat/pinned_message_banner.dart';
-import '../../widgets/message/telegram_service_message_widget.dart';
+import '../../widgets/message/theav_service_message_widget.dart';
 import 'media_send_screen.dart';
 import 'poll_create_screen.dart';
 import '../../services/tiling_layout_controller.dart';
@@ -857,7 +857,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         widget.activeTopic != null ||
         (instant?.chatDetails?.isForum ?? instant?.chat?.isForum ?? false);
     _activeTopic = widget.activeTopic;
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
           widget.chatId,
           chatType: 'group',
         ) ||
@@ -1970,7 +1970,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     _isForum = chat.isForum || _activeTopic != null;
     _unreadMentionsCount = chat.unreadMentionsCount;
     _unreadReactionsCount = chat.unreadReactionsCount;
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
       widget.chatId,
       chatType: 'group',
     );
@@ -2806,7 +2806,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       setState(() {
         _unreadCount = newUnreadCount;
         // Keep _showUnreadDivider and _firstUnreadMessageId during the active chat session
-        // (Telegram behavior: banner stays until user sends a message or leaves chat).
+        // (Theaver behavior: banner stays until user sends a message or leaves chat).
         _updateFeedItems();
       });
       try {
@@ -3152,7 +3152,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _typingAction = action;
       });
 
-      // Clear typing indicator after 4 seconds (Telegram-like smooth window)
+      // Clear typing indicator after 4 seconds (classic smooth window)
       _typingTimer?.cancel();
       _typingTimer = Timer(const Duration(seconds: 4), () {
         if (mounted) {
@@ -5433,7 +5433,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     }
   }
 
-  /// Opens the Telegram-style chat media calendar when tapping a date pill
+  /// Opens the Theaver chat media calendar when tapping a date pill
   Future<void> _openCalendarForDate(DateTime initialDate) async {
     HapticUtils.selection();
     final selectedDay = await ChatHistoryCalendar.show(
@@ -5916,7 +5916,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     );
     if (mounted) {
       setState(() {
-        _isMuted = NotificationSettingsProvider().isChatMuted(
+        _isMuted = NotificationSettingsProvider.instance.isChatMuted(
           widget.chatId,
           chatType: 'group',
         );
@@ -6402,7 +6402,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                 ),
                 child: Center(
                   child: SingleChildScrollView(
-                    child: TelegramChatCreatedIntroCard(
+                    child: TheavChatCreatedIntroCard(
                       isChannel: false,
                       title: displayName,
                       description: _groupDescription,
@@ -6993,7 +6993,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         !_isLoadingMore) {
       final title = displayName ??
           (widget.groupName ?? (_groupName.isNotEmpty ? _groupName : 'Group'));
-      return TelegramChatCreatedIntroCard(
+      return TheavChatCreatedIntroCard(
         isChannel: false,
         title: title,
         description: _groupDescription,
@@ -7539,7 +7539,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       items.add(
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
-          child: TelegramServiceMessageWidget(
+          child: TheavServiceMessageWidget(
             key: key,
             message: message,
             isChannel: false,
@@ -7922,7 +7922,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                     .isAfter(DateTime.now().subtract(const Duration(seconds: 2))) ??
                 false));
     items.add(
-      TelegramMessageEntrance(
+      TheavMessageEntrance(
         key: ValueKey('entrance_${message.localId ?? message.id}'),
         animate: isNewMessage,
         isMe: isMe,
@@ -10116,7 +10116,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           }()
         : null;
 
-    final res = await showTelegramDeleteMessagesSheet(
+    final res = await showTheavDeleteMessagesSheet(
       context: context,
       messageCount: targets.length,
       chatType: 'group',

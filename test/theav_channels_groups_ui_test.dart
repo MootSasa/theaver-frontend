@@ -13,13 +13,13 @@ import 'package:theaver/widgets/chat/channel_bottom_capsule_bar.dart';
 import 'package:theaver/widgets/chat/channel_post_card.dart';
 import 'package:theaver/widgets/chat/chat_input_bar.dart';
 import 'package:theaver/widgets/chat/chat_list_tile_item.dart';
-import 'package:theaver/widgets/chat/telegram_avatar_stack.dart';
+import 'package:theaver/widgets/chat/theav_avatar_stack.dart';
 import 'package:theaver/widgets/message/bubble_tail_painter.dart';
 import 'package:theaver/widgets/message/group_message_avatar_row.dart';
 import 'package:theaver/widgets/message/media_album_widget.dart';
 import 'package:theaver/widgets/message/message_bubble.dart';
 import 'package:theaver/widgets/message/message_status_widget.dart';
-import 'package:theaver/widgets/message/telegram_service_message_widget.dart';
+import 'package:theaver/widgets/message/theav_service_message_widget.dart';
 import 'package:theaver/widgets/tiling/tile_viewport_scope.dart';
 import 'package:theaver/widgets/user/avatar_with_status.dart';
 
@@ -108,7 +108,7 @@ Message _makeMessage({
   String chatId = 'chat-1',
   String senderId = 'user-1',
   String senderName = 'Alice',
-  String content = 'Hello Telegram UI',
+  String content = 'Hello Theaver UI',
   String messageType = 'text',
   bool isEdited = false,
   String? createdAt,
@@ -415,7 +415,7 @@ void main() {
   });
 
   group('ChannelPostCard', () {
-    test('formatViewsCount and formatCommentsLabel format compact Telegram strings', () {
+    test('formatViewsCount and formatCommentsLabel format compact counter strings', () {
       expect(ChannelPostCard.formatViewsCount(0), '0');
       expect(ChannelPostCard.formatViewsCount(942), '942');
       expect(ChannelPostCard.formatViewsCount(1400), '1.4K');
@@ -559,7 +559,7 @@ void main() {
       expect(find.text('Прокомментировать'), findsOneWidget);
       expect(find.byType(iconoir.ChatBubble), findsOneWidget);
       expect(find.byType(iconoir.NavArrowRight), findsOneWidget);
-      expect(find.byType(TelegramAvatarStack), findsNothing);
+      expect(find.byType(TheavAvatarStack), findsNothing);
 
       await tester.tap(find.text('Прокомментировать'));
       await tester.pump();
@@ -594,7 +594,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('5 комментариев'), findsOneWidget);
-      expect(find.byType(TelegramAvatarStack), findsOneWidget);
+      expect(find.byType(TheavAvatarStack), findsOneWidget);
       expect(find.byType(iconoir.NavArrowRight), findsOneWidget);
     });
 
@@ -878,7 +878,7 @@ void main() {
     });
   });
 
-  group('TelegramServiceMessageWidget & TelegramChatCreatedIntroCard', () {
+  group('TheavServiceMessageWidget & TheavChatCreatedIntroCard', () {
     testWidgets('renders service events and fires pin/photo/user callbacks', (tester) async {
       String? pinnedMsgId;
       String? tappedUserId;
@@ -945,21 +945,21 @@ void main() {
           SingleChildScrollView(
             child: Column(
               children: [
-                TelegramServiceMessageWidget(message: createdMsg),
-                TelegramServiceMessageWidget(
+                TheavServiceMessageWidget(message: createdMsg),
+                TheavServiceMessageWidget(
                   message: photoMsg,
                   onTapPhoto: (url) => tappedPhotoUrl = url,
                 ),
-                TelegramServiceMessageWidget(message: titleMsg),
-                TelegramServiceMessageWidget(
+                TheavServiceMessageWidget(message: titleMsg),
+                TheavServiceMessageWidget(
                   message: pinnedMsg,
                   onTapPinnedMessage: (id) => pinnedMsgId = id,
                 ),
-                TelegramServiceMessageWidget(
+                TheavServiceMessageWidget(
                   message: memberMsg,
                   onTapUser: (id) => tappedUserId = id,
                 ),
-                TelegramServiceMessageWidget(message: voiceEndMsg),
+                TheavServiceMessageWidget(message: voiceEndMsg),
               ],
             ),
           ),
@@ -989,19 +989,19 @@ void main() {
       expect(tappedPhotoUrl, startsWith('data:image/png;base64,'));
     });
 
-    testWidgets('TelegramChatCreatedIntroCard renders channel and group intro cards',
+    testWidgets('TheavChatCreatedIntroCard renders channel and group intro cards',
         (tester) async {
       await tester.pumpWidget(
         _wrapTestApp(
           const SingleChildScrollView(
             child: Column(
               children: [
-                TelegramChatCreatedIntroCard(
+                TheavChatCreatedIntroCard(
                   isChannel: true,
                   title: 'News Hub',
                   description: 'Daily updates',
                 ),
-                TelegramChatCreatedIntroCard(
+                TheavChatCreatedIntroCard(
                   isChannel: false,
                   title: 'Dev Crew',
                 ),

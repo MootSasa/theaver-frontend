@@ -43,7 +43,6 @@ import '../../services/profile_instant_cache.dart';
 import '../../services/peer_customization_cache.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../services/notification_settings_provider.dart';
-import '../../services/settings_service.dart';
 import '../../services/search_service.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../utils/date_time_utils.dart';
@@ -96,7 +95,7 @@ enum ProfileEntityType {
   system,
 }
 
-/// Универсальный экран профиля в стиле Telegram (свой профиль, собеседник, группа, канал).
+/// Универсальный экран профиля в фирменном стиле (свой профиль, собеседник, группа, канал).
 ///
 /// Поддерживает:
 /// - **Liquid Glass** (`liquid_glass_easy: ^5.0.0`, режимы `full` и `lite`) и **Material Design**.
@@ -122,6 +121,7 @@ class ProfileScreen extends StatefulWidget {
   final VoidCallback? onVideoCall;
   final VoidCallback? onSearchInChat;
   final ValueChanged<String>? onJumpToMessageId;
+  final int? initialSectionIndexOverride;
 
   const ProfileScreen({
     Key? key,
@@ -138,6 +138,7 @@ class ProfileScreen extends StatefulWidget {
     this.onVideoCall,
     this.onSearchInChat,
     this.onJumpToMessageId,
+    this.initialSectionIndexOverride,
   }) : super(key: key);
 
   @override
@@ -292,14 +293,14 @@ class ProfileScreenState extends State<ProfileScreen>
   double _pullPreviewProgress = 0.0;
   double _pullPreviewReturnStart = 0.0;
 
-  /// Демпфированный ход тяги вниз до раскрытия квадрата (`expandProgress >= 0.33` в Telegram ~ 84dp с учётом сопротивления 0.72x -> ~116dp хода пальца)
+  /// Демпфированный ход тяги вниз до раскрытия квадрата (`expandProgress >= 0.33` в Theaver ~ 84dp с учётом сопротивления 0.72x -> ~116dp хода пальца)
   double _rawExpandDrag = 0.0;
   double _overscrollGuardDrag = 0.0;
   bool _gestureStartedAtTop = true;
   static const double _expandThreshold = 84.0;
   static const double _expandPullDamping = 0.72;
 
-  /// Сдвиг/подрезка развёрнутого квадратного фото вверх до порога сворачивания (в Telegram фото сначала уходит вверх
+  /// Сдвиг/подрезка развёрнутого квадратного фото вверх до порога сворачивания (в Theaver фото сначала уходит вверх
   /// при полной ширине `screenWidth` и `borderRadius = 0`, и лишь при `expandProgress < 0.33` сворачивается в круг)
   double _collapseSlideUp = 0.0;
   double _collapseSlideReturnStart = 0.0;
@@ -313,9 +314,9 @@ class ProfileScreenState extends State<ProfileScreen>
   static const double _headerCollapseSnapExtent = 248.0;
   double _dragStartScrollOffset = 0.0;
 
-  /// Фирменные кривые Telegram (`EASE_OUT_QUINT`, `EASE_BOTH`) и мягкие вязкие кривые доводки шапки без стартового рывка
-  static const Curve _kTelegramEaseOutQuint = Cubic(0.23, 1.0, 0.32, 1.0);
-  static const Curve _kTelegramEaseBoth = Cubic(0.45, 0.0, 0.15, 1.0);
+  /// Фирменные кривые Theaver (`EASE_OUT_QUINT`, `EASE_BOTH`) и мягкие вязкие кривые доводки шапки без стартового рывка
+  static const Curve _kTheavEaseOutQuint = Cubic(0.23, 1.0, 0.32, 1.0);
+  static const Curve _kTheavEaseBoth = Cubic(0.45, 0.0, 0.15, 1.0);
   static const Curve _kGentleHeaderSettleRest = Cubic(0.32, 0.08, 0.22, 1.0);
   static const Curve _kGentleHeaderSettleMomentum =
       Cubic(0.22, 0.68, 0.24, 1.0);
@@ -381,6 +382,7 @@ class ProfileScreenState extends State<ProfileScreen>
   @override
   void initState() {
     super.initState();
+    _selectedSectionIndex = widget.initialSectionIndexOverride ?? 0;
     _entityType = _resolveEntityType();
     _showAuthorProfiles = !_isChannel;
     _resolvedChatId = widget.chatId;
@@ -428,7 +430,7 @@ class ProfileScreenState extends State<ProfileScreen>
       upperBound: 1.0,
     );
     _pullPreviewController.addListener(() {
-      final t = _kTelegramEaseOutQuint.transform(_pullPreviewController.value);
+      final t = _kTheavEaseOutQuint.transform(_pullPreviewController.value);
       setState(() {
         _pullPreviewProgress = _pullPreviewReturnStart * (1.0 - t);
       });
@@ -441,7 +443,7 @@ class ProfileScreenState extends State<ProfileScreen>
       upperBound: 1.0,
     );
     _collapseSlideController.addListener(() {
-      final t = _kTelegramEaseOutQuint.transform(_collapseSlideController.value);
+      final t = _kTheavEaseOutQuint.transform(_collapseSlideController.value);
       setState(() {
         _collapseSlideUp = _collapseSlideReturnStart * (1.0 - t);
       });
@@ -2637,20 +2639,6 @@ class ProfileScreenState extends State<ProfileScreen>
         onMuteChanged: (val) async {
           if (mounted) {
             setState(() => _isMuted = val);
-            try {
-              final notifProvider = Provider.of<NotificationSettingsProvider?>(
-                context,
-                listen: false,
-              );
-              if (notifProvider != null) {
-                unawaited(
-                  notifProvider.setMuteState(
-                    cid,
-                    val ? MuteState.muted : MuteState.notMuted,
-                  ),
-                );
-              }
-            } catch (_) {}
           }
           final prefs = await SharedPreferences.getInstance();
           await prefs.setBool('muted_chat_$cid', val);
@@ -5024,7 +5012,7 @@ class ProfileScreenState extends State<ProfileScreen>
 
   double _collapseTriggerDistanceFor(double screenWidth, double topOffset) {
     final expandRange = math.max(150.0, screenWidth - (topOffset + 110.0));
-    // В Telegram (`ProfileActivity.java:8736, 8750`) квадрат держится при `expandProgress >= 0.33f`,
+    // В Theaver (`ProfileActivity.java:8736, 8750`) квадрат держится при `expandProgress >= 0.33f`,
     // т.е. пока фото не ушло вверх на ~65% разницы высот между квадратом и кругом (~120..145dp).
     return (expandRange * 0.65).clamp(112.0, 165.0);
   }
@@ -5060,7 +5048,7 @@ class ProfileScreenState extends State<ProfileScreen>
         .animateTo(
       target,
       duration: Duration(milliseconds: durationMs),
-      curve: _kTelegramEaseBoth,
+      curve: _kTheavEaseBoth,
     )
         .then((_) {
       if (mounted && !_expandController.isAnimating) {
@@ -5081,7 +5069,7 @@ class ProfileScreenState extends State<ProfileScreen>
     });
   }
 
-  /// Двухфазное сворачивание Telegram (`ProfileActivity.java:8848-8905`):
+  /// Двухфазное сворачивание Theaver (`ProfileActivity.java:8848-8905`):
   /// после того как полноширинное фото ушло вверх на `_collapseSlideUp` (`expandProgress < 0.33`),
   /// фиксирует текущую высоту подрезанного фото `_collapseMorphStartSlideUp` и плавно сворачивает
   /// прямоугольник в круг `110dp` кривой `EASE_BOTH` за `~250ms` без малейшего скачка размеров.
@@ -5111,7 +5099,7 @@ class ProfileScreenState extends State<ProfileScreen>
         .animateTo(
       0.0,
       duration: Duration(milliseconds: durationMs),
-      curve: _kTelegramEaseBoth,
+      curve: _kTheavEaseBoth,
     )
         .then((_) {
       if (mounted && !_expandController.isAnimating && !_isAvatarExpanded) {
@@ -6673,7 +6661,7 @@ class ProfileScreenState extends State<ProfileScreen>
         _expandController.value = 1.0;
       }
 
-      // Фаза 1 (точно как в Telegram `ProfileActivity.java:8831-8850`):
+      // Фаза 1 (точно как в классическом мессенджере `ProfileActivity.java:8831-8850`):
       // аватарка остаётся полноширинной (`width = screenWidth`, `borderRadius = 0`),
       // плавно уезжая/подрезаясь вверх вместе с контентом на `_collapseSlideUp` (~125dp).
       // Только когда пройдено `collapseTrigger` (`expandProgress < 0.33`), включается Фаза 2 —
@@ -6745,7 +6733,7 @@ class ProfileScreenState extends State<ProfileScreen>
     _autoExpandedInCurrentGesture = false;
 
     if (_isAvatarExpanded) {
-      // В Telegram до порога `expandProgress < 0.33` отпускание пальца плавно возвращает фото вниз (`EASE_OUT_QUINT`),
+      // В Theaver до порога `expandProgress < 0.33` отпускание пальца плавно возвращает фото вниз (`EASE_OUT_QUINT`),
       // а резкий уверенный свайп вверх (`velocity <= -920`) сворачивает аватарку в круг.
       if (velocity <= -920.0 && _collapseSlideUp >= 18.0) {
         _triggerAutoCollapse(velocity: velocity);

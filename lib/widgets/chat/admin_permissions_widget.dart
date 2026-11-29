@@ -6,7 +6,7 @@ import '../../services/chat_service.dart';
 import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
 
-/// Granular Telegram-style administrator permissions editor, supporting custom
+/// Granular Theaver administrator permissions editor, supporting custom
 /// rank title (`adminTitle`, up to 16 chars) and anonymous group admin mode.
 class AdminPermissionsWidget extends StatefulWidget {
   /// Backwards-compatible map input (`can_change_info`, `can_delete_messages`, ...).

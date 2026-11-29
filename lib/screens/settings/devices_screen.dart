@@ -148,6 +148,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
             country: country,
             countryCode: serverSession['country_code']?.toString(),
             appVersion: serverSession['app_version']?.toString(),
+            apiId: (serverSession['api_id'] as num?)?.toInt(),
+            clientAppName: serverSession['client_app_name']?.toString(),
+            isOfficialClient: serverSession['is_official_client'] != false,
           ));
         }
 
@@ -761,12 +764,161 @@ class _DevicesScreenState extends State<DevicesScreen> {
     );
   }
 
+  Future<void> _showSessionDetailsSheet(DeviceSession session) async {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final osText = session.osVersion.isNotEmpty
+        ? '${session.os} ${session.osVersion}'
+        : session.os;
+    final locationDisplay = <String>[
+      if (session.location != null && session.location!.isNotEmpty) session.location!,
+      if (session.ipAddress != null && session.ipAddress!.isNotEmpty) session.ipAddress!,
+    ];
+    final appTitle = (session.clientAppName != null && session.clientAppName!.isNotEmpty)
+        ? session.clientAppName!
+        : osText;
+
+    await showTheavModalSheet<void>(
+      context: context,
+      title: session.deviceName,
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+      builder: (sheetCtx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                l10n.translate('devices_client_app_label'),
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  appTitle,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (!session.isOfficialClient) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    l10n.translate('devices_custom_client_badge'),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (!session.isOfficialClient && session.apiId != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              'api_id: ${session.apiId}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            session.appVersion != null && session.appVersion!.isNotEmpty
+                ? '$osText • v${session.appVersion}'
+                : osText,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _formatLastActive(session.lastActive),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          if (locationDisplay.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              locationDisplay.join(' • '),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+          if (!session.isCurrent) ...[
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(sheetCtx).pop();
+                  _handleLogout(session.id, session.deviceId);
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                ),
+                child: Text(l10n.translate('devices_terminate')),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildSessionTile({
     required DeviceSession session,
     required bool isCurrent,
     required VoidCallback onRename,
     required VoidCallback? onLogout,
   }) {
+    return DeviceSessionTile(
+      session: session,
+      isCurrent: isCurrent,
+      lastActiveLabel: _formatLastActive(session.lastActive),
+      iconBuilder: (type, color) => _buildDeviceIcon(type, color),
+      onTap: () => _showSessionDetailsSheet(session),
+      onRename: onRename,
+      onLogout: onLogout,
+    );
+  }
+}
+
+/// Renders an active device session row, displaying custom client attribution when present.
+class DeviceSessionTile extends StatelessWidget {
+  final DeviceSession session;
+  final bool isCurrent;
+  final String lastActiveLabel;
+  final Widget Function(DeviceType type, Color color)? iconBuilder;
+  final VoidCallback? onTap;
+  final VoidCallback onRename;
+  final VoidCallback? onLogout;
+
+  const DeviceSessionTile({
+    Key? key,
+    required this.session,
+    required this.isCurrent,
+    required this.lastActiveLabel,
+    this.iconBuilder,
+    this.onTap,
+    required this.onRename,
+    required this.onLogout,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l10n = context.l10n;
 
@@ -782,6 +934,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final osText = session.osVersion.isNotEmpty
         ? '${session.os} ${session.osVersion}'
         : session.os;
+    final appName = session.clientAppName?.trim() ?? '';
+    final appAndOsText = appName.isNotEmpty && appName != osText
+        ? '$appName • $osText'
+        : osText;
+
+    final iconColor = isCurrent
+        ? theme.colorScheme.onPrimaryContainer
+        : theme.colorScheme.onSurfaceVariant;
 
     return ListTile(
       leading: Container(
@@ -794,12 +954,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
           borderRadius: BorderRadius.circular(12),
         ),
         alignment: Alignment.center,
-        child: _buildDeviceIcon(
-          session.deviceType,
-          isCurrent
-              ? theme.colorScheme.onPrimaryContainer
-              : theme.colorScheme.onSurfaceVariant,
-        ),
+        child: iconBuilder != null
+            ? iconBuilder!(session.deviceType, iconColor)
+            : Icon(Icons.devices, color: iconColor, size: 22),
       ),
       title: Row(
         children: [
@@ -812,6 +969,22 @@ class _DevicesScreenState extends State<DevicesScreen> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (!session.isOfficialClient)
+            Container(
+              margin: const EdgeInsets.only(left: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                l10n.translate('devices_custom_client_badge'),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSecondaryContainer,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           if (isCurrent)
             Container(
               margin: const EdgeInsets.only(left: 8),
@@ -836,7 +1009,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              osText,
+              appAndOsText,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
@@ -851,7 +1024,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  _formatLastActive(session.lastActive),
+                  lastActiveLabel,
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -912,6 +1085,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 ),
               ],
             ),
+      onTap: onTap,
       onLongPress: onRename,
     );
   }

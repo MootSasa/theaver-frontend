@@ -63,7 +63,7 @@ import '../../services/chat_actions_helper.dart';
 import '../../services/glass_toast_service.dart';
 import '../../widgets/chat/forward_options_sheet.dart';
 import '../../widgets/chat/send_options_popup.dart';
-import '../../widgets/chat/telegram_delete_messages_sheet.dart';
+import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import 'pinned_messages_screen.dart';
 import 'scheduled_messages_screen.dart';
 import '../../services/message_context_menu_service.dart';
@@ -84,7 +84,7 @@ import '../../widgets/chat/chat_history_calendar.dart';
 import '../../widgets/chat/channel_post_card.dart';
 import '../../widgets/chat/channel_bottom_capsule_bar.dart';
 import '../../widgets/chat/live_chat_call_banner.dart';
-import '../../widgets/message/telegram_service_message_widget.dart';
+import '../../widgets/message/theav_service_message_widget.dart';
 import '../../widgets/chat/attachment_picker_bottom_sheet.dart';
 import '../../services/bot_service.dart';
 import '../../services/deep_link_service.dart';
@@ -386,7 +386,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         _hasProtectedContent,
       ),
     );
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
       widget.channelId,
       chatType: 'channel',
     );
@@ -654,7 +654,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     final instant = ChatInstantCache.instance.getSync(widget.channelId);
     final chanSnap = ProfileInstantCache.instance.getGroupSnapshotSync(widget.channelId);
 
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
           widget.channelId,
           chatType: 'channel',
         ) ||
@@ -2461,7 +2461,7 @@ class _ChannelScreenState extends State<ChannelScreen>
 
   Future<void> _refreshChannelDetails() async {
     if (mounted) {
-      final syncedMuted = NotificationSettingsProvider().isChatMuted(
+      final syncedMuted = NotificationSettingsProvider.instance.isChatMuted(
         widget.channelId,
         chatType: 'channel',
       );
@@ -4931,7 +4931,7 @@ class _ChannelScreenState extends State<ChannelScreen>
           ).then((_) {
             if (!mounted) return;
             setState(() {
-              _isMuted = NotificationSettingsProvider().isChatMuted(
+              _isMuted = NotificationSettingsProvider.instance.isChatMuted(
                 widget.channelId,
                 chatType: 'channel',
               );
@@ -4956,7 +4956,7 @@ class _ChannelScreenState extends State<ChannelScreen>
           ).then((_) {
             if (!mounted) return;
             setState(() {
-              _isMuted = NotificationSettingsProvider().isChatMuted(
+              _isMuted = NotificationSettingsProvider.instance.isChatMuted(
                 widget.channelId,
                 chatType: 'channel',
               );
@@ -5093,7 +5093,7 @@ class _ChannelScreenState extends State<ChannelScreen>
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 20),
                         child: Center(
-                          child: TelegramChatCreatedIntroCard(
+                          child: TheavChatCreatedIntroCard(
                             isChannel: true,
                             title: displayName,
                             description: _channelDescription,
@@ -5110,7 +5110,7 @@ class _ChannelScreenState extends State<ChannelScreen>
                                     .isAfter(DateTime.now().subtract(
                                         const Duration(seconds: 2))) ??
                                 false));
-                    return TelegramMessageEntrance(
+                    return TheavMessageEntrance(
                       key: ValueKey(
                           'entrance_${primary.localId ?? item.id}'),
                       animate: isNewPost,
@@ -5584,7 +5584,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         Padding(
           key: key,
           padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 12),
-          child: TelegramServiceMessageWidget(
+          child: TheavServiceMessageWidget(
             message: message,
             isChannel: true,
             onTapUser: _openUserProfileById,
@@ -5825,7 +5825,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   Future<void> _deleteMessagesWithSheet(List<Message> targets) async {
     if (targets.isEmpty) return;
     final canRevokeTargets = _canDeleteChannelPosts(targets);
-    final res = await showTelegramDeleteMessagesSheet(
+    final res = await showTheavDeleteMessagesSheet(
       context: context,
       messageCount: targets.length,
       chatType: 'channel',

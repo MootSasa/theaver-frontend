@@ -21,6 +21,7 @@ class CallNotifications {
   static const String _lastCallIdKey = 'last_incoming_call_id';
   static const String _lastCallTsKey = 'last_incoming_call_ts';
   static const MethodChannel _native = MethodChannel('app.theaver.messenger/push_detector');
+  static const MethodChannel _nativeNotifications = MethodChannel('app.theaver.messenger/native_notifications');
 
   static bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
@@ -70,8 +71,14 @@ class CallNotifications {
   }) async {
     if (_isAndroid) {
       try {
-        await _native.invokeMethod('wakeUpScreenForCall', {'enable': true});
-      } catch (_) {}
+        await _nativeNotifications.invokeMethod(
+          'showIncomingCall',
+          payload.map((k, v) => MapEntry(k, (v ?? '').toString())),
+        );
+      } catch (e) {
+        debugPrint('CallNotifications: native showIncomingCall failed: $e');
+      }
+      return;
     }
 
     FilePathAndroidBitmap? largeIcon;
@@ -153,6 +160,12 @@ class CallNotifications {
       await plugin.cancel(incomingCallId);
     } catch (_) {}
     if (_isAndroid) {
+      try {
+        await _nativeNotifications.invokeMethod('cancelCall', {
+          'call_id': callId ?? '',
+          'chat_id': chatId ?? '',
+        });
+      } catch (_) {}
       try {
         await _native.invokeMethod('cancelCallNotifications', {
           'call_id': callId ?? '',

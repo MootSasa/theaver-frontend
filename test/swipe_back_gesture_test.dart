@@ -77,7 +77,7 @@ void main() {
     TilingLayoutController.instance.closeAllChats();
   });
 
-  group('Telegram-Grade Custom Full-Screen Back Swipe Gesture', () {
+  group('Theaver Custom Full-Screen Back Swipe Gesture', () {
     testWidgets(
       '1. Jittery 120Hz/240Hz samples trigger rightward swipe-back reliably while leftward swipe triggers SwipeToReplyWrapper',
       (tester) async {
@@ -225,11 +225,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           CustomPageTransitionsTheme.customTheme.builders[TargetPlatform.android],
-          isA<TelegramSwipeBackPageTransitionsBuilder>(),
+          isA<TheavSwipeBackPageTransitionsBuilder>(),
         );
         expect(
           CustomPageTransitionsTheme.customTheme.builders[TargetPlatform.iOS],
-          isA<TelegramSwipeBackPageTransitionsBuilder>(),
+          isA<TheavSwipeBackPageTransitionsBuilder>(),
         );
 
         // Push a plain MaterialPageRoute (not SwipeBackPageRoute).

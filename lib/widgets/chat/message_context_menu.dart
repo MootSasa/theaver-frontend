@@ -23,7 +23,7 @@ import '../tiling/static_tile_cache_boundary.dart';
 import '../design_system/theav_design_system.dart';
 import 'message_seen_view.dart';
 import 'sticker_item_widget.dart';
-import 'telegram_avatar_stack.dart';
+import 'theav_avatar_stack.dart';
 
 class MessageContextMenu extends StatefulWidget {
   /// Color matrix that unpremultiplies any partially-transparent edge samples
@@ -1038,7 +1038,7 @@ class MessageContextMenuState extends State<MessageContextMenu>
             child: Stack(
               key: _stackKey,
               children: [
-                // 1. Telegram iOS Blur Backdrop + Dark Tint (or lightweight transparent barrier when enableBlur is false)
+                // 1. Theaver iOS Blur Backdrop + Dark Tint (or lightweight transparent barrier when enableBlur is false)
                 Positioned.fill(
                   child: widget.enableBlur
                       ? RepaintBoundary(
@@ -1143,7 +1143,7 @@ class MessageContextMenuState extends State<MessageContextMenu>
                     ),
                   ),
 
-                // 3. Text Selection Highlight + Telegram Teardrop Handles over the focused message
+                // 3. Text Selection Highlight + Theaver Teardrop Handles over the focused message
                 if (selectionRects.isNotEmpty) ...[
                   Positioned.fill(
                     child: IgnorePointer(
@@ -2218,7 +2218,7 @@ class MessageContextMenuState extends State<MessageContextMenu>
               ),
               if (_readers.isNotEmpty) ...[
                 const SizedBox(width: 8),
-                TelegramAvatarStack(
+                TheavAvatarStack(
                   users: _readers,
                   maxCount: 3,
                   size: 22.0,
@@ -2643,7 +2643,7 @@ class _MessageTeardropHandlePainter extends CustomPainter {
 }
 
 /// Floating context menu for selected text inside a message, modeled after
-/// [TelegramTextSelectionToolbar] with:
+/// [TheavTextSelectionToolbar] with:
 /// - Compact horizontal pill: "Копировать", "Цитировать", "Перевести" (TODO), and "⋮"
 /// - Expanded vertical menu: "Найти сообщения" (TODO), "Выбрать всё", and "Назад".
 class MessageTextSelectionToolbar extends StatefulWidget {

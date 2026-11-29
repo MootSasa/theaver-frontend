@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../settings/profile_screen.dart';
 
-/// Экран информации о группе в стиле Telegram.
+/// Экран информации о группе в фирменном стиле.
 ///
 /// Делегирует отображение в универсальный [ProfileScreen] с типом [ProfileEntityType.group],
 /// поддерживая Liquid Glass, Material Design, морфинг-капсулу разделов («Участники»,

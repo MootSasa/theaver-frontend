@@ -148,6 +148,12 @@ class WebNotificationHelper {
     }
   }
 
+  static void updateBadgeCount(int count) {
+    try {
+      web.document.title = count > 0 ? '($count) Theaver' : 'Theaver';
+    } catch (_) {}
+  }
+
   static void playNotificationSound() {
     try {
       final ctx = web.AudioContext();

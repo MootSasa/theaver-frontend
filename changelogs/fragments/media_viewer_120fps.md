@@ -1,7 +1,7 @@
 ---
 type: improved
 summary_ru: Полноэкранный просмотр фото, видео, GIF и аватарок со скоростью 120 FPS и встроенным мини-плеером
-summary_en: 120 FPS Telegram-style fullscreen viewer for photos, videos, GIFs, and avatars with floating PiP
+summary_en: 120 FPS smooth fullscreen viewer for photos, videos, GIFs, and avatars with floating PiP
 ---
 
 ### ru

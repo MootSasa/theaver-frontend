@@ -18,7 +18,7 @@ class NotificationChannels {
   static const String channels = 'channels';
   static const String mentions = 'mentions';
   static const String silent = 'messages_silent';
-  static const String incomingCalls = 'incoming_calls_v2';
+  static const String incomingCalls = 'incoming_calls_v3';
   static const String missedCalls = 'missed_calls';
   static const String appUpdates = 'app_updates';
 
@@ -26,7 +26,12 @@ class NotificationChannels {
   static const String customChatsGroup = 'custom_chats';
 
   /// Legacy channels that are no longer used.
-  static const List<String> _legacyChannels = <String>['silent', 'calls'];
+  static const List<String> _legacyChannels = <String>[
+    'silent',
+    'calls',
+    'incoming_calls_v2',
+    'theaver_silent_messages',
+  ];
 
   static const Map<String, String> _labels = <String, String>{
     privateChats: 'Личные чаты',
@@ -102,14 +107,9 @@ class NotificationChannels {
       playSound: false,
       enableVibration: false,
     ),
-    AndroidNotificationChannel(
-      incomingCalls,
-      'Входящие звонки',
-      description: 'Полноэкранные уведомления о входящих звонках',
-      importance: Importance.max,
-      playSound: true,
-      enableVibration: true,
-    ),
+    // Note: incoming_calls_v3 is created natively in CallNotificationRenderer.kt with
+    // RingtoneManager.TYPE_RINGTONE + USAGE_NOTIFICATION_RINGTONE so Flutter does not
+    // pre-create it with a short default notification sound.
     AndroidNotificationChannel(
       missedCalls,
       'Пропущенные звонки',
@@ -268,5 +268,33 @@ class NotificationChannels {
     await prefs.remove('$_prefsVersionPrefix$chatId');
     await prefs.remove('$_prefsSoundPrefix$chatId');
     await prefs.remove('$_prefsVibrationPrefix$chatId');
+    await prefs.remove('notif_chat_sound_title_$chatId');
+  }
+
+  /// Removes all custom per-chat channels and clears stored channel preferences.
+  static Future<void> removeAllChatChannels(
+      FlutterLocalNotificationsPlugin plugin) async {
+    final prefs = await SharedPreferences.getInstance();
+    final versionKeys = prefs
+        .getKeys()
+        .where((k) => k.startsWith(_prefsVersionPrefix))
+        .toList();
+    final android = (!kIsWeb && Platform.isAndroid)
+        ? plugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>()
+        : null;
+    for (final key in versionKeys) {
+      final chatId = key.substring(_prefsVersionPrefix.length);
+      final version = prefs.getInt(key);
+      if (android != null && version != null) {
+        try {
+          await android.deleteNotificationChannel(chatChannelId(chatId, version));
+        } catch (_) {}
+      }
+      await prefs.remove(key);
+      await prefs.remove('$_prefsSoundPrefix$chatId');
+      await prefs.remove('$_prefsVibrationPrefix$chatId');
+      await prefs.remove('notif_chat_sound_title_$chatId');
+    }
   }
 }

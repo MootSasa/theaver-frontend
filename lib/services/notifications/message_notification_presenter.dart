@@ -213,14 +213,17 @@ class MessageNotificationPresenter {
     MessagePresentationOptions options, {
     bool silentUpdate = false,
   }) async {
-    final customChannel = await NotificationChannels.customChannelFor(m.chatId);
-    final channelId = customChannel ??
-        NotificationChannels.forChat(
-          isGroup: m.isGroup,
-          isChannel: m.isChannel,
-          isMention: m.isMention,
-          soundEnabled: options.soundEnabled,
-        );
+    final customChannel =
+        m.isSilent ? null : await NotificationChannels.customChannelFor(m.chatId);
+    final channelId = m.isSilent
+        ? NotificationChannels.silent
+        : (customChannel ??
+            NotificationChannels.forChat(
+              isGroup: m.isGroup,
+              isChannel: m.isChannel,
+              isMention: m.isMention,
+              soundEnabled: options.soundEnabled,
+            ));
 
     final chatAvatarPath = await downloadOrGetCachedAvatar(m.avatarUrl);
     final senderAvatarPath = m.isGroup

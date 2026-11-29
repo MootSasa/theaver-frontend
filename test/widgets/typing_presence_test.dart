@@ -571,7 +571,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Avatar is present in the center pill (Telegram style)
+      // Avatar is present in the center pill (Theaver style)
       final avatarFinder = find.byType(AvatarWithStatus);
       expect(avatarFinder, findsOneWidget);
 

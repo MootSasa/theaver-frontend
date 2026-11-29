@@ -13,7 +13,7 @@ import '../../services/chat_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/voice_note_recorder_service.dart';
 
-/// Full-featured Telegram-style overlay for recording voice messages.
+/// Full-featured Theaver overlay for recording voice messages.
 /// Supports:
 /// - Pulsing recording dot & live timer.
 /// - Real-time animated amplitude waveform bars.

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -420,6 +421,11 @@ class AuthService {
       final token = await getToken();
       final accountManager = AccountManager();
       final currentUserId = accountManager.currentAccount?.userId;
+      final deviceId = accountManager.currentDeviceId ?? '';
+
+      try {
+        await NotificationService().cancelAllNotifications();
+      } catch (_) {}
 
       BrowserVaultAuthGate.instance.invalidateGrant();
       if (currentUserId != null && currentUserId.isNotEmpty) {
@@ -466,7 +472,7 @@ class AuthService {
       // 4. Remote network cleanup in background with short timeout so it never blocks UI
       if (token != null) {
         NotificationService()
-            .unregisterPushToken()
+            .unregisterPushToken(authToken: token, deviceId: deviceId)
             .timeout(const Duration(seconds: 2))
             .catchError((e) {
           debugPrint('Logout: error unregistering push token: $e');
@@ -477,11 +483,14 @@ class AuthService {
           headers: {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer $token',
+            if (deviceId.isNotEmpty) 'X-Device-ID': deviceId,
           },
         ).timeout(const Duration(seconds: 2)).catchError((e) {
           debugPrint('Logout: error notifying server: $e');
           return http.Response('', 500);
         });
+      } else {
+        await NotificationService().clearNativeNotificationsAuth();
       }
     } catch (e) {
       debugPrint('Logout error: $e');
@@ -518,6 +527,7 @@ class AuthService {
           }
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString('auth_token', newToken);
+          unawaited(NotificationService().configureNativeNotifications());
           debugPrint('AuthService: Token refreshed successfully (TTL: ${data['ttl_days']} days)');
           return true;
         }
@@ -543,9 +553,13 @@ class AuthService {
       debugPrint('AuthService: Session terminated. Reason: $reason');
       MiniAppSessionController.instance.closeAllMinimized();
 
-      // 1. Disconnect WebSocket
+      // 1. Disconnect WebSocket & clear local notifications/credentials
       try {
         WebSocketService().disconnect();
+      } catch (_) {}
+      try {
+        await NotificationService().clearNativeNotificationsAuth();
+        await NotificationService().cancelAllNotifications();
       } catch (_) {}
 
       // 2. Clear local SQLite database and media cache
@@ -752,6 +766,7 @@ class AuthService {
             }
             final prefs = await SharedPreferences.getInstance();
             await prefs.setString('auth_token', newToken);
+            unawaited(NotificationService().configureNativeNotifications());
             debugPrint('AuthService: Saved updated token after TTL change to $ttlDays days');
           }
         } catch (_) {}
@@ -1590,6 +1605,25 @@ class AuthService {
     return cleaned.isEmpty ? fallback : cleaned;
   }
 
+  /// Returns the official platform client identifier sent in `X-Api-Id`.
+  static int platformSystemApiId(DeviceType type) {
+    switch (type) {
+      case DeviceType.android:
+        return 1;
+      case DeviceType.ios:
+        return 2;
+      case DeviceType.windows:
+        return 3;
+      case DeviceType.macos:
+        return 4;
+      case DeviceType.linux:
+        return 5;
+      case DeviceType.web:
+      case DeviceType.unknown:
+        return 6;
+    }
+  }
+
   static Future<Map<String, String>> _buildDeviceHeaders({
     String? token,
     String? overrideDeviceId,
@@ -1620,6 +1654,7 @@ class AuthService {
         fallback: '1.0.0',
       ),
       'X-App-Locale': _sanitizeHeaderValue(locale, fallback: 'en'),
+      'X-Api-Id': platformSystemApiId(deviceInfo.deviceType).toString(),
       if (extra != null) ...extra,
     };
   }

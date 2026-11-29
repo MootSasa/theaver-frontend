@@ -5,7 +5,7 @@ import '../../models/theav_media_item.dart';
 import '../media_viewer/theav_media_viewer.dart';
 import '../media_viewer/theav_media_viewer_route.dart';
 
-/// Fullscreen Telegram-style avatar gallery viewer powered by [TheavMediaViewer].
+/// Fullscreen Theaver avatar gallery viewer powered by [TheavMediaViewer].
 ///
 /// Retains backwards-compatible API for callers and widget tests while
 /// eliminating frame drops via dynamic route `opaque` culling, zero shaders/blur,

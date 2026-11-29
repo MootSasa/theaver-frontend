@@ -49,7 +49,7 @@ import '../../widgets/chat/forward_chat_picker_sheet.dart';
 import '../../widgets/chat/groups_channels_parity_widgets.dart';
 import '../../widgets/chat/liquid_glass_input_field.dart';
 import '../../widgets/chat/swipe_to_reply_wrapper.dart';
-import '../../widgets/chat/telegram_delete_messages_sheet.dart';
+import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import '../../widgets/chat/unread_separator.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/media_viewer/theav_media_viewer.dart';
@@ -2375,7 +2375,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           }()
         : null;
 
-    final res = await showTelegramDeleteMessagesSheet(
+    final res = await showTheavDeleteMessagesSheet(
       context: context,
       messageCount: targets.length,
       chatType: 'group',

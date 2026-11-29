@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../utils/swipe_back_route.dart';
 
 export '../utils/swipe_back_route.dart'
-    show TelegramSwipeBackPageTransitionsBuilder;
+    show TheavSwipeBackPageTransitionsBuilder;
 
 /// Custom fade transition builder for page transitions.
 class FadePageTransitionsBuilder extends PageTransitionsBuilder {
@@ -82,7 +82,7 @@ class SlidePageTransitionsBuilder extends PageTransitionsBuilder {
 }
 
 /// Custom scale transition builder with fade for desktop page transitions,
-/// enhanced with Telegram secondary parallax, scrim dimming, and interactive
+/// enhanced with Theaver secondary parallax, scrim dimming, and interactive
 /// swipe-back support.
 class ScalePageTransitionsBuilder extends PageTransitionsBuilder {
   const ScalePageTransitionsBuilder();
@@ -175,9 +175,9 @@ class RotationPageTransitionsBuilder extends PageTransitionsBuilder {
 
 /// Custom screen transition animations for Theaver.
 class ScreenTransitionAnimations {
-  /// Telegram-grade interactive full-screen swipe-back + parallax transition.
-  static PageTransitionsBuilder get telegramSwipeBack =>
-      const TelegramSwipeBackPageTransitionsBuilder();
+  /// Theaver interactive full-screen swipe-back + parallax transition.
+  static PageTransitionsBuilder get theavSwipeBack =>
+      const TheavSwipeBackPageTransitionsBuilder();
 
   /// Fade transition builder.
   static PageTransitionsBuilder get fadeTransition =>
@@ -200,9 +200,9 @@ class ScreenTransitionAnimations {
 class CustomPageTransitionsTheme {
   static PageTransitionsTheme get customTheme => PageTransitionsTheme(
         builders: {
-          TargetPlatform.android: ScreenTransitionAnimations.telegramSwipeBack,
-          TargetPlatform.iOS: ScreenTransitionAnimations.telegramSwipeBack,
-          TargetPlatform.fuchsia: ScreenTransitionAnimations.telegramSwipeBack,
+          TargetPlatform.android: ScreenTransitionAnimations.theavSwipeBack,
+          TargetPlatform.iOS: ScreenTransitionAnimations.theavSwipeBack,
+          TargetPlatform.fuchsia: ScreenTransitionAnimations.theavSwipeBack,
           TargetPlatform.linux: ScreenTransitionAnimations.scaleTransition,
           TargetPlatform.macOS: ScreenTransitionAnimations.scaleTransition,
           TargetPlatform.windows: ScreenTransitionAnimations.scaleTransition,

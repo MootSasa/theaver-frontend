@@ -18,6 +18,7 @@ class UserProfileScreen extends StatelessWidget {
   final VoidCallback? onVideoCall;
   final VoidCallback? onSearchInChat;
   final ValueChanged<String>? onJumpToMessageId;
+  final int? initialSectionIndexOverride;
 
   const UserProfileScreen({
     super.key,
@@ -32,6 +33,7 @@ class UserProfileScreen extends StatelessWidget {
     this.onVideoCall,
     this.onSearchInChat,
     this.onJumpToMessageId,
+    this.initialSectionIndexOverride,
   });
 
   @override
@@ -50,6 +52,7 @@ class UserProfileScreen extends StatelessWidget {
       onVideoCall: isSelf ? null : onVideoCall,
       onSearchInChat: onSearchInChat,
       onJumpToMessageId: onJumpToMessageId,
+      initialSectionIndexOverride: initialSectionIndexOverride,
     );
   }
 }

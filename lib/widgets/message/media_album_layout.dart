@@ -18,7 +18,7 @@ class AlbumTilePosition {
   });
 }
 
-/// Calculates Telegram-style mosaic layout for 2 to 10 media items.
+/// Calculates Theaver mosaic layout for 2 to 10 media items.
 class MediaAlbumLayoutCalculator {
   static const double spacing = 2.0;
   static const double outerRadius = 14.0;

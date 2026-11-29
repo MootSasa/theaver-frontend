@@ -96,7 +96,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Telegram-style inline spoiler renders in single RichText and reveals on tap', (tester) async {
+    testWidgets('Inline spoiler renders in single RichText and reveals on tap', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
@@ -162,13 +162,13 @@ void main() {
       expect(latexHostRichText.strutStyle?.forceStrutHeight ?? false, isFalse);
     });
 
-    test('TelegramSpoilerPainterUtils.syncParticlesForRects maintains constant particle density across small and large rects', () {
+    test('TheavSpoilerPainterUtils.syncParticlesForRects maintains constant particle density across small and large rects', () {
       const smallRect = Rect.fromLTWH(0, 0, 25, 20);
       const mediumRect = Rect.fromLTWH(0, 0, 100, 20);
       const largeRect = Rect.fromLTWH(0, 0, 300, 20);
 
       final rectParticles = <List<SpoilerParticle>>[];
-      TelegramSpoilerPainterUtils.syncParticlesForRects(
+      TheavSpoilerPainterUtils.syncParticlesForRects(
         [smallRect, mediumRect, largeRect],
         rectParticles,
         isMedia: false,
@@ -183,14 +183,14 @@ void main() {
       expect((mediumDensity - largeDensity).abs(), lessThan(0.003));
     });
 
-    test('TelegramSpoilerPainterUtils.normalizeAndMergeLineRects merges same-line rects and snaps consecutive lines with zero vertical gap', () {
+    test('TheavSpoilerPainterUtils.normalizeAndMergeLineRects merges same-line rects and snaps consecutive lines with zero vertical gap', () {
       final rawRects = <Rect>[
         const Rect.fromLTRB(0, 0, 80, 18),
         const Rect.fromLTRB(80, 0.5, 180, 18.5), // same line (e.g. bold span inside spoiler)
         const Rect.fromLTRB(0, 20, 140, 38), // next line with 1.5px leading gap
       ];
 
-      final merged = TelegramSpoilerPainterUtils.normalizeAndMergeLineRects(rawRects);
+      final merged = TheavSpoilerPainterUtils.normalizeAndMergeLineRects(rawRects);
       expect(merged.length, equals(2));
       expect(merged[0].left, equals(0));
       expect(merged[0].right, equals(180));

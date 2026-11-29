@@ -6,9 +6,9 @@ import '../../services/emoji_haptic_service.dart';
 import '../../utils/emoji_utils.dart';
 import 'slot_machine_widget.dart';
 
-/// Interactive Telegram dice game widget (🎲, 🎯, 🏀, ⚽, 🎳, 🎰).
+/// Interactive Theaver dice game widget (🎲, 🎯, 🏀, ⚽, 🎳, 🎰).
 /// Plays rolling animation followed by outcome animation, with authentic
-/// Telegram haptic feedback at the moment of landing / goal / bullseye / strike.
+/// Theaver haptic feedback at the moment of landing / goal / bullseye / strike.
 class DiceMessageWidget extends StatefulWidget {
   final String emoji;
   final int? value;

@@ -203,6 +203,7 @@ void main() {
         colorScheme: 'dark',
         viewportHeight: 640,
       );
+      expect(js, contains('window.Theaver.WebApp'));
       expect(js, contains('window.Telegram.WebApp'));
       expect(js, contains('MainButton'));
       expect(js, contains('BottomButton'));
@@ -223,6 +224,7 @@ void main() {
       expect(js, contains('shareToStory'));
       expect(js, contains('addToHomeScreen'));
       expect(js, contains('setEmojiStatus'));
+      expect(js, contains('TheaverWebviewProxy'));
       expect(js, contains('TelegramWebviewProxy'));
       expect(js, contains('receiveEvent'));
       expect(js, contains('requestWriteAccess'));

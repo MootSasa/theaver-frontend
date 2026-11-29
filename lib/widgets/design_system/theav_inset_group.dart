@@ -5,7 +5,7 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../utils/haptic_utils.dart';
 import 'theav_design_system.dart';
 
-/// Telegram-inspired Layer 1 solid inset group card with `0.5dp` hairline
+/// Theaver-inspired Layer 1 solid inset group card with `0.5dp` hairline
 /// perimeter border, indented internal dividers, and compact section header /
 /// footer caption.
 ///
@@ -307,7 +307,7 @@ class TheavListRow extends StatelessWidget {
   }
 }
 
-/// Borderless Telegram-style inline text field intended for [TheavInsetGroup]
+/// Borderless Theaver inline text field intended for [TheavInsetGroup]
 /// rows and modal forms (avoids heavy Material outlined boxes).
 class TheavInlineTextField extends StatelessWidget {
   final TextEditingController? controller;

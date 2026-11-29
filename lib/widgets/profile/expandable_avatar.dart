@@ -13,7 +13,7 @@ import '../../utils/swipe_back_route.dart';
 import '../tiling/tile_viewport_scope.dart';
 import '../user/avatar_decoration_frame.dart';
 
-/// Аватарка с Telegram-подобной анимацией плавного раскрытия.
+/// Аватарка с Theaver-подобной анимацией плавного раскрытия.
 ///
 /// В свёрнутом состоянии — компактная круглая аватарка (~110dp).
 /// При потягивании вниз — непрерывный и плавный морфинг в полноэкранный квадрат (1:1),
@@ -34,7 +34,7 @@ class ExpandableAvatar extends StatefulWidget {
   /// Коллбэк при нажатии на аватарку
   final VoidCallback? onTap;
 
-  /// Непрерывный фактор морфинга в стиле Telegram: 0.0 = круглая аватарка, 1.0 = полноширинный квадрат 1:1
+  /// Непрерывный фактор морфинга в фирменном стиле: 0.0 = круглая аватарка, 1.0 = полноширинный квадрат 1:1
   final double expandFactor;
 
   /// Эластичное преднатяжение круглой аватарки при потягивании вниз до порога раскрытия (0.0 .. 1.0 -> 110..136dp круг)
@@ -43,11 +43,11 @@ class ExpandableAvatar extends StatefulWidget {
   /// Опциональный диаметр свёрнутого состояния (используется для бесшовного стыка со скролл-метаболом)
   final double? collapsedDiameterOverride;
 
-  /// Опциональная высота развёрнутого фото (в Telegram при скролле вверх фото сначала уходит/подрезается вверх
+  /// Опциональная высота развёрнутого фото (в Theaver при скролле вверх фото сначала уходит/подрезается вверх
   /// по высоте без уменьшения ширины `screenWidth`, и только после порога `expandProgress < 0.33` сворачивается в круг)
   final double? expandedHeightOverride;
 
-  /// Прогресс перетягивания вниз поверх уже раскрытой аватарки (0.0 .. 1.0) для Telegram-зума
+  /// Прогресс перетягивания вниз поверх уже раскрытой аватарки (0.0 .. 1.0) для Theaver-зума
   final double overExpandProgress;
 
   /// Величина опережения нижнего контента относительно аватарки при натяжении сворачивания (в dp),
@@ -132,7 +132,7 @@ class ExpandableAvatar extends StatefulWidget {
   static const double maxPullPreviewExtraSize = 28.0;
 
   /// Вычисляет размер круглой аватарки с учётом эластичного потягивания вниз до порога раскрытия (`110 -> 136dp`),
-  /// как в Telegram (`ProfileActivity`: `avatarScale` `96 -> 138` до срабатывания `isPulledDown`).
+  /// как в классическом мессенджере (`ProfileActivity`: `avatarScale` `96 -> 138` до срабатывания `isPulledDown`).
   static double calculateCollapsedPreviewSize({
     double baseSize = baseCollapsedSize,
     double pullPreviewProgress = 0.0,
@@ -146,7 +146,7 @@ class ExpandableAvatar extends StatefulWidget {
   }
 
   /// Гладкая линейная интерполяция размера между кругом и полноширинным квадратом (`1:1`) без излома на `0.38`
-  /// (вся динамика разгона/торможения задаётся кривой/пружиной самого `expandFactor`, как в Telegram).
+  /// (вся динамика разгона/торможения задаётся кривой/пружиной самого `expandFactor`, как в классическом мессенджере).
   static double calculateAvatarSize(
     double screenWidth,
     double expandFactor, {

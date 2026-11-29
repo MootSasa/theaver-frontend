@@ -28,7 +28,7 @@ int? _parseStickerNullableInt(dynamic raw) {
 int _parseStickerInt(dynamic raw, [int fallback = 0]) =>
     _parseStickerNullableInt(raw) ?? fallback;
 
-/// Real-time progress snapshot for Telegram sticker/emoji pack import or custom pack upload.
+/// Real-time progress snapshot for Theaver sticker/emoji pack import or custom pack upload.
 class StickerImportProgress {
   final int packId;
   final String shortName;
@@ -1489,8 +1489,8 @@ class StickerService extends ChangeNotifier {
     return null;
   }
 
-  /// Imports a ready-made sticker pack or custom emoji pack from Telegram by link or short_name.
-  Future<StickerPack?> importTelegramPack(
+  /// Imports a ready-made sticker pack or custom emoji pack from external sources by link or short_name.
+  Future<StickerPack?> importExternalStickerPack(
     String urlOrSlug, {
     String? botToken,
   }) async {
@@ -1503,7 +1503,7 @@ class StickerService extends ChangeNotifier {
     try {
       final headers = await _authHeaders();
       final resp = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/api/stickers/import-telegram'),
+        Uri.parse('${AppConfig.baseUrl}/api/stickers/import-pack'),
         headers: headers,
         body: jsonEncode({
           'url': urlOrSlug.trim(),
@@ -1536,7 +1536,7 @@ class StickerService extends ChangeNotifier {
         return pack;
       }
     } catch (e) {
-      debugPrint('StickerService.importTelegramPack error: $e');
+      debugPrint('StickerService.importExternalStickerPack error: $e');
     } finally {
       importProgressNotifier.value = null;
     }

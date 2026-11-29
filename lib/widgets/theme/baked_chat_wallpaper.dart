@@ -10,7 +10,7 @@ import '../../models/theav_theme.dart';
 import 'four_corner_gradient.dart';
 import 'tiled_wallpaper_pattern.dart';
 
-/// Telegram-style pre-baked composite chat wallpaper (`ChatBackgroundDrawable` architecture).
+/// Theaver pre-baked composite chat wallpaper (`ChatBackgroundDrawable` architecture).
 ///
 /// Why this exists:
 /// On Impeller, `RepaintBoundary` retains a `DisplayList` (`ui.Picture`) rather

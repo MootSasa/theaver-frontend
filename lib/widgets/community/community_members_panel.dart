@@ -36,7 +36,7 @@ Future<void> showCommunityMembersSheet(
   );
 }
 
-/// Telegram-styled member list grouped by hoisted Discord roles with role
+/// Theaverd member list grouped by hoisted Discord roles with role
 /// colors, online status badges, and search filtering. Works both inside a
 /// desktop right pane and inside [showCommunityMembersSheet].
 class CommunityMembersPane extends StatefulWidget {

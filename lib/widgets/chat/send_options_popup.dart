@@ -13,7 +13,7 @@ enum SendOptionChoice {
   sendWithEffect,
 }
 
-/// Telegram-style send options sheet shown when long-pressing the Send button
+/// Theaver send options sheet shown when long-pressing the Send button
 /// (`Отправить без звука`, `Отправить позже`, `Отправить, когда будет в сети`).
 Future<SendOptionChoice?> showSendOptionsPopup({
   required BuildContext context,
@@ -90,7 +90,7 @@ Future<SendOptionChoice?> showSendOptionsPopup({
   );
 }
 
-/// Dual-mode Telegram schedule date & time sheet returning a future [DateTime]
+/// Dual-mode Theaver schedule date & time sheet returning a future [DateTime]
 /// (in UTC) or `null` if cancelled.
 Future<DateTime?> showTheavScheduleSheet({
   required BuildContext context,

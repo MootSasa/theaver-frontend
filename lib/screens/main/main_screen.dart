@@ -363,7 +363,7 @@ class _MainScreenState extends State<MainScreen>
   // WebSocket
   final WebSocketService _wsService = WebSocketService();
   StreamSubscription<WebSocketEvent>? _wsSubscription;
-  bool _isWsConnected = false;
+  late bool _isWsConnected = _wsService.isConnected;
   Timer? _connectionCheckTimer;
   Timer? _updateCheckTimer;
   DateTime? _lastUpdateCheckAt;
@@ -3946,6 +3946,7 @@ class _MainScreenState extends State<MainScreen>
               isMutedResolver: (chatId, chatType) =>
                   notifProvider.isChatMuted(chatId, chatType: chatType),
             );
+            NotificationService().updateUnreadCount(totalUnread);
             final primaryColor = Theme.of(context).colorScheme.primary;
 
             if (_lastGlassEnabled != glassProvider.enabled) {

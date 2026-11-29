@@ -37,7 +37,7 @@ String _tr(BuildContext context, String key, String fallback) {
   return translated;
 }
 
-/// Shared Telegram-style chat list row with animated selection state,
+/// Shared Theaver chat list row with animated selection state,
 /// persistent timestamps/unread badges, mute indicators, drafts, typing
 /// previews, custom emojis, active call rings, group author prefixes,
 /// media thumbnails, and bounded swipe actions.
@@ -719,7 +719,8 @@ class ChatListTileItem extends StatelessWidget {
     }
 
     final String? groupPrefix = _resolveGroupSenderPrefix(context);
-    final TextStyle prefixStyle = TextStyle(
+    final TextStyle defaultTextStyle = DefaultTextStyle.of(context).style;
+    final TextStyle prefixStyle = defaultTextStyle.copyWith(
       color: accentColor,
       fontWeight: FontWeight.w500,
       fontSize: 14,
@@ -819,7 +820,7 @@ class ChatListTileItem extends StatelessWidget {
         : (themeExt?.palette.chatSubtitle ??
             theme.colorScheme.onSurface.withValues(alpha: 0.6));
 
-    final subtitleStyle = TextStyle(
+    final subtitleStyle = defaultTextStyle.copyWith(
       color: subtitleColor,
       fontWeight: hasUnread ? FontWeight.w500 : FontWeight.normal,
       fontSize: 14,

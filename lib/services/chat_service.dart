@@ -5383,7 +5383,7 @@ class ChatService {
     }
   }
 
-  /// Deletes a message from a chat (with optional Telegram revoke for peer).
+  /// Deletes a message from a chat (with optional Theaver revoke for peer).
   static Future<Map<String, dynamic>> deleteMessage({
     required String chatId,
     required String messageId,
@@ -5430,7 +5430,7 @@ class ChatService {
   }
 
   /// Batch deletes multiple messages (`POST /api/chats/:id/messages/delete`)
-  /// with Telegram revoke and admin moderation options.
+  /// with Theaver revoke and admin moderation options.
   static Future<Map<String, dynamic>> deleteMessagesBatch({
     required String chatId,
     required List<String> messageIds,
@@ -6643,7 +6643,7 @@ class ChatService {
   static Stream<ChatRealtimeUpdate> get realtimeUpdates =>
       _realtimeController.stream;
 
-  /// Handles Telegram channel/group WebSocket events, syncs Drift, and notifies listeners.
+  /// Handles Theaver channel/group WebSocket events, syncs Drift, and notifies listeners.
   static Future<void> handleWebSocketEvent(
     WebSocketEvent event, {
     AppDatabase? db,

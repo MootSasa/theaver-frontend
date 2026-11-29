@@ -14,6 +14,26 @@ class NotificationSettingsLauncher {
   static const MethodChannel _channel =
       MethodChannel('app.theaver.messenger/push_detector');
 
+  static Future<bool> canUseFullScreenIntent() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
+    try {
+      final allowed = await _channel.invokeMethod<bool>('canUseFullScreenIntent');
+      return allowed ?? true;
+    } catch (e) {
+      debugPrint('NotificationSettingsLauncher: canUseFullScreenIntent failed: $e');
+      return true;
+    }
+  }
+
+  static Future<void> requestFullScreenIntentPermission() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _channel.invokeMethod('requestFullScreenIntentPermission');
+    } catch (e) {
+      debugPrint('NotificationSettingsLauncher: requestFullScreenIntentPermission failed: $e');
+    }
+  }
+
   /// Открывает системный экран настроек уведомлений для Theaver.
   static Future<void> openAppNotificationSettings() async {
     if (kIsWeb) return;

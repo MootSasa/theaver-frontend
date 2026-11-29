@@ -14,7 +14,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../screens/call/group_call_screen.dart';
 import '../design_system/theav_design_system.dart';
-import 'telegram_avatar_stack.dart';
+import 'theav_avatar_stack.dart';
 
 CallStateProvider? _maybeCallProvider(
   BuildContext context, {
@@ -417,7 +417,7 @@ class _LiveChatCallBannerState extends State<LiveChatCallBanner>
             ),
             if (speakers.isNotEmpty) ...[
               const SizedBox(width: 8),
-              TelegramAvatarStack(
+              TheavAvatarStack(
                 users: speakers,
                 maxCount: 3,
                 size: 24.0,

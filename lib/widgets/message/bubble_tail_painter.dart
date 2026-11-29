@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
-/// Computes Telegram-style cluster corner radii for a message bubble or album.
+/// Computes Theaver cluster corner radii for a message bubble or album.
 ///
 /// External corners use [outerRadius] (`16dp` by default). On the author's side
 /// (`right` when [isMe] is true, `left` otherwise), internal stacked corners
@@ -42,7 +42,7 @@ BorderRadius computeClusterBubbleBorderRadius({
   );
 }
 
-/// Vector [CustomPainter] that draws a Telegram-style curved message tail on
+/// Vector [CustomPainter] that draws a Theaver curved message tail on
 /// the bottom author corner of the last bubble in a cluster.
 ///
 /// Designed for a `10 x 16` box positioned `6dp` outside the bubble's author

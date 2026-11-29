@@ -55,6 +55,8 @@ class _NotificationExceptionsScreenState
     final parts = <String>[];
     if (s.muteState == MuteState.muted) {
       parts.add('Без звука');
+    } else if (s.muteState == MuteState.notMuted) {
+      parts.add('Звук включён');
     } else if (s.muteState == MuteState.mutedUntil && s.muteUntil != null) {
       final hours = s.muteUntil!.difference(DateTime.now()).inHours;
       if (hours > 0) {
@@ -63,14 +65,19 @@ class _NotificationExceptionsScreenState
         parts.add('Без звука');
       }
     }
-    if (!s.previewEnabled) {
+    if (s.previewEnabled == false) {
       parts.add('Без предпросмотра');
+    } else if (s.previewEnabled == true) {
+      parts.add('Предпросмотр включён');
     }
     if (s.soundEnabled == false) {
       parts.add('Звук выкл');
     }
     if (s.mentionsOnly) {
       parts.add('Только упоминания');
+    }
+    if (s.keywords.isNotEmpty) {
+      parts.add('Ключевые слова (${s.keywords.length})');
     }
     return parts.isEmpty ? 'Особые настройки' : parts.join(' • ');
   }
@@ -148,7 +155,9 @@ class _NotificationExceptionsScreenState
             }
 
             final privateList = exceptions.where((e) => e.chatType == 'private').toList();
-            final groupList = exceptions.where((e) => e.chatType == 'group').toList();
+            final groupList = exceptions
+                .where((e) => e.chatType == 'group' || e.chatType == 'supergroup')
+                .toList();
             final channelList = exceptions.where((e) => e.chatType == 'channel').toList();
 
             return ListView(

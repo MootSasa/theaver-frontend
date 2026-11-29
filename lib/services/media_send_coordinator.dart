@@ -251,7 +251,7 @@ typedef SendPostCommentRpcOverride = Future<Message?> Function(
   List<int>? waveform,
 );
 
-/// Global singleton orchestrating Telegram-style optimistic outgoing media/file
+/// Global singleton orchestrating Theaver optimistic outgoing media/file
 /// sends, independent of individual chat screen lifecycles.
 class MediaSendCoordinator {
   MediaSendCoordinator._internal();

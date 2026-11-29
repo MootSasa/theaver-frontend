@@ -78,41 +78,40 @@ class HMSPushService {
   /// Получить HMS Push токен
   Future<String?> getToken() async {
     if (!Platform.isAndroid) return null;
+    if (_token != null && _token!.isNotEmpty) {
+      return _token;
+    }
+
+    final completer = Completer<String?>();
+    late final StreamSubscription<String> sub;
+    sub = _tokenController.stream.listen((token) {
+      if (token.isNotEmpty && !completer.isCompleted) {
+        completer.complete(token);
+      }
+    }, onError: (e) {
+      debugPrint('HMSPushService: getTokenStream error: $e');
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    });
+
     try {
-      if (_token != null && _token!.isNotEmpty) {
-        return _token;
+      // Запрос токена от HMS Core с явным scope 'HCM' (fallback к '' для старых версий)
+      try {
+        Push.getToken('HCM');
+      } catch (_) {
+        Push.getToken('');
       }
 
-      final completer = Completer<String?>();
-      late StreamSubscription sub;
-      sub = Push.getTokenStream.listen((token) {
-        _token = token;
-        _tokenController.add(token);
-        if (!completer.isCompleted) {
-          completer.complete(token);
-        }
-      }, onError: (e) {
-        debugPrint('HMSPushService: getTokenStream error: $e');
-        if (!completer.isCompleted) {
-          completer.complete(null);
-        }
-      });
-
-      // Запрос токена от HMS Core (HCM — default scope)
-      Push.getToken('');
-
-      // Ожидание токена до 5 секунд
-      Future.delayed(const Duration(seconds: 5), () {
-        if (!completer.isCompleted) {
-          completer.complete(_token);
-        }
-        sub.cancel();
-      });
-
-      return await completer.future;
+      return await completer.future.timeout(
+        const Duration(seconds: 6),
+        onTimeout: () => _token,
+      );
     } catch (e) {
       debugPrint('HMSPushService: getToken failed: $e');
-      return null;
+      return _token;
+    } finally {
+      await sub.cancel();
     }
   }
 
@@ -142,7 +141,11 @@ class HMSPushService {
   Future<void> deleteToken() async {
     if (!Platform.isAndroid) return;
     try {
-      await Push.deleteToken('');
+      try {
+        await Push.deleteToken('HCM');
+      } catch (_) {
+        await Push.deleteToken('');
+      }
       _token = null;
       debugPrint('HMSPushService: token deleted');
     } catch (e) {

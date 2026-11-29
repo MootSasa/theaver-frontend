@@ -11,7 +11,7 @@ import '../../services/glass_toast_service.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
 import '../design_system/theav_design_system.dart';
-import 'telegram_upload_progress.dart';
+import 'theav_upload_progress.dart';
 
 enum DownloadStatus { idle, downloading, downloaded, failed }
 
@@ -334,7 +334,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          TelegramRadialUploadIndicator(
+          TheavRadialUploadIndicator(
             progress: progress,
             size: 38,
             onCancel: widget.onCancelUpload ??
@@ -519,7 +519,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
     final int? sizeInt = effectiveSize > 0 ? effectiveSize.round() : null;
     final String requestedUrl = widget.fileUrl;
 
-    // Single download into MediaCacheManager only (matches Telegram internal cache UX).
+    // Single download into MediaCacheManager only (matches Theaver internal cache UX).
     final cachedFile = await MediaCacheManager.instance.downloadMedia(
       requestedUrl,
       expectedTotalSize: sizeInt,

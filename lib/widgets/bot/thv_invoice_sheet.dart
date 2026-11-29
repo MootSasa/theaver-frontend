@@ -131,7 +131,7 @@ String? extractThvInvoiceSlug(String rawUrlOrSlug) {
 }
 
 /// Opens a native modal checkout sheet for a bot's `THV` invoice and returns
-/// Telegram-compatible invoice status: `'paid'`, `'cancelled'`, or `'failed'`.
+/// Theaver-compatible invoice status: `'paid'`, `'cancelled'`, or `'failed'`.
 Future<String> openThvInvoiceSheet(
   BuildContext context, {
   required String slugOrUrl,

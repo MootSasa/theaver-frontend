@@ -11,7 +11,7 @@ import '../bot/mini_app_chat_picker_sheet.dart';
 import '../bot/mini_app_webview_sheet.dart';
 import '../design_system/theav_design_system.dart';
 
-/// Renders a Telegram-style `inline_keyboard` grid directly beneath a
+/// Renders a Theaver `inline_keyboard` grid directly beneath a
 /// [MessageBubble].
 ///
 /// Supports:

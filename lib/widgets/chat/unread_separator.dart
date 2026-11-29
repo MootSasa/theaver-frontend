@@ -8,7 +8,7 @@ import '../../models/theav_theme.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../utils/blur_utils.dart';
 
-/// Разделитель «Непрочитанные сообщения» в чате (статичный, как в Telegram)
+/// Разделитель «Непрочитанные сообщения» в чате (статичный, как в классическом мессенджере)
 class UnreadSeparator extends StatelessWidget {
   final int? count;
   final VoidCallback? onTap;

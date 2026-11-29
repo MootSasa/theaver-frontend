@@ -8,7 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
-/// Cross-platform service for recording Telegram-style circular video notes.
+/// Cross-platform service for recording Theaver circular video notes.
 /// Uses [camera_windows] on Windows for native direct recording, and [flutter_webrtc] on other platforms.
 class VideoNoteRecorderService with ChangeNotifier {
   static final Map<String, List<String>> _multiSegmentsByPrimaryPath = {};

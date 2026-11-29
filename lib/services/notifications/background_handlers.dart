@@ -19,6 +19,7 @@ import 'call_notifications.dart';
 import 'message_notification_presenter.dart';
 import 'notification_channels.dart';
 import 'notification_dedup_store.dart';
+import 'notification_history_store.dart';
 import 'notification_payload.dart';
 
 /// Initializes flutter_local_notifications in a background isolate.
@@ -85,7 +86,11 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       Platform.isAndroid &&
       (msgType == 'new_message' ||
           msgType == 'read_status_updated' ||
-          msgType == 'app_update')) {
+          msgType == 'message_deleted' ||
+          msgType == 'message_edited' ||
+          msgType == 'app_update' ||
+          msgType == 'incoming_call' ||
+          msgType == 'call_ended')) {
     return;
   }
 
@@ -138,9 +143,13 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       final rawCallerAvatar =
           payloadString(data, const ['caller_avatar', 'avatar_url']);
       final isVideo =
-          payloadBool(data['is_video']) || data['call_type'] == 'video';
+          payloadBool(data['is_video']) ||
+          data['call_type'] == 'video' ||
+          payloadBool(data['video_enabled']);
       final isGroup =
-          data['chat_type'] == 'group' || payloadBool(data['is_group']);
+          data['chat_type'] == 'group' ||
+          data['chat_type'] == 'supergroup' ||
+          payloadBool(data['is_group']);
       final canResolveCaller = ContactsService.shouldResolveUserIdentity(callerId);
       final callerName = canResolveCaller
           ? ContactsService.resolvePeerName(callerId, rawCallerName)
@@ -183,7 +192,45 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
           await const MethodChannel('app.theaver.messenger/push_detector')
               .invokeMethod('cancelChatNotifications', {'chat_id': chatId});
         } catch (_) {}
+      } else if (Platform.isIOS) {
+        try {
+          await const MethodChannel('app.theaver.messenger/native_notifications')
+              .invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
+        } catch (_) {}
       }
+      return;
+    case 'message_deleted':
+      final delChatId = payloadString(data, const ['chat_id']);
+      if (delChatId.isEmpty) return;
+      final ids = parseNotificationMessageIds(data);
+      if (ids.isEmpty) return;
+      if (Platform.isIOS) {
+        try {
+          await const MethodChannel('app.theaver.messenger/native_notifications')
+              .invokeMethod('onMessageDeleted', <String, dynamic>{
+            'chat_id': delChatId,
+            'message_ids': ids.toList(),
+          });
+        } catch (_) {}
+      }
+      final remaining = await NotificationHistoryStore.removeMessages(delChatId, ids);
+      if (remaining != null && remaining.isEmpty) {
+        await MessageNotificationPresenter(plugin).cancelChat(delChatId);
+      }
+      return;
+    case 'message_edited':
+      final editChatId = payloadString(data, const ['chat_id']);
+      final editMsgId = payloadString(data, const ['message_id', 'id']);
+      if (editChatId.isEmpty || editMsgId.isEmpty) return;
+      final isEn = Platform.localeName.toLowerCase().startsWith('en');
+      final previewHidden = payloadBool(data['preview_hidden']);
+      final rawText = payloadString(data, const ['message_text', 'content']).trim();
+      final editText = previewHidden
+          ? (isEn ? 'New message' : 'Новое сообщение')
+          : (rawText.isNotEmpty
+              ? rawText
+              : (isEn ? 'Message edited' : 'Сообщение изменено'));
+      await NotificationHistoryStore.editMessage(editChatId, editMsgId, editText);
       return;
     case 'new_message':
       // Legacy data-only chat push (no notification block): render it ourselves.
@@ -343,9 +390,7 @@ ChatMessageNotification _applyBackgroundContactOverrides(
     )) {
       return m;
     }
-    return ChatMessageNotification(
-      chatId: m.chatId,
-      chatName: m.chatName,
+    return m.copyWith(
       senderName: ContactsService.resolvePeerName(
         sid,
         m.senderName,
@@ -354,10 +399,6 @@ ChatMessageNotification _applyBackgroundContactOverrides(
         isMirroredChannelPost: isMirrored,
         isBot: isBot,
       ),
-      senderId: m.senderId,
-      text: m.text,
-      messageId: m.messageId,
-      avatarUrl: m.avatarUrl,
       senderAvatarUrl: ContactsService.resolvePeerAvatarUrl(
         sid,
         m.senderAvatarUrl,
@@ -366,13 +407,6 @@ ChatMessageNotification _applyBackgroundContactOverrides(
         isMirroredChannelPost: isMirrored,
         isBot: isBot,
       ),
-      mediaUrl: m.mediaUrl,
-      isGroup: m.isGroup,
-      isChannel: m.isChannel,
-      isMention: m.isMention,
-      isSilent: m.isSilent,
-      isOwn: m.isOwn,
-      messageType: m.messageType,
     );
   }
 
@@ -387,8 +421,7 @@ ChatMessageNotification _applyBackgroundContactOverrides(
   )) {
     return m;
   }
-  return ChatMessageNotification(
-    chatId: m.chatId,
+  return m.copyWith(
     chatName: ContactsService.resolvePeerName(
       peerId,
       m.chatName,
@@ -405,9 +438,6 @@ ChatMessageNotification _applyBackgroundContactOverrides(
       isMirroredChannelPost: isMirrored,
       isBot: isBot,
     ),
-    senderId: m.senderId,
-    text: m.text,
-    messageId: m.messageId,
     avatarUrl: ContactsService.resolvePeerAvatarUrl(
       peerId,
       m.avatarUrl,
@@ -424,13 +454,6 @@ ChatMessageNotification _applyBackgroundContactOverrides(
       isMirroredChannelPost: isMirrored,
       isBot: isBot,
     ),
-    mediaUrl: m.mediaUrl,
-    isGroup: m.isGroup,
-    isChannel: m.isChannel,
-    isMention: m.isMention,
-    isSilent: m.isSilent,
-    isOwn: m.isOwn,
-    messageType: m.messageType,
   );
 }
 

@@ -546,10 +546,12 @@ class SettingsService {
     }
 
     var effectiveMute = chat.muteState;
-    if (effectiveMute == MuteState.mutedUntil &&
+    if (effectiveMute == MuteState.default_) {
+      effectiveMute = catNotifications ? MuteState.notMuted : MuteState.muted;
+    } else if (effectiveMute == MuteState.mutedUntil &&
         chat.muteUntil != null &&
         chat.muteUntil!.isBefore(DateTime.now())) {
-      effectiveMute = MuteState.notMuted;
+      effectiveMute = catNotifications ? MuteState.notMuted : MuteState.muted;
     }
 
     final mergedKeywords = <String>{
@@ -559,7 +561,7 @@ class SettingsService {
 
     return EffectiveChatSettings(
       muteState: effectiveMute,
-      previewEnabled: chat.previewEnabled,
+      previewEnabled: chat.previewEnabled ?? catPreview,
       soundEnabled: chat.soundEnabled ?? catSound,
       soundUri: (chat.soundUri != null && chat.soundUri!.isNotEmpty)
           ? chat.soundUri
@@ -915,6 +917,7 @@ enum MuteState {
   notMuted,
   muted,
   mutedUntil,
+  default_,
 }
 
 /// Режим подсчёта для бейджа
@@ -1262,7 +1265,7 @@ class ChatNotificationSettings {
   final String chatId;
   final MuteState muteState;
   final DateTime? muteUntil;
-  final bool previewEnabled;
+  final bool? previewEnabled;
   final bool? soundEnabled;
   final String? soundUri;
   final VibrationPattern? vibration;
@@ -1271,9 +1274,9 @@ class ChatNotificationSettings {
 
   const ChatNotificationSettings({
     required this.chatId,
-    this.muteState = MuteState.notMuted,
+    this.muteState = MuteState.default_,
     this.muteUntil,
-    this.previewEnabled = true,
+    this.previewEnabled,
     this.soundEnabled,
     this.soundUri,
     this.vibration,
@@ -1295,9 +1298,12 @@ class ChatNotificationSettings {
 
   Map<String, dynamic> toServerJson() => {
     'chat_id': chatId,
-    'mute_state': muteState == MuteState.muted
-        ? 'muted'
-        : (muteState == MuteState.mutedUntil ? 'muted_until' : 'not_muted'),
+    'mute_state': switch (muteState) {
+      MuteState.default_ => 'default',
+      MuteState.notMuted => 'not_muted',
+      MuteState.muted => 'muted',
+      MuteState.mutedUntil => 'muted_until',
+    },
     'mute_until': muteUntil?.toIso8601String(),
     'preview_enabled': previewEnabled,
     'sound_enabled': soundEnabled,
@@ -1316,7 +1322,7 @@ class ChatNotificationSettings {
       muteUntil: json['muteUntil'] != null
           ? DateTime.tryParse(json['muteUntil'])
           : (json['mute_until'] != null ? DateTime.tryParse(json['mute_until']) : null),
-      previewEnabled: json['previewEnabled'] ?? json['preview_enabled'] ?? true,
+      previewEnabled: json['previewEnabled'] as bool? ?? json['preview_enabled'] as bool?,
       soundEnabled: json['soundEnabled'] ?? json['sound_enabled'],
       soundUri: json['soundUri'] ?? json['sound_uri'],
       vibration: json['vibration'] != null
@@ -1333,7 +1339,8 @@ class ChatNotificationSettings {
     }
     if (value == 'muted') return MuteState.muted;
     if (value == 'muted_until') return MuteState.mutedUntil;
-    return MuteState.notMuted;
+    if (value == 'not_muted' || value == 'unmuted') return MuteState.notMuted;
+    return MuteState.default_;
   }
 
   ChatNotificationSettings copyWith({
@@ -1347,6 +1354,7 @@ class ChatNotificationSettings {
     bool? mentionsOnly,
     List<String>? keywords,
     // Явный сброс nullable-полей к null («как в общих настройках»).
+    bool clearPreviewEnabled = false,
     bool clearSoundEnabled = false,
     bool clearSoundUri = false,
     bool clearVibration = false,
@@ -1355,7 +1363,7 @@ class ChatNotificationSettings {
       chatId: chatId ?? this.chatId,
       muteState: muteState ?? this.muteState,
       muteUntil: muteUntil ?? this.muteUntil,
-      previewEnabled: previewEnabled ?? this.previewEnabled,
+      previewEnabled: clearPreviewEnabled ? null : (previewEnabled ?? this.previewEnabled),
       soundEnabled: clearSoundEnabled ? null : (soundEnabled ?? this.soundEnabled),
       soundUri: clearSoundUri ? null : (soundUri ?? this.soundUri),
       vibration: clearVibration ? null : (vibration ?? this.vibration),
@@ -1363,6 +1371,15 @@ class ChatNotificationSettings {
       keywords: keywords ?? this.keywords,
     );
   }
+
+  bool get isDefaultOnly =>
+      muteState == MuteState.default_ &&
+      previewEnabled == null &&
+      soundEnabled == null &&
+      (soundUri == null || soundUri!.isEmpty) &&
+      vibration == null &&
+      !mentionsOnly &&
+      keywords.isEmpty;
 }
 
 /// Исключение в настройках уведомлений с метаданными чата

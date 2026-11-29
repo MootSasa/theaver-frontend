@@ -34,7 +34,7 @@ class ContactEditResult {
   });
 }
 
-/// Telegram-style Contact Editor screen supporting adding/editing contacts,
+/// Theaver Contact Editor screen supporting adding/editing contacts,
 /// private notes, suggesting profile photos, and setting/resetting local
 /// custom contact avatars.
 class ContactEditScreen extends StatefulWidget {

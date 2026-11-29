@@ -10,7 +10,7 @@ import '../utils/emoji_utils.dart';
 
 /// Service that manages downloading, local disk caching, and in-memory caching
 /// of both vector animated emojis (`/api/animated-emojis`) and full-screen
-/// Lottie emoji effects (`/api/emoji-effects`) from the backend server (Telegram-style).
+/// Lottie emoji effects (`/api/emoji-effects`) from the backend server (Theaver).
 class EmojiEffectCacheService {
   static final EmojiEffectCacheService instance = EmojiEffectCacheService._internal();
   EmojiEffectCacheService._internal() {

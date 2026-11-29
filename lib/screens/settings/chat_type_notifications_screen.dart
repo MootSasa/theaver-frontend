@@ -134,7 +134,9 @@ class ChatTypeNotificationsScreen extends StatelessWidget {
             // Исключения, относящиеся к этой категории
             final categoryExceptions = provider.exceptions.where((ex) {
               if (category == ChatCategory.privateChats) return ex.chatType == 'private';
-              if (category == ChatCategory.groupChats) return ex.chatType == 'group';
+              if (category == ChatCategory.groupChats) {
+                return ex.chatType == 'group' || ex.chatType == 'supergroup';
+              }
               if (category == ChatCategory.channels) return ex.chatType == 'channel';
               return false;
             }).toList();

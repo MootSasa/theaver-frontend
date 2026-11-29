@@ -8,11 +8,11 @@ import '../../l10n/app_localizations.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
 
-/// Matte Telegram-style radial upload indicator rendered via [CustomPainter].
+/// Matte Theaver radial upload indicator rendered via [CustomPainter].
 /// Displays a rotating arc with byte sweep progress while uploading (`✕` to
 /// cancel), a checkmark while waiting for album siblings (`✓`), or a retry
 /// glyph (`↻`) on failure. Uses zero blur shaders to sustain 120fps scrolling.
-class TelegramRadialUploadIndicator extends StatefulWidget {
+class TheavRadialUploadIndicator extends StatefulWidget {
   final OutgoingUploadProgress progress;
   final VoidCallback? onCancel;
   final VoidCallback? onRetry;
@@ -20,7 +20,7 @@ class TelegramRadialUploadIndicator extends StatefulWidget {
   final Color badgeColor;
   final Color strokeColor;
 
-  const TelegramRadialUploadIndicator({
+  const TheavRadialUploadIndicator({
     super.key,
     required this.progress,
     this.onCancel,
@@ -31,12 +31,12 @@ class TelegramRadialUploadIndicator extends StatefulWidget {
   });
 
   @override
-  State<TelegramRadialUploadIndicator> createState() =>
-      _TelegramRadialUploadIndicatorState();
+  State<TheavRadialUploadIndicator> createState() =>
+      _TheavRadialUploadIndicatorState();
 }
 
-class _TelegramRadialUploadIndicatorState
-    extends State<TelegramRadialUploadIndicator>
+class _TheavRadialUploadIndicatorState
+    extends State<TheavRadialUploadIndicator>
     with SingleTickerProviderStateMixin {
   late final AnimationController _rotationController;
 
@@ -51,7 +51,7 @@ class _TelegramRadialUploadIndicatorState
   }
 
   @override
-  void didUpdateWidget(TelegramRadialUploadIndicator oldWidget) {
+  void didUpdateWidget(TheavRadialUploadIndicator oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.progress.phase != widget.progress.phase) {
       _syncAnimation();
@@ -223,8 +223,8 @@ class _RadialUploadArcPainter extends CustomPainter {
 }
 
 /// Overlay rendered over outgoing photo/video/gif bubbles and album tiles
-/// showing live uploaded-byte counter badge and centered [TelegramRadialUploadIndicator].
-class TelegramMediaUploadOverlay extends StatelessWidget {
+/// showing live uploaded-byte counter badge and centered [TheavRadialUploadIndicator].
+class TheavMediaUploadOverlay extends StatelessWidget {
   final String localId;
   final String? chatId;
   final String? groupedId;
@@ -235,7 +235,7 @@ class TelegramMediaUploadOverlay extends StatelessWidget {
   final double indicatorSize;
   final bool showSizeBadge;
 
-  const TelegramMediaUploadOverlay({
+  const TheavMediaUploadOverlay({
     super.key,
     required this.localId,
     this.chatId,
@@ -307,7 +307,7 @@ class TelegramMediaUploadOverlay extends StatelessWidget {
                 ),
               ),
             Center(
-              child: TelegramRadialUploadIndicator(
+              child: TheavRadialUploadIndicator(
                 progress: progress,
                 size: indicatorSize,
                 onCancel: onCancel ??

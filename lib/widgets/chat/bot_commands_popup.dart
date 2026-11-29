@@ -10,7 +10,7 @@ import '../../utils/blur_utils.dart';
 /// Floating Liquid Glass popup menu rendered above `ChatInputBar` when the user
 /// taps the `/` bot commands button or types `/` at the start of the input.
 ///
-/// Features Telegram-style scroll-driven physics without a header:
+/// Features Theaver scroll-driven physics without a header:
 /// - Scrolling down (finger moves up) expands the top edge upward up to 65% of screen height,
 ///   then scrolls the inner list of commands.
 /// - Scrolling up (finger moves down) scrolls the list back to top, and once at offset 0,

@@ -9,7 +9,7 @@ import '../../services/glass_toast_service.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 
-/// Экран создания опроса — вопрос, варианты и настройки в стиле Telegram
+/// Экран создания опроса — вопрос, варианты и настройки в фирменном стиле
 /// (сохранение/отправка строго через правую кнопку `✓` в [SettingsFloatingHeader]).
 class PollCreateScreen extends StatefulWidget {
   final String chatId;

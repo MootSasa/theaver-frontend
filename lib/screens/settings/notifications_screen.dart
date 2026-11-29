@@ -17,7 +17,7 @@ import 'badge_settings_screen.dart';
 import 'notification_exceptions_screen.dart';
 import 'widgets/sound_picker_sheet.dart';
 
-/// Экран настроек уведомлений — полная реализация в стиле Telegram.
+/// Экран настроек уведомлений — полная реализация в фирменном стиле.
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({Key? key}) : super(key: key);
 
@@ -25,12 +25,29 @@ class NotificationsScreen extends StatefulWidget {
   State<NotificationsScreen> createState() => _NotificationsScreenState();
 }
 
-class _NotificationsScreenState extends State<NotificationsScreen> {
+class _NotificationsScreenState extends State<NotificationsScreen>
+    with WidgetsBindingObserver {
   bool _isSendingTest = false;
+  bool _canUseFullScreenIntent = true;
   final TextEditingController _globalKeywordController = TextEditingController();
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkFullScreenIntentPermission();
+    }
+  }
+
+  Future<void> _checkFullScreenIntentPermission() async {
+    final canUse = await NotificationSettingsLauncher.canUseFullScreenIntent();
+    if (mounted && canUse != _canUseFullScreenIntent) {
+      setState(() => _canUseFullScreenIntent = canUse);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _globalKeywordController.dispose();
     super.dispose();
   }
@@ -170,8 +187,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _checkFullScreenIntentPermission();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<NotificationSettingsProvider>().init();
+      final provider = context.read<NotificationSettingsProvider>();
+      if (provider.isInitialized) {
+        provider.refreshFromServer();
+      } else {
+        provider.init();
+      }
     });
   }
 
@@ -187,7 +211,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             final exceptions = provider.exceptions;
 
             final privateExCount = exceptions.where((e) => e.chatType == 'private').length;
-            final groupExCount = exceptions.where((e) => e.chatType == 'group').length;
+            final groupExCount = exceptions
+                .where((e) => e.chatType == 'group' || e.chatType == 'supergroup')
+                .length;
             final channelExCount = exceptions.where((e) => e.chatType == 'channel').length;
 
             return ListView(
@@ -395,7 +421,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                               isRingtone: true,
                               currentSoundId: s.callRingtone,
                               onSelected: (tone) {
-                                provider.updateGlobalSettings(callRingtone: tone);
+                                provider.updateGlobalSettings(
+                                  callRingtone: tone,
+                                  callSound: tone != kSilentSoundId,
+                                );
                               },
                             );
                           },
@@ -408,6 +437,20 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             provider.updateGlobalSettings(callVibration: val);
                           },
                         ),
+                        if (!_canUseFullScreenIntent)
+                          ListTile(
+                            leading: const Icon(Icons.fullscreen, color: Colors.orange),
+                            title: const Text('Полноэкранный показ звонков'),
+                            subtitle: const Text(
+                              'Разрешите показ входящих звонков поверх экрана блокировки',
+                            ),
+                            trailing: const Icon(Icons.open_in_new, color: Colors.grey),
+                            onTap: () async {
+                              HapticUtils.tap();
+                              await NotificationSettingsLauncher
+                                  .requestFullScreenIntentPermission();
+                            },
+                          ),
                       ],
                     ],
                   ),
@@ -564,7 +607,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         secondary: const Icon(Icons.wifi_tethering, color: Color(0xFF0088CC)),
                         title: const Text('Фоновое подключение'),
                         subtitle: const Text(
-                          'Постоянное соединение в фоне для надежной доставки сообщений и работы через VPN (как в Telegram)',
+                          'Постоянное соединение в фоне для надежной доставки сообщений и работы через VPN',
                         ),
                         value: provider.backgroundConnection,
                         onChanged: (val) {

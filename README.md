@@ -18,7 +18,7 @@ Theaver is a cross-platform Flutter messenger client targeting Android, iOS, Win
 
 The client handles direct messages, groups, channels, communities, polls, and reactions, backed by a local Drift (SQLite) cache so chats and drafts open immediately offline. On desktop platforms, you can arrange multiple chat and sticker panes side by side.
 
-Audio calls, video calls, and 1080p60 screen sharing run over WebRTC and LiveKit, alongside voice channels inside communities. Chats also support animated stickers, inline custom emoji, a justified GIF picker with hold-to-preview, and importing sticker packs from Telegram.
+Audio calls, video calls, and 1080p60 screen sharing run over WebRTC and LiveKit, alongside voice channels inside communities. Chats also support animated stickers, inline custom emoji, a justified GIF picker with hold-to-preview, and importing external sticker packs.
 
 For bots and embedded tools, Theaver supports `@BotMother` bots, inline keyboards, WebSocket RPC, and per-account isolated Mini Apps v8. Account controls include cloud 2FA with backup codes, local PIN or biometric App Lock, active session inspection with a 24-hour trusted-session guard, and self-service account deletion with a 7-day cancellation window.
 

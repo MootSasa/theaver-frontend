@@ -301,17 +301,18 @@ private final class WebViewPullToRefreshHandler: NSObject {
   /// categories already registered (flutter_local_notifications registers the same ids;
   /// ours win, the definitions are identical).
   private func registerNotificationCategories() {
+    let isEn = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") ?? false
     let reply = UNTextInputNotificationAction(
       identifier: NativeNotifications.replyAction,
-      title: "Ответить",
+      title: isEn ? "Reply" : "Ответить",
       options: [],
-      textInputButtonTitle: "Отправить",
-      textInputPlaceholder: "Сообщение"
+      textInputButtonTitle: isEn ? "Send" : "Отправить",
+      textInputPlaceholder: isEn ? "Message" : "Сообщение"
     )
     // No .foreground option: handled in the background, the app is not opened.
     let markRead = UNNotificationAction(
       identifier: NativeNotifications.markReadAction,
-      title: "Прочитано",
+      title: isEn ? "Mark as read" : "Прочитано",
       options: []
     )
     let messageCategory = UNNotificationCategory(
@@ -321,8 +322,8 @@ private final class WebViewPullToRefreshHandler: NSObject {
       options: []
     )
 
-    let accept = UNNotificationAction(identifier: "accept_call", title: "Принять", options: [.foreground])
-    let decline = UNNotificationAction(identifier: "decline_call", title: "Отклонить", options: [.destructive])
+    let accept = UNNotificationAction(identifier: "accept_call", title: isEn ? "Accept" : "Принять", options: [.foreground])
+    let decline = UNNotificationAction(identifier: "decline_call", title: isEn ? "Decline" : "Отклонить", options: [.destructive])
     let callCategory = UNNotificationCategory(
       identifier: NativeNotifications.callCategory,
       actions: [accept, decline],
@@ -363,6 +364,19 @@ private final class WebViewPullToRefreshHandler: NSObject {
           }
         }
         result(nil)
+      case "setBadgeCount":
+        let count = (args?["count"] as? NSNumber)?.intValue ?? 0
+        AppDelegate.setAppBadgeCount(max(0, count))
+        result(nil)
+      case "onMessageDeleted":
+        if let chatId = NativeNotifications.string(args?["chat_id"]) {
+          let rawIds = (args?["message_ids"] as? [Any]) ?? []
+          let idSet = Set(rawIds.compactMap { NativeNotifications.string($0) })
+          if !idSet.isEmpty {
+            AppDelegate.removeDeliveredMessageNotifications(chatId: chatId, messageIds: idSet, completion: nil)
+          }
+        }
+        result(nil)
       case "cancelChat":
         if let chatId = NativeNotifications.string(args?["chat_id"]) {
           AppDelegate.removeDeliveredChatNotifications(chatId: chatId, completion: nil)
@@ -370,12 +384,49 @@ private final class WebViewPullToRefreshHandler: NSObject {
         result(nil)
       case "cancelAll":
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        AppDelegate.setAppBadgeCount(0)
         result(nil)
       default:
         // setState, showChatNotification, getInitialTap, ...: no-op on iOS
         // (pushes are rendered by the NotificationService extension).
         result(nil)
       }
+    }
+  }
+
+  private static func setAppBadgeCount(_ count: Int) {
+    let safeCount = max(0, count)
+    DispatchQueue.main.async {
+      if #available(iOS 16.0, *) {
+        UNUserNotificationCenter.current().setBadgeCount(safeCount) { _ in }
+      } else {
+        UIApplication.shared.applicationIconBadgeNumber = safeCount
+      }
+    }
+  }
+
+  /// Removes delivered notifications matching [chatId] and any id in [messageIds].
+  private static func removeDeliveredMessageNotifications(
+    chatId: String,
+    messageIds: Set<String>,
+    completion: (() -> Void)?
+  ) {
+    let threadId = "chat_\(chatId)"
+    let center = UNUserNotificationCenter.current()
+    center.getDeliveredNotifications { notifications in
+      let ids = notifications.filter { notification in
+        let content = notification.request.content
+        let matchesChat = content.threadIdentifier == threadId ||
+          NativeNotifications.string(content.userInfo["chat_id"]) == chatId
+        guard matchesChat else { return false }
+        let msgId = NativeNotifications.string(content.userInfo["id"]) ??
+          NativeNotifications.string(content.userInfo["message_id"])
+        return msgId != nil && messageIds.contains(msgId!)
+      }.map { $0.request.identifier }
+      if !ids.isEmpty {
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+      }
+      completion?()
     }
   }
 
@@ -413,6 +464,58 @@ private final class WebViewPullToRefreshHandler: NSObject {
       return
     }
     super.userNotificationCenter(center, didReceive: response, withCompletionHandler: completionHandler)
+  }
+
+  override func application(
+    _ application: UIApplication,
+    didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+  ) {
+    let pushType = NativeNotifications.string(userInfo["type"])
+    if pushType == "read_status_updated",
+       let chatId = NativeNotifications.string(userInfo["chat_id"]) {
+      AppDelegate.removeDeliveredChatNotifications(chatId: chatId) {
+        super.application(
+          application,
+          didReceiveRemoteNotification: userInfo,
+          fetchCompletionHandler: completionHandler
+        )
+      }
+      return
+    }
+    if pushType == "message_deleted",
+       let chatId = NativeNotifications.string(userInfo["chat_id"]) {
+      var idSet = Set<String>()
+      if let csv = NativeNotifications.string(userInfo["message_ids"]) {
+        for part in csv.split(separator: ",") {
+          let s = part.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !s.isEmpty { idSet.insert(s) }
+        }
+      }
+      if let rawArr = userInfo["message_ids"] as? [Any] {
+        for item in rawArr {
+          if let s = NativeNotifications.string(item) { idSet.insert(s) }
+        }
+      }
+      if let single = NativeNotifications.string(userInfo["message_id"]) ?? NativeNotifications.string(userInfo["id"]) {
+        idSet.insert(single)
+      }
+      if !idSet.isEmpty {
+        AppDelegate.removeDeliveredMessageNotifications(chatId: chatId, messageIds: idSet) {
+          super.application(
+            application,
+            didReceiveRemoteNotification: userInfo,
+            fetchCompletionHandler: completionHandler
+          )
+        }
+        return
+      }
+    }
+    super.application(
+      application,
+      didReceiveRemoteNotification: userInfo,
+      fetchCompletionHandler: completionHandler
+    )
   }
 
   /// Sends the reply and/or marks the chat as read directly via the REST API, so the

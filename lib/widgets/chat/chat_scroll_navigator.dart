@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'unread_separator.dart' show isChatRenderBoxActivelyLaidOut;
 
-/// Telegram-style scroll navigator for variable-height reverse/forward chat lists.
+/// Theaver scroll navigator for variable-height reverse/forward chat lists.
 ///
 /// Instead of multiplying `targetIndex * estimatedHeight` from offset 0 (which
 /// misses by thousands of pixels when message heights vary), this navigator uses
@@ -234,7 +234,7 @@ class ChatScrollNavigator {
     onTargetMounted?.call();
 
     // Teleport pre-positioning: place viewport within ~110px of exact target
-    // so the final settle animation is fast and smooth (Telegram-style).
+    // so the final settle animation is fast and smooth (Theaver).
     final ro = finalCtx.findRenderObject();
     final viewport = ro != null ? RenderAbstractViewport.maybeOf(ro) : null;
     if (ro != null && viewport != null && scrollController.position.hasContentDimensions) {

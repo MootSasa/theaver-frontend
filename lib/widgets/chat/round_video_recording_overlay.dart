@@ -18,13 +18,13 @@ import '../tiling/static_tile_cache_boundary.dart';
 import '../tiling/tile_viewport_scope.dart';
 import 'message_context_menu.dart';
 
-/// Full-screen Telegram-style overlay for recording circular video notes («кружочки»).
+/// Full-screen Theaver overlay for recording circular video notes («кружочки»).
 /// Features:
 /// - Cinematic backdrop blur (`BackdropFilter`) dimming the chat behind the circle.
 /// - 1:1 circular live viewfinder (`ClipOval`) with breathing pulse aura and no time limit.
 /// - Elapsed timer badge with pulsating red recording dot.
 /// - Swipe up to lock (hands-free mode) with flip camera, pause, stop-to-preview, trash, and send actions.
-/// - Slide to cancel with Telegram trash can animation (shrinking & flying into trash).
+/// - Slide to cancel with Theaver trash can animation (shrinking & flying into trash).
 /// - Short-press (< 1s) discard with hint tooltip.
 class RoundVideoRecordingOverlay extends StatefulWidget {
   final VideoNoteRecorderService recorderService;
@@ -346,7 +346,7 @@ class _RoundVideoRecordingOverlayState extends State<RoundVideoRecordingOverlay>
         child: Stack(
           alignment: Alignment.center,
           children: [
-          // 1. Cinematic Telegram Backdrop Blur
+          // 1. Cinematic Theaver Backdrop Blur
           Positioned.fill(
             child: ClipRect(
               child: BackdropFilter(
@@ -372,7 +372,7 @@ class _RoundVideoRecordingOverlayState extends State<RoundVideoRecordingOverlay>
               ),
             )
           else
-            // Telegram Flying-to-Trash animation
+            // Theaver Flying-to-Trash animation
             AnimatedBuilder(
               animation: _trashController,
               builder: (context, child) {

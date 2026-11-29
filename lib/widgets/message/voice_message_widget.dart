@@ -9,9 +9,9 @@ import '../../services/media_playback_coordinator.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
 import 'message_status_widget.dart';
-import 'telegram_upload_progress.dart';
+import 'theav_upload_progress.dart';
 
-/// Full Telegram-style voice message player widget inside message bubbles.
+/// Full Theaver voice message player widget inside message bubbles.
 /// Features:
 /// - Play/Pause button with smooth progress.
 /// - Multi-bar interactive waveform scrubber with seek-on-drag/tap.
@@ -401,7 +401,7 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                   ),
                   builder: (context, progress, _) {
                     final effId = widget.localId ?? widget.messageId;
-                    return TelegramRadialUploadIndicator(
+                    return TheavRadialUploadIndicator(
                       progress: progress,
                       size: 44,
                       badgeColor: widget.isMe
@@ -695,7 +695,7 @@ class _WaveformScrubberPainter extends CustomPainter {
     final maxVal = waveform.fold<int>(0, math.max);
     final double normalizer = maxVal > 31 ? maxVal.toDouble() : 31.0;
 
-    // Telegram-style density: ~3.6px per bar (2.2px bar + ~1.4px spacing)
+    // Theaver density: ~3.6px per bar (2.2px bar + ~1.4px spacing)
     const double barStep = 3.6;
     final int barCount = math.max(1, (size.width / barStep).floor());
     final double gap = size.width / barCount;

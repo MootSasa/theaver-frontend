@@ -19,9 +19,50 @@ import java.util.UUID
 class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
+        if (intent.action == CallNotificationRenderer.ACTION_DECLINE_CALL) {
+            val callId = intent.getStringExtra(CallNotificationRenderer.EXTRA_CALL_ID).orEmpty()
+            val chatId = intent.getStringExtra(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()
+            val tapPayload = intent.getStringExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD).orEmpty()
+            CallNotificationRenderer.cancelCall(appContext, callId, chatId)
+            val pending = goAsync()
+            val declineNativelyAndFinish: () -> Unit = {
+                if (callId.isEmpty()) {
+                    pending.finish()
+                } else {
+                    Thread {
+                        try {
+                            val store = NotificationStore(appContext)
+                            val base = store.baseUrl.trimEnd('/')
+                            val token = store.authToken
+                            if (base.isEmpty() || token.isEmpty()) {
+                                Log.w(TAG, "decline failed: not configured (no base URL / token)")
+                                return@Thread
+                            }
+                            val body = JSONObject().put("reason", "declined").toString()
+                            post("$base/api/calls/$callId/decline", token, body)
+                        } catch (e: Throwable) {
+                            Log.e(TAG, "call decline failed", e)
+                        } finally {
+                            pending.finish()
+                        }
+                    }.start()
+                }
+            }
+            if (tapPayload.isEmpty()) {
+                declineNativelyAndFinish()
+            } else {
+                NativeNotificationsChannel.dispatchTapWithFallback(
+                    payload = tapPayload,
+                    onHandled = { pending.finish() },
+                    onUnhandled = declineNativelyAndFinish,
+                )
+            }
+            return
+        }
+
         val chatId = intent.getStringExtra(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()
         if (chatId.isEmpty()) return
-        val appContext = context.applicationContext
         when (intent.action) {
             ACTION_DISMISSED -> {
                 // User swiped the conversation away: start a fresh history next time.
@@ -44,10 +85,15 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val store = NotificationStore(appContext)
                 val base = store.baseUrl.trimEnd('/')
                 val token = store.authToken
+                val failPrefix = if (store.locale.startsWith("en", ignoreCase = true)) {
+                    "⚠️ Failed to send"
+                } else {
+                    "⚠️ Не отправлено"
+                }
                 if (base.isEmpty() || token.isEmpty()) {
                     Log.w(TAG, "not configured (no base URL / token)")
                     if (action == ChatNotificationRenderer.ACTION_REPLY && replyText.isNotEmpty()) {
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "⚠️ Не отправлено: $replyText")
+                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "$failPrefix: $replyText")
                     }
                     return@Thread
                 }
@@ -66,11 +112,16 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         post("$base/api/chats/$chatId/messages/read", token, null)
                         ChatNotificationRenderer.appendOwnReply(appContext, chatId, replyText)
                     } else {
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "⚠️ Не отправлено: $replyText")
+                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "$failPrefix: $replyText")
                     }
                 } else {
-                    post("$base/api/chats/$chatId/messages/read", token, null)
-                    ChatNotificationRenderer.cancelChat(appContext, chatId)
+                    val marked = post("$base/api/chats/$chatId/messages/read", token, null)
+                    if (marked) {
+                        ChatNotificationRenderer.cancelChat(appContext, chatId)
+                    } else {
+                        // Keep unread notifications visible if network/auth failed.
+                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "action failed", e)
