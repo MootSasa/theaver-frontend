@@ -128,6 +128,7 @@ class AccountSwitchOrchestrator {
           NotificationService().unregisterPushToken(
             authToken: prevToken,
             deviceId: prevDeviceId,
+            clearNativeAuth: false,
           ),
         );
       }

@@ -24,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
+import androidx.core.content.FileProvider
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -31,6 +32,7 @@ import app.theaver.messenger.MainActivity
 import app.theaver.messenger.R
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -104,6 +106,24 @@ object ChatNotificationRenderer {
                 )
                 true
             }
+            "message_deleted" -> {
+                val chatId = data["chat_id"].orEmpty()
+                val ids = parseMessageIdList(data["message_ids"], data["message_id"])
+                if (chatId.isNotEmpty() && ids.isNotEmpty()) {
+                    runBlockingIfPossible { handleMessagesDeleted(context, chatId, ids) }
+                }
+                true
+            }
+            "message_edited" -> {
+                val chatId = data["chat_id"].orEmpty()
+                val msgId = (data["message_id"] ?: data["id"]).orEmpty()
+                if (chatId.isNotEmpty() && msgId.isNotEmpty()) {
+                    val newText = data["message_text"].orEmpty()
+                    val previewHidden = data["preview_hidden"] == "true"
+                    runBlockingIfPossible { handleMessageEdited(context, chatId, msgId, newText, previewHidden) }
+                }
+                true
+            }
             else -> false
         }
     }
@@ -111,6 +131,24 @@ object ChatNotificationRenderer {
     /** Called from Flutter for WebSocket messages (decision already made in Dart). */
     fun showFromApp(context: Context, data: Map<String, String>) {
         executor.execute { show(context, data, fromPush = false) }
+    }
+
+    /** Called from Flutter when messages are deleted via WebSocket/sync. */
+    fun onMessagesDeletedFromApp(context: Context, chatId: String, ids: Set<String>) {
+        if (chatId.isEmpty() || ids.isEmpty()) return
+        executor.execute { handleMessagesDeleted(context, chatId, ids) }
+    }
+
+    /** Called from Flutter when a message is edited via WebSocket/sync. */
+    fun onMessageEditedFromApp(
+        context: Context,
+        chatId: String,
+        messageId: String,
+        newText: String,
+        previewHidden: Boolean,
+    ) {
+        if (chatId.isEmpty() || messageId.isEmpty()) return
+        executor.execute { handleMessageEdited(context, chatId, messageId, newText, previewHidden) }
     }
 
     /** Called from Flutter so foreground/WS/timer update alerts match background push UI and dedup. */
@@ -144,6 +182,21 @@ object ChatNotificationRenderer {
 
     // ======================= Rendering =======================
 
+    private fun isEnglish(data: Map<String, String>?, store: NotificationStore): Boolean {
+        val loc = data?.get("locale")?.trim()?.takeIf { it.isNotEmpty() } ?: store.locale
+        return loc.startsWith("en", ignoreCase = true)
+    }
+
+    private fun parseMessageIdList(csv: String?, single: String?): Set<String> {
+        val out = LinkedHashSet<String>()
+        csv?.split(',')?.forEach { part ->
+            val trimmed = part.trim()
+            if (trimmed.isNotEmpty()) out.add(trimmed)
+        }
+        single?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        return out
+    }
+
     private fun show(context: Context, data: Map<String, String>, fromPush: Boolean) {
         try {
             val store = NotificationStore(context)
@@ -153,13 +206,20 @@ object ChatNotificationRenderer {
             val senderId = data["sender_id"].orEmpty()
             if (senderId.isNotEmpty() && senderId == store.userId) return
 
-            if (fromPush && store.appInForeground && isProcessForeground()) {
+            if (fromPush &&
+                data["is_test"] != "true" &&
+                chatId != "0" &&
+                store.appInForeground &&
+                isProcessForeground()
+            ) {
                 // The app renders foreground notifications from the WebSocket itself.
                 if (!store.foregroundNotificationsEnabled || store.activeChatIds.contains(chatId)) return
             }
 
+            val isEn = isEnglish(data, store)
             val messageId = data["id"] ?: data["message_id"] ?: ""
-            val text = data["message_text"]?.takeIf { it.isNotBlank() } ?: "Новое сообщение"
+            val text = data["message_text"]?.takeIf { it.isNotBlank() }
+                ?: if (isEn) "New message" else "Новое сообщение"
             if (messageId.isNotEmpty()) {
                 if (store.checkAndMarkShown("msg:$chatId:$messageId")) return
             } else if (store.checkAndMarkShown("msg:$chatId:t:${text.hashCode()}")) {
@@ -186,6 +246,7 @@ object ChatNotificationRenderer {
             }
             if (senderId.isNotEmpty() && senderAvatarUrl.isNotEmpty()) store.rememberAvatar("user:$senderId", senderAvatarUrl)
             val resolved = if (chatAvatarUrl == data["avatar_url"]) data else HashMap(data).apply { put("avatar_url", chatAvatarUrl) }
+            val mediaUrl = if (data["preview_hidden"] == "true") "" else data["media_url"].orEmpty()
 
             store.saveChatMeta(chatId, resolved)
             val history = store.appendHistory(
@@ -198,6 +259,7 @@ object ChatNotificationRenderer {
                     timestamp = System.currentTimeMillis(),
                     isOwn = false,
                     messageId = messageId,
+                    mediaUrl = mediaUrl,
                 )
             )
             post(context, store, resolved, chatId, chatName, isGroup, isChannel, history, silentUpdate = false)
@@ -206,7 +268,7 @@ object ChatNotificationRenderer {
         }
     }
 
-    /** Re-renders the chat after an inline reply (adds "Вы: …" without alerting). */
+    /** Re-renders the chat after an inline reply (adds "Вы: …" / "You: …" without alerting). */
     fun appendOwnReply(context: Context, chatId: String, text: String) {
         try {
             val store = NotificationStore(context)
@@ -215,14 +277,15 @@ object ChatNotificationRenderer {
             val isChannel = chatType == "channel" || meta["is_channel"] == "true"
             val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
             val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
+            val isEn = isEnglish(meta, store)
             val history = if (text.isEmpty()) {
-                // Nothing to add (empty reply): re-render to stop the reply spinner.
+                // Nothing to add (empty reply / failed mark-read): re-render to stop spinner.
                 store.readHistory(chatId)
             } else store.appendHistory(
                 chatId,
                 NotificationStore.HistoryEntry(
                     text = text,
-                    senderName = "Вы",
+                    senderName = if (isEn) "You" else "Вы",
                     senderKey = "me",
                     avatarUrl = "",
                     timestamp = System.currentTimeMillis(),
@@ -233,6 +296,55 @@ object ChatNotificationRenderer {
             post(context, store, meta, chatId, chatName, isGroup, isChannel, history, silentUpdate = true)
         } catch (e: Throwable) {
             Log.e(TAG, "appendOwnReply failed", e)
+        }
+    }
+
+    private fun handleMessagesDeleted(context: Context, chatId: String, ids: Set<String>) {
+        try {
+            val store = NotificationStore(context)
+            val remaining = store.removeMessages(chatId, ids) ?: return
+            val meta = store.readChatMeta(chatId)
+            val isEn = isEnglish(meta, store)
+            if (remaining.isEmpty()) {
+                NotificationManagerCompat.from(context).cancel(tagFor(chatId), 0)
+                updateSummary(context, store, isEn)
+                return
+            }
+            if (meta == null) return
+            val chatType = meta["chat_type"].orEmpty()
+            val isChannel = chatType == "channel" || meta["is_channel"] == "true"
+            val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
+            val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
+            post(context, store, meta, chatId, chatName, isGroup, isChannel, remaining, silentUpdate = true)
+        } catch (e: Throwable) {
+            Log.e(TAG, "handleMessagesDeleted failed", e)
+        }
+    }
+
+    private fun handleMessageEdited(
+        context: Context,
+        chatId: String,
+        messageId: String,
+        newText: String,
+        previewHidden: Boolean,
+    ) {
+        try {
+            val store = NotificationStore(context)
+            val meta = store.readChatMeta(chatId) ?: return
+            val isEn = isEnglish(meta, store)
+            val effectiveText = if (previewHidden || meta["preview_hidden"] == "true" || newText.isBlank()) {
+                if (isEn) "New message" else "Новое сообщение"
+            } else {
+                newText
+            }
+            val updated = store.editMessage(chatId, messageId, effectiveText) ?: return
+            val chatType = meta["chat_type"].orEmpty()
+            val isChannel = chatType == "channel" || meta["is_channel"] == "true"
+            val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
+            val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
+            post(context, store, meta, chatId, chatName, isGroup, isChannel, updated, silentUpdate = true)
+        } catch (e: Throwable) {
+            Log.e(TAG, "handleMessageEdited failed", e)
         }
     }
 
@@ -248,13 +360,14 @@ object ChatNotificationRenderer {
         history: List<NotificationStore.HistoryEntry>,
         silentUpdate: Boolean,
     ) {
+        val isEn = isEnglish(data, store)
         val nm = NotificationManagerCompat.from(context)
         val channelId = resolveChannel(context, data, chatId, isGroup, isChannel)
 
         val chatAvatar = loadAvatar(context, store, data["avatar_url"].orEmpty(), chatName, chatId)
         val chatIcon = IconCompat.createWithBitmap(chatAvatar)
 
-        val me = Person.Builder().setName("Вы").setKey("me").build()
+        val me = Person.Builder().setName(if (isEn) "You" else "Вы").setKey("me").build()
         val people = HashMap<String, Person>()
         fun personFor(e: NotificationStore.HistoryEntry): Person {
             if (e.isOwn) return me
@@ -273,7 +386,18 @@ object ChatNotificationRenderer {
         val style = NotificationCompat.MessagingStyle(me)
             .setGroupConversation(isGroup || isChannel)
         if (isGroup || isChannel) style.conversationTitle = chatName
-        history.forEach { e -> style.addMessage(e.text, e.timestamp, personFor(e)) }
+        history.forEach { e ->
+            val msg = NotificationCompat.MessagingStyle.Message(e.text, e.timestamp, personFor(e))
+            if (e.mediaUrl.isNotEmpty()) {
+                try {
+                    loadMediaFile(context, store, e.mediaUrl)?.let { file ->
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        msg.setData("image/jpeg", uri)
+                    }
+                } catch (_: Throwable) {}
+            }
+            style.addMessage(msg)
+        }
 
         // Conversation shortcut: on Android 11+ the notification shows the chat avatar
         // in place of the app icon and lands in the "Conversations" section.
@@ -285,8 +409,8 @@ object ChatNotificationRenderer {
                 putExtra(EXTRA_TAP_PAYLOAD, tapPayload)
             }
             val builder = ShortcutInfoCompat.Builder(context, shortcutId)
-                .setShortLabel(chatName.take(25).ifEmpty { "Чат" })
-                .setLongLabel(chatName.ifEmpty { "Чат" })
+                .setShortLabel(chatName.take(25).ifEmpty { if (isEn) "Chat" else "Чат" })
+                .setLongLabel(chatName.ifEmpty { if (isEn) "Chat" else "Чат" })
                 .setIcon(chatIcon)
                 .setIntent(shortcutIntent)
                 .setLongLived(true)
@@ -299,7 +423,11 @@ object ChatNotificationRenderer {
             Log.w(TAG, "shortcut push failed: ${e.message}")
         }
 
-        val isSilentMessage = silentUpdate || data["silent"] == "true"
+        val throttled = !silentUpdate &&
+            data["is_mention"] != "true" &&
+            data["is_test"] != "true" &&
+            store.shouldThrottleAlert(chatId)
+        val isSilentMessage = silentUpdate || data["silent"] == "true" || throttled
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
@@ -323,11 +451,13 @@ object ChatNotificationRenderer {
             .setDeleteIntent(actionIntent(context, NotificationActionReceiver.ACTION_DISMISSED, chatId, mutable = false))
 
         if (!isChannel) {
-            val remoteInput = RemoteInput.Builder(KEY_REPLY_TEXT).setLabel("Сообщение").build()
+            val remoteInput = RemoteInput.Builder(KEY_REPLY_TEXT)
+                .setLabel(if (isEn) "Message" else "Сообщение")
+                .build()
             builder.addAction(
                 NotificationCompat.Action.Builder(
                     R.drawable.ic_notification,
-                    "Ответить",
+                    if (isEn) "Reply" else "Ответить",
                     actionIntent(context, ACTION_REPLY, chatId, mutable = true),
                 )
                     .addRemoteInput(remoteInput)
@@ -340,7 +470,7 @@ object ChatNotificationRenderer {
         builder.addAction(
             NotificationCompat.Action.Builder(
                 R.drawable.ic_notification,
-                "Прочитано",
+                if (isEn) "Mark as read" else "Прочитано",
                 actionIntent(context, ACTION_MARK_READ, chatId, mutable = false),
             )
                 .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
@@ -354,11 +484,11 @@ object ChatNotificationRenderer {
             Log.w(TAG, "POST_NOTIFICATIONS not granted: ${e.message}")
             return
         }
-        updateSummary(context, store)
+        updateSummary(context, store, isEn)
     }
 
     @SuppressLint("MissingPermission")
-    private fun updateSummary(context: Context, store: NotificationStore) {
+    private fun updateSummary(context: Context, store: NotificationStore, isEn: Boolean = false) {
         val nm = NotificationManagerCompat.from(context)
         val chats = store.activeNotificationChats
         if (chats.size < 2) {
@@ -374,7 +504,11 @@ object ChatNotificationRenderer {
                 inbox.addLine(if (e.senderName.isNotEmpty()) "${e.senderName}: ${e.text}" else e.text)
             }
         }
-        val summaryText = "Новые сообщения: ${chats.size} чата(ов)"
+        val summaryText = if (isEn) {
+            "New messages: ${chats.size} chat(s)"
+        } else {
+            "Новые сообщения: ${chats.size} чата(ов)"
+        }
         inbox.setSummaryText(summaryText)
         ensureBaseChannel(context, CHANNEL_PRIVATE)
         val summary = NotificationCompat.Builder(context, CHANNEL_PRIVATE)
@@ -524,8 +658,13 @@ object ChatNotificationRenderer {
 
             ensureBaseChannel(context, CHANNEL_APP_UPDATES)
 
+            val isEn = isEnglish(data, store)
             val version = data["latest_version"]?.trim().orEmpty()
-            val title = if (version.isNotEmpty()) "Доступна версия $version" else "Доступно обновление Theaver"
+            val title = if (isEn) {
+                if (version.isNotEmpty()) "Version $version available" else "Theaver update available"
+            } else {
+                if (version.isNotEmpty()) "Доступна версия $version" else "Доступно обновление Theaver"
+            }
             val rawNotes = data["release_notes"]?.trim().orEmpty()
                 .replace(Regex("(?m)^#{1,6}\\s*"), "")
                 .replace("**", "")
@@ -534,6 +673,8 @@ object ChatNotificationRenderer {
                 .trim()
             val body = if (rawNotes.isNotEmpty()) {
                 rawNotes
+            } else if (isEn) {
+                "Tap to download and install the update"
             } else {
                 "Нажмите, чтобы загрузить и установить обновление"
             }
@@ -566,7 +707,7 @@ object ChatNotificationRenderer {
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(pi)
-                .addAction(0, "Обновить", pi)
+                .addAction(0, if (isEn) "Update" else "Обновить", pi)
 
             try {
                 nm.notify(APP_UPDATE_TAG, APP_UPDATE_ID, builder.build())
@@ -715,38 +856,186 @@ object ChatNotificationRenderer {
         return if (kept.isEmpty()) path else "$path?${kept.joinToString("&")}"
     }
 
+    private const val MAX_MEDIA_SIDE = 720
+    private const val MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024L
+
+    private fun isOwnHost(store: NotificationStore, targetUrl: String): Boolean {
+        val targetHost = try {
+            URL(targetUrl).host.lowercase()
+        } catch (_: Throwable) {
+            return false
+        }
+        if (targetHost.isEmpty()) return false
+        for (rawBase in listOf(store.baseUrl, store.storageUrl)) {
+            val trimmed = rawBase.trim()
+            if (trimmed.isEmpty()) continue
+            val host = try {
+                URL(trimmed).host.lowercase()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (host.isNotEmpty() && host == targetHost) return true
+        }
+        return false
+    }
+
+    private fun downloadToCacheFile(
+        store: NotificationStore,
+        url: String,
+        targetFile: File,
+        pruneDir: File? = null,
+    ): Boolean {
+        var currentUrl = url
+        var finalConn: HttpURLConnection? = null
+        try {
+            for (hop in 0..2) {
+                if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) {
+                    return false
+                }
+                val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    instanceFollowRedirects = false
+                    if (isOwnHost(store, currentUrl) &&
+                        !currentUrl.contains("X-Amz-Signature", ignoreCase = true) &&
+                        store.authToken.isNotBlank()
+                    ) {
+                        setRequestProperty("Authorization", "Bearer ${store.authToken}")
+                    }
+                }
+                val code = try {
+                    c.responseCode
+                } catch (e: Throwable) {
+                    c.disconnect()
+                    throw e
+                }
+                if (code in 300..399) {
+                    val loc = c.getHeaderField("Location")?.trim().orEmpty()
+                    c.disconnect()
+                    if (loc.isEmpty()) return false
+                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    continue
+                }
+                finalConn = c
+                break
+            }
+            val conn = finalConn ?: return false
+            try {
+                if (conn.responseCode !in 200..299) return false
+                val tmp = File(targetFile.parentFile, "${targetFile.name}.${Thread.currentThread().id}.part")
+                var total = 0L
+                val buf = ByteArray(16 * 1024)
+                var ok = true
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_DOWNLOAD_BYTES) {
+                                ok = false
+                                break
+                            }
+                            output.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (!ok || total <= 0L) {
+                    tmp.delete()
+                    return false
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmp.renameTo(targetFile)) {
+                    tmp.delete()
+                    return false
+                }
+                pruneCacheDir(pruneDir ?: targetFile.parentFile)
+                return true
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "cache download failed: ${e.message}")
+            return false
+        }
+    }
+
+    private fun pruneCacheDir(dir: File?) {
+        if (dir == null) return
+        try {
+            val files = dir.listFiles() ?: return
+            val now = System.currentTimeMillis()
+            val maxAgeMs = 7 * 24 * 3600_000L
+            val survivors = ArrayList<File>(files.size)
+            for (f in files) {
+                if (!f.isFile) continue
+                if (f.name.endsWith(".part") || f.name.endsWith(".tmp")) {
+                    if (now - f.lastModified() > 60_000L) f.delete()
+                    continue
+                }
+                if (now - f.lastModified() > maxAgeMs) {
+                    f.delete()
+                } else {
+                    survivors.add(f)
+                }
+            }
+            if (survivors.size > 100) {
+                survivors.sortBy { it.lastModified() }
+                for (i in 0 until (survivors.size - 100)) {
+                    survivors[i].delete()
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun loadMediaFile(context: Context, store: NotificationStore, rawUrl: String): File? {
+        val url = resolveUrl(store, rawUrl) ?: return null
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        val dir = File(context.cacheDir, "notif_media").apply { mkdirs() }
+        val key = sha1(stableCacheKeyUrl(url))
+        val jpgFile = File(dir, "$key.jpg")
+        if (jpgFile.exists() && jpgFile.length() > 0 && System.currentTimeMillis() - jpgFile.lastModified() < 7 * 24 * 3600_000L) {
+            return jpgFile
+        }
+        val rawTmp = File(dir, "$key.raw.tmp")
+        if (!downloadToCacheFile(store, url, rawTmp, pruneDir = dir)) return null
+        val bmp = decodeSampled(rawTmp, MAX_MEDIA_SIDE)
+        rawTmp.delete()
+        if (bmp == null) return null
+        val outTmp = File(dir, "$key.jpg.tmp")
+        return try {
+            FileOutputStream(outTmp).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            }
+            bmp.recycle()
+            if (jpgFile.exists()) jpgFile.delete()
+            if (outTmp.renameTo(jpgFile)) jpgFile else {
+                outTmp.delete()
+                null
+            }
+        } catch (_: Throwable) {
+            bmp.recycle()
+            outTmp.delete()
+            null
+        }
+    }
+
     private fun loadCached(context: Context, store: NotificationStore, url: String): Bitmap? {
         val dir = File(context.cacheDir, "notif_avatars").apply { mkdirs() }
         val file = File(dir, sha1(stableCacheKeyUrl(url)) + ".img")
         if (file.exists() && file.length() > 0 && System.currentTimeMillis() - file.lastModified() < 7 * 24 * 3600_000L) {
             decodeSampled(file)?.let { return it }
         }
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4000
-            readTimeout = 4000
-            instanceFollowRedirects = true
-            if (url.contains("/api/files/") &&
-                !url.contains("X-Amz-Signature", ignoreCase = true) &&
-                store.authToken.isNotBlank()
-            ) {
-                setRequestProperty("Authorization", "Bearer ${store.authToken}")
-            }
-        }
-        try {
-            if (conn.responseCode != 200) return null
-            conn.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
-        } finally {
-            conn.disconnect()
-        }
+        if (!downloadToCacheFile(store, url, file, pruneDir = dir)) return null
         return decodeSampled(file)
     }
 
-    private fun decodeSampled(file: File): Bitmap? {
+    private fun decodeSampled(file: File, targetSize: Int = AVATAR_SIZE): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= AVATAR_SIZE && bounds.outHeight / (sample * 2) >= AVATAR_SIZE) sample *= 2
+        while (bounds.outWidth / (sample * 2) >= targetSize && bounds.outHeight / (sample * 2) >= targetSize) sample *= 2
         return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 

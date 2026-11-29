@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:theaver/services/notification_settings_provider.dart';
 import 'package:theaver/services/settings_service.dart';
 
 void main() {
@@ -76,6 +77,67 @@ void main() {
       // CopyWith allows clearing previewEnabled back to null
       final cleared = parsedUnmuted.copyWith(clearPreviewEnabled: true);
       expect(cleared.previewEnabled, isNull);
+    });
+
+    test('isDefaultOnly identifies empty override configurations accurately', () {
+      const bare = ChatNotificationSettings(chatId: 'c1');
+      expect(bare.isDefaultOnly, isTrue);
+
+      expect(bare.copyWith(muteState: MuteState.notMuted).isDefaultOnly, isFalse);
+      expect(bare.copyWith(previewEnabled: false).isDefaultOnly, isFalse);
+      expect(bare.copyWith(soundEnabled: false).isDefaultOnly, isFalse);
+      expect(bare.copyWith(soundUri: 'aurora').isDefaultOnly, isFalse);
+      expect(bare.copyWith(vibration: VibrationPattern.short).isDefaultOnly, isFalse);
+      expect(bare.copyWith(mentionsOnly: true).isDefaultOnly, isFalse);
+      expect(bare.copyWith(keywords: ['alert']).isDefaultOnly, isFalse);
+    });
+
+    test('shouldShowNotification allows mentions over disabled category but suppresses explicit chat mute', () async {
+      final service = SettingsService();
+      await service.init();
+      await service.reloadForUser('mention_override_user');
+      await service.saveNotificationSettings(
+        GlobalNotificationSettings(
+          notificationsEnabled: true,
+          groupChatNotifications: false,
+          mentionsNotifications: true,
+          keywordsNotifications: true,
+          globalKeywords: ['urgent'],
+        ),
+      );
+
+      final provider = NotificationSettingsProvider();
+      // Chat inheriting muted group category: regular messages suppressed, mentions allowed.
+      expect(
+        provider.shouldShowNotification('grp-default', chatType: 'group', isMention: false),
+        isFalse,
+      );
+      expect(
+        provider.shouldShowNotification('grp-default', chatType: 'group', isMention: true),
+        isTrue,
+      );
+
+      // Explicitly muted chat: even mentions are suppressed unless a keyword matches.
+      await provider.saveChatSettings(
+        'grp-explicit-mute',
+        const ChatNotificationSettings(
+          chatId: 'grp-explicit-mute',
+          muteState: MuteState.muted,
+        ),
+      );
+      expect(
+        provider.shouldShowNotification('grp-explicit-mute', chatType: 'group', isMention: true),
+        isFalse,
+      );
+      expect(
+        provider.shouldShowNotification(
+          'grp-explicit-mute',
+          chatType: 'group',
+          isMention: false,
+          messageText: 'URGENT server alert',
+        ),
+        isTrue,
+      );
     });
   });
 }

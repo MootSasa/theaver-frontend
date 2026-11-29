@@ -3946,6 +3946,7 @@ class _MainScreenState extends State<MainScreen>
               isMutedResolver: (chatId, chatType) =>
                   notifProvider.isChatMuted(chatId, chatType: chatType),
             );
+            NotificationService().updateUnreadCount(totalUnread);
             final primaryColor = Theme.of(context).colorScheme.primary;
 
             if (_lastGlassEnabled != glassProvider.enabled) {

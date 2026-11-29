@@ -1371,6 +1371,15 @@ class ChatNotificationSettings {
       keywords: keywords ?? this.keywords,
     );
   }
+
+  bool get isDefaultOnly =>
+      muteState == MuteState.default_ &&
+      previewEnabled == null &&
+      soundEnabled == null &&
+      (soundUri == null || soundUri!.isEmpty) &&
+      vibration == null &&
+      !mentionsOnly &&
+      keywords.isEmpty;
 }
 
 /// Исключение в настройках уведомлений с метаданными чата

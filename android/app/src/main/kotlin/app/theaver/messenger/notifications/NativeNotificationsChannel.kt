@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Flutter <-> native bridge for chat notifications
@@ -25,11 +27,13 @@ object NativeNotificationsChannel {
     private const val CHANNEL = "app.theaver.messenger/native_notifications"
 
     private var channel: MethodChannel? = null
+    private var appContextRef: Context? = null
     private var pendingTapPayload: String? = null
     private val main = Handler(Looper.getMainLooper())
 
     fun register(engine: FlutterEngine, context: Context) {
         val appContext = context.applicationContext
+        appContextRef = appContext
         try {
             CallNotificationRenderer.ensureChannels(appContext)
         } catch (_: Throwable) {}
@@ -43,6 +47,7 @@ object NativeNotificationsChannel {
                     call.argument<String>("storage_url")?.let { store.storageUrl = it }
                     store.authToken = call.argument<String>("token") ?: ""
                     store.userId = call.argument<String>("user_id") ?: ""
+                    call.argument<String>("locale")?.takeIf { it.isNotBlank() }?.let { store.locale = it }
                     val build = call.argument<Number>("app_build")?.toInt() ?: 0
                     if (build > 0) store.appBuild = build
                     result.success(null)
@@ -102,6 +107,26 @@ object NativeNotificationsChannel {
                     CallNotificationRenderer.cancelCall(appContext, "", "")
                     result.success(null)
                 }
+                "onMessageDeleted" -> {
+                    val chatId = call.argument<String>("chat_id").orEmpty()
+                    val ids = (call.argument<List<*>>("message_ids") ?: emptyList<Any>())
+                        .mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+                        .toSet()
+                    if (chatId.isNotEmpty() && ids.isNotEmpty()) {
+                        ChatNotificationRenderer.onMessagesDeletedFromApp(appContext, chatId, ids)
+                    }
+                    result.success(null)
+                }
+                "onMessageEdited" -> {
+                    val chatId = call.argument<String>("chat_id").orEmpty()
+                    val messageId = call.argument<String>("message_id").orEmpty()
+                    val newText = call.argument<String>("message_text").orEmpty()
+                    val previewHidden = call.argument<Boolean>("preview_hidden") ?: false
+                    if (chatId.isNotEmpty() && messageId.isNotEmpty()) {
+                        ChatNotificationRenderer.onMessageEditedFromApp(appContext, chatId, messageId, newText, previewHidden)
+                    }
+                    result.success(null)
+                }
                 "getInitialTap" -> {
                     result.success(pendingTapPayload)
                     pendingTapPayload = null
@@ -113,9 +138,18 @@ object NativeNotificationsChannel {
     }
 
     /** Called by MainActivity for launch / new intents. */
-    fun handleIntent(intent: Intent?) {
+    fun handleIntent(intent: Intent?, context: Context? = null) {
+        val ctx = context?.applicationContext ?: appContextRef
         val payload = intent?.getStringExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD) ?: return
         intent.removeExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)
+        if (ctx != null) {
+            try {
+                val obj = JSONObject(payload)
+                if (obj.optString("type") == "incoming_call" && obj.optString("action") == "accept_call") {
+                    CallNotificationRenderer.cancelCall(ctx, obj.optString("call_id"), obj.optString("chat_id"))
+                }
+            } catch (_: Throwable) {}
+        }
         val ch = channel
         if (ch == null) {
             pendingTapPayload = payload
@@ -134,12 +168,41 @@ object NativeNotificationsChannel {
         }
     }
 
-    fun dispatchTapIfAlive(payload: String): Boolean {
-        val ch = channel ?: return false
-        if (!ChatNotificationRenderer.isProcessForeground()) return false
-        main.post {
-            ch.invokeMethod("onNotificationTap", mapOf("payload" to payload))
+    fun dispatchTapWithFallback(
+        payload: String,
+        timeoutMs: Long = 1500L,
+        onHandled: () -> Unit = {},
+        onUnhandled: () -> Unit,
+    ) {
+        val ch = channel
+        if (payload.isEmpty() || ch == null || !ChatNotificationRenderer.isProcessForeground()) {
+            onUnhandled()
+            return
         }
-        return true
+        val settled = AtomicBoolean(false)
+        val timeoutRunnable = Runnable {
+            if (settled.compareAndSet(false, true)) {
+                onUnhandled()
+            }
+        }
+        main.postDelayed(timeoutRunnable, timeoutMs)
+        main.post {
+            ch.invokeMethod("onNotificationTap", mapOf("payload" to payload), object : MethodChannel.Result {
+                override fun success(result: Any?) {
+                    main.removeCallbacks(timeoutRunnable)
+                    if (settled.compareAndSet(false, true)) {
+                        if (result == true) onHandled() else onUnhandled()
+                    }
+                }
+                override fun error(code: String, msg: String?, details: Any?) {
+                    main.removeCallbacks(timeoutRunnable)
+                    if (settled.compareAndSet(false, true)) onUnhandled()
+                }
+                override fun notImplemented() {
+                    main.removeCallbacks(timeoutRunnable)
+                    if (settled.compareAndSet(false, true)) onUnhandled()
+                }
+            })
+        }
     }
 }

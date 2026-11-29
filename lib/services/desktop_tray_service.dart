@@ -19,6 +19,7 @@ class DesktopTrayService with TrayListener, WindowListener {
 
   bool _isInitialized = false;
   bool get isInitialized => _isInitialized;
+  int _lastBadgeCount = -1;
 
   Size _currentMinSize = const Size(360, 420);
   Size get currentMinSize => _currentMinSize;
@@ -148,6 +149,18 @@ class DesktopTrayService with TrayListener, WindowListener {
       NotificationService().onAppResume();
     } catch (e) {
       debugPrint('DesktopTrayService: showAndFocusWindow error: $e');
+    }
+  }
+
+  /// Обновляет счётчик непрочитанных в подсказке системного трея.
+  Future<void> updateUnreadBadge(int count) async {
+    if (kIsWeb || (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS)) return;
+    if (!_isInitialized || count == _lastBadgeCount) return;
+    _lastBadgeCount = count;
+    try {
+      await trayManager.setToolTip(count > 0 ? 'Theaver ($count)' : 'Theaver');
+    } catch (e) {
+      debugPrint('DesktopTrayService: updateUnreadBadge warning: $e');
     }
   }
 

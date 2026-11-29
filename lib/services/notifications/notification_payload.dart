@@ -304,3 +304,23 @@ class ChatMessageNotification {
 
   static String? _nullIfEmpty(String s) => s.isEmpty ? null : s;
 }
+
+/// Extracts unique non-empty message IDs from `message_ids` (List or CSV) and `message_id`/`id`.
+Set<String> parseNotificationMessageIds(Map<String, dynamic> data) {
+  final ids = <String>{};
+  final rawIds = data['message_ids'];
+  if (rawIds is List) {
+    for (final item in rawIds) {
+      final s = item?.toString().trim() ?? '';
+      if (s.isNotEmpty) ids.add(s);
+    }
+  } else if (rawIds is String && rawIds.trim().isNotEmpty) {
+    for (final part in rawIds.split(',')) {
+      final s = part.trim();
+      if (s.isNotEmpty) ids.add(s);
+    }
+  }
+  final singleId = payloadString(data, const ['message_id', 'id']);
+  if (singleId.isNotEmpty) ids.add(singleId);
+  return ids;
+}
