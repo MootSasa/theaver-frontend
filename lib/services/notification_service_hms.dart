@@ -29,10 +29,14 @@ class HMSPushService {
       StreamController<Map<String, dynamic>>.broadcast();
 
   String? _token;
+  String? _lastTokenError;
   Map<String, dynamic>? _initialNotificationData;
 
   /// Текущий HMS Push токен
   String? get token => _token;
+
+  /// Последняя диагностическая ошибка получения HMS токена (если токен ещё не получен)
+  String? get lastTokenError => _lastTokenError;
 
   /// Получить данные уведомления, открывшего приложение при холодном старте
   Future<Map<String, dynamic>?> getInitialNotification() async {
@@ -88,13 +92,27 @@ class HMSPushService {
       final clean = token?.trim();
       if (clean != null && clean.isNotEmpty) {
         _token = clean;
+        _lastTokenError = null;
         _tokenController.add(clean);
         return clean;
       }
     } catch (e) {
+      _lastTokenError = e.toString();
       debugPrint('HMSPushService: native getHmsToken error: $e');
     }
     return null;
+  }
+
+  Future<void> _refreshLastNativeTokenError() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final nativeErr =
+          await _detectorChannel.invokeMethod<String>('getLastHmsTokenError');
+      final trimmed = nativeErr?.trim();
+      if (trimmed != null && trimmed.isNotEmpty) {
+        _lastTokenError = trimmed;
+      }
+    } catch (_) {}
   }
 
   /// Получить HMS Push токен
@@ -116,6 +134,7 @@ class HMSPushService {
         completer.complete(token);
       }
     }, onError: (e) {
+      _lastTokenError = e.toString();
       debugPrint('HMSPushService: getTokenStream error: $e');
       if (!completer.isCompleted) {
         completer.complete(null);
@@ -135,10 +154,18 @@ class HMSPushService {
         onTimeout: () => _token,
       );
       if (streamToken != null && streamToken.isNotEmpty) {
+        _lastTokenError = null;
         return streamToken;
       }
-      return await _getNativeHmsToken() ?? _token;
+      final retryNative = await _getNativeHmsToken();
+      if (retryNative != null && retryNative.isNotEmpty) {
+        return retryNative;
+      }
+      await _refreshLastNativeTokenError();
+      return _token;
     } catch (e) {
+      _lastTokenError ??= e.toString();
+      await _refreshLastNativeTokenError();
       debugPrint('HMSPushService: getToken failed: $e');
       return _token;
     } finally {
@@ -202,8 +229,10 @@ class HMSPushService {
     Push.getTokenStream.listen((token) {
       debugPrint('HMSPushService: token received: ${token.substring(0, token.length > 20 ? 20 : token.length)}...');
       _token = token;
+      _lastTokenError = null;
       _tokenController.add(token);
     }, onError: (e) {
+      _lastTokenError = e.toString();
       debugPrint('HMSPushService: token error: $e');
     });
 

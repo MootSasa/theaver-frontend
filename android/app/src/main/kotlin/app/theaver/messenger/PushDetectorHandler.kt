@@ -23,7 +23,11 @@ import org.json.JSONObject
 class PushDetectorHandler(private val context: Context) {
 
     companion object {
+        private const val TAG = "PushDetector"
         private const val PUSH_DETECTOR_CHANNEL = "app.theaver.messenger/push_detector"
+
+        @Volatile
+        private var lastHmsTokenError: String? = null
 
         fun register(flutterEngine: FlutterEngine, context: Context) {
             PushDetectorHandler(context).setup(flutterEngine)
@@ -46,6 +50,9 @@ class PushDetectorHandler(private val context: Context) {
                     }
                     "getHmsToken" -> {
                         fetchHmsToken(result)
+                    }
+                    "getLastHmsTokenError" -> {
+                        result.success(lastHmsTokenError)
                     }
                     "cancelChatNotifications" -> {
                         val chatId = call.argument<String>("chat_id") ?: ""
@@ -206,13 +213,20 @@ class PushDetectorHandler(private val context: Context) {
         return manufacturer.contains("huawei") || brand.contains("huawei") || brand.contains("honor")
     }
 
-    private fun resolveHmsAppId(): String {
+    private fun ensureAgConnectInitialized() {
         try {
-            val clazz = Class.forName("com.huawei.agconnect.config.AGConnectServicesConfig")
-            val fromContext = clazz.getMethod("fromContext", Context::class.java)
-            val cfg = fromContext.invoke(null, context.applicationContext)
-            val getString = clazz.getMethod("getString", String::class.java)
-            val appId = (getString.invoke(cfg, "client/app_id") as? String)
+            if (com.huawei.agconnect.AGConnectInstance.getInstance() == null) {
+                com.huawei.agconnect.AGConnectInstance.initialize(context.applicationContext)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun resolveHmsAppId(): String {
+        ensureAgConnectInitialized()
+        try {
+            val appId = com.huawei.agconnect.config.AGConnectServicesConfig
+                .fromContext(context.applicationContext)
+                .getString("client/app_id")
                 ?.trim()
                 ?.removePrefix("appid=")
                 .orEmpty()
@@ -242,14 +256,23 @@ class PushDetectorHandler(private val context: Context) {
     private fun fetchHmsToken(result: MethodChannel.Result) {
         val mainHandler = Handler(Looper.getMainLooper())
         Thread {
+            val appId = resolveHmsAppId()
             val token: String? = try {
-                val appId = resolveHmsAppId()
-                val clazz = Class.forName("com.huawei.hms.aaid.HmsInstanceId")
-                val getInstance = clazz.getMethod("getInstance", Context::class.java)
-                val instance = getInstance.invoke(null, context.applicationContext)
-                val getToken = clazz.getMethod("getToken", String::class.java, String::class.java)
-                (getToken.invoke(instance, appId, "HCM") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            } catch (_: Throwable) {
+                val rawToken = com.huawei.hms.aaid.HmsInstanceId
+                    .getInstance(context.applicationContext)
+                    .getToken(appId, "HCM")
+                    ?.trim()
+                if (!rawToken.isNullOrEmpty()) {
+                    lastHmsTokenError = null
+                    rawToken
+                } else {
+                    lastHmsTokenError = "empty_token (awaiting onNewToken)"
+                    null
+                }
+            } catch (e: Throwable) {
+                val root = if (e is java.lang.reflect.InvocationTargetException && e.cause != null) e.cause!! else e
+                lastHmsTokenError = "${root.javaClass.simpleName}: ${root.message ?: "unknown"}"
+                android.util.Log.e(TAG, "HMS getToken failed (appId=$appId)", root)
                 null
             }
             mainHandler.post {
