@@ -2,6 +2,7 @@ package app.theaver.messenger.notifications
 
 import com.huawei.hms.flutter.push.hms.FlutterHmsMessageService
 import com.huawei.hms.push.RemoteMessage
+import org.json.JSONObject
 
 /**
  * Replaces the huawei_push plugin service (see AndroidManifest `tools:node="remove"`).
@@ -13,7 +14,24 @@ import com.huawei.hms.push.RemoteMessage
 class TheaverHmsMessageService : FlutterHmsMessageService() {
     override fun onMessageReceived(remoteMessage: RemoteMessage?) {
         val data: Map<String, String> = try {
-            remoteMessage?.dataOfMap ?: emptyMap()
+            val fromMap = remoteMessage?.dataOfMap
+            if (!fromMap.isNullOrEmpty()) {
+                fromMap
+            } else {
+                val raw = remoteMessage?.data?.trim().orEmpty()
+                if (raw.startsWith("{")) {
+                    val obj = JSONObject(raw)
+                    val parsed = HashMap<String, String>(obj.length())
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        parsed[k] = if (obj.isNull(k)) "" else obj.optString(k)
+                    }
+                    parsed
+                } else {
+                    emptyMap()
+                }
+            }
         } catch (_: Throwable) {
             emptyMap()
         }

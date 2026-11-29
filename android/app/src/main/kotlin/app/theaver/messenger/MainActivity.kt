@@ -68,7 +68,7 @@ class MainActivity : FlutterFragmentActivity() {
         super.onCreate(savedInstanceState)
         currentActivityRef = WeakReference(this)
         applyLockScreenFlagsIfNeeded(intent)
-        NativeNotificationsChannel.handleIntent(intent)
+        NativeNotificationsChannel.handleIntent(intent, applicationContext)
         applyHighRefreshRate()
         window?.decorView?.post { applyHighRefreshRate() }
     }
@@ -77,7 +77,7 @@ class MainActivity : FlutterFragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applyLockScreenFlagsIfNeeded(intent)
-        NativeNotificationsChannel.handleIntent(intent)
+        NativeNotificationsChannel.handleIntent(intent, applicationContext)
     }
 
     override fun onResume() {

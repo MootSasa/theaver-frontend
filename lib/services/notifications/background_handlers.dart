@@ -19,6 +19,7 @@ import 'call_notifications.dart';
 import 'message_notification_presenter.dart';
 import 'notification_channels.dart';
 import 'notification_dedup_store.dart';
+import 'notification_history_store.dart';
 import 'notification_payload.dart';
 
 /// Initializes flutter_local_notifications in a background isolate.
@@ -85,6 +86,8 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       Platform.isAndroid &&
       (msgType == 'new_message' ||
           msgType == 'read_status_updated' ||
+          msgType == 'message_deleted' ||
+          msgType == 'message_edited' ||
           msgType == 'app_update' ||
           msgType == 'incoming_call' ||
           msgType == 'call_ended')) {
@@ -195,6 +198,39 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
               .invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
         } catch (_) {}
       }
+      return;
+    case 'message_deleted':
+      final delChatId = payloadString(data, const ['chat_id']);
+      if (delChatId.isEmpty) return;
+      final ids = parseNotificationMessageIds(data);
+      if (ids.isEmpty) return;
+      if (Platform.isIOS) {
+        try {
+          await const MethodChannel('app.theaver.messenger/native_notifications')
+              .invokeMethod('onMessageDeleted', <String, dynamic>{
+            'chat_id': delChatId,
+            'message_ids': ids.toList(),
+          });
+        } catch (_) {}
+      }
+      final remaining = await NotificationHistoryStore.removeMessages(delChatId, ids);
+      if (remaining != null && remaining.isEmpty) {
+        await MessageNotificationPresenter(plugin).cancelChat(delChatId);
+      }
+      return;
+    case 'message_edited':
+      final editChatId = payloadString(data, const ['chat_id']);
+      final editMsgId = payloadString(data, const ['message_id', 'id']);
+      if (editChatId.isEmpty || editMsgId.isEmpty) return;
+      final isEn = Platform.localeName.toLowerCase().startsWith('en');
+      final previewHidden = payloadBool(data['preview_hidden']);
+      final rawText = payloadString(data, const ['message_text', 'content']).trim();
+      final editText = previewHidden
+          ? (isEn ? 'New message' : 'Новое сообщение')
+          : (rawText.isNotEmpty
+              ? rawText
+              : (isEn ? 'Message edited' : 'Сообщение изменено'));
+      await NotificationHistoryStore.editMessage(editChatId, editMsgId, editText);
       return;
     case 'new_message':
       // Legacy data-only chat push (no notification block): render it ourselves.

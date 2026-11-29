@@ -30,11 +30,13 @@ class NotificationSettingsProvider extends ChangeNotifier {
   Map<String, ChatNotificationSettings> _chatSettings = {};
   List<ChatNotificationException> _exceptions = [];
   bool _backgroundConnection = false;
+  bool _isInitialized = false;
 
   GlobalNotificationSettings get globalSettings => _globalSettings;
   Map<String, ChatNotificationSettings> get chatSettings => _chatSettings;
   List<ChatNotificationException> get exceptions => _exceptions;
   bool get backgroundConnection => _backgroundConnection;
+  bool get isInitialized => _isInitialized;
 
   Future<Map<String, String>> _authHeaders() async {
     final token = await AuthService.getToken();
@@ -47,6 +49,10 @@ class NotificationSettingsProvider extends ChangeNotifier {
   /// Инициализация: загрузка из SettingsService, запуск NotificationService и синк с сервером
   Future<void> init() async {
     _activeInstance = this;
+    if (_isInitialized) {
+      await refreshFromServer();
+      return;
+    }
     _globalSettings = _settingsService.notificationSettings;
     _chatSettings = _settingsService.allChatNotificationSettings;
 
@@ -64,9 +70,18 @@ class NotificationSettingsProvider extends ChangeNotifier {
       debugPrint('NotificationSettingsProvider: NotificationService init error: $e');
     }
 
+    _isInitialized = true;
     // Фоновая синхронизация с сервером
     loadSettingsFromServer();
     loadExceptionsFromServer();
+  }
+
+  /// Обновить глобальные настройки и исключения чатов с сервера.
+  Future<void> refreshFromServer() async {
+    await Future.wait([
+      loadSettingsFromServer(),
+      loadExceptionsFromServer(),
+    ]);
   }
 
   /// Перезагрузить настройки при смене аккаунта
@@ -126,9 +141,13 @@ class NotificationSettingsProvider extends ChangeNotifier {
             .map((e) => ChatNotificationException.fromJson(e as Map<String, dynamic>))
             .toList();
         _exceptions = list;
-
+        final nextMap = <String, ChatNotificationSettings>{};
         for (final ex in list) {
-          _chatSettings[ex.settings.chatId] = ex.settings;
+          nextMap[ex.settings.chatId] = ex.settings;
+        }
+        _chatSettings = nextMap;
+        await _settingsService.resetAllChatNotificationSettings();
+        for (final ex in list) {
           await _settingsService.saveChatNotificationSettings(ex.settings.chatId, ex.settings);
         }
         notifyListeners();
@@ -257,6 +276,10 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Сохранить per-chat настройки
   Future<void> saveChatSettings(String chatId, ChatNotificationSettings settings) async {
+    if (settings.isDefaultOnly) {
+      await removeChatSettings(chatId);
+      return;
+    }
     _chatSettings[chatId] = settings;
     await _settingsService.saveChatNotificationSettings(chatId, settings);
     notifyListeners();
@@ -400,7 +423,18 @@ class NotificationSettingsProvider extends ChangeNotifier {
           return clean.isNotEmpty && textLower.contains(clean);
         });
 
-    if (effective.isMuted && !hasKeywordMatch) return false;
+    if (effective.isMuted && !hasKeywordMatch) {
+      final rawChat = _chatSettings[chatId] ??
+          _settingsService.allChatNotificationSettings[chatId];
+      final now = DateTime.now();
+      final explicitlyMuted = rawChat != null &&
+          (rawChat.muteState == MuteState.muted ||
+              (rawChat.muteState == MuteState.mutedUntil &&
+                  rawChat.muteUntil != null &&
+                  rawChat.muteUntil!.isAfter(now)));
+      final mentionOverride = isMention && _globalSettings.mentionsNotifications;
+      if (explicitlyMuted || !mentionOverride) return false;
+    }
     if (effective.mentionsOnly && !isMention && !hasKeywordMatch) return false;
 
     return true;

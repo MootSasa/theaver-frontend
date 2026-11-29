@@ -190,7 +190,12 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     WidgetsBinding.instance.addObserver(this);
     _checkFullScreenIntentPermission();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<NotificationSettingsProvider>().init();
+      final provider = context.read<NotificationSettingsProvider>();
+      if (provider.isInitialized) {
+        provider.refreshFromServer();
+      } else {
+        provider.init();
+      }
     });
   }
 

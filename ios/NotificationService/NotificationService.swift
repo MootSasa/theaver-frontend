@@ -56,12 +56,17 @@ class NotificationService: UNNotificationServiceExtension {
       return
     }
 
-    // Grouping per chat + reply/read actions.
+    // Grouping per chat + reply/read actions + OS badge.
     if content.threadIdentifier.isEmpty {
       content.threadIdentifier = "chat_\(chatId)"
     }
     if content.categoryIdentifier.isEmpty {
       content.categoryIdentifier = Shared.messageCategory
+    }
+    if let badgeStr = NotificationService.string(userInfo, "badge_count"),
+       let badge = Int(badgeStr),
+       badge >= 0 {
+      content.badge = NSNumber(value: badge)
     }
 
     guard #available(iOS 15.0, *) else {
@@ -71,7 +76,8 @@ class NotificationService: UNNotificationServiceExtension {
 
     let chatType = (NotificationService.string(userInfo, "chat_type") ?? "private").lowercased()
     let isChannel = chatType == "channel"
-    let isGroup = !isChannel && (chatType == "group" || NotificationService.string(userInfo, "is_group")?.lowercased() == "true")
+    let isGroup = !isChannel && (chatType == "group" || chatType == "supergroup" || NotificationService.string(userInfo, "is_group")?.lowercased() == "true")
+    let previewHidden = NotificationService.string(userInfo, "preview_hidden")?.lowercased() == "true"
     let chatName = NotificationService.string(userInfo, "chat_name")
     let senderId = NotificationService.string(userInfo, "sender_id")
     let senderName = NotificationService.string(userInfo, "sender_name")
@@ -117,6 +123,7 @@ class NotificationService: UNNotificationServiceExtension {
     let group = DispatchGroup()
     var personImageData: Data?
     var groupImageData: Data?
+    var mediaImageData: Data?
 
     if let url = resolveUrl(personAvatarUrl) {
       group.enter()
@@ -132,8 +139,24 @@ class NotificationService: UNNotificationServiceExtension {
         group.leave()
       }
     }
+    let mediaUrlStr = previewHidden ? nil : NotificationService.string(userInfo, "media_url")
+    if let url = resolveUrl(mediaUrlStr) {
+      group.enter()
+      downloadImage(url, maxPixelSize: 720, asJPEG: true) { data in
+        mediaImageData = data
+        group.leave()
+      }
+    }
 
     group.notify(queue: .global(qos: .userInitiated)) { [self] in
+      if let mData = mediaImageData {
+        let tmpUrl = FileManager.default.temporaryDirectory
+          .appendingPathComponent(UUID().uuidString + ".jpg")
+        if (try? mData.write(to: tmpUrl)) != nil,
+           let attachment = try? UNNotificationAttachment(identifier: "media", url: tmpUrl, options: nil) {
+          content.attachments = [attachment]
+        }
+      }
       let avatarData = personImageData ?? NotificationService.initialsImageData(name: personName, key: personKey)
       self.applyCommunicationIntent(
         to: content,
@@ -262,7 +285,12 @@ class NotificationService: UNNotificationServiceExtension {
     return created
   }
 
-  private func downloadImage(_ url: URL, completion: @escaping (Data?) -> Void) {
+  private func downloadImage(
+    _ url: URL,
+    maxPixelSize: Int = NotificationService.avatarMaxPixelSize,
+    asJPEG: Bool = false,
+    completion: @escaping (Data?) -> Void
+  ) {
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: NotificationService.avatarTimeout)
     if let token = sharedDefaults?.string(forKey: Shared.authTokenKey), !token.isEmpty,
        isOwnHost(url) {
@@ -276,13 +304,13 @@ class NotificationService: UNNotificationServiceExtension {
         completion(nil)
         return
       }
-      completion(NotificationService.thumbnailData(from: data))
+      completion(NotificationService.thumbnailData(from: data, maxPixelSize: maxPixelSize, asJPEG: asJPEG))
     }
     task.resume()
   }
 
-  /// Decodes (and downsamples) the image; returns PNG data or nil if it is not an image.
-  private static func thumbnailData(from data: Data) -> Data? {
+  /// Decodes (and downsamples) the image; returns PNG/JPEG data or nil if it is not an image.
+  private static func thumbnailData(from data: Data, maxPixelSize: Int = avatarMaxPixelSize, asJPEG: Bool = false) -> Data? {
     let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
     guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
       return nil
@@ -291,12 +319,13 @@ class NotificationService: UNNotificationServiceExtension {
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
       kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceThumbnailMaxPixelSize: avatarMaxPixelSize,
+      kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
     ]
     guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
       return nil
     }
-    return UIImage(cgImage: cgImage).pngData()
+    let image = UIImage(cgImage: cgImage)
+    return asJPEG ? image.jpegData(compressionQuality: 0.85) : image.pngData()
   }
 
   /// Fallback avatar: coloured square (iOS masks it to a circle) with initials.

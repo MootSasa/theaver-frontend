@@ -92,6 +92,68 @@ class NotificationHistoryStore {
     }
   }
 
+  /// Removes any entries matching [messageIds]. Returns null if nothing changed,
+  /// or an empty list when all non-own entries were removed and the chat was cleared.
+  static Future<List<NotificationHistoryEntry>?> removeMessages(
+    String chatId,
+    Set<String> messageIds,
+  ) async {
+    if (chatId.isEmpty || messageIds.isEmpty) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final current = _decode(prefs.getString('$_prefix$chatId'));
+      final filtered = current
+          .where((e) => e.messageId == null || !messageIds.contains(e.messageId))
+          .toList();
+      if (filtered.length == current.length) return null;
+      if (!filtered.any((e) => !e.isOwn)) {
+        await clear(chatId);
+        return <NotificationHistoryEntry>[];
+      }
+      await prefs.setString(
+          '$_prefix$chatId', jsonEncode(filtered.map((e) => e.toJson()).toList()));
+      return filtered;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Replaces the text of the stored entry matching [messageId], or returns null if not found.
+  static Future<List<NotificationHistoryEntry>?> editMessage(
+    String chatId,
+    String messageId,
+    String newText,
+  ) async {
+    if (chatId.isEmpty || messageId.isEmpty) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final current = _decode(prefs.getString('$_prefix$chatId'));
+      var changed = false;
+      final updated = current.map((e) {
+        if (e.messageId == messageId) {
+          changed = true;
+          return NotificationHistoryEntry(
+            text: newText,
+            senderName: e.senderName,
+            senderKey: e.senderKey,
+            timestampMs: e.timestampMs,
+            isOwn: e.isOwn,
+            messageId: e.messageId,
+          );
+        }
+        return e;
+      }).toList();
+      if (!changed) return null;
+      await prefs.setString(
+          '$_prefix$chatId', jsonEncode(updated.map((e) => e.toJson()).toList()));
+      return updated;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> clear(String chatId) async {
     try {
       final prefs = await SharedPreferences.getInstance();
