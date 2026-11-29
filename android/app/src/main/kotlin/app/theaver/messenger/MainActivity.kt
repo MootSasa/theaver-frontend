@@ -28,6 +28,7 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.webviewflutter.WebViewFlutterAndroidExternalApi
+import app.theaver.messenger.notifications.ChatNotificationRenderer
 import app.theaver.messenger.notifications.NativeNotificationsChannel
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
@@ -544,7 +545,9 @@ class MainActivity : FlutterFragmentActivity() {
                     setTurnScreenOn(enable)
                     if (enable) {
                         val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                        km?.requestDismissKeyguard(this, null)
+                        if (km != null && !km.isKeyguardSecure) {
+                            km.requestDismissKeyguard(this, null)
+                        }
                     }
                 } else {
                     @Suppress("DEPRECATION")
@@ -552,15 +555,13 @@ class MainActivity : FlutterFragmentActivity() {
                         window.addFlags(
                             WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
                                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         )
                     } else {
                         window.clearFlags(
                             WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
                                     WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         )
                     }
                 }
@@ -575,8 +576,10 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun applyLockScreenFlagsIfNeeded(intent: Intent?) {
         val payload = intent?.getStringExtra("payload") ?: ""
+        val tapPayload = intent?.getStringExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD) ?: ""
         val isCallIntent = payload.contains("incoming_call") ||
                 payload.startsWith("call_") ||
+                tapPayload.contains("incoming_call") ||
                 intent?.getBooleanExtra("is_incoming_call", false) == true
         if (isCallIntent) {
             enableCallLockScreenWakeup(true)

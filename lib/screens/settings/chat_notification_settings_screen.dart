@@ -95,7 +95,7 @@ class _ChatNotificationSettingsScreenState
           widget.chatId,
           chatType: chatType,
         );
-        final muteState = chatSettings?.muteState ?? MuteState.notMuted;
+        final muteState = chatSettings?.muteState ?? MuteState.default_;
         final muteUntil = chatSettings?.muteUntil;
         final previewEnabled =
             chatSettings?.previewEnabled ?? effective.previewEnabled;
@@ -115,13 +115,13 @@ class _ChatNotificationSettingsScreenState
             _buildSectionHeader(l10n.translate('chat_notif_mute_section')),
             ListTile(
               leading: Icon(
-                muteState != MuteState.notMuted
+                effective.isMuted
                     ? Icons.notifications_off
                     : Icons.notifications,
                 color: const Color(0xFF0088CC),
               ),
               title: Text(l10n.translate('chat_notif_mute')),
-              subtitle: Text(_muteLabel(muteState, muteUntil, l10n)),
+              subtitle: Text(_muteLabel(muteState, muteUntil, effective.isMuted, l10n)),
               trailing: const Icon(Icons.chevron_right, color: Colors.grey),
               onTap: () => _showMutePicker(context, provider, muteState, l10n),
             ),
@@ -479,8 +479,11 @@ class _ChatNotificationSettingsScreenState
   }
 
   String _muteLabel(
-      MuteState state, DateTime? until, AppLocalizations l10n) {
+      MuteState state, DateTime? until, bool effectiveMuted, AppLocalizations l10n) {
     switch (state) {
+      case MuteState.default_:
+        final base = l10n.translate('chat_notif_use_global');
+        return effectiveMuted ? '$base (${l10n.translate('chat_notif_mute_forever')})' : base;
       case MuteState.notMuted:
         return l10n.translate('chat_notif_mute_off');
       case MuteState.muted:
@@ -541,6 +544,17 @@ class _ChatNotificationSettingsScreenState
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              ListTile(
+                leading: const Icon(Icons.notifications_none),
+                title: Text(l10n.translate('chat_notif_use_global')),
+                trailing: current == MuteState.default_
+                    ? const Icon(Icons.check, color: Color(0xFF0088CC))
+                    : null,
+                onTap: () {
+                  provider.setMuteState(widget.chatId, MuteState.default_);
+                  Navigator.pop(context);
+                },
+              ),
               ListTile(
                 leading: const Icon(Icons.notifications),
                 title: Text(l10n.translate('chat_notif_mute_off')),

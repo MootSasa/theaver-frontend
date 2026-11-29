@@ -955,15 +955,25 @@ class NotificationService with WidgetsBindingObserver {
   final Map<String, DateTime> _shownIncomingCallIds = <String, DateTime>{};
 
   void _handleIncomingCallPush(Map<String, dynamic> data) {
+    final gs = _settingsProvider?.globalSettings;
+    if (gs != null && (!gs.notificationsEnabled || !gs.callNotifications)) {
+      return;
+    }
     showCallNotification(
       callId: data['call_id']?.toString() ?? '',
       chatId: data['chat_id']?.toString() ?? '',
       callerId: data['caller_id']?.toString() ?? '',
       callerName: payloadString(data, const ['caller_name', 'chat_name'], 'Входящий звонок'),
       callerAvatar: payloadString(data, const ['caller_avatar', 'avatar_url']),
-      isVideo: payloadBool(data['is_video']) || data['call_type'] == 'video',
-      isGroup: data['chat_type'] == 'group' || payloadBool(data['is_group']),
+      isVideo: payloadBool(data['is_video']) ||
+          data['call_type'] == 'video' ||
+          payloadBool(data['video_enabled']),
+      isGroup: data['chat_type'] == 'group' ||
+          data['chat_type'] == 'supergroup' ||
+          payloadBool(data['is_group']),
       chatTitle: payloadString(data, const ['chat_title', 'chat_name']),
+      sound: data['sound']?.toString(),
+      vibration: data['vibration'] != null ? payloadBool(data['vibration']) : null,
     );
     _dispatchCallAction('incoming_push', data);
   }
@@ -979,14 +989,26 @@ class NotificationService with WidgetsBindingObserver {
     bool isVideo = false,
     bool isGroup = false,
     String? chatTitle,
+    String? sound,
+    bool? vibration,
   }) async {
+    final gs = _settingsProvider?.globalSettings;
+    if (gs != null && (!gs.notificationsEnabled || !gs.callNotifications)) {
+      return;
+    }
+
     final now = DateTime.now();
     _shownIncomingCallIds.removeWhere((_, ts) => now.difference(ts).inSeconds > 45);
     final dedupKey = callId.isNotEmpty ? callId : chatId;
     if (dedupKey.isNotEmpty) {
       if (_shownIncomingCallIds.containsKey(dedupKey)) return;
       _shownIncomingCallIds[dedupKey] = now;
-      if (!kIsWeb && callId.isNotEmpty && !await CallNotifications.markCallShown(callId)) return;
+      if (!_isAndroid &&
+          !kIsWeb &&
+          callId.isNotEmpty &&
+          !await CallNotifications.markCallShown(callId)) {
+        return;
+      }
     }
 
     await ContactsService.init();
@@ -1013,6 +1035,11 @@ class NotificationService with WidgetsBindingObserver {
         : (resolvedChatTitle != null && resolvedChatTitle.isNotEmpty
             ? resolvedChatTitle
             : 'Входящий звонок');
+    final effectiveSound = sound ??
+        ((gs != null && (!gs.callSound || gs.callRingtone == 'none'))
+            ? 'none'
+            : (gs?.callRingtone ?? ''));
+    final effectiveVibration = vibration ?? (gs?.callVibration ?? true);
     final title = CallNotifications.titleFor(isVideo: isVideo, isGroup: isGroup);
     final body = '$displayCaller звонит вам';
     final payload = <String, dynamic>{
@@ -1025,6 +1052,8 @@ class NotificationService with WidgetsBindingObserver {
       'is_video': isVideo,
       'is_group': isGroup,
       if (resolvedChatTitle != null) 'chat_title': resolvedChatTitle,
+      if (effectiveSound.isNotEmpty) 'sound': effectiveSound,
+      'vibration': effectiveVibration,
     };
 
     if (kIsWeb) {
@@ -1044,7 +1073,7 @@ class NotificationService with WidgetsBindingObserver {
       return;
     }
 
-    if (!_localNotificationsReady) return;
+    if (!_isAndroid && !_localNotificationsReady) return;
     await CallNotifications.showIncoming(
       _localNotifications,
       payload: payload,

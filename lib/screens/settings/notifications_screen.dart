@@ -25,12 +25,29 @@ class NotificationsScreen extends StatefulWidget {
   State<NotificationsScreen> createState() => _NotificationsScreenState();
 }
 
-class _NotificationsScreenState extends State<NotificationsScreen> {
+class _NotificationsScreenState extends State<NotificationsScreen>
+    with WidgetsBindingObserver {
   bool _isSendingTest = false;
+  bool _canUseFullScreenIntent = true;
   final TextEditingController _globalKeywordController = TextEditingController();
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkFullScreenIntentPermission();
+    }
+  }
+
+  Future<void> _checkFullScreenIntentPermission() async {
+    final canUse = await NotificationSettingsLauncher.canUseFullScreenIntent();
+    if (mounted && canUse != _canUseFullScreenIntent) {
+      setState(() => _canUseFullScreenIntent = canUse);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _globalKeywordController.dispose();
     super.dispose();
   }
@@ -170,6 +187,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _checkFullScreenIntentPermission();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<NotificationSettingsProvider>().init();
     });
@@ -397,7 +416,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                               isRingtone: true,
                               currentSoundId: s.callRingtone,
                               onSelected: (tone) {
-                                provider.updateGlobalSettings(callRingtone: tone);
+                                provider.updateGlobalSettings(
+                                  callRingtone: tone,
+                                  callSound: tone != kSilentSoundId,
+                                );
                               },
                             );
                           },
@@ -410,6 +432,20 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             provider.updateGlobalSettings(callVibration: val);
                           },
                         ),
+                        if (!_canUseFullScreenIntent)
+                          ListTile(
+                            leading: const Icon(Icons.fullscreen, color: Colors.orange),
+                            title: const Text('Полноэкранный показ звонков'),
+                            subtitle: const Text(
+                              'Разрешите показ входящих звонков поверх экрана блокировки',
+                            ),
+                            trailing: const Icon(Icons.open_in_new, color: Colors.grey),
+                            onTap: () async {
+                              HapticUtils.tap();
+                              await NotificationSettingsLauncher
+                                  .requestFullScreenIntentPermission();
+                            },
+                          ),
                       ],
                     ],
                   ),

@@ -63,7 +63,7 @@ class _NotificationExceptionsScreenState
         parts.add('Без звука');
       }
     }
-    if (!s.previewEnabled) {
+    if (s.previewEnabled == false) {
       parts.add('Без предпросмотра');
     }
     if (s.soundEnabled == false) {

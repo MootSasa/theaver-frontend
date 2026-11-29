@@ -2,6 +2,8 @@ package app.theaver.messenger
 
 import android.content.Context
 import android.content.pm.PackageManager
+import app.theaver.messenger.notifications.CallNotificationRenderer
+import app.theaver.messenger.notifications.ChatNotificationRenderer
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
@@ -257,59 +259,26 @@ class PushDetectorHandler(private val context: Context) {
 
     private fun cancelAllNotifications() {
         try {
+            ChatNotificationRenderer.cancelAll(context)
+            CallNotificationRenderer.cancelCall(context, "", "")
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
-            nm.cancelAll()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                for (sbn in nm.activeNotifications) {
+                    val id = sbn.id
+                    if (id == 77701 || id == 77702) continue
+                    val rawTag = sbn.tag
+                    if (rawTag != null) {
+                        nm.cancel(rawTag, id)
+                    } else {
+                        nm.cancel(id)
+                    }
+                }
+            }
         } catch (_: Throwable) {}
     }
 
     private fun cancelCallNotifications(callId: String, chatId: String) {
-        try {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
-            val targetCallId = callId.trim()
-            val targetChatId = chatId.trim()
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                for (sbn in nm.activeNotifications) {
-                    val id = sbn.id
-                    if (id == 77701 || id == 77702) continue // keep-alive & active-call service notifications
-                    val rawTag = sbn.tag
-                    val notif = sbn.notification
-                    val category = notif?.category
-                    val channelId = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        notif?.channelId
-                    } else null
-                    val extras = notif?.extras
-                    val payload = extras?.getString("payload") ?: ""
-
-                    var match = false
-                    if (category == android.app.Notification.CATEGORY_CALL || channelId == "calls" || channelId == "incoming_calls_v2") {
-                        if (targetCallId.isEmpty() && targetChatId.isEmpty()) {
-                            match = true
-                        } else if (targetCallId.isNotEmpty() && (payload.contains(targetCallId) || rawTag?.contains(targetCallId) == true)) {
-                            match = true
-                        } else if (targetChatId.isNotEmpty() && (payload.contains("\"chat_id\":\"$targetChatId\"") || payload.contains("call_chat_$targetChatId") || rawTag == "call_chat_$targetChatId")) {
-                            match = true
-                        } else {
-                            // Also cancel any active incoming call notification if call ended
-                            match = true
-                        }
-                    }
-                    if (match) {
-                        if (rawTag != null) {
-                            nm.cancel(rawTag, id)
-                        } else {
-                            nm.cancel(id)
-                        }
-                    }
-                }
-            }
-            nm.cancel(77703)
-            if (targetCallId.isNotEmpty()) {
-                nm.cancel(targetCallId.hashCode())
-            }
-            if (targetChatId.isNotEmpty()) {
-                nm.cancel(("call_$targetChatId").hashCode())
-            }
-        } catch (_: Throwable) {}
+        CallNotificationRenderer.cancelCall(context, callId, chatId)
     }
 
     private fun wakeUpScreenForCall(enable: Boolean) {

@@ -172,6 +172,54 @@ void main() {
         service.getEffectiveChatSettings('future-chat').muteState,
         MuteState.mutedUntil,
       );
+
+      // MuteState.default_ and nullable previewEnabled inherit category settings
+      await service.saveNotificationSettings(
+        GlobalNotificationSettings(
+          privateChatNotifications: false,
+          privateChatPreview: false,
+          keywordsNotifications: true,
+          globalKeywords: ['deploy'],
+        ),
+      );
+      await service.saveChatNotificationSettings(
+        'default-chat',
+        const ChatNotificationSettings(
+          chatId: 'default-chat',
+          muteState: MuteState.default_,
+          previewEnabled: null,
+        ),
+      );
+      final effDefault =
+          service.getEffectiveChatSettings('default-chat', chatType: 'private');
+      expect(effDefault.muteState, MuteState.muted);
+      expect(effDefault.previewEnabled, isFalse);
+      expect(effDefault.keywords, contains('deploy'));
+
+      // Explicit notMuted + previewEnabled=true override disabled category
+      await service.saveChatNotificationSettings(
+        'override-chat',
+        const ChatNotificationSettings(
+          chatId: 'override-chat',
+          muteState: MuteState.notMuted,
+          previewEnabled: true,
+        ),
+      );
+      final effOverride =
+          service.getEffectiveChatSettings('override-chat', chatType: 'private');
+      expect(effOverride.muteState, MuteState.notMuted);
+      expect(effOverride.previewEnabled, isTrue);
+
+      // Server JSON round-trip preserves default_ and nullable previewEnabled
+      final parsedDefault = ChatNotificationSettings.fromJson({
+        'chat_id': 'c99',
+        'mute_state': 'default',
+        'preview_enabled': null,
+      });
+      expect(parsedDefault.muteState, MuteState.default_);
+      expect(parsedDefault.previewEnabled, isNull);
+      expect(parsedDefault.toServerJson()['mute_state'], 'default');
+      expect(parsedDefault.toServerJson()['preview_enabled'], isNull);
     });
 
     test('computes badge counts for messages, chats, disabled, and muted filter',

@@ -18,7 +18,7 @@ class NotificationChannels {
   static const String channels = 'channels';
   static const String mentions = 'mentions';
   static const String silent = 'messages_silent';
-  static const String incomingCalls = 'incoming_calls_v2';
+  static const String incomingCalls = 'incoming_calls_v3';
   static const String missedCalls = 'missed_calls';
   static const String appUpdates = 'app_updates';
 
@@ -29,6 +29,7 @@ class NotificationChannels {
   static const List<String> _legacyChannels = <String>[
     'silent',
     'calls',
+    'incoming_calls_v2',
     'theaver_silent_messages',
   ];
 
@@ -106,14 +107,9 @@ class NotificationChannels {
       playSound: false,
       enableVibration: false,
     ),
-    AndroidNotificationChannel(
-      incomingCalls,
-      'Входящие звонки',
-      description: 'Полноэкранные уведомления о входящих звонках',
-      importance: Importance.max,
-      playSound: true,
-      enableVibration: true,
-    ),
+    // Note: incoming_calls_v3 is created natively in CallNotificationRenderer.kt with
+    // RingtoneManager.TYPE_RINGTONE + USAGE_NOTIFICATION_RINGTONE so Flutter does not
+    // pre-create it with a short default notification sound.
     AndroidNotificationChannel(
       missedCalls,
       'Пропущенные звонки',
