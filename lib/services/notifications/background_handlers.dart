@@ -85,7 +85,9 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       Platform.isAndroid &&
       (msgType == 'new_message' ||
           msgType == 'read_status_updated' ||
-          msgType == 'app_update')) {
+          msgType == 'app_update' ||
+          msgType == 'incoming_call' ||
+          msgType == 'call_ended')) {
     return;
   }
 
@@ -138,7 +140,9 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       final rawCallerAvatar =
           payloadString(data, const ['caller_avatar', 'avatar_url']);
       final isVideo =
-          payloadBool(data['is_video']) || data['call_type'] == 'video';
+          payloadBool(data['is_video']) ||
+          data['call_type'] == 'video' ||
+          payloadBool(data['video_enabled']);
       final isGroup =
           data['chat_type'] == 'group' ||
           data['chat_type'] == 'supergroup' ||

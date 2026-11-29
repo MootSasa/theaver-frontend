@@ -30,6 +30,9 @@ object NativeNotificationsChannel {
 
     fun register(engine: FlutterEngine, context: Context) {
         val appContext = context.applicationContext
+        try {
+            CallNotificationRenderer.ensureChannels(appContext)
+        } catch (_: Throwable) {}
         val ch = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL)
         channel = ch
         ch.setMethodCallHandler { call, result ->
@@ -72,6 +75,23 @@ object NativeNotificationsChannel {
                         result.success(true)
                     }
                 }
+                "showIncomingCall" -> {
+                    val args = call.arguments as? Map<*, *>
+                    if (args == null) {
+                        result.success(false)
+                    } else {
+                        val data = HashMap<String, String>()
+                        args.forEach { (k, v) -> if (k != null && v != null) data[k.toString()] = v.toString() }
+                        CallNotificationRenderer.showFromApp(appContext, data)
+                        result.success(true)
+                    }
+                }
+                "cancelCall" -> {
+                    val callId = call.argument<String>("call_id").orEmpty()
+                    val chatId = call.argument<String>("chat_id").orEmpty()
+                    CallNotificationRenderer.cancelCall(appContext, callId, chatId)
+                    result.success(null)
+                }
                 "cancelChat" -> {
                     val chatId = call.argument<String>("chat_id").orEmpty()
                     if (chatId.isNotEmpty()) ChatNotificationRenderer.cancelChat(appContext, chatId)
@@ -79,6 +99,7 @@ object NativeNotificationsChannel {
                 }
                 "cancelAll" -> {
                     ChatNotificationRenderer.cancelAll(appContext)
+                    CallNotificationRenderer.cancelCall(appContext, "", "")
                     result.success(null)
                 }
                 "getInitialTap" -> {
@@ -111,5 +132,14 @@ object NativeNotificationsChannel {
                 override fun notImplemented() {}
             })
         }
+    }
+
+    fun dispatchTapIfAlive(payload: String): Boolean {
+        val ch = channel ?: return false
+        if (!ChatNotificationRenderer.isProcessForeground()) return false
+        main.post {
+            ch.invokeMethod("onNotificationTap", mapOf("payload" to payload))
+        }
+        return true
     }
 }

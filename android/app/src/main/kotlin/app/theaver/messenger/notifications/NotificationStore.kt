@@ -103,6 +103,44 @@ internal class NotificationStore(context: Context) {
         return seen
     }
 
+    /** Returns true if [callKey] was seen in the last [ttlMs]; otherwise records it. */
+    fun checkAndMarkCallShown(callKey: String, ttlMs: Long = 45_000L): Boolean = synchronized(lock) {
+        if (callKey.isEmpty()) return@synchronized false
+        val now = System.currentTimeMillis()
+        val obj = try {
+            JSONObject(prefs.getString(KEY_CALL_DEDUP, "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val fresh = JSONObject()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val ts = obj.optLong(k, 0L)
+            if (now - ts < ttlMs) fresh.put(k, ts)
+        }
+        val seen = fresh.has(callKey)
+        if (!seen) fresh.put(callKey, now)
+        prefs.edit().putString(KEY_CALL_DEDUP, fresh.toString()).apply()
+        seen
+    }
+
+    fun clearCallShown(callKey: String) = synchronized(lock) {
+        if (callKey.isEmpty()) {
+            prefs.edit().remove(KEY_CALL_DEDUP).apply()
+            return@synchronized
+        }
+        val obj = try {
+            JSONObject(prefs.getString(KEY_CALL_DEDUP, "{}") ?: "{}")
+        } catch (_: Exception) {
+            return@synchronized
+        }
+        if (obj.has(callKey)) {
+            obj.remove(callKey)
+            prefs.edit().putString(KEY_CALL_DEDUP, obj.toString()).apply()
+        }
+    }
+
     // ---------------- conversation history ----------------
 
     data class HistoryEntry(
@@ -215,6 +253,7 @@ internal class NotificationStore(context: Context) {
         private const val KEY_FOREGROUND_ENABLED = "foreground_enabled"
         private const val KEY_ACTIVE_CHATS = "active_chats"
         private const val KEY_DEDUP = "dedup"
+        private const val KEY_CALL_DEDUP = "call_dedup"
         private const val KEY_HISTORY_PREFIX = "history_"
         private const val KEY_META_PREFIX = "meta_"
         private const val KEY_ACTIVE_NOTIF_CHATS = "notif_chats"

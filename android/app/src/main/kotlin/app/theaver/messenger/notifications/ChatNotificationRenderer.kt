@@ -92,6 +92,18 @@ object ChatNotificationRenderer {
                 runBlockingIfPossible { showAppUpdate(context, data, fromPush = true) }
                 true
             }
+            "incoming_call" -> {
+                runBlockingIfPossible { CallNotificationRenderer.show(context, data, fromPush = true) }
+                true
+            }
+            "call_ended" -> {
+                CallNotificationRenderer.cancelCall(
+                    context,
+                    data["call_id"].orEmpty(),
+                    data["chat_id"].orEmpty(),
+                )
+                true
+            }
             else -> false
         }
     }
@@ -389,7 +401,7 @@ object ChatNotificationRenderer {
      * The "foreground" flag is written by Flutter; verify it against the real process
      * state so a stale flag (app killed while visible) never suppresses pushes.
      */
-    private fun isProcessForeground(): Boolean = try {
+    internal fun isProcessForeground(): Boolean = try {
         val info = ActivityManager.RunningAppProcessInfo()
         ActivityManager.getMyMemoryState(info)
         info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
@@ -630,7 +642,7 @@ object ChatNotificationRenderer {
     private const val AVATAR_SIZE = 192
 
     /** Loads (or generates) a circular avatar bitmap. Never throws. */
-    private fun loadAvatar(context: Context, store: NotificationStore, rawUrl: String, name: String, seed: String): Bitmap {
+    internal fun loadAvatar(context: Context, store: NotificationStore, rawUrl: String, name: String, seed: String): Bitmap {
         val url = resolveUrl(store, rawUrl)
         if (url != null) {
             try {

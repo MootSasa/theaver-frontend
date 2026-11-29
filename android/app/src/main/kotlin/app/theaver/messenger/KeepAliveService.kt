@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 
 /**
  * Foreground Service that keeps Theaver alive in the background
@@ -41,6 +42,15 @@ class KeepAliveService : Service() {
         isRunning = false
         releaseWakeLock()
         super.onDestroy()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        isRunning = false
+        releaseWakeLock()
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {}
+        stopSelf(startId)
     }
 
     private fun createNotificationChannel() {
@@ -130,7 +140,7 @@ class KeepAliveService : Service() {
 
     companion object {
         const val CHANNEL_ID = "theaver_keep_alive_channel"
-        const val NOTIFICATION_ID = 9999
+        const val NOTIFICATION_ID = 77701
 
         @Volatile
         private var isRunning = false

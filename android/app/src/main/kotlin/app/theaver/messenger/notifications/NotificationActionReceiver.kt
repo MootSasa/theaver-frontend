@@ -19,9 +19,39 @@ import java.util.UUID
 class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val appContext = context.applicationContext
+        if (intent.action == CallNotificationRenderer.ACTION_DECLINE_CALL) {
+            val callId = intent.getStringExtra(CallNotificationRenderer.EXTRA_CALL_ID).orEmpty()
+            val chatId = intent.getStringExtra(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()
+            val tapPayload = intent.getStringExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD).orEmpty()
+            CallNotificationRenderer.cancelCall(appContext, callId, chatId)
+            val deliveredToFlutter = tapPayload.isNotEmpty() &&
+                NativeNotificationsChannel.dispatchTapIfAlive(tapPayload)
+            if (!deliveredToFlutter && callId.isNotEmpty()) {
+                val pending = goAsync()
+                Thread {
+                    try {
+                        val store = NotificationStore(appContext)
+                        val base = store.baseUrl.trimEnd('/')
+                        val token = store.authToken
+                        if (base.isEmpty() || token.isEmpty()) {
+                            Log.w(TAG, "decline failed: not configured (no base URL / token)")
+                            return@Thread
+                        }
+                        val body = JSONObject().put("reason", "declined").toString()
+                        post("$base/api/calls/$callId/decline", token, body)
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "call decline failed", e)
+                    } finally {
+                        pending.finish()
+                    }
+                }.start()
+            }
+            return
+        }
+
         val chatId = intent.getStringExtra(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()
         if (chatId.isEmpty()) return
-        val appContext = context.applicationContext
         when (intent.action) {
             ACTION_DISMISSED -> {
                 // User swiped the conversation away: start a fresh history next time.
