@@ -166,6 +166,8 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   String get _draftKey =>
       DraftService.commentsKey(widget.channelId, widget.postMessage.id);
   bool _suppressDraftSave = false;
+  String _lastControllerDraftText = '';
+  List<MessageEntity> _lastControllerDraftEntities = const [];
   String? _pendingDraftReplyId;
   ({
     String text,
@@ -261,6 +263,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     if (draft != null && draft.isNotEmpty) {
       _suppressDraftSave = true;
       _messageController.loadMessage(draft.text, draft.entities);
+      _lastControllerDraftText = _messageController.cleanText;
+      _lastControllerDraftEntities =
+          List<MessageEntity>.from(_messageController.entities);
       _suppressDraftSave = false;
       if (draft.replyToMessageId != null &&
           draft.replyToMessageId!.isNotEmpty) {
@@ -1332,13 +1337,15 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         _quoteLength = 0;
       });
       if (!preserveComposerDraft) {
+        _lastControllerDraftText = '';
+        _lastControllerDraftEntities = const [];
         _messageController.clear();
       }
     } finally {
       _suppressDraftSave = false;
     }
     if (!preserveComposerDraft) {
-      DraftService().clearLocalDraftOnSend(_draftKey);
+      DraftService().clearLocalDraftOnSend(_draftKey, sentText: text);
     } else if (replyTo != null) {
       _saveCurrentDraft(immediate: true);
     }
@@ -1702,7 +1709,19 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   }
 
   void _onControllerDraftSync() {
-    _saveCurrentDraft();
+    final cleanText = _messageController.cleanText;
+    final entities = _messageController.entities;
+    if (_suppressDraftSave || _isEditing) {
+      _lastControllerDraftText = cleanText;
+      _lastControllerDraftEntities = List<MessageEntity>.from(entities);
+      return;
+    }
+    if (cleanText != _lastControllerDraftText ||
+        !DraftService.sameEntities(entities, _lastControllerDraftEntities)) {
+      _lastControllerDraftText = cleanText;
+      _lastControllerDraftEntities = List<MessageEntity>.from(entities);
+      _saveCurrentDraft();
+    }
   }
 
   void _resolvePendingDraftReply({bool serverLoaded = false}) {

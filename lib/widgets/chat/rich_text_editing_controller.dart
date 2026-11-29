@@ -940,7 +940,11 @@ class RichTextEditingController extends TextEditingController {
     _spans.clear();
     _activeFormats.clear();
     _lastText = '';
-    super.clear();
+    super.value = const TextEditingValue(
+      text: '',
+      selection: TextSelection.collapsed(offset: 0),
+      composing: TextRange.empty,
+    );
   }
 
   @override

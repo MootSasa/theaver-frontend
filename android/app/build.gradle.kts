@@ -14,6 +14,23 @@ if (keystorePropertiesFile.exists()) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+val generatedAgconnectAssetsDir = layout.buildDirectory.dir("generated/agconnectAssets")
+
+val prepareAgconnectAssets by tasks.registering {
+    val sourceFile = project.file("agconnect-services.json")
+    val outputDirProvider = generatedAgconnectAssetsDir
+    inputs.files(project.files(sourceFile))
+    outputs.dir(outputDirProvider)
+    doLast {
+        val outDir = outputDirProvider.get().asFile
+        outDir.deleteRecursively()
+        if (sourceFile.exists()) {
+            outDir.mkdirs()
+            sourceFile.copyTo(outDir.resolve("agconnect-services.json"), overwrite = true)
+        }
+    }
+}
+
 android {
     namespace = "app.theaver.messenger"
     compileSdk = flutter.compileSdkVersion
@@ -82,6 +99,12 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(generatedAgconnectAssetsDir)
+        }
+    }
+
     packaging {
         jniLibs {
             excludes += listOf(
@@ -120,5 +143,12 @@ if (file("google-services.json").exists()) {
 
 if (file("agconnect-services.json").exists()) {
     apply(plugin = "com.huawei.agconnect")
+}
+
+tasks.matching {
+    it.name == "preBuild" ||
+        ((it.name.startsWith("merge") || it.name.startsWith("generate")) && it.name.endsWith("Assets"))
+}.configureEach {
+    dependsOn(prepareAgconnectAssets)
 }
 

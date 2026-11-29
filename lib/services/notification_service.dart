@@ -98,6 +98,7 @@ class NotificationService with WidgetsBindingObserver {
   bool _initialized = false;
   bool _pushAvailable = false;
   bool _tokenSyncedWithServer = false;
+  bool _tokenRegistrationInFlight = false;
   bool _localNotificationsReady = false;
 
   int _unreadCount = 0;
@@ -492,6 +493,12 @@ class NotificationService with WidgetsBindingObserver {
       _pushToken = token;
       _pushAvailable = true;
       await _registerPushTokenOnServer(token, 'hms');
+    } else {
+      Future<void>.delayed(const Duration(seconds: 8), () {
+        if (_pushToken == null || _pushToken!.isEmpty) {
+          unawaited(registerCurrentToken());
+        }
+      });
     }
   }
 
@@ -546,25 +553,31 @@ class NotificationService with WidgetsBindingObserver {
   }
 
   Future<void> registerCurrentToken() async {
-    _tokenSyncedWithServer = false;
-    if (_pushToken == null || _pushToken!.isEmpty) {
-      try {
-        if (_detector.serviceType == PushServiceType.hms) {
-          _pushToken = await _hmsPushService?.getToken();
-        } else if (_detector.serviceType == PushServiceType.gms) {
-          _pushToken = await _firebaseMessaging?.getToken();
+    if (_tokenRegistrationInFlight) return;
+    _tokenRegistrationInFlight = true;
+    try {
+      _tokenSyncedWithServer = false;
+      if (_pushToken == null || _pushToken!.isEmpty) {
+        try {
+          if (_detector.serviceType == PushServiceType.hms) {
+            _pushToken = await _hmsPushService?.getToken();
+          } else if (_detector.serviceType == PushServiceType.gms) {
+            _pushToken = await _firebaseMessaging?.getToken();
+          }
+        } catch (e) {
+          debugPrint('NotificationService: token refresh failed: $e');
         }
-      } catch (e) {
-        debugPrint('NotificationService: token refresh failed: $e');
       }
+      final token = _pushToken;
+      if (token != null && token.isNotEmpty) {
+        _pushAvailable = true;
+        await _registerPushTokenOnServer(token, _detector.serviceType == PushServiceType.hms ? 'hms' : 'fcm');
+      }
+      await configureNativeNotifications();
+      _syncClientState();
+    } finally {
+      _tokenRegistrationInFlight = false;
     }
-    final token = _pushToken;
-    if (token != null && token.isNotEmpty) {
-      _pushAvailable = true;
-      await _registerPushTokenOnServer(token, _detector.serviceType == PushServiceType.hms ? 'hms' : 'fcm');
-    }
-    await configureNativeNotifications();
-    _syncClientState();
   }
 
   Future<void> unregisterPushToken({
@@ -616,9 +629,10 @@ class NotificationService with WidgetsBindingObserver {
       try {
         switch (event.type) {
           case WebSocketEventType.connected:
-            if (_pushToken != null &&
-                _pushToken!.isNotEmpty &&
-                !_tokenSyncedWithServer) {
+            if (_detector.isPushAvailable &&
+                (_pushToken == null ||
+                    _pushToken!.isEmpty ||
+                    !_tokenSyncedWithServer)) {
               unawaited(registerCurrentToken());
             }
             return;

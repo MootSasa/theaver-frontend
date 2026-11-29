@@ -7,7 +7,9 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:path/path.dart' as path;
+import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
+import 'account_manager.dart';
 import 'auth_service.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
@@ -5492,6 +5494,21 @@ class ChatService {
     }
   }
 
+  static Future<String?> _resolveDeviceId() async {
+    try {
+      final fromMgr = AccountManager().currentDeviceId?.trim();
+      if (fromMgr != null && fromMgr.isNotEmpty) return fromMgr;
+    } catch (_) {}
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final fromPrefs =
+          (prefs.getString('current_device_id') ?? prefs.getString('device_id'))
+              ?.trim();
+      if (fromPrefs != null && fromPrefs.isNotEmpty) return fromPrefs;
+    } catch (_) {}
+    return null;
+  }
+
   /// Save chat draft to server (PUT /api/chats/:id/draft)
   static Future<Map<String, dynamic>> saveDraft({
     required String chatId,
@@ -5508,12 +5525,14 @@ class ChatService {
       if (token == null) {
         return {'success': false, 'message': 'Not authenticated'};
       }
+      final deviceId = await _resolveDeviceId();
 
       final response = await http.put(
         Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/draft'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
+          if (deviceId != null) 'X-Device-ID': deviceId,
         },
         body: jsonEncode({
           'text': text,
@@ -5571,12 +5590,14 @@ class ChatService {
     try {
       final token = await AuthService.getToken();
       if (token == null) return;
+      final deviceId = await _resolveDeviceId();
 
       await http.put(
         Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/draft'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
+          if (deviceId != null) 'X-Device-ID': deviceId,
         },
         body: jsonEncode({'text': ''}),
       );

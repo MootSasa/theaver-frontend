@@ -19,11 +19,15 @@ class DraftService {
   static const String _legacyStorageKey = 'chat_drafts_v1';
   static const String _storageKeyPrefix = 'chat_drafts_v2_';
   static const Duration kPublishDebounceDuration = Duration(milliseconds: 1500);
+  static const Duration _postSendSuppressWindow = Duration(seconds: 5);
 
   final Map<String, ChatDraft> _drafts = {};
   final Map<String, ChatDraft> _publishedDrafts = {};
   final Map<String, Timer> _debounceTimers = {};
   final Map<String, int> _opGenerations = {};
+  final Map<String, int> _inFlightSyncCount = {};
+  final Map<String, ({DateTime clearedAt, String? sentText, int generation})>
+      _recentClears = {};
   StreamSubscription<WebSocketEvent>? _wsSubscription;
   final StreamController<({String chatId, ChatDraft? draft})>
       _remoteUpdatesController =
@@ -134,6 +138,8 @@ class DraftService {
       _debounceTimers[key]?.cancel();
     }
     _debounceTimers.clear();
+    _inFlightSyncCount.clear();
+    _recentClears.clear();
     _drafts.clear();
     _publishedDrafts.clear();
     draftsNotifier.value = const {};
@@ -154,6 +160,8 @@ class DraftService {
     if (targetUser == null ||
         targetUser.isEmpty ||
         targetUser == _activeUserId) {
+      _inFlightSyncCount.clear();
+      _recentClears.clear();
       _drafts.clear();
       _publishedDrafts.clear();
       draftsNotifier.value = const {};
@@ -176,6 +184,25 @@ class DraftService {
     });
   }
 
+  bool _isSuppressedServerDraft(String chatId, String candidateText) {
+    final recent = _recentClears[chatId];
+    if (recent == null) return false;
+    if (DateTime.now().difference(recent.clearedAt) >=
+        _postSendSuppressWindow) {
+      _recentClears.remove(chatId);
+      return false;
+    }
+    if ((_inFlightSyncCount[chatId] ?? 0) > 0) {
+      return true;
+    }
+    final sentText = recent.sentText;
+    if (sentText != null &&
+        candidateText.trimRight() == sentText.trimRight()) {
+      return true;
+    }
+    return false;
+  }
+
   /// Applies a server `draft_updated` payload from WebSocket or delta sync.
   void applyServerDraftSyncEvent(String chatId, dynamic draftData) {
     if (chatId.isEmpty) return;
@@ -187,6 +214,9 @@ class DraftService {
       final parsed = ChatDraft.fromJson(Map<String, dynamic>.from(draftData));
       if (parsed.isEmpty) {
         _clearRemoteState(chatId);
+        return;
+      }
+      if (_isSuppressedServerDraft(chatId, parsed.text)) {
         return;
       }
       final existing = _drafts[chatId];
@@ -234,6 +264,10 @@ class DraftService {
     applyServerDraftSyncEvent(chatId, event.data['draft']);
   }
 
+  /// Whether [chatId] currently has unsynced local typing awaiting debounce flush.
+  bool hasPendingLocalChanges(String chatId) =>
+      _debounceTimers.containsKey(chatId);
+
   /// Get active in-memory draft for a chat or scoped key (used when opening/restoring chat input).
   ChatDraft? getDraft(String chatId) {
     final draft = _drafts[chatId];
@@ -247,7 +281,7 @@ class DraftService {
     return (draft != null && draft.isNotEmpty) ? draft : null;
   }
 
-  static bool _sameEntities(List<MessageEntity> a, List<MessageEntity> b) {
+  static bool sameEntities(List<MessageEntity> a, List<MessageEntity> b) {
     if (identical(a, b)) return true;
     if (a.length != b.length) return false;
     for (int i = 0; i < a.length; i++) {
@@ -297,9 +331,11 @@ class DraftService {
         existing.isQuote == isQuote &&
         existing.quoteOffset == quoteOffset &&
         existing.quoteLength == quoteLength &&
-        _sameEntities(existing.entities, entities)) {
+        sameEntities(existing.entities, entities)) {
       return;
     }
+
+    _recentClears.remove(chatId);
 
     final draft = ChatDraft(
       text: text,
@@ -345,8 +381,13 @@ class DraftService {
 
   /// Cancels any pending debounced publish for [scopeKey] and removes local state
   /// without firing an extra `PUT /draft` call (used when the message send itself clears the server draft).
-  void clearLocalDraftOnSend(String scopeKey) {
-    _bumpGeneration(scopeKey);
+  void clearLocalDraftOnSend(String scopeKey, {String? sentText}) {
+    final gen = _bumpGeneration(scopeKey);
+    _recentClears[scopeKey] = (
+      clearedAt: DateTime.now(),
+      sentText: sentText,
+      generation: gen,
+    );
     _debounceTimers.remove(scopeKey)?.cancel();
     final hadDraft = _drafts.remove(scopeKey) != null;
     final hadPublished = _publishedDrafts.remove(scopeKey) != null;
@@ -387,7 +428,13 @@ class DraftService {
 
   /// Deletes draft locally and (for main chat keys) on server.
   Future<void> deleteDraft(String chatId) async {
-    _bumpGeneration(chatId);
+    final previousText = _drafts[chatId]?.text;
+    final gen = _bumpGeneration(chatId);
+    _recentClears[chatId] = (
+      clearedAt: DateTime.now(),
+      sentText: previousText,
+      generation: gen,
+    );
     _debounceTimers.remove(chatId)?.cancel();
 
     final hadDraft = _drafts.remove(chatId) != null;
@@ -417,6 +464,7 @@ class DraftService {
       if (_debounceTimers.containsKey(chat.id)) continue;
       final serverDraft = chat.draft;
       if (serverDraft != null && serverDraft.isNotEmpty) {
+        if (_isSuppressedServerDraft(chat.id, serverDraft.text)) continue;
         final existing = _drafts[chat.id];
         if (existing == null ||
             serverDraft.updatedAt.isAfter(existing.updatedAt)) {
@@ -447,6 +495,7 @@ class DraftService {
   ) async {
     if (isLocalOnlyScopeKey(chatId)) return;
     if ((_opGenerations[chatId] ?? 0) != expectedGeneration) return;
+    _inFlightSyncCount[chatId] = (_inFlightSyncCount[chatId] ?? 0) + 1;
     try {
       await ChatService.saveDraft(
         chatId: chatId,
@@ -460,6 +509,22 @@ class DraftService {
       );
     } catch (e) {
       debugPrint('DraftService: Error syncing draft to server: $e');
+    } finally {
+      final remaining = (_inFlightSyncCount[chatId] ?? 1) - 1;
+      if (remaining <= 0) {
+        _inFlightSyncCount.remove(chatId);
+      } else {
+        _inFlightSyncCount[chatId] = remaining;
+      }
+    }
+    // If the draft was cleared/sent while PUT /draft was in flight and no new
+    // local draft replaced it, clean up the stale server draft immediately.
+    if ((_opGenerations[chatId] ?? 0) != expectedGeneration &&
+        _drafts[chatId] == null &&
+        !_debounceTimers.containsKey(chatId)) {
+      try {
+        await ChatService.deleteDraft(chatId: chatId);
+      } catch (_) {}
     }
   }
 
@@ -504,6 +569,8 @@ class DraftService {
     _debounceTimers.forEach((_, t) => t.cancel());
     _debounceTimers.clear();
     _opGenerations.clear();
+    _inFlightSyncCount.clear();
+    _recentClears.clear();
     _drafts.clear();
     _publishedDrafts.clear();
     draftsNotifier.value = {};

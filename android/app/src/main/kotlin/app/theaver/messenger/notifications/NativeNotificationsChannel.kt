@@ -139,9 +139,12 @@ object NativeNotificationsChannel {
 
     /** Called by MainActivity for launch / new intents. */
     fun handleIntent(intent: Intent?, context: Context? = null) {
+        if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         val ctx = context?.applicationContext ?: appContextRef
-        val payload = intent?.getStringExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD) ?: return
-        intent.removeExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)
+        val payload = intent.getStringExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)?.also {
+            intent.removeExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)
+        } ?: extractHmsTapPayload(intent) ?: return
         if (ctx != null) {
             try {
                 val obj = JSONObject(payload)
@@ -165,6 +168,30 @@ object NativeNotificationsChannel {
                 override fun error(code: String, msg: String?, details: Any?) {}
                 override fun notImplemented() {}
             })
+        }
+    }
+
+    private fun extractHmsTapPayload(intent: Intent): String? {
+        val extras = intent.extras ?: return null
+        val candidateRaw: String? = try {
+            com.huawei.hms.push.RemoteMessage(extras).data?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        } ?: extras.getString("data")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: extras.getString("msg_data")?.trim()?.takeIf { it.isNotEmpty() }
+
+        if (candidateRaw == null || !candidateRaw.startsWith("{")) return null
+        return try {
+            val obj = JSONObject(candidateRaw)
+            val msgType = obj.optString("type")
+            val hasChatId = obj.has("chat_id") && !obj.isNull("chat_id") && obj.optString("chat_id").isNotEmpty()
+            val isSupportedType = msgType == "new_message" || msgType == "app_update" || msgType == "incoming_call"
+            if (!hasChatId && !isSupportedType) return null
+            intent.removeExtra("data")
+            intent.removeExtra("msg_data")
+            candidateRaw
+        } catch (_: Throwable) {
+            null
         }
     }
 

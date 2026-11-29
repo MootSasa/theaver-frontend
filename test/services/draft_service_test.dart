@@ -140,5 +140,58 @@ void main() {
       service.handleDraftEvent('chat-ws', null);
       expect(service.getDraft('chat-ws'), isNull);
     });
+
+    test('clearLocalDraftOnSend suppresses delayed stale echo and populateFromChats within window', () async {
+      final service = DraftService();
+      final emitted = <({String chatId, ChatDraft? draft})>[];
+      final sub = service.remoteUpdatesStream.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      service.saveDraft('chat-race', text: 'Привет');
+      expect(service.hasPendingLocalChanges('chat-race'), isTrue);
+
+      service.clearLocalDraftOnSend('chat-race', sentText: 'Привет');
+      expect(service.hasPendingLocalChanges('chat-race'), isFalse);
+      expect(service.getDraft('chat-race'), isNull);
+
+      // Delayed server echo of the sent text via WebSocket or chat list sync
+      service.handleDraftEvent('chat-race', {
+        'text': 'Привет',
+        'updated_at': DateTime.now().toIso8601String(),
+      });
+      service.populateFromChats([
+        Chat(
+          id: 'chat-race',
+          chatType: 'private',
+          name: 'Peer',
+          unreadCount: 0,
+          updatedAt: '2026-11-29T20:00:00Z',
+          draft: ChatDraft(
+            text: 'Привет',
+            updatedAt: DateTime.now(),
+          ),
+        ),
+      ]);
+
+      await Future<void>.delayed(Duration.zero);
+      expect(service.getDraft('chat-race'), isNull);
+      expect(service.draftsNotifier.value.containsKey('chat-race'), isFalse);
+      expect(emitted, isEmpty);
+    });
+
+    test('typing same or new text locally after clearLocalDraftOnSend clears suppression guard', () async {
+      final service = DraftService();
+      service.saveDraft('chat-retype', text: 'Привет');
+      service.clearLocalDraftOnSend('chat-retype', sentText: 'Привет');
+
+      // User intentionally types text again immediately after sending
+      service.saveDraft('chat-retype', text: 'Привет');
+      expect(service.getDraft('chat-retype')?.text, 'Привет');
+      expect(service.hasPendingLocalChanges('chat-retype'), isTrue);
+
+      await service.flushDraft('chat-retype');
+      expect(service.hasPendingLocalChanges('chat-retype'), isFalse);
+      expect(service.getPublishedDraft('chat-retype')?.text, 'Привет');
+    });
   });
 }

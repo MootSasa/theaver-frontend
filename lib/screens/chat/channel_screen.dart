@@ -430,6 +430,9 @@ class _ChannelScreenState extends State<ChannelScreen>
         if (_messageController.text.isNotEmpty || _replyToMessage != null) {
           _suppressDraftSave = true;
           try {
+            _lastControllerDraftText = '';
+            _lastControllerDraftEntities = const [];
+            _lastSyncedRemoteDraftText = null;
             _messageController.clear();
             _replyToMessage = null;
             _isQuote = false;
@@ -607,6 +610,9 @@ class _ChannelScreenState extends State<ChannelScreen>
   String get _draftKey => widget.channelId;
   bool _suppressDraftSave = false;
   bool _userEditedComposer = false;
+  String _lastControllerDraftText = '';
+  List<MessageEntity> _lastControllerDraftEntities = const [];
+  String? _lastSyncedRemoteDraftText;
   String? _pendingDraftReplyId;
   StreamSubscription<({String chatId, ChatDraft? draft})>? _draftRemoteSub;
   ({
@@ -759,6 +765,10 @@ class _ChannelScreenState extends State<ChannelScreen>
         (_canPostInChannel || !_seededFromChatDetails)) {
       _suppressDraftSave = true;
       _messageController.loadMessage(draft.text, draft.entities);
+      _lastControllerDraftText = _messageController.cleanText;
+      _lastControllerDraftEntities =
+          List<MessageEntity>.from(_messageController.entities);
+      _lastSyncedRemoteDraftText = draft.text;
       _suppressDraftSave = false;
       if (_replyToMessage == null &&
           draft.replyToMessageId != null &&
@@ -778,7 +788,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         _applyRemoteDraft(event.draft);
       }
     });
-    _messageController.addListener(_onInputTextChanged);
+    _messageController.addListener(_onControllerDraftSync);
     DeepLinkService.pendingInlinePrefill.addListener(
       _onPendingInlinePrefillChanged,
     );
@@ -3601,13 +3611,19 @@ class _ChannelScreenState extends State<ChannelScreen>
         }
       });
       if (!preserveComposerDraft) {
+        _lastControllerDraftText = '';
+        _lastControllerDraftEntities = const [];
+        _lastSyncedRemoteDraftText = null;
         _messageController.clear();
       }
     } finally {
       _suppressDraftSave = false;
     }
     if (!preserveComposerDraft) {
-      DraftService().clearLocalDraftOnSend(_draftKey);
+      DraftService().clearLocalDraftOnSend(
+        _draftKey,
+        sentText: effectiveContent,
+      );
     } else if (replyTo != null) {
       _saveCurrentDraft(immediate: true);
     }
@@ -4435,16 +4451,24 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   void _applyRemoteDraft(ChatDraft? draft) {
-    if (!mounted ||
-        _isEditing ||
-        _inputFocusNode.hasFocus ||
-        !_canPostInChannel) {
+    if (!mounted || _isEditing || !_canPostInChannel) return;
+    final bool isClearing = draft == null || draft.isEmpty;
+    if (isClearing) {
+      final hasUnsyncedLocalEdit = _inputFocusNode.hasFocus &&
+          DraftService().hasPendingLocalChanges(_draftKey) &&
+          _messageController.cleanText.trimRight() !=
+              (_lastSyncedRemoteDraftText ?? '').trimRight();
+      if (hasUnsyncedLocalEdit) return;
+    } else if (_inputFocusNode.hasFocus) {
       return;
     }
     _suppressDraftSave = true;
     try {
-      if (draft == null || draft.isEmpty) {
+      if (isClearing) {
         _messageController.clear();
+        _lastControllerDraftText = '';
+        _lastControllerDraftEntities = const [];
+        _lastSyncedRemoteDraftText = null;
         setState(() {
           _replyToMessage = null;
           _pendingDraftReplyId = null;
@@ -4455,6 +4479,10 @@ class _ChannelScreenState extends State<ChannelScreen>
         });
       } else {
         _messageController.loadMessage(draft.text, draft.entities);
+        _lastControllerDraftText = _messageController.cleanText;
+        _lastControllerDraftEntities =
+            List<MessageEntity>.from(_messageController.entities);
+        _lastSyncedRemoteDraftText = draft.text;
         Message? resolvedReply;
         if (draft.replyToMessageId != null &&
             draft.replyToMessageId!.isNotEmpty) {
@@ -4511,6 +4539,31 @@ class _ChannelScreenState extends State<ChannelScreen>
         });
       }
       _saveCurrentDraft(immediate: true);
+    }
+  }
+
+  void _onControllerDraftSync() {
+    final cleanText = _messageController.cleanText;
+    final entities = _messageController.entities;
+    if (_suppressDraftSave || _isEditing) {
+      _lastControllerDraftText = cleanText;
+      _lastControllerDraftEntities = List<MessageEntity>.from(entities);
+      if (_canPostInChannel) {
+        _updateMentionAutocompleteState();
+      }
+      return;
+    }
+    if (cleanText != _lastControllerDraftText ||
+        !DraftService.sameEntities(entities, _lastControllerDraftEntities)) {
+      _lastControllerDraftText = cleanText;
+      _lastControllerDraftEntities = List<MessageEntity>.from(entities);
+      if (_lastSyncedRemoteDraftText != null &&
+          cleanText.trimRight() != _lastSyncedRemoteDraftText!.trimRight()) {
+        _lastSyncedRemoteDraftText = null;
+      }
+      _onInputTextChanged();
+    } else if (_canPostInChannel) {
+      _updateMentionAutocompleteState();
     }
   }
 
@@ -4652,7 +4705,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     }
     _draftRemoteSub?.cancel();
     StickerService.instance.unregisterInputTarget(_stickerInputTarget);
-    _messageController.removeListener(_onInputTextChanged);
+    _messageController.removeListener(_onControllerDraftSync);
     _inlineQueryController.dispose();
     _emojiPanelController.dispose();
     _inputFocusNode.removeListener(_onFocusChanged);
@@ -6110,11 +6163,14 @@ class _ChannelScreenState extends State<ChannelScreen>
           _quoteLength = 0;
         });
       }
+      _lastControllerDraftText = '';
+      _lastControllerDraftEntities = const [];
+      _lastSyncedRemoteDraftText = null;
       _messageController.clear();
     } finally {
       _suppressDraftSave = false;
     }
-    DraftService().clearLocalDraftOnSend(_draftKey);
+    DraftService().clearLocalDraftOnSend(_draftKey, sentText: parsedText);
     unawaited(_loadScheduledCount());
     if (mounted) {
       GlassToastService().show(context, 'Публикация запланирована');
@@ -6802,6 +6858,7 @@ class _ChannelScreenState extends State<ChannelScreen>
                 );
                 if (!ctx.mounted) return;
                 if (ok) {
+                  final sentInlineText = _messageController.cleanText;
                   _suppressDraftSave = true;
                   try {
                     if (_replyToMessage != null && mounted) {
@@ -6814,12 +6871,18 @@ class _ChannelScreenState extends State<ChannelScreen>
                         _quoteLength = 0;
                       });
                     }
+                    _lastControllerDraftText = '';
+                    _lastControllerDraftEntities = const [];
+                    _lastSyncedRemoteDraftText = null;
                     _messageController.clear();
                     _inlineQueryController.clear();
                   } finally {
                     _suppressDraftSave = false;
                   }
-                  DraftService().clearLocalDraftOnSend(_draftKey);
+                  DraftService().clearLocalDraftOnSend(
+                    _draftKey,
+                    sentText: sentInlineText,
+                  );
                 } else {
                   GlassToastService().show(
                     ctx,
