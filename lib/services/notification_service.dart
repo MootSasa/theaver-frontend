@@ -504,6 +504,42 @@ class NotificationService with WidgetsBindingObserver {
 
   // ======================= Token registration =======================
 
+  String? _extractDeviceIdFromJwt(String? jwt) {
+    if (jwt == null || jwt.isEmpty) return null;
+    try {
+      final parts = jwt.split('.');
+      if (parts.length != 3) return null;
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = utf8.decode(base64Url.decode(normalized));
+      final map = jsonDecode(decoded);
+      if (map is Map) {
+        final devId = map['device_id']?.toString().trim();
+        if (devId != null && devId.isNotEmpty) {
+          return devId;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<String> _resolveSessionDeviceId(
+    String? authToken, {
+    String fallback = 'unknown',
+  }) async {
+    final jwtDeviceId = _extractDeviceIdFromJwt(authToken);
+    if (jwtDeviceId != null && jwtDeviceId.isNotEmpty) {
+      return jwtDeviceId;
+    }
+    final acctDeviceId = AccountManager().currentDeviceId;
+    if (acctDeviceId != null && acctDeviceId.isNotEmpty) {
+      return acctDeviceId;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('current_device_id') ??
+        prefs.getString('device_id') ??
+        fallback;
+  }
+
   Future<void> _registerPushTokenOnServer(String token, String type) async {
     try {
       final authToken = await AuthService.getToken();
@@ -512,11 +548,11 @@ class NotificationService with WidgetsBindingObserver {
         debugPrint('NotificationService: $type token will be registered after login');
         return;
       }
-      final prefs = await SharedPreferences.getInstance();
-      final deviceId = AccountManager().currentDeviceId ??
-          prefs.getString('current_device_id') ??
-          prefs.getString('device_id') ??
-          'unknown';
+      final deviceId = await _resolveSessionDeviceId(authToken);
+      var deviceName = '';
+      try {
+        deviceName = (await AccountManager().getCurrentDeviceInfo()).deviceName.trim();
+      } catch (_) {}
       final updateService = AppUpdateService.instance;
       final payload = <String, dynamic>{
         'token': token,
@@ -525,6 +561,7 @@ class NotificationService with WidgetsBindingObserver {
         'service_type': type,
         'type': type,
         'device_id': deviceId,
+        if (deviceName.isNotEmpty) 'device_name': deviceName,
         'platform': updateService.getPlatform(),
         'app_version': await updateService.getCurrentVersion(),
         'app_build': await updateService.getCurrentBuildNumber(),
@@ -598,13 +635,9 @@ class NotificationService with WidgetsBindingObserver {
     try {
       final resolvedToken = authToken ?? await AuthService.getToken();
       if (resolvedToken == null || resolvedToken.isEmpty) return;
-      final prefs = await SharedPreferences.getInstance();
       final resolvedDeviceId = (deviceId != null && deviceId.isNotEmpty)
           ? deviceId
-          : (AccountManager().currentDeviceId ??
-              prefs.getString('current_device_id') ??
-              prefs.getString('device_id') ??
-              'unknown');
+          : await _resolveSessionDeviceId(resolvedToken);
       final options = Options(headers: <String, String>{
         'Authorization': 'Bearer $resolvedToken',
         'Content-Type': 'application/json',
@@ -1746,11 +1779,7 @@ class NotificationService with WidgetsBindingObserver {
     try {
       final authToken = await AuthService.getToken();
       if (authToken == null || authToken.isEmpty) return;
-      final prefs = await SharedPreferences.getInstance();
-      final deviceId = AccountManager().currentDeviceId ??
-          prefs.getString('current_device_id') ??
-          prefs.getString('device_id') ??
-          '';
+      final deviceId = await _resolveSessionDeviceId(authToken, fallback: '');
       if (deviceId.isEmpty) return;
       final options = Options(headers: <String, String>{
         'Authorization': 'Bearer $authToken',
