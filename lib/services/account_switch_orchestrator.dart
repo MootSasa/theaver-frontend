@@ -117,6 +117,20 @@ class AccountSwitchOrchestrator {
       }
 
       final prevUserId = _accountManager.currentAccount?.userId;
+      final prevToken = _accountManager.currentAccount?.token;
+      final prevDeviceId = _accountManager.currentDeviceId;
+
+      await NotificationService().cancelAllNotifications();
+      if (prevToken != null &&
+          prevToken.isNotEmpty &&
+          !SettingsService().notificationSettings.accountNotifications) {
+        unawaited(
+          NotificationService().unregisterPushToken(
+            authToken: prevToken,
+            deviceId: prevDeviceId,
+          ),
+        );
+      }
 
       TilingLayoutController.instance.closeAllChats();
       MiniAppSessionController.instance.closeAllMinimized();

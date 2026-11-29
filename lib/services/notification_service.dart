@@ -35,7 +35,6 @@ import 'notifications/message_notification_presenter.dart';
 import 'notifications/notification_channels.dart';
 import 'notifications/notification_decider.dart';
 import 'notifications/notification_dedup_store.dart';
-import 'notifications/notification_images.dart' show downloadOrGetCachedAvatar;
 import 'notifications/notification_payload.dart';
 import 'push_service_detector.dart';
 import 'settings_service.dart';
@@ -96,6 +95,7 @@ class NotificationService with WidgetsBindingObserver {
   String? _pushToken;
   bool _initialized = false;
   bool _pushAvailable = false;
+  bool _tokenSyncedWithServer = false;
   bool _localNotificationsReady = false;
 
   int _unreadCount = 0;
@@ -233,6 +233,21 @@ class NotificationService with WidgetsBindingObserver {
     } catch (e) {
       debugPrint('NotificationService: native configure failed: $e');
     }
+  }
+
+  /// Clears stored auth credentials in native notification storage without
+  /// calling remote unregister (for locally/remotely terminated sessions).
+  Future<void> clearNativeNotificationsAuth() async {
+    _tokenSyncedWithServer = false;
+    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
+    try {
+      await _nativeNotifications.invokeMethod('configure', <String, dynamic>{
+        'base_url': AppConfig.baseUrl,
+        'storage_url': AppConfig.storageUrl,
+        'token': '',
+        'user_id': '',
+      });
+    } catch (_) {}
   }
 
   Future<void> _initNativeNotificationBridge() async {
@@ -389,16 +404,6 @@ class NotificationService with WidgetsBindingObserver {
               AndroidFlutterLocalNotificationsPlugin>();
       await androidPlugin?.requestNotificationsPermission();
       await NotificationChannels.ensureBaseChannels(_localNotifications);
-      await androidPlugin?.createNotificationChannel(
-        const AndroidNotificationChannel(
-          'theaver_silent_messages',
-          'Беззвучные публикации',
-          description: 'Сообщения и публикации, отправленные без звука',
-          importance: Importance.low,
-          playSound: false,
-          enableVibration: false,
-        ),
-      );
     } else if (!kIsWeb && Platform.isIOS) {
       await _localNotifications
           .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>()
@@ -426,6 +431,8 @@ class NotificationService with WidgetsBindingObserver {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
     _firebaseMessaging!.onTokenRefresh.listen((token) {
       _pushToken = token;
+      _pushAvailable = token.isNotEmpty;
+      _tokenSyncedWithServer = false;
       _registerPushTokenOnServer(token, 'fcm');
     });
 
@@ -464,6 +471,7 @@ class NotificationService with WidgetsBindingObserver {
     _hmsPushService!.onTokenRefresh.listen((token) {
       _pushToken = token;
       _pushAvailable = token.isNotEmpty;
+      _tokenSyncedWithServer = false;
       _registerPushTokenOnServer(token, 'hms');
       _syncClientState();
     });
@@ -489,6 +497,7 @@ class NotificationService with WidgetsBindingObserver {
     try {
       final authToken = await AuthService.getToken();
       if (authToken == null || authToken.isEmpty) {
+        _tokenSyncedWithServer = false;
         debugPrint('NotificationService: $type token will be registered after login');
         return;
       }
@@ -524,13 +533,16 @@ class NotificationService with WidgetsBindingObserver {
       } catch (_) {
         await Dio().post('${AppConfig.baseUrl}/api/notifications/push-token', data: payload, options: options);
       }
+      _tokenSyncedWithServer = true;
       debugPrint('NotificationService: $type push token registered');
     } catch (e) {
+      _tokenSyncedWithServer = false;
       debugPrint('NotificationService: failed to register $type token: $e');
     }
   }
 
   Future<void> registerCurrentToken() async {
+    _tokenSyncedWithServer = false;
     if (_pushToken == null || _pushToken!.isEmpty) {
       try {
         if (_detector.serviceType == PushServiceType.hms) {
@@ -551,7 +563,8 @@ class NotificationService with WidgetsBindingObserver {
     _syncClientState();
   }
 
-  Future<void> unregisterPushToken() async {
+  Future<void> unregisterPushToken({String? authToken, String? deviceId}) async {
+    _tokenSyncedWithServer = false;
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       // Logged out: native notification actions must not use the old token.
       _nativeNotifications.invokeMethod('configure', <String, dynamic>{
@@ -562,22 +575,25 @@ class NotificationService with WidgetsBindingObserver {
       }).catchError((_) {});
     }
     try {
+      final resolvedToken = authToken ?? await AuthService.getToken();
+      if (resolvedToken == null || resolvedToken.isEmpty) return;
       final prefs = await SharedPreferences.getInstance();
-      final deviceId = AccountManager().currentDeviceId ??
-          prefs.getString('current_device_id') ??
-          prefs.getString('device_id') ??
-          'unknown';
-      final authToken = await AuthService.getToken();
+      final resolvedDeviceId = (deviceId != null && deviceId.isNotEmpty)
+          ? deviceId
+          : (AccountManager().currentDeviceId ??
+              prefs.getString('current_device_id') ??
+              prefs.getString('device_id') ??
+              'unknown');
       final options = Options(headers: <String, String>{
-        if (authToken != null) 'Authorization': 'Bearer $authToken',
+        'Authorization': 'Bearer $resolvedToken',
         'Content-Type': 'application/json',
       });
       try {
         await Dio().delete('${AppConfig.baseUrl}/api/sessions/push-token',
-            data: {'device_id': deviceId}, options: options);
+            data: {'device_id': resolvedDeviceId}, options: options);
       } catch (_) {
         await Dio().delete('${AppConfig.baseUrl}/api/notifications/push-token',
-            data: {'device_id': deviceId}, options: options);
+            data: {'device_id': resolvedDeviceId}, options: options);
       }
     } catch (e) {
       debugPrint('NotificationService: failed to unregister token: $e');
@@ -591,9 +607,12 @@ class NotificationService with WidgetsBindingObserver {
     _wsSubscription = WebSocketService().eventStream.listen((event) async {
       try {
         switch (event.type) {
-          case WebSocketEventType.messageRead:
-            final cid = event.data['chat_id']?.toString();
-            if (cid != null && cid.isNotEmpty) cancelChatNotifications(cid);
+          case WebSocketEventType.connected:
+            if (_pushToken != null &&
+                _pushToken!.isNotEmpty &&
+                !_tokenSyncedWithServer) {
+              unawaited(registerCurrentToken());
+            }
             return;
           case WebSocketEventType.unreadCountUpdated:
             final cid = event.data['chat_id']?.toString();
@@ -706,22 +725,10 @@ class NotificationService with WidgetsBindingObserver {
     if (m.isGroup) {
       final sid = m.senderId.trim();
       if (isMaskedSender || sid.isEmpty || sid == '0') return m;
-      return ChatMessageNotification(
-        chatId: m.chatId,
-        chatName: m.chatName,
+      return m.copyWith(
         senderName: ContactsService.resolveName(sid, m.senderName),
-        senderId: m.senderId,
-        text: m.text,
-        messageId: m.messageId,
-        avatarUrl: m.avatarUrl,
-        senderAvatarUrl: ContactsService.resolveAvatarUrl(sid, m.senderAvatarUrl),
-        mediaUrl: m.mediaUrl,
-        isGroup: m.isGroup,
-        isChannel: m.isChannel,
-        isMention: m.isMention,
-        isSilent: m.isSilent,
-        isOwn: m.isOwn,
-        messageType: m.messageType,
+        senderAvatarUrl:
+            ContactsService.resolveAvatarUrl(sid, m.senderAvatarUrl),
       );
     }
 
@@ -732,24 +739,33 @@ class NotificationService with WidgetsBindingObserver {
             '');
     if (peerId.isEmpty || peerId == '0') return m;
 
-    return ChatMessageNotification(
-      chatId: m.chatId,
+    return m.copyWith(
       chatName: ContactsService.resolveName(peerId, m.chatName),
       senderName: ContactsService.resolveName(peerId, m.senderName),
-      senderId: m.senderId,
-      text: m.text,
-      messageId: m.messageId,
       avatarUrl: ContactsService.resolveAvatarUrl(peerId, m.avatarUrl),
       senderAvatarUrl:
           ContactsService.resolveAvatarUrl(peerId, m.senderAvatarUrl),
-      mediaUrl: m.mediaUrl,
-      isGroup: m.isGroup,
-      isChannel: m.isChannel,
-      isMention: m.isMention,
-      isSilent: m.isSilent,
-      isOwn: m.isOwn,
-      messageType: m.messageType,
     );
+  }
+
+  static bool _isUsernameMentioned(String text, String? username) {
+    final u = username?.trim().toLowerCase() ?? '';
+    if (u.isEmpty || text.isEmpty || !text.contains('@')) return false;
+    final lower = text.toLowerCase();
+    final needle = '@$u';
+    bool isUsernameChar(int c) =>
+        (c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39) || c == 0x5F;
+    var idx = lower.indexOf(needle);
+    while (idx >= 0) {
+      final end = idx + needle.length;
+      final leftOk = idx == 0 ||
+          (!isUsernameChar(lower.codeUnitAt(idx - 1)) &&
+              lower.codeUnitAt(idx - 1) != 0x2E);
+      final rightOk = end >= lower.length || !isUsernameChar(lower.codeUnitAt(end));
+      if (leftOk && rightOk) return true;
+      idx = lower.indexOf(needle, end);
+    }
+    return false;
   }
 
   Future<void> _onChatMessage(ChatMessageNotification m, NotificationSource source) async {
@@ -759,17 +775,31 @@ class NotificationService with WidgetsBindingObserver {
             currentUserId != null &&
             m.senderId == currentUserId);
     final chatType = m.isChannel ? 'channel' : (m.isGroup ? 'group' : 'private');
+    final currentUsername = AccountManager().currentAccount?.username;
+    final effectiveIsMention = m.isMention ||
+        (!isOwn &&
+            (m.isGroup || m.isChannel) &&
+            ((currentUserId != null &&
+                    currentUserId.isNotEmpty &&
+                    m.mentionedUserIds.contains(currentUserId)) ||
+                (m.isGroup &&
+                    currentUserId != null &&
+                    currentUserId.isNotEmpty &&
+                    m.replyToSenderId == currentUserId) ||
+                _isUsernameMentioned(m.text, currentUsername)));
+    final effectiveMsg =
+        effectiveIsMention == m.isMention ? m : m.copyWith(isMention: true);
 
     final ctx = NotificationContext(
       source: source,
-      chatId: m.chatId,
+      chatId: effectiveMsg.chatId,
       isOwnMessage: isOwn,
-      isChatOpen: isChatActive(m.chatId),
+      isChatOpen: isChatActive(effectiveMsg.chatId),
       isAppInForeground: _isAppInForeground,
       isAllowedBySettings: _settingsProvider?.shouldShowNotification(
-            m.chatId,
-            isMention: m.isMention,
-            messageText: m.text,
+            effectiveMsg.chatId,
+            isMention: effectiveMsg.isMention,
+            messageText: effectiveMsg.text,
             chatType: chatType,
           ) ??
           true,
@@ -781,14 +811,17 @@ class NotificationService with WidgetsBindingObserver {
     var decision = decideNotification(ctx);
     if (decision == NotificationDecision.show) {
       final key = NotificationDedupStore.keyFor(
-          kind: 'msg', chatId: m.chatId, messageId: m.messageId, fallbackText: m.text);
+          kind: 'msg',
+          chatId: effectiveMsg.chatId,
+          messageId: effectiveMsg.messageId,
+          fallbackText: effectiveMsg.text);
       if (await _dedup.checkAndMark(key)) decision = NotificationDecision.skipDuplicate;
     }
     if (decision != NotificationDecision.show) {
-      debugPrint('NotificationService: chat ${m.chatId} msg ${m.messageId} -> $decision');
+      debugPrint('NotificationService: chat ${effectiveMsg.chatId} msg ${effectiveMsg.messageId} -> $decision');
       return;
     }
-    await _presentChatMessage(m);
+    await _presentChatMessage(effectiveMsg);
   }
 
   Future<void> _presentChatMessage(
@@ -801,8 +834,9 @@ class NotificationService with WidgetsBindingObserver {
       chatType: chatType,
     );
     final showPreview = effective?.previewEnabled ?? true;
-    final bool effectiveSoundEnabled =
-        m.isSilent ? false : (effective?.soundEnabled ?? true);
+    final bool effectiveSoundEnabled = (m.isSilent || m.soundDisabled)
+        ? false
+        : (effective?.soundEnabled ?? true);
     final bool effectiveVibrationEnabled = m.isSilent
         ? false
         : (effective?.vibration != VibrationPattern.none);
@@ -836,54 +870,6 @@ class NotificationService with WidgetsBindingObserver {
     }
 
     if (_isAndroid) {
-      if (m.isSilent) {
-        if (!_localNotificationsReady) return;
-        try {
-          final String title =
-              m.chatName.isNotEmpty ? m.chatName : 'Theaver';
-          final String body = showPreview
-              ? (m.isGroup && m.senderName.isNotEmpty
-                  ? '${m.senderName}: ${m.text}'
-                  : m.text)
-              : 'Новое сообщение';
-          final String? avatarPath =
-              await downloadOrGetCachedAvatar(m.avatarUrl);
-          await _localNotifications.show(
-            0,
-            title,
-            body,
-            NotificationDetails(
-              android: AndroidNotificationDetails(
-                'theaver_silent_messages',
-                'Беззвучные публикации',
-                channelDescription:
-                    'Сообщения и публикации, отправленные без звука',
-                importance: Importance.low,
-                priority: Priority.low,
-                icon: '@drawable/ic_notification',
-                largeIcon: avatarPath != null
-                    ? FilePathAndroidBitmap(avatarPath)
-                    : null,
-                category: AndroidNotificationCategory.message,
-                groupKey: MessageNotificationPresenter.groupKey,
-                tag: MessageNotificationPresenter.tagFor(m.chatId),
-                autoCancel: true,
-                playSound: false,
-                enableVibration: false,
-                silent: true,
-                when: DateTime.now().millisecondsSinceEpoch,
-                showWhen: true,
-                visibility: NotificationVisibility.private,
-              ),
-            ),
-            payload: jsonEncode(m.toTapPayload()),
-          );
-        } catch (e) {
-          debugPrint('NotificationService: silent Android notification failed: $e');
-        }
-        return;
-      }
-
       try {
         await _nativeNotifications.invokeMethod('showChatNotification', <String, dynamic>{
           'type': 'new_message',
@@ -899,7 +885,8 @@ class NotificationService with WidgetsBindingObserver {
           if (m.messageId != null) 'id': m.messageId,
           if (m.avatarUrl != null) 'avatar_url': m.avatarUrl,
           if (m.senderAvatarUrl != null) 'sender_avatar_url': m.senderAvatarUrl,
-          if (!effectiveSoundEnabled) 'sound': 'none',
+          if (m.isSilent) 'silent': 'true',
+          if (m.isSilent || !effectiveSoundEnabled) 'sound': 'none',
         });
       } catch (e) {
         debugPrint('NotificationService: native chat notification failed: $e');
@@ -1397,7 +1384,11 @@ class NotificationService with WidgetsBindingObserver {
       return;
     }
     await _presenter.cancelChat(chatId);
-    if (Platform.isAndroid) {
+    if (Platform.isIOS) {
+      try {
+        await _nativeNotifications.invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
+      } catch (_) {}
+    } else if (Platform.isAndroid) {
       try {
         await _nativeNotifications.invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
       } catch (_) {}
@@ -1428,7 +1419,11 @@ class NotificationService with WidgetsBindingObserver {
     _desktopNotifications.clear();
     if (_usesLocalNotifier) return;
     await _presenter.cancelAll();
-    if (Platform.isAndroid) {
+    if (Platform.isIOS) {
+      try {
+        await _nativeNotifications.invokeMethod('cancelAll');
+      } catch (_) {}
+    } else if (Platform.isAndroid) {
       try {
         await _nativeNotifications.invokeMethod('cancelAll');
       } catch (_) {}
@@ -1544,6 +1539,16 @@ class NotificationService with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  /// Removes all local per-chat notification channels created on Android.
+  Future<void> removeAllCustomChatChannels() async {
+    if (!supportsChatChannels) return;
+    try {
+      await NotificationChannels.removeAllChatChannels(_localNotifications);
+    } catch (e) {
+      debugPrint('NotificationService: removeAllCustomChatChannels failed: $e');
+    }
+  }
+
   Future<void> _syncChatChannelWithServer(String chatId, String? channelId) async {
     try {
       final authToken = await AuthService.getToken();
@@ -1655,8 +1660,11 @@ class NotificationService with WidgetsBindingObserver {
     final rawChatName = payloadString(data, const ['chat_name', 'sender_name']);
     final rawAvatarUrl = payloadString(data, const ['avatar_url', 'avatar']);
     final messageId = payloadString(data, const ['id', 'message_id']);
-    final isGroup = payloadBool(data['is_group']);
     final isChannel = payloadBool(data['is_channel']) || data['chat_type'] == 'channel';
+    final isGroup = !isChannel &&
+        (payloadBool(data['is_group']) ||
+            data['chat_type'] == 'group' ||
+            data['chat_type'] == 'supergroup');
     await ContactsService.init();
     final rawPeerId = payloadString(
       data,
@@ -1751,23 +1759,34 @@ class NotificationService with WidgetsBindingObserver {
 
   // ======================= Diagnostics =======================
 
-  /// Shows a local system notification and asks the server to send a real push
-  /// (POST /api/notifications/test) to verify the push channel end-to-end.
+  /// Sends a real test push via the backend when push is available, or shows a
+  /// local test notification when running without mobile push / unauthenticated.
   Future<Map<String, dynamic>> sendTestNotification() async {
-    final test = ChatMessageNotification(
-      chatId: '0',
-      chatName: 'Theaver',
-      senderName: 'Тест',
-      text: 'Тестовое уведомление доставлено успешно!',
-      messageId: 'test_${DateTime.now().millisecondsSinceEpoch}',
-    );
-    await _presentChatMessage(test);
+    Future<void> showLocalTest() async {
+      final test = ChatMessageNotification(
+        chatId: '0',
+        chatName: 'Theaver',
+        senderName: 'Тест',
+        text: 'Тестовое уведомление доставлено успешно!',
+        messageId: 'test_${DateTime.now().millisecondsSinceEpoch}',
+      );
+      await _presentChatMessage(test);
+    }
 
     try {
       final token = await AuthService.getToken();
-      if (token == null) {
+      if (token == null || token.isEmpty) {
+        await showLocalTest();
         return {'success': true, 'message': 'Локальное уведомление показано (вход не выполнен)'};
       }
+      if (kIsWeb || !_isMobile || _detector.serviceType == PushServiceType.none) {
+        await showLocalTest();
+        return {
+          'success': true,
+          'message': 'Локальное уведомление показано (режим ${kIsWeb ? 'web' : 'desktop'})',
+        };
+      }
+
       final response = await Dio().post(
         '${AppConfig.baseUrl}/api/notifications/test',
         options: Options(headers: <String, String>{
@@ -1789,7 +1808,7 @@ class NotificationService with WidgetsBindingObserver {
       }
       return {'success': false, 'message': 'Сервер ответил со статусом ${response.statusCode}'};
     } catch (e) {
-      return {'success': true, 'message': 'Локальное уведомление показано. Ответ сервера: $e'};
+      return {'success': false, 'message': 'Ошибка отправки тестового push: $e'};
     }
   }
 

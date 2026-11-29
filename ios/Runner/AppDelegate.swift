@@ -415,6 +415,29 @@ private final class WebViewPullToRefreshHandler: NSObject {
     super.userNotificationCenter(center, didReceive: response, withCompletionHandler: completionHandler)
   }
 
+  override func application(
+    _ application: UIApplication,
+    didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+  ) {
+    if NativeNotifications.string(userInfo["type"]) == "read_status_updated",
+       let chatId = NativeNotifications.string(userInfo["chat_id"]) {
+      AppDelegate.removeDeliveredChatNotifications(chatId: chatId) {
+        super.application(
+          application,
+          didReceiveRemoteNotification: userInfo,
+          fetchCompletionHandler: completionHandler
+        )
+      }
+      return
+    }
+    super.application(
+      application,
+      didReceiveRemoteNotification: userInfo,
+      fetchCompletionHandler: completionHandler
+    )
+  }
+
   /// Sends the reply and/or marks the chat as read directly via the REST API, so the
   /// actions work even when the app was killed (iOS launches it in the background).
   private func handleNativeChatAction(

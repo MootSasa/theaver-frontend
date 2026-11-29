@@ -69,8 +69,7 @@ internal class NotificationStore(context: Context) {
     // ---------------- de-duplication ----------------
 
     /** Returns true if [key] was seen in the last [ttlMs]; otherwise records it. */
-    @Synchronized
-    fun checkAndMarkShown(key: String, ttlMs: Long = 10 * 60 * 1000L): Boolean {
+    fun checkAndMarkShown(key: String, ttlMs: Long = 10 * 60 * 1000L): Boolean = synchronized(lock) {
         val now = System.currentTimeMillis()
         val obj = try {
             JSONObject(prefs.getString(KEY_DEDUP, "{}") ?: "{}")
@@ -116,8 +115,7 @@ internal class NotificationStore(context: Context) {
         val messageId: String,
     )
 
-    @Synchronized
-    fun readHistory(chatId: String): List<HistoryEntry> {
+    fun readHistory(chatId: String): List<HistoryEntry> = synchronized(lock) {
         val raw = prefs.getString(KEY_HISTORY_PREFIX + chatId, null) ?: return emptyList()
         return try {
             val arr = JSONArray(raw)
@@ -139,8 +137,7 @@ internal class NotificationStore(context: Context) {
     }
 
     /** Appends an entry (deduplicated by message ID) and returns the updated history. */
-    @Synchronized
-    fun appendHistory(chatId: String, entry: HistoryEntry): List<HistoryEntry> {
+    fun appendHistory(chatId: String, entry: HistoryEntry): List<HistoryEntry> = synchronized(lock) {
         val list = readHistory(chatId).toMutableList()
         if (entry.messageId.isNotEmpty() && list.any { it.messageId == entry.messageId }) return list
         list.add(entry)
@@ -166,13 +163,11 @@ internal class NotificationStore(context: Context) {
     }
 
     /** Last rendered chat metadata (used to re-render after an inline reply). */
-    @Synchronized
-    fun saveChatMeta(chatId: String, payload: Map<String, String>) {
+    fun saveChatMeta(chatId: String, payload: Map<String, String>) = synchronized(lock) {
         prefs.edit().putString(KEY_META_PREFIX + chatId, JSONObject(payload as Map<*, *>).toString()).apply()
     }
 
-    @Synchronized
-    fun readChatMeta(chatId: String): Map<String, String>? {
+    fun readChatMeta(chatId: String): Map<String, String>? = synchronized(lock) {
         val raw = prefs.getString(KEY_META_PREFIX + chatId, null) ?: return null
         return try {
             val o = JSONObject(raw)
@@ -189,10 +184,11 @@ internal class NotificationStore(context: Context) {
     }
 
     val activeNotificationChats: Set<String>
-        get() = prefs.getStringSet(KEY_ACTIVE_NOTIF_CHATS, emptySet()) ?: emptySet()
+        get() = synchronized(lock) {
+            HashSet(prefs.getStringSet(KEY_ACTIVE_NOTIF_CHATS, emptySet()) ?: emptySet())
+        }
 
-    @Synchronized
-    fun clearChat(chatId: String) {
+    fun clearChat(chatId: String) = synchronized(lock) {
         val active = activeNotificationChats.toMutableSet().apply { remove(chatId) }
         prefs.edit()
             .remove(KEY_HISTORY_PREFIX + chatId)
@@ -200,14 +196,14 @@ internal class NotificationStore(context: Context) {
             .apply()
     }
 
-    @Synchronized
-    fun clearAll() {
+    fun clearAll() = synchronized(lock) {
         val editor = prefs.edit()
         activeNotificationChats.forEach { editor.remove(KEY_HISTORY_PREFIX + it) }
         editor.putStringSet(KEY_ACTIVE_NOTIF_CHATS, emptySet()).apply()
     }
 
     companion object {
+        private val lock = Any()
         private const val PREFS_NAME = "theaver_native_notifications"
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_STORAGE_URL = "storage_url"

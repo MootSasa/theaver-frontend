@@ -26,7 +26,11 @@ class NotificationChannels {
   static const String customChatsGroup = 'custom_chats';
 
   /// Legacy channels that are no longer used.
-  static const List<String> _legacyChannels = <String>['silent', 'calls'];
+  static const List<String> _legacyChannels = <String>[
+    'silent',
+    'calls',
+    'theaver_silent_messages',
+  ];
 
   static const Map<String, String> _labels = <String, String>{
     privateChats: 'Личные чаты',
@@ -268,5 +272,33 @@ class NotificationChannels {
     await prefs.remove('$_prefsVersionPrefix$chatId');
     await prefs.remove('$_prefsSoundPrefix$chatId');
     await prefs.remove('$_prefsVibrationPrefix$chatId');
+    await prefs.remove('notif_chat_sound_title_$chatId');
+  }
+
+  /// Removes all custom per-chat channels and clears stored channel preferences.
+  static Future<void> removeAllChatChannels(
+      FlutterLocalNotificationsPlugin plugin) async {
+    final prefs = await SharedPreferences.getInstance();
+    final versionKeys = prefs
+        .getKeys()
+        .where((k) => k.startsWith(_prefsVersionPrefix))
+        .toList();
+    final android = (!kIsWeb && Platform.isAndroid)
+        ? plugin.resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>()
+        : null;
+    for (final key in versionKeys) {
+      final chatId = key.substring(_prefsVersionPrefix.length);
+      final version = prefs.getInt(key);
+      if (android != null && version != null) {
+        try {
+          await android.deleteNotificationChannel(chatChannelId(chatId, version));
+        } catch (_) {}
+      }
+      await prefs.remove(key);
+      await prefs.remove('$_prefsSoundPrefix$chatId');
+      await prefs.remove('$_prefsVibrationPrefix$chatId');
+      await prefs.remove('notif_chat_sound_title_$chatId');
+    }
   }
 }

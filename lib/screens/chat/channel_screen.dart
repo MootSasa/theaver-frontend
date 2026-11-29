@@ -386,7 +386,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         _hasProtectedContent,
       ),
     );
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
       widget.channelId,
       chatType: 'channel',
     );
@@ -654,7 +654,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     final instant = ChatInstantCache.instance.getSync(widget.channelId);
     final chanSnap = ProfileInstantCache.instance.getGroupSnapshotSync(widget.channelId);
 
-    _isMuted = NotificationSettingsProvider().isChatMuted(
+    _isMuted = NotificationSettingsProvider.instance.isChatMuted(
           widget.channelId,
           chatType: 'channel',
         ) ||
@@ -2461,7 +2461,7 @@ class _ChannelScreenState extends State<ChannelScreen>
 
   Future<void> _refreshChannelDetails() async {
     if (mounted) {
-      final syncedMuted = NotificationSettingsProvider().isChatMuted(
+      final syncedMuted = NotificationSettingsProvider.instance.isChatMuted(
         widget.channelId,
         chatType: 'channel',
       );
@@ -4931,7 +4931,7 @@ class _ChannelScreenState extends State<ChannelScreen>
           ).then((_) {
             if (!mounted) return;
             setState(() {
-              _isMuted = NotificationSettingsProvider().isChatMuted(
+              _isMuted = NotificationSettingsProvider.instance.isChatMuted(
                 widget.channelId,
                 chatType: 'channel',
               );
@@ -4956,7 +4956,7 @@ class _ChannelScreenState extends State<ChannelScreen>
           ).then((_) {
             if (!mounted) return;
             setState(() {
-              _isMuted = NotificationSettingsProvider().isChatMuted(
+              _isMuted = NotificationSettingsProvider.instance.isChatMuted(
                 widget.channelId,
                 chatType: 'channel',
               );

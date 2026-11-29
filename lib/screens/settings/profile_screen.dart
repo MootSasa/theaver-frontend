@@ -43,7 +43,6 @@ import '../../services/profile_instant_cache.dart';
 import '../../services/peer_customization_cache.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../services/notification_settings_provider.dart';
-import '../../services/settings_service.dart';
 import '../../services/search_service.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../utils/date_time_utils.dart';
@@ -2640,20 +2639,6 @@ class ProfileScreenState extends State<ProfileScreen>
         onMuteChanged: (val) async {
           if (mounted) {
             setState(() => _isMuted = val);
-            try {
-              final notifProvider = Provider.of<NotificationSettingsProvider?>(
-                context,
-                listen: false,
-              );
-              if (notifProvider != null) {
-                unawaited(
-                  notifProvider.setMuteState(
-                    cid,
-                    val ? MuteState.muted : MuteState.notMuted,
-                  ),
-                );
-              }
-            } catch (_) {}
           }
           final prefs = await SharedPreferences.getInstance();
           await prefs.setBool('muted_chat_$cid', val);

@@ -83,8 +83,11 @@ class ChatMessageNotification {
     this.isChannel = false,
     this.isMention = false,
     this.isSilent = false,
+    this.soundDisabled = false,
     this.isOwn = false,
     this.messageType = '',
+    this.mentionedUserIds = const <String>[],
+    this.replyToSenderId,
   });
 
   final String chatId;
@@ -100,8 +103,39 @@ class ChatMessageNotification {
   final bool isChannel;
   final bool isMention;
   final bool isSilent;
+  final bool soundDisabled;
   final bool isOwn;
   final String messageType;
+  final List<String> mentionedUserIds;
+  final String? replyToSenderId;
+
+  ChatMessageNotification copyWith({
+    String? chatName,
+    String? senderName,
+    String? avatarUrl,
+    String? senderAvatarUrl,
+    bool? isMention,
+  }) =>
+      ChatMessageNotification(
+        chatId: chatId,
+        chatName: chatName ?? this.chatName,
+        senderName: senderName ?? this.senderName,
+        senderId: senderId,
+        text: text,
+        messageId: messageId,
+        avatarUrl: avatarUrl ?? this.avatarUrl,
+        senderAvatarUrl: senderAvatarUrl ?? this.senderAvatarUrl,
+        mediaUrl: mediaUrl,
+        isGroup: isGroup,
+        isChannel: isChannel,
+        isMention: isMention ?? this.isMention,
+        isSilent: isSilent,
+        soundDisabled: soundDisabled,
+        isOwn: isOwn,
+        messageType: messageType,
+        mentionedUserIds: mentionedUserIds,
+        replyToSenderId: replyToSenderId,
+      );
 
   /// Fallback text for media messages without a caption.
   static String describeMedia(String msgType) {
@@ -150,7 +184,8 @@ class ChatMessageNotification {
     final isGroup = !isChannel &&
         (payloadBool(data['is_group']) ||
             payloadBool(msg['is_group']) ||
-            chatType == 'group');
+            chatType == 'group' ||
+            chatType == 'supergroup');
     final chatName = payloadString(
       data,
       const ['chat_name'],
@@ -185,6 +220,20 @@ class ChatMessageNotification {
     final isSilent =
         payloadBool(msg['is_silent']) || payloadBool(data['is_silent']);
     final isOwn = payloadBool(msg['is_own']) || payloadBool(data['is_own']);
+    final rawMentions = msg['mentioned_user_ids'] ?? data['mentioned_user_ids'];
+    final mentionedUserIds = rawMentions is List
+        ? rawMentions
+            .map((e) => e?.toString().trim() ?? '')
+            .where((s) => s.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+    final replyToSenderId = _nullIfEmpty(
+      payloadString(
+        msg,
+        const ['reply_to_sender_id'],
+        payloadString(data, const ['reply_to_sender_id']),
+      ),
+    );
 
     return ChatMessageNotification(
       chatId: chatId,
@@ -201,6 +250,8 @@ class ChatMessageNotification {
       isSilent: isSilent,
       isOwn: isOwn,
       messageType: msgType,
+      mentionedUserIds: mentionedUserIds,
+      replyToSenderId: replyToSenderId,
     );
   }
 
@@ -211,9 +262,9 @@ class ChatMessageNotification {
     final senderName = payloadString(data, const ['sender_name']);
     final chatType = payloadString(data, const ['chat_type']);
     final isChannel = chatType == 'channel' || payloadBool(data['is_channel']);
-    final isSilent = payloadBool(data['silent']) ||
-        payloadBool(data['is_silent']) ||
-        data['sound']?.toString().toLowerCase() == 'none';
+    final isSilent =
+        payloadBool(data['silent']) || payloadBool(data['is_silent']);
+    final soundDisabled = data['sound']?.toString().toLowerCase() == 'none';
     final isOwn = payloadBool(data['is_own']);
     return ChatMessageNotification(
       chatId: chatId,
@@ -224,10 +275,14 @@ class ChatMessageNotification {
       messageId: _nullIfEmpty(payloadString(data, const ['id', 'message_id'])),
       avatarUrl: _nullIfEmpty(payloadString(data, const ['chat_avatar_url', 'avatar_url', 'avatar'])),
       mediaUrl: _nullIfEmpty(payloadString(data, const ['media_url', 'image', 'file_url'])),
-      isGroup: !isChannel && (payloadBool(data['is_group']) || chatType == 'group'),
+      isGroup: !isChannel &&
+          (payloadBool(data['is_group']) ||
+              chatType == 'group' ||
+              chatType == 'supergroup'),
       isChannel: isChannel,
       isMention: payloadBool(data['is_mention']),
       isSilent: isSilent,
+      soundDisabled: soundDisabled,
       isOwn: isOwn,
       messageType: payloadString(data, const ['message_type']),
     );

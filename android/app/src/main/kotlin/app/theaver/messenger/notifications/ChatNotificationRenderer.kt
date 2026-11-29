@@ -156,7 +156,7 @@ object ChatNotificationRenderer {
 
             val chatType = data["chat_type"].orEmpty()
             val isChannel = chatType == "channel" || data["is_channel"] == "true"
-            val isGroup = !isChannel && (data["is_group"] == "true" || chatType == "group")
+            val isGroup = !isChannel && (data["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
             val chatName = data["chat_name"]?.takeIf { it.isNotBlank() } ?: data["sender_name"] ?: "Theaver"
             val senderName = data["sender_name"].orEmpty()
 
@@ -201,7 +201,7 @@ object ChatNotificationRenderer {
             val meta = store.readChatMeta(chatId) ?: return
             val chatType = meta["chat_type"].orEmpty()
             val isChannel = chatType == "channel" || meta["is_channel"] == "true"
-            val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group")
+            val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
             val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
             val history = if (text.isEmpty()) {
                 // Nothing to add (empty reply): re-render to stop the reply spinner.
@@ -287,6 +287,7 @@ object ChatNotificationRenderer {
             Log.w(TAG, "shortcut push failed: ${e.message}")
         }
 
+        val isSilentMessage = silentUpdate || data["silent"] == "true"
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
@@ -297,7 +298,11 @@ object ChatNotificationRenderer {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setGroup(GROUP_KEY)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(silentUpdate)
+            .setOnlyAlertOnce(isSilentMessage)
+            .setSilent(isSilentMessage)
+            .setGroupAlertBehavior(
+                if (isSilentMessage) NotificationCompat.GROUP_ALERT_SUMMARY else NotificationCompat.GROUP_ALERT_ALL
+            )
             .setShowWhen(true)
             .setWhen(history.lastOrNull()?.timestamp ?: System.currentTimeMillis())
             .setNumber(history.count { !it.isOwn })
@@ -569,6 +574,12 @@ object ChatNotificationRenderer {
     ): String {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         fun exists(id: String) = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || nm.getNotificationChannel(id) != null
+
+        // Sender-silent broadcasts always route to CHANNEL_SILENT, overriding per-chat channels.
+        if (data["silent"] == "true") {
+            ensureBaseChannel(context, CHANNEL_SILENT)
+            return CHANNEL_SILENT
+        }
 
         // 1. Server-provided per-device channel, 2. locally created per-chat channel.
         data["channel_id"]?.takeIf { it.startsWith("chat_") && exists(it) }?.let { return it }
