@@ -1,8 +1,23 @@
-# HMS Core Push Kit ProGuard rules
-# Keep HMS SDK classes from being stripped by R8
+# Huawei Push Kit & AGConnect ProGuard/R8 rules
+-keepattributes *Annotation*
+-keepattributes Exceptions
+-keepattributes InnerClasses
+-keepattributes Signature
+-keepattributes SourceFile,LineNumberTable
+
+# Huawei AGConnect Core & Config (prevent R8 from stripping AGConnectServicesConfig / ServiceRegistrar)
+-keep class com.huawei.agconnect.** { *; }
+-dontwarn com.huawei.agconnect.**
+
+# Huawei HMF Tasks & UpdateSDK
+-keep class com.huawei.hmf.** { *; }
+-dontwarn com.huawei.hmf.**
+-keep class com.huawei.updatesdk.** { *; }
+-dontwarn com.huawei.updatesdk.**
 
 # Huawei Push Kit
 -keep class com.huawei.hms.** { *; }
+-dontwarn com.huawei.hms.**
 -keep class com.huawei.hms.push.** { *; }
 -keep class com.huawei.hms.support.** { *; }
 -keep class com.huawei.hms.adapter.** { *; }

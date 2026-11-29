@@ -1980,6 +1980,14 @@ class NotificationService with WidgetsBindingObserver {
         };
       }
 
+      if (_detector.isPushAvailable &&
+          (!_pushAvailable ||
+              _pushToken == null ||
+              _pushToken!.isEmpty ||
+              !_tokenSyncedWithServer)) {
+        await registerCurrentToken();
+      }
+
       final response = await Dio().post(
         '${AppConfig.baseUrl}/api/notifications/test',
         options: Options(headers: <String, String>{
@@ -1992,10 +2000,14 @@ class NotificationService with WidgetsBindingObserver {
         final success = data['success'] == true;
         final msg = data['message'] ?? (success ? 'Push отправлен сервером' : 'Ошибка отправки');
         final deviceCount = data['device_count'] ?? 0;
+        final hmsErr = (!_pushAvailable && _detector.serviceType == PushServiceType.hms)
+            ? _hmsPushService?.lastTokenError?.trim()
+            : null;
+        final errSuffix = (hmsErr != null && hmsErr.isNotEmpty) ? ' [$hmsErr]' : '';
         return {
           'success': success,
           'message': '$msg (устройств: $deviceCount, push: ${_detector.serviceType.name}, '
-              'токен ${_pushAvailable ? 'зарегистрирован' : 'отсутствует'})',
+              'токен ${_pushAvailable ? 'зарегистрирован' : 'отсутствует$errSuffix'})',
           'device_count': deviceCount,
         };
       }
