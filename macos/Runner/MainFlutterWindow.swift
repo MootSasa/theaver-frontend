@@ -17,6 +17,7 @@ class MainFlutterWindow: NSWindow {
     setupMediaMuxer(messenger: flutterViewController.engine.binaryMessenger)
     setupBrowserStorageChannel(messenger: flutterViewController.engine.binaryMessenger)
     setupWebViewSnapshotChannel(messenger: flutterViewController.engine.binaryMessenger)
+    setupAppIconChannel(messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
   }
@@ -503,6 +504,30 @@ class MainFlutterWindow: NSWindow {
           result(true)
         }
 
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func setupAppIconChannel(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "app.theaver.messenger/app_icon",
+      binaryMessenger: messenger
+    )
+    channel.setMethodCallHandler { (call, result) in
+      switch call.method {
+      case "setWindowIcon":
+        let args = call.arguments as? [String: Any]
+        guard let pngPath = args?["pngPath"] as? String, !pngPath.isEmpty,
+              let image = NSImage(contentsOfFile: pngPath) else {
+          result(false)
+          return
+        }
+        DispatchQueue.main.async {
+          NSApplication.shared.applicationIconImage = image
+          result(true)
+        }
       default:
         result(FlutterMethodNotImplemented)
       }

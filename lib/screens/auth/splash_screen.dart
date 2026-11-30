@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/account_manager.dart';
+import '../../services/app_icon_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/notification_service.dart';
 import '../../utils/swipe_back_route.dart';
@@ -129,7 +130,7 @@ class _SplashScreenState extends State<SplashScreen> {
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(18),
                     child: Image.asset(
-                      'assets/icons/app_icon.png',
+                      AppIconService.of(context).activeVariant.assetPath,
                       width: 80,
                       height: 80,
                       filterQuality: FilterQuality.high,

@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/app_icon_variant.dart';
 import '../models/theav_theme.dart';
 import '../services/account_manager.dart';
+import '../services/app_icon_service.dart';
 import '../services/theav_theme_service.dart';
+import 'app_icon_theme_presets.dart';
 import 'app_theme.dart';
 
 class ThemeProvider extends ChangeNotifier {
@@ -148,6 +151,64 @@ class ThemeProvider extends ChangeNotifier {
 
   TheavTheme get activeTheme =>
       _themeMode == ThemeMode.dark ? activeDarkTheme : activeLightTheme;
+
+  /// Whether at least the active brightness is synced with the current app icon.
+  bool get isSyncWithAppIcon =>
+      _service.activeLightThemeId == TheavThemeService.iconAdaptiveLightId &&
+      _service.activeDarkThemeId == TheavThemeService.iconAdaptiveDarkId;
+
+  bool isSyncWithAppIconForBrightness(bool isDark) => isDark
+      ? _service.activeDarkThemeId == TheavThemeService.iconAdaptiveDarkId
+      : _service.activeLightThemeId == TheavThemeService.iconAdaptiveLightId;
+
+  /// Enables or disables synchronizing the active light & dark themes with the
+  /// selected app icon while preserving the user's [ThemeMode] and schedule.
+  Future<void> setSyncWithAppIcon(bool enabled) async {
+    final iconId = AppIconService.instance.activeIconId;
+    if (enabled) {
+      await _service.setActiveTheme(
+        AppIconThemePresets.forIcon(
+          iconId,
+          isDark: false,
+          bubbleRadius: activeLightTheme.bubbleRadius,
+        ),
+      );
+      await _service.setActiveTheme(
+        AppIconThemePresets.forIcon(
+          iconId,
+          isDark: true,
+          bubbleRadius: activeDarkTheme.bubbleRadius,
+        ),
+      );
+    } else {
+      final variant = AppIconVariant.byId(iconId);
+      if (_service.activeLightThemeId == TheavThemeService.iconAdaptiveLightId) {
+        final snapshotLight = AppIconThemePresets.forIcon(
+          iconId,
+          isDark: false,
+          bubbleRadius: activeLightTheme.bubbleRadius,
+        ).copyWith(
+          id: 'icon_locked_${iconId}_light',
+          name: variant.fallbackTitle,
+          isBuiltIn: false,
+        );
+        await _service.setActiveTheme(snapshotLight);
+      }
+      if (_service.activeDarkThemeId == TheavThemeService.iconAdaptiveDarkId) {
+        final snapshotDark = AppIconThemePresets.forIcon(
+          iconId,
+          isDark: true,
+          bubbleRadius: activeDarkTheme.bubbleRadius,
+        ).copyWith(
+          id: 'icon_locked_${iconId}_dark',
+          name: variant.fallbackTitle,
+          isBuiltIn: false,
+        );
+        await _service.setActiveTheme(snapshotDark);
+      }
+    }
+    notifyListeners();
+  }
 
   ThemeData get lightThemeData => AppTheme.fromTheavTheme(
         activeLightTheme,

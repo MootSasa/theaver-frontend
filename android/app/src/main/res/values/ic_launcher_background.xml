@@ -1,3 +1,22 @@
 <resources>
-  <color name="ic_launcher_background">#002A49</color>
+  <color name="ic_launcher_background">#320A0D</color>
+  <color name="ic_launcher_bg_graphite_copper">#1B1D21</color>
+  <color name="ic_launcher_bg_royal_crown">#28091A</color>
+  <color name="ic_launcher_bg_latte_crema">#26140D</color>
+  <color name="ic_launcher_bg_honey_comb">#1F1206</color>
+  <color name="ic_launcher_bg_gta6_vice">#CB7EB3</color>
+  <color name="ic_launcher_bg_gta6_ocean_drive">#E63B88</color>
+  <color name="ic_launcher_bg_prism_glitch">#0B0B10</color>
+  <color name="ic_launcher_bg_halftone_pop">#FACC15</color>
+  <color name="ic_launcher_bg_origami_layers">#0B3142</color>
+  <color name="ic_launcher_bg_stained_glass">#11131A</color>
+  <color name="ic_launcher_bg_holo_pearl">#13111C</color>
+  <color name="ic_launcher_bg_pixel_crt">#051409</color>
+  <color name="ic_launcher_bg_constellation">#081024</color>
+  <color name="ic_launcher_bg_sunrise_peaks">#161D34</color>
+  <color name="ic_launcher_bg_spring_sakura">#221429</color>
+  <color name="ic_launcher_bg_summer_meadow">#143E31</color>
+  <color name="ic_launcher_bg_autumn_leaves">#371610</color>
+  <color name="ic_launcher_bg_winter_scarf">#152A38</color>
+  <color name="ic_launcher_bg_northern_aurora">#08121E</color>
 </resources>

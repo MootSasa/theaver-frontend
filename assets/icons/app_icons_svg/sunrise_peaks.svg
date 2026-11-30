@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="439" height="439" viewBox="0 0 439 439">
+  <title>Theaver App Icon — Sunrise Peaks</title>
+  <defs>
+    <clipPath id="weasel-body-clip">
+      <path d="M 118.5,71 C 118.5,56 127,46.5 142,46.5 C 153,46.5 159,51.5 161.5,58 C 180,57.5 194,66.8 206,77 C 214,83.8 222,86 222,93.5 C 222,101 213,108.5 200,111 C 187,113.5 176.5,116.5 172.5,125 C 169.7,130.95 171,138 174,145 C 177.6,153.4 185,163.8 199,164.5 C 229,166 263,165 291,176 C 324,189 347,218 347,256 C 347,294 333,328 301,348 C 271,366.8 211,370 179,361 C 168,358 167,350 175,346 C 189,339 227,338 263,334 C 289,331 305,318 313.5,300 C 315,296.82 312,294 309,297 C 303,303 294,310.5 280,310.5 L 218,310.5 C 209.5,310.5 207.8,302 213.5,298 C 219.2,294 231.14,293.5 238.5,285.5 C 235.5,263 197,257.5 174,262 C 165,281 157,303 134,303 C 124,303 120,299.5 120,294.5 C 120,288.5 125.5,285.5 134,280.5 C 141.65,276 143,267 143,249 C 126.5,236 110.5,218.5 105,202 C 99,184 98,164 98,142 C 98,108 104.5,84 118.5,71 Z"/>
+    </clipPath>
+    <linearGradient id="sunrise-sky-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#141B33"/>
+      <stop offset="35%" stop-color="#2D2248"/>
+      <stop offset="56%" stop-color="#7B3B69"/>
+      <stop offset="75%" stop-color="#E26D90"/>
+      <stop offset="90%" stop-color="#F9A8AD"/>
+      <stop offset="100%" stop-color="#FCD2BE"/>
+    </linearGradient>
+    <radialGradient id="sunrise-sun-glow-grad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FDA4AF" stop-opacity="0.52"/>
+      <stop offset="58%" stop-color="#F472B6" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#F472B6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sunrise-sun-fill-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="55%" stop-color="#FB7185"/>
+      <stop offset="100%" stop-color="#E11D48"/>
+    </linearGradient>
+  </defs>
+  <g id="layer-background" inkscape:groupmode="layer" inkscape:label="Background">
+    <rect id="bg-sky" x="0" y="0" width="439" height="439" fill="url(#sunrise-sky-grad)"/>
+  </g>
+  <g id="layer-background-decor" inkscape:groupmode="layer" inkscape:label="Background Decor">
+    <g id="sunrise-sun" inkscape:label="Sun">
+      <circle id="sun-glow" cx="318" cy="114" r="92" fill="url(#sunrise-sun-glow-grad)"/>
+      <circle id="sun-disc" cx="318" cy="114" r="39" fill="url(#sunrise-sun-fill-grad)"/>
+    </g>
+    <g id="mountain-peaks" inkscape:label="Mountain Peaks">
+      <path id="mountains-back" d="M 0,362 L 88,312 L 166,350 L 276,274 L 388,342 L 439,318 L 439,439 L 0,439 Z" fill="#2A1F3D"/>
+      <path id="mountains-front" d="M 0,392 L 96,340 L 194,384 L 316,310 L 439,384 L 439,439 L 0,439 Z" fill="#141224" stroke="#884E72" stroke-opacity="0.55" stroke-width="2.5" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <g id="layer-weasel" inkscape:groupmode="layer" inkscape:label="Weasel">
+    <g id="weasel-coat" inkscape:label="Coat">
+      <path id="weasel-paw" d="M 115,204 C 104,214 95,227 95,244 C 95,256.5 98,262.5 104,262.5 C 110.5,262.5 113,256.5 115.5,246 C 117,239.7 123.5,237.2 132.5,238 L 134,218 Z" fill="#DE8728"/>
+      <path id="weasel-body" d="M 118.5,71 C 118.5,56 127,46.5 142,46.5 C 153,46.5 159,51.5 161.5,58 C 180,57.5 194,66.8 206,77 C 214,83.8 222,86 222,93.5 C 222,101 213,108.5 200,111 C 187,113.5 176.5,116.5 172.5,125 C 169.7,130.95 171,138 174,145 C 177.6,153.4 185,163.8 199,164.5 C 229,166 263,165 291,176 C 324,189 347,218 347,256 C 347,294 333,328 301,348 C 271,366.8 211,370 179,361 C 168,358 167,350 175,346 C 189,339 227,338 263,334 C 289,331 305,318 313.5,300 C 315,296.82 312,294 309,297 C 303,303 294,310.5 280,310.5 L 218,310.5 C 209.5,310.5 207.8,302 213.5,298 C 219.2,294 231.14,293.5 238.5,285.5 C 234,254 196,249 174,262 C 165,281 157,303 134,303 C 124,303 120,299.5 120,294.5 C 120,288.5 125.5,285.5 134,280.5 C 141.65,276 143,267 143,249 C 132,232 118,212 112,192 C 107,176 102,167 98.5,161 L 98,142 C 98,108 104.5,84 118.5,71 Z" fill="#DE8728"/>
+    </g>
+    <g id="weasel-bib" inkscape:label="Chest &amp; Belly" clip-path="url(#weasel-body-clip)">
+      <path id="weasel-chest" d="M 204,110.2 C 186,106.8 164,106.8 144,113.5 C 122,121 106,138 97,162 L 94,202 C 103,228 122,248 140,253 L 143,249 C 143.5,214 155,128.2 182.88,115.75 C 191.5,111.9 199,112.5 205,112 Z" fill="#FFF8F0"/>
+      <path id="weasel-belly" d="M 174,262 C 179.5,250.4 183,243.3 192,242.5 C 228,239.3 284.5,235.5 238.5,285.5 C 235.5,267 197,262 175,265 Z" fill="#FFF8F0"/>
+    </g>
+    <path id="weasel-eye" d="M 166,78.5 C 166.5,73.5 174,73 180.5,75.5 C 184.5,77 187,81 187,83.5 C 182,84.5 173,84 168.5,81.5 C 166.5,80.5 165.8,79.5 166,78.5 Z" fill="#171B24"/>
+  </g>
+</svg>

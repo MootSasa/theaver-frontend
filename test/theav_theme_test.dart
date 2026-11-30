@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:theaver/models/app_icon_variant.dart';
 import 'package:theaver/models/theav_theme.dart';
 import 'package:theaver/services/account_manager.dart';
+import 'package:theaver/services/app_icon_service.dart';
+import 'package:theaver/services/mini_app_js_bridge.dart';
 import 'package:theaver/services/theav_theme_service.dart';
+import 'package:theaver/theme/app_icon_theme_presets.dart';
 import 'package:theaver/theme/theme_provider.dart';
 
 void main() {
@@ -271,7 +275,7 @@ void main() {
       await service.switchUser('user_B', force: true);
       expect(service.currentUserId, equals('user_B'));
       // user_B must have fresh defaults, NOT user_A's theme or custom themes
-      expect(service.activeLightThemeId, equals('theaver_classic'));
+      expect(service.activeLightThemeId, equals(TheavThemeService.iconAdaptiveLightId));
       expect(service.customThemes.any((t) => t.id == 'custom_user_a_theme'), isFalse);
 
       // Set Emerald Nature for Account 2
@@ -302,7 +306,7 @@ void main() {
 
       // Second user logs in -> starts fresh with default, not legacy
       await service.switchUser('second_user', force: true);
-      expect(service.activeLightThemeId, equals('theaver_classic'));
+      expect(service.activeLightThemeId, equals(TheavThemeService.iconAdaptiveLightId));
     });
 
     test('ThemeProvider isolates themeMode across accounts', () async {
@@ -381,15 +385,19 @@ void main() {
       SharedPreferences.setMockInitialValues({});
     });
 
-    test('All 6 built-in theme families provide both Light and Dark counterparts', () {
-      expect(TheavThemeService.builtInThemes.length, 12);
+    test('All 10 built-in theme families provide both Light and Dark counterparts', () {
+      expect(TheavThemeService.builtInThemes.length, 20);
       expect(TheavThemeService.builtInThemes[0].id, 'theaver_classic');
       expect(TheavThemeService.builtInThemes[1].id, 'dark_slate');
+      expect(TheavThemeService.builtInThemes[2].id, TheavThemeService.iconAdaptiveLightId);
+      expect(TheavThemeService.builtInThemes[3].id, TheavThemeService.iconAdaptiveDarkId);
 
       final lightThemes = TheavThemeService.builtInThemesForBrightness(false);
       final darkThemes = TheavThemeService.builtInThemesForBrightness(true);
-      expect(lightThemes.length, 6);
-      expect(darkThemes.length, 6);
+      expect(lightThemes.length, 10);
+      expect(darkThemes.length, 10);
+      expect(lightThemes.first.id, TheavThemeService.iconAdaptiveLightId);
+      expect(darkThemes.first.id, TheavThemeService.iconAdaptiveDarkId);
       expect(lightThemes.every((t) => !t.isDark && t.isBuiltIn), isTrue);
       expect(darkThemes.every((t) => t.isDark && t.isBuiltIn), isTrue);
 
@@ -434,6 +442,121 @@ void main() {
       expect(provider.activeLightTheme.id, 'emerald_nature');
       expect(provider.activeDarkTheme.id, 'emerald_nature_dark');
       expect(provider.themeMode, ThemeMode.system);
+    });
+  });
+
+  group('Icon-Adaptive Theme Presets & Sync Tests', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      AppIconService.instance.resetForTesting();
+      AppIconService.instance.debugPlatformOverride = TargetPlatform.fuchsia;
+    });
+
+    tearDown(() {
+      AppIconService.instance.resetForTesting();
+    });
+
+    test('All 20 AppIconVariants produce 40 valid opaque Light/Dark MiniApp palettes', () {
+      expect(AppIconVariant.all.length, 20);
+      for (final variant in AppIconVariant.all) {
+        for (final isDark in [false, true]) {
+          final theme = AppIconThemePresets.forIcon(variant.id, isDark: isDark);
+          expect(theme.isDark, isDark);
+          expect(
+            theme.id,
+            isDark
+                ? AppIconThemePresets.iconAdaptiveDarkId
+                : AppIconThemePresets.iconAdaptiveLightId,
+          );
+          expect(theme.palette.background.a, 1.0);
+          expect(theme.palette.surface.a, 1.0);
+
+          final colors = MiniAppJsBridge.resolveThemeColors(theme.toThemeData());
+          expect(
+            colors.dockBg.toARGB32(),
+            isNot(equals(colors.bodyBg.toARGB32())),
+            reason: '${variant.id} (isDark=$isDark) dockBg must differ from bodyBg',
+          );
+          expect(
+            colors.dockBg.toARGB32(),
+            isNot(equals(colors.headerBg.toARGB32())),
+            reason: '${variant.id} (isDark=$isDark) dockBg must differ from headerBg',
+          );
+        }
+      }
+    });
+
+    test('Applying an icon updates icon_adaptive palettes live without touching static themes', () async {
+      final service = TheavThemeService();
+      await service.switchUser('icon_sync_user', force: true);
+
+      expect(service.activeLightThemeId, TheavThemeService.iconAdaptiveLightId);
+      expect(service.activeDarkThemeId, TheavThemeService.iconAdaptiveDarkId);
+
+      await AppIconService.instance.applyIcon('pixel_crt');
+      final expectedLight = AppIconThemePresets.forIcon('pixel_crt', isDark: false);
+      final expectedDark = AppIconThemePresets.forIcon('pixel_crt', isDark: true);
+
+      expect(
+        service.activeLightTheme.palette.primary.toARGB32(),
+        expectedLight.palette.primary.toARGB32(),
+      );
+      expect(
+        service.activeDarkTheme.palette.primary.toARGB32(),
+        expectedDark.palette.primary.toARGB32(),
+      );
+
+      // Selecting a static built-in theme opts out of live icon tracking.
+      final emerald = TheavThemeService.builtInThemes
+          .firstWhere((t) => t.id == 'emerald_nature');
+      await service.setActiveTheme(emerald);
+      await AppIconService.instance.applyIcon('gta6_vice');
+
+      expect(service.activeLightThemeId, 'emerald_nature');
+      expect(
+        service.activeLightTheme.palette.primary.toARGB32(),
+        emerald.palette.primary.toARGB32(),
+      );
+    });
+
+    test('ThemeProvider.setSyncWithAppIcon(false) locks current colors and true restores live sync', () async {
+      await TheavThemeService().switchUser('provider_sync_user', force: true);
+      final provider = ThemeProvider();
+      addTearDown(provider.dispose);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(provider.isSyncWithAppIcon, isTrue);
+      await AppIconService.instance.applyIcon('honey_comb');
+      final honeyPrimary =
+          AppIconThemePresets.forIcon('honey_comb', isDark: false)
+              .palette
+              .primary
+              .toARGB32();
+      expect(provider.activeLightTheme.palette.primary.toARGB32(), honeyPrimary);
+
+      await provider.setSyncWithAppIcon(false);
+      expect(provider.isSyncWithAppIcon, isFalse);
+      expect(provider.activeLightTheme.isBuiltIn, isFalse);
+      expect(provider.activeLightTheme.palette.primary.toARGB32(), honeyPrimary);
+
+      // Subsequent icon changes must leave the locked theme colors untouched.
+      await AppIconService.instance.applyIcon('pixel_crt');
+      expect(provider.activeLightTheme.palette.primary.toARGB32(), honeyPrimary);
+
+      // Re-enabling sync immediately adopts the active icon's palette again.
+      await provider.setSyncWithAppIcon(true);
+      expect(provider.isSyncWithAppIcon, isTrue);
+      expect(
+        provider.activeLightTheme.id,
+        TheavThemeService.iconAdaptiveLightId,
+      );
+      expect(
+        provider.activeLightTheme.palette.primary.toARGB32(),
+        AppIconThemePresets.forIcon('pixel_crt', isDark: false)
+            .palette
+            .primary
+            .toARGB32(),
+      );
     });
   });
 }

@@ -39,6 +39,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.zip.CRC32
 
 /**
  * The single renderer of chat-message notifications on Android.
@@ -484,6 +485,7 @@ object ChatNotificationRenderer {
             Log.w(TAG, "POST_NOTIFICATIONS not granted: ${e.message}")
             return
         }
+        cancelHmsOsNotification(context, nm, tagFor(chatId))
         updateSummary(context, store, isEn)
     }
 
@@ -545,6 +547,34 @@ object ChatNotificationRenderer {
 
     // ======================= Cancellation =======================
 
+    private fun hmsNotifyIdFor(tag: String): Int {
+        if (tag.isEmpty()) return 0
+        val crc = CRC32()
+        crc.update(tag.toByteArray(Charsets.UTF_8))
+        return crc.value.toInt() and 0x7fffffff
+    }
+
+    /**
+     * Cancels any fallback OS-rendered HMS Core notification (`notify_id = crc32(tag)`)
+     * for the same chat so a native Conversation notification cleanly replaces it.
+     */
+    private fun cancelHmsOsNotification(context: Context, nm: NotificationManagerCompat, tag: String) {
+        val hmsId = hmsNotifyIdFor(tag)
+        if (hmsId <= 0) return
+        nm.cancel(null, hmsId)
+        nm.cancel(tag, hmsId)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                sysNm?.activeNotifications?.forEach { sbn ->
+                    if (sbn.id == hmsId && sbn.id != 0 && sbn.id != SUMMARY_ID && sbn.id != APP_UPDATE_ID) {
+                        nm.cancel(sbn.tag, sbn.id)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
     fun cancelChat(context: Context, chatId: String) {
         val store = NotificationStore(context)
         store.clearChat(chatId)
@@ -561,18 +591,30 @@ object ChatNotificationRenderer {
                 }
             } catch (_: Throwable) {}
         }
+        cancelHmsOsNotification(context, nm, tag)
         updateSummary(context, store)
     }
 
     fun cancelAll(context: Context) {
         val store = NotificationStore(context)
         val nm = NotificationManagerCompat.from(context)
-        store.activeNotificationChats.forEach { nm.cancel(tagFor(it), 0) }
+        store.activeNotificationChats.forEach { tag ->
+            val chatTag = tagFor(tag)
+            nm.cancel(chatTag, 0)
+            cancelHmsOsNotification(context, nm, chatTag)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
                 val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 sysNm?.activeNotifications?.forEach { sbn ->
-                    if (sbn.tag?.startsWith("chat_") == true) {
+                    val isMessageChannel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        sbn.notification?.channelId?.let { ch ->
+                            ch == CHANNEL_PRIVATE || ch == CHANNEL_GROUP || ch == CHANNEL_CHANNELS ||
+                                ch == CHANNEL_MENTIONS || ch == CHANNEL_SILENT || ch.startsWith("chat_")
+                        } == true
+                    if (sbn.tag?.startsWith("chat_") == true ||
+                        (!sbn.isOngoing && sbn.id != APP_UPDATE_ID && isMessageChannel)
+                    ) {
                         nm.cancel(sbn.tag, sbn.id)
                     }
                 }

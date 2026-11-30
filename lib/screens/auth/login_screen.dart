@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../config/app_config.dart';
 import '../../l10n/app_localizations.dart';
+import '../../services/app_icon_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/deep_link_service.dart';
 import '../../services/glass_toast_service.dart';
@@ -1172,7 +1173,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(18),
                   child: Image.asset(
-                    'assets/icons/app_icon.png',
+                    AppIconService.of(context).activeVariant.assetPath,
                     width: 68,
                     height: 68,
                     filterQuality: FilterQuality.high,

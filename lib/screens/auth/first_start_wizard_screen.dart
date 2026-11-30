@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/theav_theme.dart';
+import '../../services/app_icon_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/session_bootstrap_coordinator.dart';
@@ -384,6 +385,7 @@ class _FirstStartWizardScreenState extends State<FirstStartWizardScreen> {
   ) {
     final themeProvider = context.watch<ThemeProvider>();
     final glassProvider = context.watch<LiquidGlassProvider?>();
+    AppIconService.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final activeTheme =
         isDark ? themeProvider.activeDarkTheme : themeProvider.activeLightTheme;

@@ -6,7 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
+import '../../l10n/app_localizations.dart';
 import '../../models/theav_theme.dart';
+import '../../services/app_icon_service.dart';
+import '../../theme/app_icon_theme_presets.dart';
 import 'four_corner_gradient.dart';
 
 /// Shared theme swatch card displaying wallpaper gradient/pattern, incoming and
@@ -30,6 +33,14 @@ class ThemeItemBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final wp = theme.wallpaper;
+    final bool isIconAdaptive =
+        theme.id == AppIconThemePresets.iconAdaptiveLightId ||
+            theme.id == AppIconThemePresets.iconAdaptiveDarkId;
+    final activeIconVariant =
+        isIconAdaptive ? AppIconService.of(context).activeVariant : null;
+    final String displayName = isIconAdaptive
+        ? context.trOr('theme_match_app_icon', 'Под иконку')
+        : theme.name;
 
     Widget wallpaperBg;
     if (wp.type == 'image') {
@@ -246,7 +257,28 @@ class ThemeItemBubble extends StatelessWidget {
                           ),
                         ),
                       ),
-                    if (theme.isCloudSaved)
+                    if (activeIconVariant != null)
+                      Positioned(
+                        bottom: 4,
+                        left: 4,
+                        child: Container(
+                          padding: const EdgeInsets.all(1.5),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(4.5),
+                            child: Image.asset(
+                              activeIconVariant.assetPath,
+                              width: 15,
+                              height: 15,
+                              filterQuality: FilterQuality.medium,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (theme.isCloudSaved)
                       Positioned(
                         bottom: 4,
                         left: 4,
@@ -269,7 +301,7 @@ class ThemeItemBubble extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              theme.name,
+              displayName,
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,

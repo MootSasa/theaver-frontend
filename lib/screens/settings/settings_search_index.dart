@@ -7,6 +7,8 @@ import 'about_theaver_screen.dart';
 import 'accounts_screen.dart';
 import 'badge_settings_screen.dart';
 import 'blocked_users_screen.dart';
+import 'app_icon_screen.dart';
+import 'appearance_screen.dart';
 import 'bots_and_mini_apps_screen.dart';
 import 'change_email_screen.dart';
 import 'chat_settings_screen.dart';
@@ -266,27 +268,70 @@ class SettingsSearchIndex {
         onSelect: (c) => _push(c, const NotificationExceptionsScreen()),
       ),
       SettingsSearchEntry(
-        id: 'chat_settings',
-        titleKey: 'settings_chat_settings',
-        fallbackTitle: 'Оформление и настройки чатов',
-        sectionKey: 'settings_chat_settings',
+        id: 'appearance',
+        titleKey: 'settings_appearance',
+        fallbackTitle: 'Оформление',
+        sectionKey: 'settings_appearance',
         fallbackSection: 'Оформление',
         keywords: const [
+          'appearance',
           'theme',
           'dark mode',
           'schedule',
           'font size',
           'bubble',
           'glass',
-          'swipe',
+          'liquid glass',
+          'оформление',
           'тема',
           'тёмная',
           'расписание',
           'размер шрифта',
           'стекло',
-          'свайп',
         ],
         icon: Icons.palette_outlined,
+        onSelect: (c) => _push(c, const AppearanceScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'app_icon',
+        titleKey: 'settings_app_icon_title',
+        fallbackTitle: 'Иконка приложения',
+        sectionKey: 'settings_appearance',
+        fallbackSection: 'Оформление',
+        keywords: const [
+          'icon',
+          'app icon',
+          'launcher',
+          'weasel',
+          'иконка',
+          'значок',
+          'ярлык',
+          'ласка',
+        ],
+        icon: Icons.apps_rounded,
+        onSelect: (c) => _push(c, const AppIconScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'chat_settings',
+        titleKey: 'settings_chat_settings',
+        fallbackTitle: 'Настройки чатов',
+        sectionKey: 'settings_chat_settings',
+        fallbackSection: 'Настройки чатов',
+        keywords: const [
+          'chat',
+          'swipe',
+          'enter',
+          'raise',
+          'listen',
+          'haptic',
+          'folders',
+          'чат',
+          'свайп',
+          'отправка',
+          'папки',
+          'вибрация',
+        ],
+        icon: Icons.chat_bubble_outline,
         onSelect: (c) => _push(c, const ChatSettingsScreen()),
       ),
       SettingsSearchEntry(
@@ -294,7 +339,7 @@ class SettingsSearchIndex {
         titleKey: 'settings_in_app_browser_title',
         fallbackTitle: 'Встроенный браузер',
         sectionKey: 'settings_chat_settings',
-        fallbackSection: 'Оформление',
+        fallbackSection: 'Настройки чатов',
         keywords: const [
           'browser',
           'links',
@@ -337,7 +382,7 @@ class SettingsSearchIndex {
         id: 'wallpaper',
         titleKey: 'wallpaper_title',
         fallbackTitle: 'Обои чатов',
-        sectionKey: 'settings_chat_settings',
+        sectionKey: 'settings_appearance',
         fallbackSection: 'Оформление',
         keywords: const ['wallpaper', 'background', 'обои', 'фон', 'паттерн'],
         icon: Icons.wallpaper_outlined,
