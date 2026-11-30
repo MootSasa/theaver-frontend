@@ -9,6 +9,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'services/notification_service.dart';
 import 'config/app_config.dart';
+import 'services/app_icon_service.dart';
 import 'services/desktop_tray_service.dart';
 import 'theme/theme_provider.dart';
 import 'screens/auth/splash_screen.dart';
@@ -169,6 +170,9 @@ void main() async {
   // Initialize deep link service
   await DeepLinkService().init();
 
+  // Initialize selected app icon before tray/theme setup
+  await AppIconService.instance.init();
+
   // Initialize desktop window and system tray
   if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
     await DesktopTrayService().init();
@@ -240,6 +244,9 @@ class TheaverApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => ProfileThemeProvider()..init(), lazy: false),
         ChangeNotifierProvider(create: (_) => WalletSecurityProvider()),
         ChangeNotifierProvider.value(value: AppLockService.instance),
+        ChangeNotifierProvider<AppIconService>.value(
+          value: AppIconService.instance,
+        ),
         ChangeNotifierProvider<PowerSavingProvider>.value(
           value: PowerSavingProvider.instance..init(),
         ),

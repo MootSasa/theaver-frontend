@@ -13,6 +13,7 @@ import 'devices_screen.dart';
 import 'folders_screen.dart';
 import 'power_saving_screen.dart';
 import 'language_screen.dart';
+import 'appearance_screen.dart';
 import 'chat_settings_screen.dart';
 import 'accounts_screen.dart';
 import 'bots_and_mini_apps_screen.dart';
@@ -27,6 +28,7 @@ import '../../utils/haptic_utils.dart';
 import '../../services/auth_service.dart';
 import '../../services/deep_link_service.dart';
 import '../../services/settings_service.dart';
+import '../../services/theav_theme_service.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../widgets/chat/liquid_glass_bottom_bar.dart';
 import '../../widgets/chat/classic_bottom_bar.dart';
@@ -149,7 +151,13 @@ class _SettingsScreenState extends State<SettingsScreen>
             ThemeMode.dark => l10n.translate('theme_dark'),
             ThemeMode.system => l10n.translate('theme_system'),
           };
-    return '${themeProvider.activeTheme.name} • $modeLabel';
+    final activeId = themeProvider.activeTheme.id;
+    final isAdaptive = activeId == TheavThemeService.iconAdaptiveLightId ||
+        activeId == TheavThemeService.iconAdaptiveDarkId;
+    final themeName = isAdaptive
+        ? l10n.trOr('theme_match_app_icon', 'Под иконку')
+        : themeProvider.activeTheme.name;
+    return '$themeName • $modeLabel';
   }
 
   @override
@@ -398,12 +406,34 @@ class _SettingsScreenState extends State<SettingsScreen>
 
       SettingsGroup(
         children: [
-          // Chat Settings Section (Wallpaper + Liquid Glass)
+          // Appearance Section (App Icon, Themes, Wallpaper, Liquid Glass)
           ListTile(
+            key: const ValueKey('settings_appearance_tile'),
+            leading: iconoir.Palette(width: 22, height: 22, color: accent),
+            title: Text(l10n.trOr('settings_appearance', 'Оформление')),
+            subtitle: Text(
+              _themeSubtitle(themeProvider, l10n),
+              style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+            ),
+            onTap: () {
+              HapticUtils.tap();
+              Navigator.push(
+                context,
+                SwipeBackPageRoute(builder: (_) => const AppearanceScreen()),
+              );
+            },
+          ),
+
+          // Chat Settings Section (Folders, Swipe, Send, Raise to Listen, Browser)
+          ListTile(
+            key: const ValueKey('settings_chat_settings_tile'),
             leading: iconoir.ChatBubble(width: 22, height: 22, color: accent),
             title: Text(l10n.translate('settings_chat_settings')),
             subtitle: Text(
-              _themeSubtitle(themeProvider, l10n),
+              l10n.trOr(
+                'settings_chat_settings_subtitle',
+                'Свайп, отправка, браузер',
+              ),
               style: TextStyle(fontSize: 12, color: Colors.grey[600]),
             ),
             onTap: () {

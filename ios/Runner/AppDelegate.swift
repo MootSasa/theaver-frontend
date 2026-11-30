@@ -82,6 +82,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       setupBrowserStorageChannel(messenger: messenger)
       setupWebViewSnapshotChannel(messenger: messenger)
       setupDisplayCutoutChannel(messenger: messenger)
+      setupAppIconChannel(messenger: messenger)
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -95,6 +96,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     setupBrowserStorageChannel(messenger: messenger)
     setupWebViewSnapshotChannel(messenger: messenger)
     setupDisplayCutoutChannel(messenger: messenger)
+    setupAppIconChannel(messenger: messenger)
   }
 
   private func setupProximityAndMediaSession(messenger: FlutterBinaryMessenger) {
@@ -1309,6 +1311,39 @@ private final class WebViewPullToRefreshHandler: NSObject {
           "isOval": kind == "dynamicIsland",
           "referenceWidthDp": screenW
         ])
+      }
+    }
+  }
+
+  private func setupAppIconChannel(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "app.theaver.messenger/app_icon",
+      binaryMessenger: messenger
+    )
+    channel.setMethodCallHandler { (call, result) in
+      switch call.method {
+      case "setAlternateIcon":
+        let args = call.arguments as? [String: Any]
+        let iconName = args?["iconName"] as? String
+        DispatchQueue.main.async {
+          guard UIApplication.shared.supportsAlternateIcons else {
+            result(false)
+            return
+          }
+          if UIApplication.shared.alternateIconName == iconName {
+            result(true)
+            return
+          }
+          UIApplication.shared.setAlternateIconName(iconName) { error in
+            result(error == nil)
+          }
+        }
+      case "getCurrentAppIcon":
+        DispatchQueue.main.async {
+          result(UIApplication.shared.alternateIconName)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
       }
     }
   }

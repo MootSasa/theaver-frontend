@@ -117,6 +117,13 @@ class MainActivity : FlutterFragmentActivity() {
         return handled
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && pendingSoundResult == null) {
+            AppIconChannel.applyPendingIfNeeded(applicationContext)
+        }
+    }
+
     override fun onDestroy() {
         if (currentActivityRef?.get() === this) {
             currentActivityRef = null
@@ -136,6 +143,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
         BrowserOtpChannel.register(flutterEngine, this)
         DisplayCutoutChannel.register(flutterEngine, this)
+        AppIconChannel.register(flutterEngine, applicationContext)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "app.theaver.messenger/screen_security"

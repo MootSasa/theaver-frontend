@@ -103,10 +103,6 @@ android:networkSecurityConfig="@xml/network_security_config">
               android:resource="@style/NormalTheme"
               />
             <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter>
-            <intent-filter>
                 <action android:name="FLUTTER_NOTIFICATION_CLICK"/>
                 <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
@@ -132,6 +128,268 @@ android:networkSecurityConfig="@xml/network_security_config">
                 <data android:scheme="theaver" android:host="oauth-callback"/>
             </intent-filter>
         </activity>
+
+        <!-- Launcher aliases for the 20 selectable app icons -->
+        <activity-alias
+            android:name=".Launcher_bordo_ivory"
+            android:targetActivity=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_graphite_copper"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_graphite_copper"
+            android:roundIcon="@mipmap/ic_launcher_graphite_copper_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_royal_crown"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_royal_crown"
+            android:roundIcon="@mipmap/ic_launcher_royal_crown_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_latte_crema"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_latte_crema"
+            android:roundIcon="@mipmap/ic_launcher_latte_crema_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_honey_comb"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_honey_comb"
+            android:roundIcon="@mipmap/ic_launcher_honey_comb_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_gta6_vice"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_gta6_vice"
+            android:roundIcon="@mipmap/ic_launcher_gta6_vice_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_gta6_ocean_drive"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_gta6_ocean_drive"
+            android:roundIcon="@mipmap/ic_launcher_gta6_ocean_drive_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_prism_glitch"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_prism_glitch"
+            android:roundIcon="@mipmap/ic_launcher_prism_glitch_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_halftone_pop"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_halftone_pop"
+            android:roundIcon="@mipmap/ic_launcher_halftone_pop_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_origami_layers"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_origami_layers"
+            android:roundIcon="@mipmap/ic_launcher_origami_layers_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_stained_glass"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_stained_glass"
+            android:roundIcon="@mipmap/ic_launcher_stained_glass_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_holo_pearl"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_holo_pearl"
+            android:roundIcon="@mipmap/ic_launcher_holo_pearl_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_pixel_crt"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_pixel_crt"
+            android:roundIcon="@mipmap/ic_launcher_pixel_crt_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_constellation"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_constellation"
+            android:roundIcon="@mipmap/ic_launcher_constellation_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_sunrise_peaks"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_sunrise_peaks"
+            android:roundIcon="@mipmap/ic_launcher_sunrise_peaks_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_spring_sakura"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_spring_sakura"
+            android:roundIcon="@mipmap/ic_launcher_spring_sakura_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_summer_meadow"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_summer_meadow"
+            android:roundIcon="@mipmap/ic_launcher_summer_meadow_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_autumn_leaves"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_autumn_leaves"
+            android:roundIcon="@mipmap/ic_launcher_autumn_leaves_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_winter_scarf"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_winter_scarf"
+            android:roundIcon="@mipmap/ic_launcher_winter_scarf_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Launcher_northern_aurora"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Theaver"
+            android:icon="@mipmap/ic_launcher_northern_aurora"
+            android:roundIcon="@mipmap/ic_launcher_northern_aurora_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

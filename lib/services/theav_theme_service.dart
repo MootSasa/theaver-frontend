@@ -9,7 +9,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
 import '../models/theav_theme.dart';
+import '../theme/app_icon_theme_presets.dart';
 import 'account_manager.dart';
+import 'app_icon_service.dart';
 import 'auth_service.dart';
 
 /// Service managing built-in presets, cloud-synced account themes,
@@ -17,7 +19,14 @@ import 'auth_service.dart';
 class TheavThemeService extends ChangeNotifier {
   static final TheavThemeService _instance = TheavThemeService._internal();
   factory TheavThemeService() => _instance;
-  TheavThemeService._internal();
+  TheavThemeService._internal() {
+    AppIconService.instance.addListener(_onAppIconChanged);
+  }
+
+  static const String iconAdaptiveLightId =
+      AppIconThemePresets.iconAdaptiveLightId;
+  static const String iconAdaptiveDarkId =
+      AppIconThemePresets.iconAdaptiveDarkId;
 
   static const String _legacyKeyActiveLightId = 'device_active_light_theme_id';
   static const String _legacyKeyActiveDarkId = 'device_active_dark_theme_id';
@@ -46,8 +55,8 @@ class TheavThemeService extends ChangeNotifier {
   String get _keyCachedCustomThemes => _prefKey('cached_custom_themes');
   String get _keyThemeOverrides => _prefKey('theme_overrides_json');
 
-  String _activeLightThemeId = 'theaver_classic';
-  String _activeDarkThemeId = 'dark_slate';
+  String _activeLightThemeId = iconAdaptiveLightId;
+  String _activeDarkThemeId = iconAdaptiveDarkId;
   TheavTheme? _activeLightTheme;
   TheavTheme? _activeDarkTheme;
   Map<String, TheavTheme> _themeOverrides = {};
@@ -72,503 +81,571 @@ class TheavThemeService extends ChangeNotifier {
     return safe;
   }
 
-  /// List of built-in preset themes
-  static final List<TheavTheme> builtInThemes = [
-    // 1. Theaver Classic (Light)
-    const TheavTheme(
-      id: 'theaver_classic',
-      name: 'Theaver Classic',
-      author: 'Theaver Team',
-      isDark: false,
-      isBuiltIn: true,
-      bubbleRadius: 16.0,
-      palette: TheavPalette(
-        primary: Color(0xFF0088CC),
-        onPrimary: Colors.white,
-        background: Color(0xFFFFFFFF),
-        surface: Color(0xFFF5F5F5),
-        onSurface: Color(0xFF1C1C1E),
-        appBarBackground: Color(0xFFFFFFFF),
-        appBarForeground: Color(0xFF1C1C1E),
-        chatBubbleOutgoing: Color(0xFF0088CC),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3FFFFFF),
-        chatBubbleIncoming: Color(0xFFF2F2F7),
-        chatBubbleIncomingText: Color(0xFF1C1C1E),
-        chatBubbleIncomingSubtext: Color(0xFF8E8E93),
-        chatDateBadge: Color(0x33000000),
-        chatDateBadgeText: Colors.white,
-      ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'science',
-        backgroundColor: Color(0xFFEAF2F8),
-        patternColor: Color(0xFF0088CC),
-        patternOpacity: 0.14,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFFD4EBF8),
-          topRight: Color(0xFFE8EEF5),
-          bottomLeft: Color(0xFFCCE4F6),
-          bottomRight: Color(0xFFDCEAF5),
-        ),
-        motionEnabled: true,
-      ),
+  static const TheavTheme _theaverClassicLight = TheavTheme(
+    id: 'theaver_classic',
+    name: 'Theaver Classic',
+    author: 'Theaver Team',
+    isDark: false,
+    isBuiltIn: true,
+    bubbleRadius: 16.0,
+    palette: TheavPalette(
+      primary: Color(0xFF0088CC),
+      onPrimary: Colors.white,
+      background: Color(0xFFFFFFFF),
+      surface: Color(0xFFF3F6F9),
+      onSurface: Color(0xFF16191D),
+      appBarBackground: Color(0xFFFAFBFD),
+      appBarForeground: Color(0xFF16191D),
+      chatBubbleOutgoing: Color(0xFF0082C4),
+      chatBubbleOutgoingGradient: [Color(0xFF009CE3), Color(0xFF0077B8)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCFFFFFF),
+      chatBubbleIncoming: Color(0xFFFFFFFF),
+      chatBubbleIncomingText: Color(0xFF16191D),
+      chatBubbleIncomingSubtext: Color(0xFF727C88),
+      chatDateBadge: Color(0x3D0A2E44),
+      chatDateBadgeText: Colors.white,
     ),
-
-    // 2. Dark Slate (Dark)
-    const TheavTheme(
-      id: 'dark_slate',
-      name: 'Dark Slate',
-      author: 'Theaver Team',
-      isDark: true,
-      isBuiltIn: true,
-      bubbleRadius: 16.0,
-      palette: TheavPalette(
-        primary: Color(0xFF0088CC),
-        onPrimary: Colors.white,
-        background: Color(0xFF1C1C1E),
-        surface: Color(0xFF2C2C2E),
-        onSurface: Color(0xFFE5E5EA),
-        appBarBackground: Color(0xFF1C1C1E),
-        appBarForeground: Colors.white,
-        chatBubbleOutgoing: Color(0xFF0088CC),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3FFFFFF),
-        chatBubbleIncoming: Color(0xFF2C2C2E),
-        chatBubbleIncomingText: Color(0xFFE5E5EA),
-        chatBubbleIncomingSubtext: Color(0xFF8E8E93),
-        chatDateBadge: Color(0x66000000),
-        chatDateBadgeText: Colors.white,
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'science',
+      backgroundColor: Color(0xFFE7F2FA),
+      patternColor: Color(0xFF0088CC),
+      patternOpacity: 0.13,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFFD3ECFB),
+        topRight: Color(0xFFEAF1F8),
+        bottomLeft: Color(0xFFC8E3F6),
+        bottomRight: Color(0xFFDCEBF7),
       ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'space',
-        backgroundColor: Color(0xFF14181E),
-        patternColor: Color(0xFF5CB8E6),
-        patternOpacity: 0.12,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFF14181E),
-          topRight: Color(0xFF1C222B),
-          bottomLeft: Color(0xFF101318),
-          bottomRight: Color(0xFF1A2433),
-        ),
-        motionEnabled: true,
-      ),
+      motionEnabled: true,
     ),
+  );
 
-    // 3. Arctic Frost (Light)
-    const TheavTheme(
-      id: 'arctic_frost',
-      name: 'Arctic Frost',
-      author: 'Theaver Team',
-      isDark: false,
-      isBuiltIn: true,
-      bubbleRadius: 18.0,
-      palette: TheavPalette(
-        primary: Color(0xFF0288D1),
-        onPrimary: Colors.white,
-        background: Color(0xFFF1F8FB),
-        surface: Color(0xFFE1F5FE),
-        onSurface: Color(0xFF0D47A1),
-        appBarBackground: Color(0xFFE1F5FE),
-        appBarForeground: Color(0xFF0D47A1),
-        chatBubbleOutgoing: Color(0xFF0288D1),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3FFFFFF),
-        chatBubbleIncoming: Colors.white,
-        chatBubbleIncomingText: Color(0xFF0D47A1),
-        chatBubbleIncomingSubtext: Color(0xFF546E7A),
-        chatDateBadge: Color(0x330288D1),
-        chatDateBadgeText: Colors.white,
-      ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'flowers',
-        backgroundColor: Color(0xFFF1F8FB),
-        patternColor: Color(0xFF0288D1),
-        patternOpacity: 0.16,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFFE1F5FE),
-          topRight: Color(0xFFE0F2F1),
-          bottomLeft: Color(0xFFB3E5FC),
-          bottomRight: Color(0xFFE8EAF6),
-        ),
-        motionEnabled: true,
-      ),
+  static const TheavTheme _darkSlateTheme = TheavTheme(
+    id: 'dark_slate',
+    name: 'Dark Slate',
+    author: 'Theaver Team',
+    isDark: true,
+    isBuiltIn: true,
+    bubbleRadius: 16.0,
+    palette: TheavPalette(
+      primary: Color(0xFF2EA6FF),
+      onPrimary: Colors.white,
+      background: Color(0xFF16181C),
+      surface: Color(0xFF22252B),
+      onSurface: Color(0xFFECEFF4),
+      appBarBackground: Color(0xFF1C1F24),
+      appBarForeground: Color(0xFFECEFF4),
+      chatBubbleOutgoing: Color(0xFF007AB8),
+      chatBubbleOutgoingGradient: [Color(0xFF1896DB), Color(0xFF006CA8)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCD8EEFA),
+      chatBubbleIncoming: Color(0xFF252930),
+      chatBubbleIncomingText: Color(0xFFECEFF4),
+      chatBubbleIncomingSubtext: Color(0xFF8C94A0),
+      chatDateBadge: Color(0x660A0C10),
+      chatDateBadgeText: Colors.white,
     ),
-
-    // 4. Emerald Nature (Light)
-    const TheavTheme(
-      id: 'emerald_nature',
-      name: 'Emerald Nature',
-      author: 'Theaver Team',
-      isDark: false,
-      isBuiltIn: true,
-      bubbleRadius: 16.0,
-      palette: TheavPalette(
-        primary: Color(0xFF2E7D32),
-        onPrimary: Colors.white,
-        background: Color(0xFFF4FBF4),
-        surface: Color(0xFFE8F5E9),
-        onSurface: Color(0xFF1B5E20),
-        appBarBackground: Color(0xFFE8F5E9),
-        appBarForeground: Color(0xFF1B5E20),
-        chatBubbleOutgoing: Color(0xFF2E7D32),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3FFFFFF),
-        chatBubbleIncoming: Colors.white,
-        chatBubbleIncomingText: Color(0xFF1B5E20),
-        chatBubbleIncomingSubtext: Color(0xFF689F38),
-        chatDateBadge: Color(0x332E7D32),
-        chatDateBadgeText: Colors.white,
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'space',
+      backgroundColor: Color(0xFF13171D),
+      patternColor: Color(0xFF5CB8E6),
+      patternOpacity: 0.12,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFF13171D),
+        topRight: Color(0xFF1B222C),
+        bottomLeft: Color(0xFF0F1217),
+        bottomRight: Color(0xFF1A2535),
       ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'flowers',
-        backgroundColor: Color(0xFFE8F5E9),
-        patternColor: Color(0xFF2E7D32),
-        patternOpacity: 0.15,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFFE8F5E9),
-          topRight: Color(0xFFF1F8E9),
-          bottomLeft: Color(0xFFC8E6C9),
-          bottomRight: Color(0xFFDCEDC8),
-        ),
-        motionEnabled: true,
-      ),
+      motionEnabled: true,
     ),
+  );
 
-    // 5. Midnight Neon (Dark OLED)
-    const TheavTheme(
-      id: 'midnight_neon',
-      name: 'Midnight Neon',
-      author: 'Theaver Team',
-      isDark: true,
-      isBuiltIn: true,
-      bubbleRadius: 20.0,
-      palette: TheavPalette(
-        primary: Color(0xFF7C4DFF),
-        onPrimary: Colors.white,
-        background: Color(0xFF000000),
-        surface: Color(0xFF121212),
-        onSurface: Color(0xFFE0E0E0),
-        appBarBackground: Color(0xFF000000),
-        appBarForeground: Colors.white,
-        chatBubbleOutgoing: Color(0xFF651FFF),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3FFFFFF),
-        chatBubbleIncoming: Color(0xFF1E1E24),
-        chatBubbleIncomingText: Colors.white,
-        chatBubbleIncomingSubtext: Color(0xFF9E9E9E),
-        chatDateBadge: Color(0x667C4DFF),
-        chatDateBadgeText: Colors.white,
-      ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'science',
-        backgroundColor: Color(0xFF000000),
-        patternColor: Color(0xFF00E5FF),
-        patternOpacity: 0.15,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFF120024),
-          topRight: Color(0xFF001224),
-          bottomLeft: Color(0xFF24001A),
-          bottomRight: Color(0xFF002422),
-        ),
-        motionEnabled: true,
-      ),
+  static const TheavTheme _arcticFrostLight = TheavTheme(
+    id: 'arctic_frost',
+    name: 'Arctic Frost',
+    author: 'Theaver Team',
+    isDark: false,
+    isBuiltIn: true,
+    bubbleRadius: 18.0,
+    palette: TheavPalette(
+      primary: Color(0xFF0284C7),
+      onPrimary: Colors.white,
+      background: Color(0xFFF3F9FD),
+      surface: Color(0xFFE4F2FA),
+      onSurface: Color(0xFF132433),
+      appBarBackground: Color(0xFFECF6FC),
+      appBarForeground: Color(0xFF132433),
+      chatBubbleOutgoing: Color(0xFF0284C7),
+      chatBubbleOutgoingGradient: [Color(0xFF0EA5E9), Color(0xFF0369A1)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCE0F2FE),
+      chatBubbleIncoming: Color(0xFFFFFFFF),
+      chatBubbleIncomingText: Color(0xFF132433),
+      chatBubbleIncomingSubtext: Color(0xFF567084),
+      chatDateBadge: Color(0x3D0C4A6E),
+      chatDateBadgeText: Colors.white,
     ),
-
-    // 6. Warm Romance (Light)
-    const TheavTheme(
-      id: 'warm_romance',
-      name: 'Warm Romance',
-      author: 'Theaver Team',
-      isDark: false,
-      isBuiltIn: true,
-      bubbleRadius: 16.0,
-      palette: TheavPalette(
-        primary: Color(0xFFE91E63),
-        onPrimary: Colors.white,
-        background: Color(0xFFFFF5F7),
-        surface: Color(0xFFFCE4EC),
-        onSurface: Color(0xFF880E4F),
-        appBarBackground: Color(0xFFFCE4EC),
-        appBarForeground: Color(0xFF880E4F),
-        chatBubbleOutgoing: Color(0xFFE91E63),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3FFFFFF),
-        chatBubbleIncoming: Colors.white,
-        chatBubbleIncomingText: Color(0xFF880E4F),
-        chatBubbleIncomingSubtext: Color(0xFFAD1457),
-        chatDateBadge: Color(0x33E91E63),
-        chatDateBadgeText: Colors.white,
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'christmas',
+      backgroundColor: Color(0xFFEBF6FC),
+      patternColor: Color(0xFF0284C7),
+      patternOpacity: 0.13,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFFDDF2FC),
+        topRight: Color(0xFFE4F7F6),
+        bottomLeft: Color(0xFFC2E8FA),
+        bottomRight: Color(0xFFE7EEFA),
       ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'love',
-        backgroundColor: Color(0xFFFCE4EC),
-        patternColor: Color(0xFFE91E63),
-        patternOpacity: 0.15,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFFFCE4EC),
-          topRight: Color(0xFFFFF3E0),
-          bottomLeft: Color(0xFFF8BBD0),
-          bottomRight: Color(0xFFFFEBEE),
-        ),
-        motionEnabled: true,
-      ),
+      motionEnabled: true,
     ),
+  );
 
-    // 7. Theaver Classic (Dark)
-    const TheavTheme(
-      id: 'theaver_classic_dark',
-      name: 'Theaver Classic',
-      author: 'Theaver Team',
-      isDark: true,
-      isBuiltIn: true,
-      bubbleRadius: 16.0,
-      palette: TheavPalette(
-        primary: Color(0xFF2EA6FF),
-        onPrimary: Colors.white,
-        background: Color(0xFF0E1621),
-        surface: Color(0xFF17212B),
-        onSurface: Color(0xFFE8EEF5),
-        appBarBackground: Color(0xFF17212B),
-        appBarForeground: Color(0xFFE8EEF5),
-        chatBubbleOutgoing: Color(0xFF2B5278),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3D4EBF8),
-        chatBubbleIncoming: Color(0xFF182533),
-        chatBubbleIncomingText: Color(0xFFE8EEF5),
-        chatBubbleIncomingSubtext: Color(0xFF7F91A4),
-        chatDateBadge: Color(0x660A121B),
-        chatDateBadgeText: Colors.white,
-      ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'science',
-        backgroundColor: Color(0xFF0E1621),
-        patternColor: Color(0xFF4FA8E8),
-        patternOpacity: 0.13,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFF0E1621),
-          topRight: Color(0xFF132030),
-          bottomLeft: Color(0xFF0B121B),
-          bottomRight: Color(0xFF16293D),
-        ),
-        motionEnabled: true,
-      ),
+  static const TheavTheme _emeraldNatureLight = TheavTheme(
+    id: 'emerald_nature',
+    name: 'Emerald Nature',
+    author: 'Theaver Team',
+    isDark: false,
+    isBuiltIn: true,
+    bubbleRadius: 16.0,
+    palette: TheavPalette(
+      primary: Color(0xFF1F7A4C),
+      onPrimary: Colors.white,
+      background: Color(0xFFF4FAF6),
+      surface: Color(0xFFE5F3EA),
+      onSurface: Color(0xFF14261B),
+      appBarBackground: Color(0xFFECF7F0),
+      appBarForeground: Color(0xFF14261B),
+      chatBubbleOutgoing: Color(0xFF1B7045),
+      chatBubbleOutgoingGradient: [Color(0xFF28965A), Color(0xFF196B40)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCDDF4E4),
+      chatBubbleIncoming: Color(0xFFFFFFFF),
+      chatBubbleIncomingText: Color(0xFF14261B),
+      chatBubbleIncomingSubtext: Color(0xFF537560),
+      chatDateBadge: Color(0x3D14532D),
+      chatDateBadgeText: Colors.white,
     ),
-
-    // 8. Light Slate (Light)
-    const TheavTheme(
-      id: 'light_slate',
-      name: 'Light Slate',
-      author: 'Theaver Team',
-      isDark: false,
-      isBuiltIn: true,
-      bubbleRadius: 16.0,
-      palette: TheavPalette(
-        primary: Color(0xFF3B6E8C),
-        onPrimary: Colors.white,
-        background: Color(0xFFF6F7F9),
-        surface: Color(0xFFECEFF3),
-        onSurface: Color(0xFF1E242B),
-        appBarBackground: Color(0xFFECEFF3),
-        appBarForeground: Color(0xFF1E242B),
-        chatBubbleOutgoing: Color(0xFF3B6E8C),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3FFFFFF),
-        chatBubbleIncoming: Colors.white,
-        chatBubbleIncomingText: Color(0xFF1E242B),
-        chatBubbleIncomingSubtext: Color(0xFF687382),
-        chatDateBadge: Color(0x38263238),
-        chatDateBadgeText: Colors.white,
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'flowers',
+      backgroundColor: Color(0xFFE6F4EC),
+      patternColor: Color(0xFF228B54),
+      patternOpacity: 0.14,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFFE1F5E8),
+        topRight: Color(0xFFF0F8EA),
+        bottomLeft: Color(0xFFC6EAD3),
+        bottomRight: Color(0xFFDDF0D2),
       ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'space',
-        backgroundColor: Color(0xFFE9EEF3),
-        patternColor: Color(0xFF4A6572),
-        patternOpacity: 0.13,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFFE6ECF2),
-          topRight: Color(0xFFF0F3F7),
-          bottomLeft: Color(0xFFDCE4EC),
-          bottomRight: Color(0xFFE8EDF3),
-        ),
-        motionEnabled: true,
-      ),
+      motionEnabled: true,
     ),
+  );
 
-    // 9. Arctic Frost (Dark)
-    const TheavTheme(
-      id: 'arctic_frost_dark',
-      name: 'Arctic Frost',
-      author: 'Theaver Team',
-      isDark: true,
-      isBuiltIn: true,
-      bubbleRadius: 18.0,
-      palette: TheavPalette(
-        primary: Color(0xFF039BE5),
-        onPrimary: Colors.white,
-        background: Color(0xFF0B1922),
-        surface: Color(0xFF122634),
-        onSurface: Color(0xFFE1F5FE),
-        appBarBackground: Color(0xFF122634),
-        appBarForeground: Color(0xFFE1F5FE),
-        chatBubbleOutgoing: Color(0xFF0277BD),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3E1F5FE),
-        chatBubbleIncoming: Color(0xFF152D3D),
-        chatBubbleIncomingText: Color(0xFFE1F5FE),
-        chatBubbleIncomingSubtext: Color(0xFF81A9BE),
-        chatDateBadge: Color(0x6607131B),
-        chatDateBadgeText: Color(0xFFE1F5FE),
-      ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'flowers',
-        backgroundColor: Color(0xFF0B1922),
-        patternColor: Color(0xFF4FC3F7),
-        patternOpacity: 0.14,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFF0B1922),
-          topRight: Color(0xFF0E2428),
-          bottomLeft: Color(0xFF0D2538),
-          bottomRight: Color(0xFF121E30),
-        ),
-        motionEnabled: true,
-      ),
+  static const TheavTheme _midnightNeonDark = TheavTheme(
+    id: 'midnight_neon',
+    name: 'Midnight Neon',
+    author: 'Theaver Team',
+    isDark: true,
+    isBuiltIn: true,
+    bubbleRadius: 20.0,
+    palette: TheavPalette(
+      primary: Color(0xFF8B5CF6),
+      onPrimary: Colors.white,
+      background: Color(0xFF06060B),
+      surface: Color(0xFF131320),
+      onSurface: Color(0xFFF1EFFE),
+      appBarBackground: Color(0xFF0C0C15),
+      appBarForeground: Color(0xFFF1EFFE),
+      chatBubbleOutgoing: Color(0xFF651FFF),
+      chatBubbleOutgoingGradient: [Color(0xFF8B5CF6), Color(0xFF5B21B6)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCEDE9FE),
+      chatBubbleIncoming: Color(0xFF1B1B29),
+      chatBubbleIncomingText: Color(0xFFF1EFFE),
+      chatBubbleIncomingSubtext: Color(0xFF9E9BB8),
+      chatDateBadge: Color(0x664C1D95),
+      chatDateBadgeText: Colors.white,
     ),
-
-    // 10. Emerald Nature (Dark)
-    const TheavTheme(
-      id: 'emerald_nature_dark',
-      name: 'Emerald Nature',
-      author: 'Theaver Team',
-      isDark: true,
-      isBuiltIn: true,
-      bubbleRadius: 16.0,
-      palette: TheavPalette(
-        primary: Color(0xFF2E9E5B),
-        onPrimary: Colors.white,
-        background: Color(0xFF0C1912),
-        surface: Color(0xFF14271D),
-        onSurface: Color(0xFFE6F4EA),
-        appBarBackground: Color(0xFF14271D),
-        appBarForeground: Color(0xFFE6F4EA),
-        chatBubbleOutgoing: Color(0xFF1F6E3F),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3DCEDC8),
-        chatBubbleIncoming: Color(0xFF183024),
-        chatBubbleIncomingText: Color(0xFFE6F4EA),
-        chatBubbleIncomingSubtext: Color(0xFF86B396),
-        chatDateBadge: Color(0x6609140E),
-        chatDateBadgeText: Color(0xFFE6F4EA),
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'science',
+      backgroundColor: Color(0xFF06060B),
+      patternColor: Color(0xFF22D3EE),
+      patternOpacity: 0.14,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFF140529),
+        topRight: Color(0xFF04182B),
+        bottomLeft: Color(0xFF26051E),
+        bottomRight: Color(0xFF052424),
       ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'flowers',
-        backgroundColor: Color(0xFF0C1912),
-        patternColor: Color(0xFF66BB6A),
-        patternOpacity: 0.14,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFF0C1912),
-          topRight: Color(0xFF122316),
-          bottomLeft: Color(0xFF0F261A),
-          bottomRight: Color(0xFF162819),
-        ),
-        motionEnabled: true,
-      ),
+      motionEnabled: true,
     ),
+  );
 
-    // 11. Daylight Neon (Light)
-    const TheavTheme(
-      id: 'daylight_neon',
-      name: 'Daylight Neon',
-      author: 'Theaver Team',
-      isDark: false,
-      isBuiltIn: true,
-      bubbleRadius: 20.0,
-      palette: TheavPalette(
-        primary: Color(0xFF651FFF),
-        onPrimary: Colors.white,
-        background: Color(0xFFF7F5FF),
-        surface: Color(0xFFEDE8FF),
-        onSurface: Color(0xFF1F1638),
-        appBarBackground: Color(0xFFEDE8FF),
-        appBarForeground: Color(0xFF1F1638),
-        chatBubbleOutgoing: Color(0xFF651FFF),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3E8E0FF),
-        chatBubbleIncoming: Colors.white,
-        chatBubbleIncomingText: Color(0xFF1F1638),
-        chatBubbleIncomingSubtext: Color(0xFF6B5B95),
-        chatDateBadge: Color(0x33651FFF),
-        chatDateBadgeText: Colors.white,
-      ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'science',
-        backgroundColor: Color(0xFFF2EEFF),
-        patternColor: Color(0xFF00ACC1),
-        patternOpacity: 0.15,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFFEDE7FF),
-          topRight: Color(0xFFE0F7FA),
-          bottomLeft: Color(0xFFFCE4EC),
-          bottomRight: Color(0xFFE4F8F5),
-        ),
-        motionEnabled: true,
-      ),
+  static const TheavTheme _warmRomanceLight = TheavTheme(
+    id: 'warm_romance',
+    name: 'Warm Romance',
+    author: 'Theaver Team',
+    isDark: false,
+    isBuiltIn: true,
+    bubbleRadius: 16.0,
+    palette: TheavPalette(
+      primary: Color(0xFFD81B60),
+      onPrimary: Colors.white,
+      background: Color(0xFFFFF7F9),
+      surface: Color(0xFFFAEAF0),
+      onSurface: Color(0xFF2B141E),
+      appBarBackground: Color(0xFFFDF0F5),
+      appBarForeground: Color(0xFF2B141E),
+      chatBubbleOutgoing: Color(0xFFC2185B),
+      chatBubbleOutgoingGradient: [Color(0xFFEC407A), Color(0xFFC2185B)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCFCE4EC),
+      chatBubbleIncoming: Color(0xFFFFFFFF),
+      chatBubbleIncomingText: Color(0xFF2B141E),
+      chatBubbleIncomingSubtext: Color(0xFF885A6C),
+      chatDateBadge: Color(0x3D880E4F),
+      chatDateBadgeText: Colors.white,
     ),
-
-    // 12. Warm Romance (Dark)
-    const TheavTheme(
-      id: 'warm_romance_dark',
-      name: 'Warm Romance',
-      author: 'Theaver Team',
-      isDark: true,
-      isBuiltIn: true,
-      bubbleRadius: 16.0,
-      palette: TheavPalette(
-        primary: Color(0xFFE91E63),
-        onPrimary: Colors.white,
-        background: Color(0xFF1D0E16),
-        surface: Color(0xFF2B1521),
-        onSurface: Color(0xFFFCE4EC),
-        appBarBackground: Color(0xFF2B1521),
-        appBarForeground: Color(0xFFFCE4EC),
-        chatBubbleOutgoing: Color(0xFFC2185B),
-        chatBubbleOutgoingText: Colors.white,
-        chatBubbleOutgoingSubtext: Color(0xB3F8BBD0),
-        chatBubbleIncoming: Color(0xFF331928),
-        chatBubbleIncomingText: Color(0xFFFCE4EC),
-        chatBubbleIncomingSubtext: Color(0xFFC48B9F),
-        chatDateBadge: Color(0x66160A10),
-        chatDateBadgeText: Color(0xFFFCE4EC),
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'love',
+      backgroundColor: Color(0xFFFCE9F0),
+      patternColor: Color(0xFFD81B60),
+      patternOpacity: 0.14,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFFFDE8F0),
+        topRight: Color(0xFFFFF2E6),
+        bottomLeft: Color(0xFFF9D1E1),
+        bottomRight: Color(0xFFFFEBF0),
       ),
-      wallpaper: TheavWallpaper(
-        type: 'pattern',
-        patternName: 'love',
-        backgroundColor: Color(0xFF1D0E16),
-        patternColor: Color(0xFFF06292),
-        patternOpacity: 0.14,
-        fourCornerGradient: FourCornerGradient(
-          topLeft: Color(0xFF24101B),
-          topRight: Color(0xFF261714),
-          bottomLeft: Color(0xFF2E1220),
-          bottomRight: Color(0xFF1F1017),
-        ),
-        motionEnabled: true,
-      ),
+      motionEnabled: true,
     ),
-  ];
+  );
 
-  /// Symmetric Light <-> Dark mapping across all built-in theme families.
+  static const TheavTheme _theaverClassicDark = TheavTheme(
+    id: 'theaver_classic_dark',
+    name: 'Theaver Classic',
+    author: 'Theaver Team',
+    isDark: true,
+    isBuiltIn: true,
+    bubbleRadius: 16.0,
+    palette: TheavPalette(
+      primary: Color(0xFF2EA6FF),
+      onPrimary: Colors.white,
+      background: Color(0xFF0E1621),
+      surface: Color(0xFF17222E),
+      onSurface: Color(0xFFEAF1F8),
+      appBarBackground: Color(0xFF131D28),
+      appBarForeground: Color(0xFFEAF1F8),
+      chatBubbleOutgoing: Color(0xFF255078),
+      chatBubbleOutgoingGradient: [Color(0xFF2E6DA4), Color(0xFF224B73)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCD4EBF8),
+      chatBubbleIncoming: Color(0xFF182534),
+      chatBubbleIncomingText: Color(0xFFEAF1F8),
+      chatBubbleIncomingSubtext: Color(0xFF8194A8),
+      chatDateBadge: Color(0x6609111A),
+      chatDateBadgeText: Colors.white,
+    ),
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'science',
+      backgroundColor: Color(0xFF0E1621),
+      patternColor: Color(0xFF4FA8E8),
+      patternOpacity: 0.13,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFF0E1621),
+        topRight: Color(0xFF132234),
+        bottomLeft: Color(0xFF0B121B),
+        bottomRight: Color(0xFF162A3E),
+      ),
+      motionEnabled: true,
+    ),
+  );
+
+  static const TheavTheme _lightSlateTheme = TheavTheme(
+    id: 'light_slate',
+    name: 'Light Slate',
+    author: 'Theaver Team',
+    isDark: false,
+    isBuiltIn: true,
+    bubbleRadius: 16.0,
+    palette: TheavPalette(
+      primary: Color(0xFF356785),
+      onPrimary: Colors.white,
+      background: Color(0xFFF6F8FA),
+      surface: Color(0xFFEAEFF4),
+      onSurface: Color(0xFF1B2129),
+      appBarBackground: Color(0xFFF0F4F8),
+      appBarForeground: Color(0xFF1B2129),
+      chatBubbleOutgoing: Color(0xFF356785),
+      chatBubbleOutgoingGradient: [Color(0xFF477E9E), Color(0xFF2E5C78)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCE1EDF5),
+      chatBubbleIncoming: Color(0xFFFFFFFF),
+      chatBubbleIncomingText: Color(0xFF1B2129),
+      chatBubbleIncomingSubtext: Color(0xFF637080),
+      chatDateBadge: Color(0x3D263238),
+      chatDateBadgeText: Colors.white,
+    ),
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'space',
+      backgroundColor: Color(0xFFE9EFF4),
+      patternColor: Color(0xFF446375),
+      patternOpacity: 0.13,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFFE6ECF3),
+        topRight: Color(0xFFF1F4F8),
+        bottomLeft: Color(0xFFDCE4ED),
+        bottomRight: Color(0xFFE8EEF5),
+      ),
+      motionEnabled: true,
+    ),
+  );
+
+  static const TheavTheme _arcticFrostDark = TheavTheme(
+    id: 'arctic_frost_dark',
+    name: 'Arctic Frost',
+    author: 'Theaver Team',
+    isDark: true,
+    isBuiltIn: true,
+    bubbleRadius: 18.0,
+    palette: TheavPalette(
+      primary: Color(0xFF38BDF8),
+      onPrimary: Color(0xFF061B26),
+      background: Color(0xFF0A1720),
+      surface: Color(0xFF122634),
+      onSurface: Color(0xFFE8F6FD),
+      appBarBackground: Color(0xFF0E1E2A),
+      appBarForeground: Color(0xFFE8F6FD),
+      chatBubbleOutgoing: Color(0xFF0277BD),
+      chatBubbleOutgoingGradient: [Color(0xFF039BE5), Color(0xFF0166A6)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCE1F5FE),
+      chatBubbleIncoming: Color(0xFF152D3D),
+      chatBubbleIncomingText: Color(0xFFE8F6FD),
+      chatBubbleIncomingSubtext: Color(0xFF83AABF),
+      chatDateBadge: Color(0x6606121A),
+      chatDateBadgeText: Color(0xFFE8F6FD),
+    ),
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'christmas',
+      backgroundColor: Color(0xFF0B1922),
+      patternColor: Color(0xFF7DD3FC),
+      patternOpacity: 0.14,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFF0B1922),
+        topRight: Color(0xFF0E252A),
+        bottomLeft: Color(0xFF0D2538),
+        bottomRight: Color(0xFF121F32),
+      ),
+      motionEnabled: true,
+    ),
+  );
+
+  static const TheavTheme _emeraldNatureDark = TheavTheme(
+    id: 'emerald_nature_dark',
+    name: 'Emerald Nature',
+    author: 'Theaver Team',
+    isDark: true,
+    isBuiltIn: true,
+    bubbleRadius: 16.0,
+    palette: TheavPalette(
+      primary: Color(0xFF34B368),
+      onPrimary: Color(0xFF071C10),
+      background: Color(0xFF0B1811),
+      surface: Color(0xFF13271D),
+      onSurface: Color(0xFFE7F5EC),
+      appBarBackground: Color(0xFF0F2017),
+      appBarForeground: Color(0xFFE7F5EC),
+      chatBubbleOutgoing: Color(0xFF1F6E3F),
+      chatBubbleOutgoingGradient: [Color(0xFF288E53), Color(0xFF1A6238)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCDCEDC8),
+      chatBubbleIncoming: Color(0xFF183024),
+      chatBubbleIncomingText: Color(0xFFE7F5EC),
+      chatBubbleIncomingSubtext: Color(0xFF88B498),
+      chatDateBadge: Color(0x6608120D),
+      chatDateBadgeText: Color(0xFFE7F5EC),
+    ),
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'flowers',
+      backgroundColor: Color(0xFF0C1912),
+      patternColor: Color(0xFF66BB6A),
+      patternOpacity: 0.14,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFF0C1912),
+        topRight: Color(0xFF122417),
+        bottomLeft: Color(0xFF0F261A),
+        bottomRight: Color(0xFF16291A),
+      ),
+      motionEnabled: true,
+    ),
+  );
+
+  static const TheavTheme _daylightNeonLight = TheavTheme(
+    id: 'daylight_neon',
+    name: 'Daylight Neon',
+    author: 'Theaver Team',
+    isDark: false,
+    isBuiltIn: true,
+    bubbleRadius: 20.0,
+    palette: TheavPalette(
+      primary: Color(0xFF6D28D9),
+      onPrimary: Colors.white,
+      background: Color(0xFFF8F6FF),
+      surface: Color(0xFFECE7FE),
+      onSurface: Color(0xFF1B1433),
+      appBarBackground: Color(0xFFF2EFFE),
+      appBarForeground: Color(0xFF1B1433),
+      chatBubbleOutgoing: Color(0xFF6D28D9),
+      chatBubbleOutgoingGradient: [Color(0xFF7C3AED), Color(0xFF4F46E5)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCE9E2FF),
+      chatBubbleIncoming: Color(0xFFFFFFFF),
+      chatBubbleIncomingText: Color(0xFF1B1433),
+      chatBubbleIncomingSubtext: Color(0xFF665A8A),
+      chatDateBadge: Color(0x3D5B21B6),
+      chatDateBadgeText: Colors.white,
+    ),
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'science',
+      backgroundColor: Color(0xFFF1EDFF),
+      patternColor: Color(0xFF0891B2),
+      patternOpacity: 0.14,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFFEDE7FF),
+        topRight: Color(0xFFE0F7FA),
+        bottomLeft: Color(0xFFFCE7F3),
+        bottomRight: Color(0xFFE4F8F5),
+      ),
+      motionEnabled: true,
+    ),
+  );
+
+  static const TheavTheme _warmRomanceDark = TheavTheme(
+    id: 'warm_romance_dark',
+    name: 'Warm Romance',
+    author: 'Theaver Team',
+    isDark: true,
+    isBuiltIn: true,
+    bubbleRadius: 16.0,
+    palette: TheavPalette(
+      primary: Color(0xFFF06292),
+      onPrimary: Color(0xFF240914),
+      background: Color(0xFF1A0D14),
+      surface: Color(0xFF28141F),
+      onSurface: Color(0xFFFCE8F0),
+      appBarBackground: Color(0xFF211019),
+      appBarForeground: Color(0xFFFCE8F0),
+      chatBubbleOutgoing: Color(0xFFB81D58),
+      chatBubbleOutgoingGradient: [Color(0xFFD81B60), Color(0xFF9C174A)],
+      chatBubbleOutgoingText: Colors.white,
+      chatBubbleOutgoingSubtext: Color(0xCCF8BBD0),
+      chatBubbleIncoming: Color(0xFF301826),
+      chatBubbleIncomingText: Color(0xFFFCE8F0),
+      chatBubbleIncomingSubtext: Color(0xFFC48EA2),
+      chatDateBadge: Color(0x6614080F),
+      chatDateBadgeText: Color(0xFFFCE8F0),
+    ),
+    wallpaper: TheavWallpaper(
+      type: 'pattern',
+      patternName: 'love',
+      backgroundColor: Color(0xFF1D0E16),
+      patternColor: Color(0xFFF06292),
+      patternOpacity: 0.14,
+      fourCornerGradient: FourCornerGradient(
+        topLeft: Color(0xFF24101B),
+        topRight: Color(0xFF261714),
+        bottomLeft: Color(0xFF2E1220),
+        bottomRight: Color(0xFF1F1017),
+      ),
+      motionEnabled: true,
+    ),
+  );
+
+  static List<TheavTheme> get _staticBuiltInThemes => [
+        _theaverClassicLight,
+        _darkSlateTheme,
+        AppIconThemePresets.staticThemeFromIcon(
+          iconId: 'bordo_ivory',
+          themeId: 'bordo_amber',
+          name: 'Bordo Amber',
+          isDark: false,
+        ),
+        AppIconThemePresets.staticThemeFromIcon(
+          iconId: 'bordo_ivory',
+          themeId: 'bordo_amber_dark',
+          name: 'Bordo Amber',
+          isDark: true,
+        ),
+        AppIconThemePresets.staticThemeFromIcon(
+          iconId: 'latte_crema',
+          themeId: 'espresso_latte',
+          name: 'Espresso Latte',
+          isDark: false,
+        ),
+        AppIconThemePresets.staticThemeFromIcon(
+          iconId: 'latte_crema',
+          themeId: 'espresso_latte_dark',
+          name: 'Espresso Latte',
+          isDark: true,
+        ),
+        AppIconThemePresets.staticThemeFromIcon(
+          iconId: 'gta6_vice',
+          themeId: 'vice_sunset',
+          name: 'Vice Sunset',
+          isDark: false,
+        ),
+        AppIconThemePresets.staticThemeFromIcon(
+          iconId: 'gta6_vice',
+          themeId: 'vice_sunset_dark',
+          name: 'Vice Sunset',
+          isDark: true,
+        ),
+        _arcticFrostLight,
+        _emeraldNatureLight,
+        _midnightNeonDark,
+        _warmRomanceLight,
+        _theaverClassicDark,
+        _lightSlateTheme,
+        _arcticFrostDark,
+        _emeraldNatureDark,
+        _daylightNeonLight,
+        _warmRomanceDark,
+      ];
+
+  /// Dynamic list of all 20 built-in preset themes (`10` Light <-> Dark families).
+  static List<TheavTheme> get builtInThemes {
+    final activeIconId = AppIconService.instance.activeIconId;
+    return [
+      _theaverClassicLight,
+      _darkSlateTheme,
+      AppIconThemePresets.forIcon(activeIconId, isDark: false),
+      AppIconThemePresets.forIcon(activeIconId, isDark: true),
+      ..._staticBuiltInThemes.skip(2),
+    ];
+  }
+
+  /// Symmetric Light <-> Dark mapping across all 10 built-in theme families.
   static const Map<String, String> builtInCounterpartIds = {
+    iconAdaptiveLightId: iconAdaptiveDarkId,
+    iconAdaptiveDarkId: iconAdaptiveLightId,
+    'bordo_amber': 'bordo_amber_dark',
+    'bordo_amber_dark': 'bordo_amber',
+    'espresso_latte': 'espresso_latte_dark',
+    'espresso_latte_dark': 'espresso_latte',
+    'vice_sunset': 'vice_sunset_dark',
+    'vice_sunset_dark': 'vice_sunset',
     'theaver_classic': 'theaver_classic_dark',
     'theaver_classic_dark': 'theaver_classic',
     'light_slate': 'dark_slate',
@@ -584,6 +661,10 @@ class TheavThemeService extends ChangeNotifier {
   };
 
   static const List<String> _lightFamilyOrder = [
+    iconAdaptiveLightId,
+    'bordo_amber',
+    'espresso_latte',
+    'vice_sunset',
     'theaver_classic',
     'light_slate',
     'arctic_frost',
@@ -593,6 +674,10 @@ class TheavThemeService extends ChangeNotifier {
   ];
 
   static const List<String> _darkFamilyOrder = [
+    iconAdaptiveDarkId,
+    'bordo_amber_dark',
+    'espresso_latte_dark',
+    'vice_sunset_dark',
     'theaver_classic_dark',
     'dark_slate',
     'arctic_frost_dark',
@@ -614,8 +699,9 @@ class TheavThemeService extends ChangeNotifier {
   /// Returns the built-in themes matching [isDark] in canonical family order.
   static List<TheavTheme> builtInThemesForBrightness(bool isDark) {
     final order = isDark ? _darkFamilyOrder : _lightFamilyOrder;
+    final all = builtInThemes;
     return [
-      for (final id in order) builtInThemes.firstWhere((t) => t.id == id),
+      for (final id in order) all.firstWhere((t) => t.id == id),
     ];
   }
 
@@ -630,6 +716,31 @@ class TheavThemeService extends ChangeNotifier {
 
     final currentUid = accountManager.currentAccount?.userId ?? await AuthService.getUserId();
     await switchUser(currentUid, force: true);
+  }
+
+  void _onAppIconChanged() {
+    final iconId = AppIconService.instance.activeIconId;
+    if (_activeLightThemeId == iconAdaptiveLightId) {
+      final radius = _activeLightTheme?.bubbleRadius ??
+          _themeOverrides[iconAdaptiveLightId]?.bubbleRadius ??
+          16.0;
+      _activeLightTheme = AppIconThemePresets.forIcon(
+        iconId,
+        isDark: false,
+        bubbleRadius: radius,
+      );
+    }
+    if (_activeDarkThemeId == iconAdaptiveDarkId) {
+      final radius = _activeDarkTheme?.bubbleRadius ??
+          _themeOverrides[iconAdaptiveDarkId]?.bubbleRadius ??
+          16.0;
+      _activeDarkTheme = AppIconThemePresets.forIcon(
+        iconId,
+        isDark: true,
+        bubbleRadius: radius,
+      );
+    }
+    notifyListeners();
   }
 
   void _onAccountManagerChanged() {
@@ -669,8 +780,8 @@ class TheavThemeService extends ChangeNotifier {
       }
     }
 
-    _activeLightThemeId = prefs.getString(_keyActiveLightId) ?? 'theaver_classic';
-    _activeDarkThemeId = prefs.getString(_keyActiveDarkId) ?? 'dark_slate';
+    _activeLightThemeId = prefs.getString(_keyActiveLightId) ?? iconAdaptiveLightId;
+    _activeDarkThemeId = prefs.getString(_keyActiveDarkId) ?? iconAdaptiveDarkId;
     _activeLightTheme = null;
     _activeDarkTheme = null;
     _themeOverrides = {};
@@ -726,19 +837,41 @@ class TheavThemeService extends ChangeNotifier {
     }
   }
 
+  static TheavTheme _resolveAdaptiveTheme({
+    required bool isDark,
+    double bubbleRadius = 16.0,
+  }) {
+    return AppIconThemePresets.forIcon(
+      AppIconService.instance.activeIconId,
+      isDark: isDark,
+      bubbleRadius: bubbleRadius,
+    );
+  }
+
   /// Get all available themes (built-ins with overrides + custom/cloud)
   List<TheavTheme> getAllThemes() {
-    final builtInsWithOverrides = builtInThemes.map((b) => _themeOverrides[b.id] ?? b).toList();
-    final customList = _customThemes.where((c) => !builtInThemes.any((b) => b.id == c.id)).toList();
+    final builtInsWithOverrides = builtInThemes.map((b) {
+      if (b.id == iconAdaptiveLightId || b.id == iconAdaptiveDarkId) {
+        final radius = _themeOverrides[b.id]?.bubbleRadius ?? b.bubbleRadius;
+        return _resolveAdaptiveTheme(isDark: b.isDark, bubbleRadius: radius);
+      }
+      return _themeOverrides[b.id] ?? b;
+    }).toList();
+    final customList =
+        _customThemes.where((c) => !builtInThemes.any((b) => b.id == c.id)).toList();
     return [...builtInsWithOverrides, ...customList];
   }
 
   /// Returns built-in themes matching [isDark] (with user overrides applied)
   /// followed by custom themes.
   List<TheavTheme> getAllThemesForBrightness(bool isDark) {
-    final builtInsWithOverrides = builtInThemesForBrightness(isDark)
-        .map((b) => _themeOverrides[b.id] ?? b)
-        .toList();
+    final builtInsWithOverrides = builtInThemesForBrightness(isDark).map((b) {
+      if (b.id == iconAdaptiveLightId || b.id == iconAdaptiveDarkId) {
+        final radius = _themeOverrides[b.id]?.bubbleRadius ?? b.bubbleRadius;
+        return _resolveAdaptiveTheme(isDark: isDark, bubbleRadius: radius);
+      }
+      return _themeOverrides[b.id] ?? b;
+    }).toList();
     final customList =
         _customThemes.where((c) => !builtInThemes.any((b) => b.id == c.id)).toList();
     return [...builtInsWithOverrides, ...customList];
@@ -749,24 +882,44 @@ class TheavThemeService extends ChangeNotifier {
   TheavTheme? resolveCounterpartWithOverrides(String themeId) {
     final counterpart = getBuiltInCounterpart(themeId);
     if (counterpart == null) return null;
+    if (counterpart.id == iconAdaptiveLightId ||
+        counterpart.id == iconAdaptiveDarkId) {
+      final radius = _themeOverrides[counterpart.id]?.bubbleRadius ?? 16.0;
+      return _resolveAdaptiveTheme(
+        isDark: counterpart.isDark,
+        bubbleRadius: radius,
+      );
+    }
     return _themeOverrides[counterpart.id] ?? counterpart;
   }
 
   /// Get active theme for light mode
   TheavTheme get activeLightTheme {
+    if (_activeLightThemeId == iconAdaptiveLightId) {
+      final radius = _activeLightTheme?.bubbleRadius ??
+          _themeOverrides[iconAdaptiveLightId]?.bubbleRadius ??
+          16.0;
+      return _resolveAdaptiveTheme(isDark: false, bubbleRadius: radius);
+    }
     if (_activeLightTheme != null) return _activeLightTheme!;
     return getAllThemes().firstWhere(
       (t) => t.id == _activeLightThemeId,
-      orElse: () => builtInThemes[0],
+      orElse: () => _resolveAdaptiveTheme(isDark: false),
     );
   }
 
   /// Get active theme for dark mode
   TheavTheme get activeDarkTheme {
+    if (_activeDarkThemeId == iconAdaptiveDarkId) {
+      final radius = _activeDarkTheme?.bubbleRadius ??
+          _themeOverrides[iconAdaptiveDarkId]?.bubbleRadius ??
+          16.0;
+      return _resolveAdaptiveTheme(isDark: true, bubbleRadius: radius);
+    }
     if (_activeDarkTheme != null) return _activeDarkTheme!;
     return getAllThemes().firstWhere(
       (t) => t.id == _activeDarkThemeId,
-      orElse: () => builtInThemes[1],
+      orElse: () => _resolveAdaptiveTheme(isDark: true),
     );
   }
 
@@ -1083,16 +1236,16 @@ class TheavThemeService extends ChangeNotifier {
     await _persistThemeOverrides();
 
     final prefs = await SharedPreferences.getInstance();
-    // If active theme was deleted, reset to default
+    // If active theme was deleted, reset to default icon-adaptive theme
     if (_activeLightThemeId == themeId) {
-      _activeLightThemeId = builtInThemes[0].id;
-      _activeLightTheme = builtInThemes[0];
+      _activeLightThemeId = iconAdaptiveLightId;
+      _activeLightTheme = _resolveAdaptiveTheme(isDark: false);
       await prefs.setString(_keyActiveLightId, _activeLightThemeId);
       await prefs.setString(_keyActiveLightThemeJson, jsonEncode(_activeLightTheme!.toJson()));
     }
     if (_activeDarkThemeId == themeId) {
-      _activeDarkThemeId = builtInThemes[1].id;
-      _activeDarkTheme = builtInThemes[1];
+      _activeDarkThemeId = iconAdaptiveDarkId;
+      _activeDarkTheme = _resolveAdaptiveTheme(isDark: true);
       await prefs.setString(_keyActiveDarkId, _activeDarkThemeId);
       await prefs.setString(_keyActiveDarkThemeJson, jsonEncode(_activeDarkTheme!.toJson()));
     }

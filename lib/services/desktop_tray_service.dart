@@ -2,10 +2,12 @@ import 'dart:io' show Platform, File;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
+import '../models/app_icon_variant.dart';
+import 'app_icon_service.dart';
 import 'notification_service.dart';
 
 /// Сервис управления окном и системным треем для Desktop (Windows, Linux, macOS).
@@ -49,13 +51,19 @@ class DesktopTrayService with TrayListener, WindowListener {
     }
   }
 
+  static const MethodChannel _appIconChannel =
+      MethodChannel('app.theaver.messenger/app_icon');
+
   /// Извлекает иконку приложения из assets во временную/системную директорию
-  /// для передачи абсолютного пути в Win32/X11 API trayManager.
-  Future<String> _resolveTrayIconPath() async {
+  /// для передачи абсолютного пути в Win32/X11 API trayManager и нативное окно.
+  Future<String> _resolveTrayIconPath([String? iconId]) async {
     try {
       final isWin = Platform.isWindows;
-      final assetKey = isWin ? 'assets/icons/app_icon.ico' : 'assets/icons/app_icon.png';
-      final fileName = isWin ? 'tray_icon.ico' : 'tray_icon.png';
+      final variant =
+          AppIconVariant.byId(iconId ?? AppIconService.instance.activeIconId);
+      final assetKey = isWin ? variant.icoAssetPath : variant.squircleAssetPath;
+      final fileName =
+          isWin ? 'tray_icon_${variant.id}.ico' : 'tray_icon_${variant.id}.png';
 
       final appSupportDir = await getApplicationSupportDirectory();
       final targetFile = File('${appSupportDir.path}/$fileName');
@@ -73,6 +81,43 @@ class DesktopTrayService with TrayListener, WindowListener {
       }
       return '';
     }
+  }
+
+  Future<void> _updateNativeWindowIcon(String iconPath) async {
+    if (iconPath.isEmpty) return;
+    try {
+      if (Platform.isWindows) {
+        await _appIconChannel.invokeMethod<dynamic>(
+          'setWindowIcon',
+          {'icoPath': iconPath},
+        );
+      } else if (Platform.isLinux || Platform.isMacOS) {
+        await _appIconChannel.invokeMethod<dynamic>(
+          'setWindowIcon',
+          {'pngPath': iconPath},
+        );
+      }
+    } catch (e) {
+      debugPrint('DesktopTrayService: setWindowIcon warning: $e');
+    }
+  }
+
+  /// Обновляет иконку системного трея и окна ОС для выбранного варианта [iconId].
+  Future<void> updateAppIcon(String iconId) async {
+    if (kIsWeb ||
+        (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS)) {
+      return;
+    }
+    final iconPath = await _resolveTrayIconPath(iconId);
+    if (iconPath.isEmpty) return;
+    if (_isInitialized) {
+      try {
+        await trayManager.setIcon(iconPath);
+      } catch (e) {
+        debugPrint('DesktopTrayService: updateAppIcon tray warning: $e');
+      }
+    }
+    await _updateNativeWindowIcon(iconPath);
   }
 
   /// Инициализация управления окном и треем
@@ -113,6 +158,7 @@ class DesktopTrayService with TrayListener, WindowListener {
         } catch (e) {
           debugPrint('DesktopTrayService: setIcon warning: $e');
         }
+        await _updateNativeWindowIcon(iconPath);
       }
 
       final menu = Menu(

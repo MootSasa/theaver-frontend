@@ -507,6 +507,16 @@ void main() {
       );
       expect(
         SettingsSearchIndex.filter(entries, 'шрифт', isWeb: false)
+            .any((e) => e.id == 'appearance'),
+        isTrue,
+      );
+      expect(
+        SettingsSearchIndex.filter(entries, 'иконка', isWeb: false)
+            .any((e) => e.id == 'app_icon'),
+        isTrue,
+      );
+      expect(
+        SettingsSearchIndex.filter(entries, 'свайп', isWeb: false)
             .any((e) => e.id == 'chat_settings'),
         isTrue,
       );
