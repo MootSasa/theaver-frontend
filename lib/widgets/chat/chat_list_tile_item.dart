@@ -324,7 +324,15 @@ class ChatListTileItem extends StatelessWidget {
                         MessageStatusWidget(
                           isRead: sendOverride == null &&
                               (lastMessageIsRead ??
-                                  (chat.lastReadOutboxMessageId > 0)),
+                                  chat.lastMessageIsRead ??
+                                  (() {
+                                    final lmId = int.tryParse(
+                                      chat.lastMessageId ?? '',
+                                    );
+                                    return lmId != null &&
+                                        lmId > 0 &&
+                                        lmId <= chat.lastReadOutboxMessageId;
+                                  })()),
                           isOutgoing: true,
                           sendStatus: sendOverride ?? 1,
                           accentColor: primaryColor,

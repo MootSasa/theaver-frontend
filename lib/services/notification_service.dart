@@ -28,6 +28,7 @@ import 'auth_service.dart';
 import 'chat_instant_cache.dart';
 import 'community_service.dart';
 import 'contacts_service.dart';
+import 'database/app_database.dart';
 import 'deep_link_service.dart';
 import 'desktop_tray_service.dart';
 import 'notification_service_hms.dart';
@@ -45,6 +46,7 @@ import 'push_service_detector.dart';
 import 'settings_service.dart';
 import 'sound_preview_service.dart';
 import 'tiling_layout_controller.dart';
+import 'unread_count_provider.dart';
 import 'update_service.dart';
 import 'web_notification_helper.dart';
 import 'websocket_service.dart';
@@ -172,6 +174,13 @@ class NotificationService with WidgetsBindingObserver {
     } else {
       _activeChatRefCounts[chatId] = current - 1;
     }
+    _syncClientState();
+  }
+
+  /// Clears all active-chat refcounts (used on account switch / logout).
+  void clearAllActiveChats() {
+    if (_activeChatRefCounts.isEmpty) return;
+    _activeChatRefCounts.clear();
     _syncClientState();
   }
 
@@ -309,9 +318,35 @@ class NotificationService with WidgetsBindingObserver {
         return true;
       }
       if (call.method == 'onChatDismissed') {
-        final cid = (call.arguments as Map?)?['chat_id']?.toString() ?? '';
+        final args = call.arguments as Map?;
+        final cid = args?['chat_id']?.toString() ?? '';
         if (cid.isNotEmpty) {
-          _repeatTimers.remove(cid)?.cancel();
+          final markedRead = args?['marked_read'] == true;
+          final rawRem = args?['remaining_unread'];
+          final remainingUnread = rawRem is num
+              ? rawRem.toInt()
+              : int.tryParse(rawRem?.toString() ?? '');
+          if (remainingUnread == null || remainingUnread <= 0) {
+            _repeatTimers.remove(cid)?.cancel();
+          }
+          if (markedRead) {
+            final safeUnread = (remainingUnread ?? 0) < 0 ? 0 : (remainingUnread ?? 0);
+            if (CommunityService.isCommunityChannelId(cid)) {
+              CommunityService.incrementChannelUnread(
+                cid,
+                absoluteUnread: safeUnread,
+              );
+            } else {
+              if (safeUnread <= 0) {
+                UnreadCountProvider.activeInstance?.clear(cid);
+              } else {
+                UnreadCountProvider.activeInstance?.setCount(cid, safeUnread);
+              }
+              unawaited(
+                AppDatabase().updateUnreadCount(cid, safeUnread).catchError((_) {}),
+              );
+            }
+          }
         }
         return true;
       }
@@ -923,7 +958,28 @@ class NotificationService with WidgetsBindingObserver {
         break;
       case 'read_status_updated':
         final cid = data['chat_id']?.toString();
-        if (cid != null && cid.isNotEmpty) cancelChatNotifications(cid);
+        final badgeOnlyRaw =
+            data['badge_only']?.toString().trim().toLowerCase();
+        final badgeOnly = badgeOnlyRaw == 'true' || badgeOnlyRaw == '1';
+        if (cid != null && cid.isNotEmpty && !badgeOnly) {
+          cancelChatNotifications(cid);
+          if (!WebSocketService().isConnected) {
+            if (CommunityService.isCommunityChannelId(cid)) {
+              CommunityService.resetChannelUnread(cid);
+              CommunityService.updateChannelBadges(
+                cid,
+                unreadMentionsCount: 0,
+              );
+            } else {
+              UnreadCountProvider.activeInstance?.clear(cid);
+              unawaited(
+                AppDatabase()
+                    .updateChatUnreadBadges(cid, unreadMentionsCount: 0)
+                    .catchError((_) {}),
+              );
+            }
+          }
+        }
         break;
       case 'message_deleted':
         final delChatId = payloadString(data, const ['chat_id']);

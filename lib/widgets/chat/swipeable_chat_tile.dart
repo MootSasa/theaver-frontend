@@ -254,7 +254,10 @@ class _SwipeableChatTileState extends State<SwipeableChatTile>
             ? iconoir.PinSlash(color: color, width: size, height: size)
             : iconoir.Pin(color: color, width: size, height: size);
       case ChatSwipeAction.read:
-        return widget.chat.hasUnread
+        final hasAnyUnread = widget.chat.hasUnread ||
+            widget.chat.unreadMentionsCount > 0 ||
+            widget.chat.unreadReactionsCount > 0;
+        return hasAnyUnread
             ? iconoir.Check(color: color, width: size, height: size)
             : iconoir.ChatBubble(color: color, width: size, height: size);
       case ChatSwipeAction.archive:
@@ -270,7 +273,10 @@ class _SwipeableChatTileState extends State<SwipeableChatTile>
 
   String _resolveActionLabel(ChatSwipeAction action) {
     if (action == ChatSwipeAction.read) {
-      return widget.chat.hasUnread ? 'Прочитать' : 'Не прочитано';
+      final hasAnyUnread = widget.chat.hasUnread ||
+          widget.chat.unreadMentionsCount > 0 ||
+          widget.chat.unreadReactionsCount > 0;
+      return hasAnyUnread ? 'Прочитать' : 'Не прочитано';
     }
     if (action == ChatSwipeAction.pin) {
       return widget.chat.isPinned ? 'Открепить' : 'Закрепить';

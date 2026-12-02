@@ -6,6 +6,8 @@ import '../config/app_config.dart';
 import '../utils/date_time_utils.dart';
 import 'auth_service.dart';
 import 'chat_service.dart';
+import 'community_service.dart';
+import 'database/app_database.dart';
 
 String? _parityNonEmpty(dynamic raw) {
   if (raw == null) return null;
@@ -50,6 +52,9 @@ class ForumTopic {
   final bool isHidden;
   final String? createdBy;
   final int unreadCount;
+  final bool isMarkedUnread;
+  final int unreadMentionsCount;
+  final int unreadReactionsCount;
   final String? lastMessageId;
   final String? lastMessage;
   final String? lastMessageType;
@@ -69,6 +74,9 @@ class ForumTopic {
     this.isHidden = false,
     this.createdBy,
     this.unreadCount = 0,
+    this.isMarkedUnread = false,
+    this.unreadMentionsCount = 0,
+    this.unreadReactionsCount = 0,
     this.lastMessageId,
     this.lastMessage,
     this.lastMessageType,
@@ -76,6 +84,54 @@ class ForumTopic {
     this.lastMessageSenderId,
     this.lastMessageSenderName,
   });
+
+  ForumTopic copyWith({
+    int? id,
+    String? chatId,
+    String? title,
+    int? iconColor,
+    String? iconEmoji,
+    bool clearIconEmoji = false,
+    bool? isGeneral,
+    bool? isClosed,
+    bool? isPinned,
+    bool? isHidden,
+    String? createdBy,
+    int? unreadCount,
+    bool? isMarkedUnread,
+    int? unreadMentionsCount,
+    int? unreadReactionsCount,
+    String? lastMessageId,
+    String? lastMessage,
+    String? lastMessageType,
+    DateTime? lastMessageAt,
+    String? lastMessageSenderId,
+    String? lastMessageSenderName,
+  }) {
+    return ForumTopic(
+      id: id ?? this.id,
+      chatId: chatId ?? this.chatId,
+      title: title ?? this.title,
+      iconColor: iconColor ?? this.iconColor,
+      iconEmoji: clearIconEmoji ? null : (iconEmoji ?? this.iconEmoji),
+      isGeneral: isGeneral ?? this.isGeneral,
+      isClosed: isClosed ?? this.isClosed,
+      isPinned: isPinned ?? this.isPinned,
+      isHidden: isHidden ?? this.isHidden,
+      createdBy: createdBy ?? this.createdBy,
+      unreadCount: unreadCount ?? this.unreadCount,
+      isMarkedUnread: isMarkedUnread ?? this.isMarkedUnread,
+      unreadMentionsCount: unreadMentionsCount ?? this.unreadMentionsCount,
+      unreadReactionsCount: unreadReactionsCount ?? this.unreadReactionsCount,
+      lastMessageId: lastMessageId ?? this.lastMessageId,
+      lastMessage: lastMessage ?? this.lastMessage,
+      lastMessageType: lastMessageType ?? this.lastMessageType,
+      lastMessageAt: lastMessageAt ?? this.lastMessageAt,
+      lastMessageSenderId: lastMessageSenderId ?? this.lastMessageSenderId,
+      lastMessageSenderName:
+          lastMessageSenderName ?? this.lastMessageSenderName,
+    );
+  }
 
   factory ForumTopic.fromJson(Map<String, dynamic> json) {
     return ForumTopic(
@@ -90,6 +146,9 @@ class ForumTopic {
       isHidden: _parityBool(json['is_hidden']),
       createdBy: _parityNonEmpty(json['created_by']),
       unreadCount: _parityInt(json['unread_count']),
+      isMarkedUnread: _parityBool(json['is_marked_unread']),
+      unreadMentionsCount: _parityInt(json['unread_mentions_count']),
+      unreadReactionsCount: _parityInt(json['unread_reactions_count']),
       lastMessageId: _parityNonEmpty(json['last_message_id']),
       lastMessage: _parityNonEmpty(json['last_message']),
       lastMessageType: _parityNonEmpty(json['last_message_type']),
@@ -111,6 +170,9 @@ class ForumTopic {
         'is_hidden': isHidden,
         if (createdBy != null) 'created_by': createdBy,
         'unread_count': unreadCount,
+        'is_marked_unread': isMarkedUnread,
+        'unread_mentions_count': unreadMentionsCount,
+        'unread_reactions_count': unreadReactionsCount,
         if (lastMessageId != null) 'last_message_id': lastMessageId,
         if (lastMessage != null) 'last_message': lastMessage,
         if (lastMessageType != null) 'last_message_type': lastMessageType,
@@ -121,48 +183,6 @@ class ForumTopic {
         if (lastMessageSenderName != null)
           'last_message_sender_name': lastMessageSenderName,
       };
-
-  ForumTopic copyWith({
-    int? id,
-    String? chatId,
-    String? title,
-    int? iconColor,
-    String? iconEmoji,
-    bool clearIconEmoji = false,
-    bool? isGeneral,
-    bool? isClosed,
-    bool? isPinned,
-    bool? isHidden,
-    String? createdBy,
-    int? unreadCount,
-    String? lastMessageId,
-    String? lastMessage,
-    String? lastMessageType,
-    DateTime? lastMessageAt,
-    String? lastMessageSenderId,
-    String? lastMessageSenderName,
-  }) {
-    return ForumTopic(
-      id: id ?? this.id,
-      chatId: chatId ?? this.chatId,
-      title: title ?? this.title,
-      iconColor: iconColor ?? this.iconColor,
-      iconEmoji: clearIconEmoji ? null : (iconEmoji ?? this.iconEmoji),
-      isGeneral: isGeneral ?? this.isGeneral,
-      isClosed: isClosed ?? this.isClosed,
-      isPinned: isPinned ?? this.isPinned,
-      isHidden: isHidden ?? this.isHidden,
-      createdBy: createdBy ?? this.createdBy,
-      unreadCount: unreadCount ?? this.unreadCount,
-      lastMessageId: lastMessageId ?? this.lastMessageId,
-      lastMessage: lastMessage ?? this.lastMessage,
-      lastMessageType: lastMessageType ?? this.lastMessageType,
-      lastMessageAt: lastMessageAt ?? this.lastMessageAt,
-      lastMessageSenderId: lastMessageSenderId ?? this.lastMessageSenderId,
-      lastMessageSenderName:
-          lastMessageSenderName ?? this.lastMessageSenderName,
-    );
-  }
 }
 
 /// Recent Actions (Admin Log) audit entry for a group or channel.
@@ -757,15 +777,23 @@ class BannedMembersPageResult {
 
 /// Unread mentions or reactions jump-list result.
 class UnreadBadgeItemsResult {
+  final bool success;
   final int count;
   final List<String> messageIds;
   final List<Map<String, dynamic>> items;
 
   const UnreadBadgeItemsResult({
+    this.success = true,
     this.count = 0,
     this.messageIds = const [],
     this.items = const [],
   });
+
+  const UnreadBadgeItemsResult.failure()
+      : success = false,
+        count = 0,
+        messageIds = const [],
+        items = const [];
 
   factory UnreadBadgeItemsResult.fromJson(
     Map<String, dynamic> json, {
@@ -787,6 +815,7 @@ class UnreadBadgeItemsResult {
       }
     }
     return UnreadBadgeItemsResult(
+      success: true,
       count: _parityInt(json['count'], defaultValue: ids.length),
       messageIds: ids,
       items: parsedItems,
@@ -1137,7 +1166,7 @@ class GroupsChannelsParityService {
   }) async {
     try {
       final headers = await _headers();
-      if (headers == null) return const UnreadBadgeItemsResult();
+      if (headers == null) return const UnreadBadgeItemsResult.failure();
       final query = (topicId != null && topicId > 0) ? '?topic_id=$topicId' : '';
       final resp = await http.get(
         Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/unread-mentions$query'),
@@ -1153,7 +1182,7 @@ class GroupsChannelsParityService {
     } catch (e) {
       debugPrint('getUnreadMentions error: $e');
     }
-    return const UnreadBadgeItemsResult();
+    return const UnreadBadgeItemsResult.failure();
   }
 
   static Future<int?> markUnreadMentionsRead(
@@ -1182,7 +1211,23 @@ class GroupsChannelsParityService {
       );
       final data = _decode(resp.body);
       if (resp.statusCode == 200 && data is Map && data['success'] == true) {
-        return _parityInt(data['unread_mentions_count']);
+        final remaining = _parityInt(data['unread_mentions_count']);
+        if (topicId == null || topicId <= 0) {
+          if (CommunityService.isCommunityChannelId(chatId)) {
+            CommunityService.updateChannelBadges(
+              chatId,
+              unreadMentionsCount: remaining,
+            );
+          } else {
+            try {
+              await AppDatabase().updateChatUnreadBadges(
+                chatId,
+                unreadMentionsCount: remaining,
+              );
+            } catch (_) {}
+          }
+        }
+        return remaining;
       }
     } catch (e) {
       debugPrint('markUnreadMentionsRead error: $e');
@@ -1196,7 +1241,7 @@ class GroupsChannelsParityService {
   }) async {
     try {
       final headers = await _headers();
-      if (headers == null) return const UnreadBadgeItemsResult();
+      if (headers == null) return const UnreadBadgeItemsResult.failure();
       final query = (topicId != null && topicId > 0) ? '?topic_id=$topicId' : '';
       final resp = await http.get(
         Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/unread-reactions$query'),
@@ -1212,7 +1257,7 @@ class GroupsChannelsParityService {
     } catch (e) {
       debugPrint('getUnreadReactions error: $e');
     }
-    return const UnreadBadgeItemsResult();
+    return const UnreadBadgeItemsResult.failure();
   }
 
   static Future<int?> markUnreadReactionsRead(
@@ -1241,7 +1286,23 @@ class GroupsChannelsParityService {
       );
       final data = _decode(resp.body);
       if (resp.statusCode == 200 && data is Map && data['success'] == true) {
-        return _parityInt(data['unread_reactions_count']);
+        final remaining = _parityInt(data['unread_reactions_count']);
+        if (topicId == null || topicId <= 0) {
+          if (CommunityService.isCommunityChannelId(chatId)) {
+            CommunityService.updateChannelBadges(
+              chatId,
+              unreadReactionsCount: remaining,
+            );
+          } else {
+            try {
+              await AppDatabase().updateChatUnreadBadges(
+                chatId,
+                unreadReactionsCount: remaining,
+              );
+            } catch (_) {}
+          }
+        }
+        return remaining;
       }
     } catch (e) {
       debugPrint('markUnreadReactionsRead error: $e');

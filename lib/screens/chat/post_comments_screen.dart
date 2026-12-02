@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
+import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -21,6 +22,7 @@ import '../../services/auth_service.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/chat_realtime_manager.dart';
 import '../../services/chat_service.dart';
+import '../../services/community_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
 import '../../services/draft_service.dart';
@@ -35,6 +37,7 @@ import '../../services/screen_protection_service.dart';
 import '../../services/sticker_service.dart';
 import '../../services/sync_service.dart';
 import '../../services/tiling_layout_controller.dart';
+import '../../services/unread_count_provider.dart';
 import '../../services/websocket_service.dart';
 import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
@@ -53,6 +56,7 @@ import '../../widgets/chat/liquid_glass_input_field.dart';
 import '../../widgets/chat/swipe_to_reply_wrapper.dart';
 import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import '../../widgets/chat/unread_separator.dart';
+import '../../widgets/chat/visible_message_detector.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/media_viewer/theav_media_viewer.dart';
 import '../../widgets/message/fullscreen_photo_viewer.dart';
@@ -124,7 +128,7 @@ class PostCommentsScreen extends StatefulWidget {
 }
 
 class _PostCommentsScreenState extends State<PostCommentsScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final ScrollController _scrollController = ScrollController();
   final MarkdownTextEditingController _messageController =
       MarkdownTextEditingController();
@@ -147,7 +151,28 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   String? _linkedChatId;
   String? _activeNotificationChatId;
   bool _isTileVisible = true;
+  bool _isAppResumed =
+      WidgetsBinding.instance.lifecycleState == null ||
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   int _lastMarkedReadCommentId = 0;
+  final Set<String> _pendingMarkRead = <String>{};
+  Timer? _markReadTimer;
+  bool _isMarkingRead = false;
+  bool _forceFlushReadAfterCurrent = false;
+  bool _canMarkThreadRead = true;
+  int _readRetryToken = 0;
+  int _unreadNewCommentsCount = 0;
+  UnreadCountProvider? _unreadCountProvider;
+  late final String _detectorScopeId =
+      'comments_${widget.channelId}_${widget.postMessage.id}_${identityHashCode(this)}';
+
+  bool get _canActivelyRead => _isTileVisible && _isAppResumed;
+
+  bool _isNearBottom() {
+    if (!_scrollController.hasClients) return false;
+    final pos = _scrollController.position;
+    return (pos.maxScrollExtent - pos.pixels) <= 120.0;
+  }
 
   void _syncActiveNotificationChat(String? chatId) {
     final next =
@@ -162,29 +187,163 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
   }
 
-  void _markVisibleCommentsAsRead() {
-    if (!mounted || !_isTileVisible) return;
-    final linkedId = _linkedChatId;
-    if (linkedId == null || linkedId.isEmpty) return;
-    int maxServerId = 0;
-    for (final c in _comments) {
-      if (c.sendStatus != 1) continue;
+  void _onCommentVisible(String commentId) {
+    if (!_canActivelyRead || !_canMarkThreadRead) return;
+    final parsed = int.tryParse(commentId);
+    if (parsed == null || parsed <= 0 || parsed <= _lastMarkedReadCommentId) {
+      return;
+    }
+    if (_pendingMarkRead.contains(commentId)) return;
+    _pendingMarkRead.add(commentId);
+    _markReadTimer?.cancel();
+    _markReadTimer = Timer(const Duration(milliseconds: 300), () {
+      unawaited(_flushPendingCommentReads());
+    });
+  }
+
+  void _queueBottomVisibleCommentIfNearBottom() {
+    if (!_canActivelyRead || !_canMarkThreadRead || !_isNearBottom()) return;
+    for (int i = _comments.length - 1; i >= 0; i--) {
+      final c = _comments[i];
+      if (c.sendStatus != 1 || _isOwnComment(c)) continue;
       final parsed = int.tryParse(c.id);
+      if (parsed != null && parsed > _lastMarkedReadCommentId) {
+        _onCommentVisible(c.id);
+        break;
+      }
+    }
+  }
+
+  Future<void> _flushPendingCommentReads({bool force = false}) async {
+    if (!_canMarkThreadRead ||
+        (!force && !_canActivelyRead) ||
+        _pendingMarkRead.isEmpty) {
+      return;
+    }
+    final linkedId = _linkedChatId;
+    final threadRootId = int.tryParse(_rootMessageId ?? '');
+    // Strictly require a valid threadRootMessageId so reading a comment thread
+    // NEVER advances unread state for unrelated posts or the general discussion group.
+    if (linkedId == null ||
+        linkedId.isEmpty ||
+        threadRootId == null ||
+        threadRootId <= 0) {
+      return;
+    }
+
+    int maxServerId = 0;
+    for (final id in _pendingMarkRead) {
+      final parsed = int.tryParse(id);
       if (parsed != null && parsed > maxServerId) {
         maxServerId = parsed;
       }
     }
-    if (maxServerId <= _lastMarkedReadCommentId) return;
-    final targetMaxId = maxServerId;
-    unawaited(() async {
+    if (maxServerId <= _lastMarkedReadCommentId) {
+      _pendingMarkRead.clear();
+      return;
+    }
+
+    if (_isMarkingRead) {
+      if (force) {
+        _forceFlushReadAfterCurrent = true;
+      }
+      return;
+    }
+
+    _isMarkingRead = true;
+    _forceFlushReadAfterCurrent = false;
+    final batch = Set<String>.from(_pendingMarkRead);
+    _pendingMarkRead.clear();
+    bool succeeded = false;
+
+    try {
       final res = await ChatService.markMessagesReadUpTo(
         chatId: linkedId,
-        messageId: targetMaxId.toString(),
+        messageId: maxServerId.toString(),
+        threadRootMessageId: threadRootId,
       );
-      if (res['success'] == true && targetMaxId > _lastMarkedReadCommentId) {
-        _lastMarkedReadCommentId = targetMaxId;
+      if (res['success'] == true) {
+        succeeded = true;
+        if (maxServerId > _lastMarkedReadCommentId) {
+          _lastMarkedReadCommentId = maxServerId;
+        }
+        final rawServerUnread = res['unread_count'];
+        final serverUnread = rawServerUnread is num
+            ? rawServerUnread.toInt()
+            : int.tryParse(rawServerUnread?.toString() ?? '');
+        if (serverUnread != null) {
+          if (CommunityService.isCommunityChannelId(linkedId)) {
+            CommunityService.incrementChannelUnread(
+              linkedId,
+              absoluteUnread: serverUnread,
+            );
+          } else {
+            try {
+              (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+                  ?.setCount(linkedId, serverUnread);
+            } catch (_) {}
+          }
+        }
+        if (mounted) {
+          setState(() {
+            for (int i = 0; i < _comments.length; i++) {
+              final c = _comments[i];
+              final cid = int.tryParse(c.id);
+              if (!_isOwnComment(c) &&
+                  !c.isRead &&
+                  cid != null &&
+                  cid > 0 &&
+                  cid <= maxServerId) {
+                _comments[i] = c.copyWith(isRead: true);
+              }
+            }
+          });
+        }
+      } else if (res['permanent_error'] == true) {
+        // Non-member or forbidden viewer: stop attempting thread mark-read to avoid 403 spam.
+        _canMarkThreadRead = false;
+        _pendingMarkRead.clear();
+      } else {
+        _pendingMarkRead.addAll(batch);
       }
-    }());
+    } catch (_) {
+      _pendingMarkRead.addAll(batch);
+    } finally {
+      _isMarkingRead = false;
+      final drainForced = _forceFlushReadAfterCurrent;
+      _forceFlushReadAfterCurrent = false;
+      if (succeeded && _canMarkThreadRead && _pendingMarkRead.isNotEmpty) {
+        if (mounted && (_canActivelyRead || drainForced)) {
+          _markReadTimer?.cancel();
+          if (drainForced && !_canActivelyRead) {
+            unawaited(_flushPendingCommentReads(force: true));
+          } else {
+            _markReadTimer = Timer(
+              const Duration(milliseconds: 400),
+              () => unawaited(_flushPendingCommentReads()),
+            );
+          }
+        } else if (!mounted) {
+          int remainingMax = 0;
+          for (final id in _pendingMarkRead) {
+            final parsed = int.tryParse(id);
+            if (parsed != null && parsed > remainingMax) {
+              remainingMax = parsed;
+            }
+          }
+          _pendingMarkRead.clear();
+          if (remainingMax > _lastMarkedReadCommentId) {
+            unawaited(
+              ChatService.markMessagesReadUpTo(
+                chatId: linkedId,
+                messageId: remainingMax.toString(),
+                threadRootMessageId: threadRootId,
+              ),
+            );
+          }
+        }
+      }
+    }
   }
   String? _rootMessageId;
   int _commentsCount = 0;
@@ -269,6 +428,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
     _rootPost = widget.postMessage;
     _commentsCount = widget.postMessage.commentsCount;
@@ -336,18 +496,57 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    try {
+      _unreadCountProvider = context.read<UnreadCountProvider>();
+    } catch (_) {}
     final visible = TileViewportScope.isTileVisibleOf(context);
     if (visible != _isTileVisible) {
+      if (!visible) {
+        _markReadTimer?.cancel();
+        if (_pendingMarkRead.isNotEmpty) {
+          unawaited(_flushPendingCommentReads(force: true));
+        }
+      }
       _isTileVisible = visible;
       _syncActiveNotificationChat(_linkedChatId);
-      if (visible) {
-        _markVisibleCommentsAsRead();
+      if (visible && _isAppResumed) {
+        if (_pendingMarkRead.isNotEmpty) {
+          unawaited(_flushPendingCommentReads());
+        }
+        _readRetryToken++;
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final nextResumed = state == AppLifecycleState.resumed;
+    if (nextResumed != _isAppResumed) {
+      _isAppResumed = nextResumed;
+      if (mounted) {
+        setState(() {});
+      }
+    }
+    if (!nextResumed) {
+      _markReadTimer?.cancel();
+      if (_pendingMarkRead.isNotEmpty) {
+        unawaited(_flushPendingCommentReads(force: true));
+      }
+    } else if (_isTileVisible) {
+      if (_pendingMarkRead.isNotEmpty) {
+        unawaited(_flushPendingCommentReads());
+      }
+      if (mounted) {
+        setState(() => _readRetryToken++);
       }
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _markReadTimer?.cancel();
+    unawaited(_flushPendingCommentReads(force: true));
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     _transitionTimer?.cancel();
     if (!_isEditing) {
@@ -569,10 +768,16 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final pos = _scrollController.position;
-    final bool shouldShowFab =
-        pos.maxScrollExtent > 120 && (pos.maxScrollExtent - pos.pixels) > 140;
+    final double distFromBottom = pos.maxScrollExtent - pos.pixels;
+    final bool shouldShowFab = pos.maxScrollExtent > 120 && distFromBottom > 140;
     if (shouldShowFab != _showScrollDownFabNotifier.value) {
       _showScrollDownFabNotifier.value = shouldShowFab;
+    }
+    if (distFromBottom <= 80) {
+      if (_unreadNewCommentsCount > 0 && mounted) {
+        setState(() => _unreadNewCommentsCount = 0);
+      }
+      _queueBottomVisibleCommentIfNearBottom();
     }
   }
 
@@ -611,9 +816,70 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       onNewMessage: _onLinkedGroupNewMessage,
       onMessageEdited: _onLinkedGroupMessageEdited,
       onMessageDeleted: _onLinkedGroupMessageDeleted,
+      onMessageRead: _onLinkedGroupMessageRead,
       onReactionUpdated: _onLinkedGroupReactionUpdated,
       onReconnect: _refreshLatestComments,
     );
+  }
+
+  void _onLinkedGroupMessageRead(WebSocketEvent event) {
+    final readerId = event.data['reader_id']?.toString();
+    if (readerId == _currentUserId) return;
+
+    final rawThreadRoot = event.data['thread_root_message_id'];
+    final eventThreadRootId = rawThreadRoot is num
+        ? rawThreadRoot.toInt()
+        : int.tryParse(rawThreadRoot?.toString() ?? '');
+    if (eventThreadRootId != null &&
+        eventThreadRootId > 0 &&
+        _rootMessageId != null &&
+        eventThreadRootId.toString() != _rootMessageId) {
+      return;
+    }
+
+    final readAt = event.data['read_at']?.toString() ??
+        DateTime.now().toUtc().toIso8601String();
+    final rawUpTo = event.data['up_to_message_id'] ??
+        event.data['last_read_outbox_message_id'] ??
+        event.data['max_id'];
+    final upToId = rawUpTo is num
+        ? rawUpTo.toInt()
+        : int.tryParse(rawUpTo?.toString() ?? '');
+
+    if (!mounted) return;
+    bool changed = false;
+    for (int i = 0; i < _comments.length; i++) {
+      final c = _comments[i];
+      if (!_isOwnComment(c) || c.sendStatus != 1 || c.isRead) continue;
+      if (upToId != null && upToId > 0) {
+        final cid = int.tryParse(c.id);
+        if (cid == null || cid <= 0 || cid > upToId) continue;
+      }
+      _comments[i] = c.copyWith(
+        isRead: true,
+        readAt: c.readAt ?? readAt,
+      );
+      changed = true;
+    }
+    if (changed) {
+      setState(() {});
+    }
+    final linkedId = _linkedChatId;
+    if (linkedId != null &&
+        linkedId.isNotEmpty &&
+        _currentUserId != null &&
+        upToId != null &&
+        upToId > 0) {
+      try {
+        AppDatabase().markOutboxMessagesReadUpTo(
+          linkedId,
+          _currentUserId!,
+          upToId,
+          readAt: readAt,
+          threadRootMessageId: int.tryParse(_rootMessageId ?? ''),
+        );
+      } catch (_) {}
+    }
   }
 
   void _onPostCommentsUpdated(WebSocketEvent event) {
@@ -647,6 +913,8 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         : null;
 
     if (!mounted) return;
+    final wasAtBottom = _isNearBottom();
+    bool insertedNewIncoming = false;
     setState(() {
       if (updatedCount != null) {
         _commentsCount = updatedCount;
@@ -658,11 +926,21 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         );
       }
       if (incomingComment != null) {
-        _upsertComment(incomingComment);
+        final isNew = _upsertComment(incomingComment);
+        if (isNew &&
+            !_isOwnComment(incomingComment) &&
+            !(wasAtBottom && _canActivelyRead)) {
+          insertedNewIncoming = true;
+          _unreadNewCommentsCount++;
+        }
       }
     });
-    if (incomingComment != null && !incomingComment.isOwn && _isTileVisible) {
-      _markVisibleCommentsAsRead();
+    if (incomingComment != null &&
+        !_isOwnComment(incomingComment) &&
+        !insertedNewIncoming &&
+        wasAtBottom &&
+        _canActivelyRead) {
+      _onCommentVisible(incomingComment.id);
     }
   }
 
@@ -816,6 +1094,8 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         (_scrollController.position.maxScrollExtent -
                 _scrollController.offset) <
             120;
+    final isIncoming = !_isOwnComment(msg);
+    final isActivelyAtBottom = wasAtBottom && _canActivelyRead;
 
     if (!mounted) return;
     setState(() {
@@ -823,13 +1103,16 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       if (isNew) {
         _commentsCount = math.max(_commentsCount + 1, _comments.length);
         _rootPost = _rootPost.copyWith(commentsCount: _commentsCount);
+        if (isIncoming && !isActivelyAtBottom) {
+          _unreadNewCommentsCount++;
+        }
       }
     });
-    if (wasAtBottom) {
+    if (isActivelyAtBottom) {
       _scrollToBottom();
     }
-    if (!msg.isOwn && _isTileVisible) {
-      _markVisibleCommentsAsRead();
+    if (isIncoming && isActivelyAtBottom) {
+      _onCommentVisible(msg.id);
     }
   }
 
@@ -849,11 +1132,28 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   }
 
   void _onLinkedGroupMessageDeleted(WebSocketEvent event) {
-    final msgId = event.data['message_id']?.toString();
-    if (msgId == null || !mounted) return;
+    if (!mounted) return;
+    final deletedIds = <String>{};
+    final singleId = event.data['message_id']?.toString();
+    if (singleId != null && singleId.isNotEmpty) {
+      deletedIds.add(singleId);
+    }
+    final rawIds = event.data['message_ids'];
+    if (rawIds is List) {
+      for (final raw in rawIds) {
+        final id = raw?.toString();
+        if (id != null && id.isNotEmpty) {
+          deletedIds.add(id);
+        }
+      }
+    }
+    if (deletedIds.isEmpty) return;
+
+    _pendingMarkRead.removeAll(deletedIds);
     final bool replyDeleted =
-        _replyToComment != null && _replyToComment!.id == msgId;
-    if (_stashedDraftBeforeEdit?.replyTo?.id == msgId) {
+        _replyToComment != null && deletedIds.contains(_replyToComment!.id);
+    if (_stashedDraftBeforeEdit?.replyTo != null &&
+        deletedIds.contains(_stashedDraftBeforeEdit!.replyTo!.id)) {
       final s = _stashedDraftBeforeEdit!;
       _stashedDraftBeforeEdit = (
         text: s.text,
@@ -867,9 +1167,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
     setState(() {
       final before = _comments.length;
-      _comments.removeWhere((c) => c.id == msgId);
-      if (_comments.length < before && _commentsCount > 0) {
-        _commentsCount--;
+      _comments.removeWhere((c) => deletedIds.contains(c.id));
+      _selectedCommentIds.removeAll(deletedIds);
+      final removedCount = before - _comments.length;
+      if (removedCount > 0 && _commentsCount > 0) {
+        _commentsCount = (_commentsCount - removedCount).clamp(0, _commentsCount);
         _rootPost = _rootPost.copyWith(commentsCount: _commentsCount);
       }
       if (replyDeleted) {
@@ -1216,6 +1518,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         if (res.linkedChatId != null && res.linkedChatId!.isNotEmpty) {
           _linkedChatId = res.linkedChatId;
         }
+        if (res.rootMessageId != null && res.rootMessageId!.isNotEmpty) {
+          _rootMessageId ??= res.rootMessageId;
+        }
         if (res.rootPost != null) {
           _rootPost = res.rootPost!;
         }
@@ -1252,7 +1557,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
     _syncActiveNotificationChat(_linkedChatId);
     _bindLinkedGroupSubscription();
-    _markVisibleCommentsAsRead();
+    // Do NOT unconditionally mark all loaded comments as read — let
+    // VisibleMessageDetector (and scroll-to-bottom) mark only visible comments.
+    if (_pendingMarkRead.isNotEmpty && _canActivelyRead) {
+      unawaited(_flushPendingCommentReads());
+    }
     unawaited(_syncProtectionFromDb());
     if (_canComment && _linkedChatId != null && _linkedChatId!.isNotEmpty) {
       unawaited(_loadSendAsPeers());
@@ -1290,6 +1599,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   }
 
   void _scrollToBottom() {
+    if (_unreadNewCommentsCount > 0 && mounted) {
+      setState(() => _unreadNewCommentsCount = 0);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
       _scrollController.animateTo(
@@ -1297,6 +1609,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         duration: const Duration(milliseconds: 240),
         curve: Curves.easeOutCubic,
       );
+      _queueBottomVisibleCommentIfNearBottom();
     });
   }
 
@@ -2501,11 +2814,14 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     if (serverMessages.isEmpty || !mounted) return;
 
     final ids = serverMessages.map((c) => c.id).toList();
-    final backup = List<Message>.from(_comments);
-    final prevCount = _commentsCount;
+    final idSet = ids.toSet();
+    final serverBackup = List<Message>.from(
+      _comments.where((c) => idSet.contains(c.id)),
+    );
     setState(() {
-      _comments.removeWhere((c) => ids.contains(c.id));
-      _selectedCommentIds.removeAll(ids);
+      _comments.removeWhere((c) => idSet.contains(c.id));
+      _selectedCommentIds.removeAll(idSet);
+      _pendingMarkRead.removeAll(idSet);
       _commentsCount = math.max(0, _commentsCount - serverMessages.length);
       _rootPost = _rootPost.copyWith(commentsCount: _commentsCount);
     });
@@ -2526,9 +2842,15 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       if (res.deleteAllFromUser && serverMessages.isNotEmpty && mounted) {
         final offenderId = serverMessages.first.senderId;
         if (offenderId.isNotEmpty && offenderId != '0') {
+          final offenderCommentIds = _comments
+              .where((c) => c.senderId == offenderId)
+              .map((c) => c.id)
+              .toSet();
           setState(() {
             final before = _comments.length;
             _comments.removeWhere((c) => c.senderId == offenderId);
+            _selectedCommentIds.removeAll(offenderCommentIds);
+            _pendingMarkRead.removeAll(offenderCommentIds);
             final removedExtra = before - _comments.length;
             if (removedExtra > 0) {
               _commentsCount = math.max(0, _commentsCount - removedExtra);
@@ -2539,11 +2861,17 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       }
     } else if (mounted) {
       setState(() {
-        _comments
-          ..clear()
-          ..addAll(backup);
-        _commentsCount = prevCount;
+        int restoredCount = 0;
+        for (final restored in serverBackup) {
+          if (!_comments.any((c) => c.id == restored.id)) {
+            _comments.add(restored);
+            restoredCount++;
+          }
+        }
+        _sortCommentsAscending();
+        _commentsCount += restoredCount;
         _rootPost = _rootPost.copyWith(commentsCount: _commentsCount);
+        _readRetryToken++;
       });
       GlassToastService().showError(
         context,
@@ -3051,8 +3379,8 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
                 child: ValueListenableBuilder<bool>(
                   valueListenable: _showScrollDownFabNotifier,
                   builder: (context, showFab, _) => ScrollDownFab(
-                    visible: showFab,
-                    unreadCount: 0,
+                    visible: showFab || _unreadNewCommentsCount > 0,
+                    unreadCount: _unreadNewCommentsCount,
                     onPressed: _scrollToBottom,
                   ),
                 ),
@@ -3448,6 +3776,19 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       enabled: !_isSelectionMode && _canComment,
       child: rowWidget,
     );
+
+    if (!isMe && !comment.isRead && comment.sendStatus == 1) {
+      rowWidget = VisibleMessageDetector(
+        scopeId: _detectorScopeId,
+        retryToken: _readRetryToken,
+        enabled: _canActivelyRead,
+        messageId: comment.id,
+        onMessageSeen: () => _onCommentVisible(comment.id),
+        visibilityThreshold: 0.3,
+        visibleDuration: const Duration(milliseconds: 300),
+        child: rowWidget,
+      );
+    }
 
     final platform = Theme.of(context).platform;
     final bool isDesktop =

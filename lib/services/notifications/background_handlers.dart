@@ -207,16 +207,45 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
     case 'read_status_updated':
       final chatId = data['chat_id']?.toString() ?? '';
       if (chatId.isEmpty) return;
-      await MessageNotificationPresenter(plugin).cancelChat(chatId);
-      if (Platform.isAndroid) {
-        try {
-          await const MethodChannel('app.theaver.messenger/push_detector')
-              .invokeMethod('cancelChatNotifications', {'chat_id': chatId});
-        } catch (_) {}
-      } else if (Platform.isIOS) {
+      final badgeOnlyRaw =
+          data['badge_only']?.toString().trim().toLowerCase();
+      final badgeOnly = badgeOnlyRaw == 'true' || badgeOnlyRaw == '1';
+      final badgeCountRaw = data['badge_count']?.toString();
+      final badgeCount = int.tryParse(badgeCountRaw ?? '');
+      if (!badgeOnly) {
+        await MessageNotificationPresenter(plugin).cancelChat(chatId);
+        if (Platform.isAndroid) {
+          try {
+            await const MethodChannel('app.theaver.messenger/native_notifications')
+                .invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
+          } catch (_) {}
+          try {
+            await const MethodChannel('app.theaver.messenger/push_detector')
+                .invokeMethod('cancelChatNotifications', {'chat_id': chatId});
+          } catch (_) {}
+        } else if (Platform.isIOS) {
+          try {
+            await const MethodChannel('app.theaver.messenger/native_notifications')
+                .invokeMethod('cancelChat', <String, dynamic>{
+              'chat_id': chatId,
+            });
+          } catch (_) {}
+          if (badgeCount != null) {
+            try {
+              await const MethodChannel(
+                      'app.theaver.messenger/native_notifications')
+                  .invokeMethod('setBadgeCount', <String, dynamic>{
+                'count': badgeCount,
+              });
+            } catch (_) {}
+          }
+        }
+      } else if (Platform.isIOS && badgeCount != null) {
         try {
           await const MethodChannel('app.theaver.messenger/native_notifications')
-              .invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
+              .invokeMethod('setBadgeCount', <String, dynamic>{
+            'count': badgeCount,
+          });
         } catch (_) {}
       }
       return;

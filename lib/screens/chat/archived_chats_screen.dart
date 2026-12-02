@@ -14,6 +14,7 @@ import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
 import '../../services/draft_service.dart';
 import '../../services/glass_toast_service.dart';
+import '../../services/groups_channels_parity_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/settings_service.dart';
@@ -67,6 +68,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
       ({String action, String? userId, String? userName, Timer timer})>
       _chatTypingStates = {};
   final Map<String, List<MessageEntity>> _chatLastMessageEntities = {};
+  final Map<String, bool?> _chatLastMessageIsRead = {};
   final Map<String, String> _hydratedEntitySignatures = {};
 
   bool _isSelectMode = false;
@@ -181,7 +183,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
     final db = _db();
     for (final dbChat in dbChats) {
       final sig =
-          '${dbChat.lastMessageTime ?? ''}|${dbChat.lastMessage ?? ''}';
+          '${dbChat.lastMessageTime ?? ''}|${dbChat.lastMessage ?? ''}|${dbChat.lastReadOutboxMessageId}';
       if (_hydratedEntitySignatures[dbChat.chatId] == sig) continue;
       _hydratedEntitySignatures[dbChat.chatId] = sig;
 
@@ -189,15 +191,31 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
         try {
           final lastMsg = await db.getLastMessageForChat(dbChat.chatId);
           if (!mounted || lastMsg == null) return;
-          if (lastMsg.content == dbChat.lastMessage) {
-            final dbEntities = Message.fromDbMessage(lastMsg).entities;
-            if (dbEntities.isNotEmpty ||
-                lastMsg.createdAt == dbChat.lastMessageTime) {
-              if (mounted) {
-                setState(() {
+          final matchesTime = dbChat.lastMessageTime != null &&
+              dbChat.lastMessageTime!.isNotEmpty &&
+              lastMsg.createdAt == dbChat.lastMessageTime;
+          final matchesContent = dbChat.lastMessage != null &&
+              dbChat.lastMessage!.isNotEmpty &&
+              lastMsg.content == dbChat.lastMessage;
+          if (matchesTime || matchesContent) {
+            final parsedMsg = Message.fromDbMessage(lastMsg);
+            final dbEntities = parsedMsg.entities;
+            final lastSid = int.tryParse(lastMsg.serverId ?? '');
+            final computedIsRead = dbChat.chatType == 'saved'
+                ? true
+                : (lastMsg.sendStatus == 1 &&
+                    (parsedMsg.isRead ||
+                        (lastSid != null &&
+                            lastSid > 0 &&
+                            dbChat.lastReadOutboxMessageId > 0 &&
+                            lastSid <= dbChat.lastReadOutboxMessageId)));
+            if (mounted) {
+              setState(() {
+                if (dbEntities.isNotEmpty || matchesTime) {
                   _chatLastMessageEntities[dbChat.chatId] = dbEntities;
-                });
-              }
+                }
+                _chatLastMessageIsRead[dbChat.chatId] = computedIsRead;
+              });
             }
           }
         } catch (_) {}
@@ -283,8 +301,13 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
   }
 
   Future<void> _markAllArchivedRead(List<Chat> chats) async {
-    final unreadChats =
-        chats.where((c) => c.unreadCount > 0 || c.unreadCount == -1).toList();
+    final unreadChats = chats
+        .where((c) =>
+            c.unreadCount > 0 ||
+            c.unreadCount == -1 ||
+            c.unreadMentionsCount > 0 ||
+            c.unreadReactionsCount > 0)
+        .toList();
     if (unreadChats.isEmpty) return;
 
     final db = _db();
@@ -296,7 +319,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
 
     await db.batchMarkAsRead(ids);
     for (final id in ids) {
-      unreadProvider?.setCount(id, 0);
+      unreadProvider?.clear(id);
     }
 
     for (final chat in unreadChats) {
@@ -304,6 +327,12 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
         unawaited(ChatService.markMessagesAsRead(chatId: chat.id));
       } else if (chat.unreadCount == -1) {
         unawaited(ChatService.unmarkChatUnread(chat.id));
+      }
+      if (chat.unreadMentionsCount > 0) {
+        unawaited(GroupsChannelsParityService.markUnreadMentionsRead(chat.id));
+      }
+      if (chat.unreadReactionsCount > 0) {
+        unawaited(GroupsChannelsParityService.markUnreadReactionsRead(chat.id));
       }
     }
   }
@@ -365,7 +394,16 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
 
     final db = _db();
     final ids = chats.map((c) => c.id).toList();
+    UnreadCountProvider? unreadProvider;
+    try {
+      unreadProvider = context.read<UnreadCountProvider>();
+    } catch (_) {
+      unreadProvider = UnreadCountProvider.activeInstance;
+    }
     await db.batchSetArchived(ids, false);
+    for (final id in ids) {
+      unreadProvider?.setArchived(id, false);
+    }
     if (_isSelectMode) _exitSelectMode();
 
     bool anyFailure = false;
@@ -380,6 +418,9 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
 
     if (failedIds.isNotEmpty) {
       await db.batchSetArchived(failedIds, true);
+      for (final id in failedIds) {
+        unreadProvider?.setArchived(id, true);
+      }
     }
 
     if (!mounted) return;
@@ -395,6 +436,9 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
       onAction: () {
         unawaited(() async {
           await db.batchSetArchived(ids, true);
+          for (final id in ids) {
+            unreadProvider?.setArchived(id, true);
+          }
           for (final chat in chats) {
             await ChatService.archiveChat(chatId: chat.id);
           }
@@ -412,12 +456,15 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
       unreadProvider = context.read<UnreadCountProvider>();
     } catch (_) {}
 
-    final anyUnread =
-        chats.any((c) => c.unreadCount > 0 || c.unreadCount == -1);
+    final anyUnread = chats.any((c) =>
+        c.unreadCount > 0 ||
+        c.unreadCount == -1 ||
+        c.unreadMentionsCount > 0 ||
+        c.unreadReactionsCount > 0);
     if (anyUnread) {
       await db.batchMarkAsRead(ids);
       for (final id in ids) {
-        unreadProvider?.setCount(id, 0);
+        unreadProvider?.clear(id);
       }
       if (_isSelectMode) _exitSelectMode();
       for (final chat in chats) {
@@ -425,6 +472,16 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
           unawaited(ChatService.markMessagesAsRead(chatId: chat.id));
         } else if (chat.unreadCount == -1) {
           unawaited(ChatService.unmarkChatUnread(chat.id));
+        }
+        if (chat.unreadMentionsCount > 0) {
+          unawaited(
+            GroupsChannelsParityService.markUnreadMentionsRead(chat.id),
+          );
+        }
+        if (chat.unreadReactionsCount > 0) {
+          unawaited(
+            GroupsChannelsParityService.markUnreadReactionsRead(chat.id),
+          );
         }
       }
     } else {
@@ -473,13 +530,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
       widget.onOpenChat!(chat);
       return;
     }
-    if (chat.unreadCount == -1) {
-      unawaited(_db().updateUnreadCount(chat.id, 0));
-      try {
-        context.read<UnreadCountProvider>().setCount(chat.id, 0);
-      } catch (_) {}
-      unawaited(ChatService.unmarkChatUnread(chat.id));
-    }
+    // ChatBatchDialogs.openChat handles clearing -1 (Drift, Provider, server) once.
     ChatBatchDialogs.openChat(
       context,
       chat,
@@ -524,7 +575,10 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
 
     final canSplit = TilingLayoutController.instance.windowSize.width >=
         TilingLayoutController.kTwoColumnBreakpoint;
-    final hasUnread = chat.unreadCount > 0 || chat.unreadCount == -1;
+    final hasUnread = chat.unreadCount > 0 ||
+        chat.unreadCount == -1 ||
+        chat.unreadMentionsCount > 0 ||
+        chat.unreadReactionsCount > 0;
     final isMuted = context
         .read<NotificationSettingsProvider>()
         .isChatMuted(chat.id, chatType: chat.chatType);
@@ -707,8 +761,12 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
     List<Chat> chats,
     NotificationSettingsProvider? notifProvider,
   ) {
-    final anyArchiveUnread =
-        chats.any((c) => c.unreadCount > 0 || c.unreadCount == -1);
+    bool hasAnyUnread(Chat c) =>
+        c.unreadCount > 0 ||
+        c.unreadCount == -1 ||
+        c.unreadMentionsCount > 0 ||
+        c.unreadReactionsCount > 0;
+    final anyArchiveUnread = chats.any(hasAnyUnread);
     final selectedChats =
         chats.where((c) => _selectedChatIds.contains(c.id)).toList();
     final pinnable = selectedChats.where((c) => c.chatType != 'saved').toList();
@@ -722,8 +780,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
         muteable.every(
           (c) => notifProvider.isChatMuted(c.id, chatType: c.chatType),
         );
-    final anySelectedUnread =
-        selectedChats.any((c) => c.unreadCount > 0 || c.unreadCount == -1);
+    final anySelectedUnread = selectedChats.any(hasAnyUnread);
     final allSelected =
         chats.isNotEmpty && selectedChats.length == chats.length;
     final canSplit = TilingLayoutController.instance.windowSize.width >=
@@ -988,6 +1045,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
               ? (action: typing.action, userName: resolvedTypingName)
               : null,
           fallbackEntities: _chatLastMessageEntities[chat.id] ?? const [],
+          lastMessageIsRead: _chatLastMessageIsRead[chat.id],
           isOpenInTile: tiling.isChatOpen(chat.id),
           isFocusedInTile: tiling.focusedChatTile?.chatId == chat.id,
           swipeOverrideAction: ChatSwipeAction.archive,

@@ -1026,6 +1026,7 @@ class LinkedChatSummary {
 /// Result returned when fetching comments for a channel post.
 class PostCommentsResult {
   final Message? rootPost;
+  final String? rootMessageId;
   final List<Message> comments;
   final String? linkedChatId;
   final bool hasMore;
@@ -1035,6 +1036,7 @@ class PostCommentsResult {
 
   const PostCommentsResult({
     this.rootPost,
+    this.rootMessageId,
     this.comments = const [],
     this.linkedChatId,
     this.hasMore = false,
@@ -1060,6 +1062,7 @@ class PostCommentsResult {
     }
     return PostCommentsResult(
       rootPost: parsedRoot,
+      rootMessageId: _nonEmptyString(json['root_message_id']),
       comments: parsedComments,
       linkedChatId: _nonEmptyString(json['linked_chat_id']),
       hasMore: json['has_more'] == true,
@@ -1431,6 +1434,8 @@ class Chat {
   final bool isMember;
   final String? lastMessageSenderId;
   final String? lastMessageSenderName;
+  final String? lastMessageId;
+  final bool? lastMessageIsRead;
   final bool hasActiveCall;
   final String? activeCallId;
   final GroupDefaultPermissions? defaultPermissions;
@@ -1489,6 +1494,8 @@ class Chat {
     this.isMember = true,
     this.lastMessageSenderId,
     this.lastMessageSenderName,
+    this.lastMessageId,
+    this.lastMessageIsRead,
     this.hasActiveCall = false,
     this.activeCallId,
     this.defaultPermissions,
@@ -1810,6 +1817,10 @@ class Chat {
       isMember: parsedIsMember,
       lastMessageSenderId: parsedLastSenderId,
       lastMessageSenderName: resolvedLastSenderName,
+      lastMessageId: _nonEmptyString(json['last_message_id']),
+      lastMessageIsRead: json.containsKey('last_message_is_read')
+          ? _parseBoolFlag(json['last_message_is_read'])
+          : null,
       hasActiveCall:
           _parseBoolFlag(json['has_active_call']) || parsedActiveCallId != null,
       activeCallId: parsedActiveCallId,
@@ -2081,6 +2092,9 @@ class Chat {
     bool? isMember,
     String? lastMessageSenderId,
     String? lastMessageSenderName,
+    String? lastMessageId,
+    bool? lastMessageIsRead,
+    bool clearLastMessageIsRead = false,
     bool? hasActiveCall,
     String? activeCallId,
     bool clearActiveCallId = false,
@@ -2167,6 +2181,10 @@ class Chat {
       lastMessageSenderId: lastMessageSenderId ?? this.lastMessageSenderId,
       lastMessageSenderName:
           lastMessageSenderName ?? this.lastMessageSenderName,
+      lastMessageId: lastMessageId ?? this.lastMessageId,
+      lastMessageIsRead: clearLastMessageIsRead
+          ? null
+          : (lastMessageIsRead ?? this.lastMessageIsRead),
       hasActiveCall: hasActiveCall ?? this.hasActiveCall,
       activeCallId:
           clearActiveCallId ? null : (activeCallId ?? this.activeCallId),
@@ -3218,7 +3236,7 @@ class Message {
         return (raw != null && raw.isNotEmpty) ? raw : null;
       }(),
       replyToMessageId: json['reply_to_message_id']?.toString(),
-      isRead: (json['is_read'] ?? false) || parsedReadAt != null,
+      isRead: json['is_read'] == true,
       readAt: parsedReadAt,
       listenedAt: parsedListenedAt,
       isListened: parsedIsListened,
@@ -3507,7 +3525,7 @@ class Message {
           ? model.fileName!.trim()
           : null,
       replyToMessageId: model.replyToMessageId,
-      isRead: model.isRead || dbReadAt != null,
+      isRead: model.isRead,
       readAt: dbReadAt,
       listenedAt: dbListenedAt,
       isListened: dbIsListened,
@@ -5270,13 +5288,14 @@ class ChatService {
     }
   }
 
-  /// Marks all messages in a chat as read.
+  /// Marks all messages in a chat (or topic / comment thread) as read.
   ///
   /// [chatId] - The ID of the chat
   static Future<Map<String, dynamic>> markMessagesAsRead({
     required String chatId,
     String? chatTitle,
     int? topicId,
+    int? threadRootMessageId,
   }) async {
     try {
       final token = await AuthService.getToken();
@@ -5284,22 +5303,50 @@ class ChatService {
         return {'success': false, 'message': 'Not authenticated'};
       }
 
-      final query = (topicId != null && topicId > 0) ? '?topic_id=$topicId' : '';
+      final qParams = <String>[];
+      if (topicId != null && topicId > 0) {
+        qParams.add('topic_id=$topicId');
+      }
+      if (threadRootMessageId != null && threadRootMessageId > 0) {
+        qParams.add('thread_root_message_id=$threadRootMessageId');
+      }
+      final query = qParams.isEmpty ? '' : '?${qParams.join('&')}';
+      final deviceId = await _resolveDeviceId();
       final response = await http.post(
         Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/messages/read$query'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
+          if (deviceId != null && deviceId.isNotEmpty) 'X-Device-ID': deviceId,
         },
       );
 
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
-        NotificationService().cancelChatNotifications(chatId, chatTitle: chatTitle);
+        final remainingUnread = _parseIntValue(data['unread_count']);
+        final inboxHwm = _parseIntValue(data['last_read_inbox_message_id']);
+        if (remainingUnread == 0) {
+          NotificationService().cancelChatNotifications(chatId, chatTitle: chatTitle);
+        }
+        if (inboxHwm > 0 && (threadRootMessageId == null || threadRootMessageId <= 0)) {
+          try {
+            final myUserId = await AuthService.getUserId();
+            await AppDatabase().markIncomingMessagesReadUpTo(
+              chatId,
+              myUserId,
+              inboxHwm,
+              topicId: topicId,
+            );
+            if (topicId == null || topicId <= 0) {
+              await AppDatabase().updateLastReadInboxMessageId(chatId, inboxHwm);
+            }
+          } catch (_) {}
+        }
         return {
           'success': true,
-          'marked_count': data['marked_count'] ?? 0,
-          'unread_count': data['unread_count'] ?? 0,
+          'marked_count': _parseIntValue(data['marked_count']),
+          'unread_count': remainingUnread,
+          'last_read_inbox_message_id': inboxHwm,
           'message': data['message'] ?? 'Messages marked as read',
         };
       } else {
@@ -5787,11 +5834,36 @@ class ChatService {
     required String chatId,
     required String messageId,
     int? topicId,
+    int? threadRootMessageId,
   }) async {
     try {
+      final parsedMsgId = int.tryParse(messageId.trim());
+      if (parsedMsgId == null || parsedMsgId <= 0) {
+        return {'success': false, 'message': 'Invalid message ID'};
+      }
+
       final token = await AuthService.getToken();
       if (token == null) {
         return {'success': false, 'message': 'Not authenticated'};
+      }
+
+      Future<void> persistLocalReadState(int inboxHwm) async {
+        if (inboxHwm <= 0 ||
+            (threadRootMessageId != null && threadRootMessageId > 0)) {
+          return;
+        }
+        try {
+          final myUserId = await AuthService.getUserId();
+          await AppDatabase().markIncomingMessagesReadUpTo(
+            chatId,
+            myUserId,
+            inboxHwm,
+            topicId: topicId,
+          );
+          if (topicId == null || topicId <= 0) {
+            await AppDatabase().updateLastReadInboxMessageId(chatId, inboxHwm);
+          }
+        } catch (_) {}
       }
 
       if (WebSocketService().isConnected) {
@@ -5802,55 +5874,85 @@ class ChatService {
               'chat_id': chatId,
               'max_id': messageId,
               if (topicId != null && topicId > 0) 'topic_id': topicId,
+              if (threadRootMessageId != null && threadRootMessageId > 0)
+                'thread_root_message_id': threadRootMessageId,
             },
           );
-          return {
+          final inboxHwm = _parseIntValue(
+            rpcResult['last_read_inbox_message_id'],
+            defaultValue: parsedMsgId,
+          );
+          await persistLocalReadState(inboxHwm);
+          final out = <String, dynamic>{
             'success': true,
-            'marked_count': rpcResult['marked_count'] ?? 0,
-            'unread_count': rpcResult['unread_count'] ?? 0,
-            'last_read_inbox_message_id':
-                rpcResult['last_read_inbox_message_id'] ??
-                    int.tryParse(messageId) ??
-                    0,
+            'marked_count': _parseIntValue(rpcResult['marked_count']),
+            'unread_count': _parseIntValue(rpcResult['unread_count']),
+            'last_read_inbox_message_id': inboxHwm,
             'message': 'Messages marked as read',
           };
+          if (rpcResult.containsKey('topic_unread_count') &&
+              rpcResult['topic_unread_count'] != null) {
+            out['topic_unread_count'] =
+                _parseIntValue(rpcResult['topic_unread_count']);
+          }
+          return out;
         } on WsRpcException catch (e) {
-          if (e.statusCode != 503 && e.statusCode != 504) {
+          // Only abort immediately on explicit client/auth errors; fall back to HTTP for 5xx/timeouts.
+          if (e.statusCode >= 400 && e.statusCode < 500) {
             return {
               'success': false,
+              'status_code': e.statusCode,
+              'permanent_error': true,
               'message': e.description,
             };
           }
         } catch (_) {}
       }
 
+      final deviceId = await _resolveDeviceId();
       final response = await http.post(
         Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/messages/read-up-to'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
+          if (deviceId != null && deviceId.isNotEmpty) 'X-Device-ID': deviceId,
         },
         body: jsonEncode({
           'message_id': messageId,
           if (topicId != null && topicId > 0) 'topic_id': topicId,
+          if (threadRootMessageId != null && threadRootMessageId > 0)
+            'thread_root_message_id': threadRootMessageId,
         }),
       );
 
-      final data = jsonDecode(response.body);
+      final dynamic rawDecoded =
+          response.body.isNotEmpty ? jsonDecode(response.body) : const {};
+      final data = rawDecoded is Map ? rawDecoded : const <String, dynamic>{};
       if (response.statusCode == 200 && data['success'] == true) {
-        return {
+        final inboxHwm = _parseIntValue(
+          data['last_read_inbox_message_id'],
+          defaultValue: parsedMsgId,
+        );
+        await persistLocalReadState(inboxHwm);
+        final out = <String, dynamic>{
           'success': true,
-          'marked_count': data['marked_count'] ?? 0,
-          'unread_count': data['unread_count'] ?? 0,
-          'last_read_inbox_message_id':
-              data['last_read_inbox_message_id'] ??
-                  int.tryParse(messageId) ??
-                  0,
+          'marked_count': _parseIntValue(data['marked_count']),
+          'unread_count': _parseIntValue(data['unread_count']),
+          'last_read_inbox_message_id': inboxHwm,
           'message': data['message'] ?? 'Messages marked as read',
         };
+        if (data.containsKey('topic_unread_count') &&
+            data['topic_unread_count'] != null) {
+          out['topic_unread_count'] =
+              _parseIntValue(data['topic_unread_count']);
+        }
+        return out;
       } else {
         return {
           'success': false,
+          'status_code': response.statusCode,
+          'permanent_error':
+              response.statusCode >= 400 && response.statusCode < 500,
           'message': data['message'] ?? 'Failed to mark messages as read',
         };
       }
@@ -5887,7 +5989,10 @@ class ChatService {
       if (response.statusCode == 200 && data['success'] == true) {
         return {
           'success': true,
-          'unread_count': data['unread_count'] ?? 0,
+          'unread_count': _parseIntValue(data['unread_count']),
+          'is_marked_unread': _parseBoolFlag(data['is_marked_unread']),
+          'topic_is_marked_unread':
+              _parseBoolFlag(data['topic_is_marked_unread']),
           'unread_mentions_count':
               _parseIntValue(data['unread_mentions_count']),
           'unread_reactions_count':
@@ -5895,9 +6000,10 @@ class ChatService {
           'first_unread_message_id': data['first_unread_message_id'],
           'first_unread_message_created_at':
               data['first_unread_message_created_at'],
-          'last_read_inbox_message_id': data['last_read_inbox_message_id'] ?? 0,
+          'last_read_inbox_message_id':
+              _parseIntValue(data['last_read_inbox_message_id']),
           'last_read_outbox_message_id':
-              data['last_read_outbox_message_id'] ?? 0,
+              _parseIntValue(data['last_read_outbox_message_id']),
         };
       } else {
         return {
@@ -6759,18 +6865,35 @@ class ChatService {
 
     if (event.type == WebSocketEventType.unreadBadgesUpdated ||
         rawType == 'unread_badges_updated') {
-      if (chatId.isNotEmpty) {
-        final mentionsCnt = _parseIntValue(event.data['unread_mentions_count']);
-        final reactionsCnt =
-            _parseIntValue(event.data['unread_reactions_count']);
-        try {
-          await targetDb.updateChatUnreadBadges(
-            chatId,
-            unreadMentionsCount: mentionsCnt,
-            unreadReactionsCount: reactionsCnt,
-          );
-        } catch (e) {
-          debugPrint('ChatService WS unread_badges_updated DB error: $e');
+      final hasTopicScope =
+          event.data['topic_id'] != null &&
+          event.data['topic_id'].toString().trim().isNotEmpty;
+      if (chatId.isNotEmpty && !hasTopicScope) {
+        final int? mentionsCnt = event.data.containsKey('unread_mentions_count')
+            ? _parseIntValue(event.data['unread_mentions_count'])
+            : null;
+        final int? reactionsCnt =
+            event.data.containsKey('unread_reactions_count')
+                ? _parseIntValue(event.data['unread_reactions_count'])
+                : null;
+        if (mentionsCnt != null || reactionsCnt != null) {
+          if (CommunityService.isCommunityChannelId(chatId)) {
+            CommunityService.updateChannelBadges(
+              chatId,
+              unreadMentionsCount: mentionsCnt,
+              unreadReactionsCount: reactionsCnt,
+            );
+          } else {
+            try {
+              await targetDb.updateChatUnreadBadges(
+                chatId,
+                unreadMentionsCount: mentionsCnt,
+                unreadReactionsCount: reactionsCnt,
+              );
+            } catch (e) {
+              debugPrint('ChatService WS unread_badges_updated DB error: $e');
+            }
+          }
         }
       }
       _realtimeController.add(ChatRealtimeUpdate(
@@ -6944,7 +7067,7 @@ class ChatService {
             await targetDb.deleteChat(chatId);
             await targetDb.deleteMessagesForChat(chatId);
             if (CommunityService.isCommunityChannelId(chatId)) {
-              CommunityService.resetChannelUnread(chatId);
+              CommunityService.clearChannelAllUnread(chatId);
             } else {
               UnreadCountProvider.activeInstance?.clear(chatId);
             }
@@ -6973,6 +7096,11 @@ class ChatService {
         try {
           await targetDb.deleteChat(chatId);
           await targetDb.deleteMessagesForChat(chatId);
+          if (CommunityService.isCommunityChannelId(chatId)) {
+            CommunityService.clearChannelAllUnread(chatId);
+          } else {
+            UnreadCountProvider.activeInstance?.clear(chatId);
+          }
         } catch (e) {
           debugPrint('ChatService WS chat_deleted DB error: $e');
         }
@@ -7064,6 +7192,8 @@ class ChatService {
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 && data is Map && data['success'] == true) {
         DraftService().cancelPendingPublish(chatId);
+        UnreadCountProvider.activeInstance?.clear(chatId);
+        NotificationService().cancelChatNotifications(chatId);
         try {
           await AppDatabase().deleteChat(chatId);
           await AppDatabase().deleteMessagesForChat(chatId);
@@ -7083,7 +7213,7 @@ class ChatService {
   }
 
   /// Records message views in a channel/group (`POST /api/chats/:id/messages/views`).
-  static Future<void> recordMessageViews({
+  static Future<bool> recordMessageViews({
     required String chatId,
     required List<String> messageIds,
   }) async {
@@ -7092,12 +7222,13 @@ class ChatService {
         .where((e) => e.isNotEmpty)
         .toSet()
         .toList();
-    if (cleaned.isEmpty) return;
+    if (cleaned.isEmpty) return true;
 
     try {
       final headers = await _authHeaders();
-      if (headers == null) return;
+      if (headers == null) return false;
 
+      bool allSucceeded = true;
       for (var i = 0; i < cleaned.length; i += 50) {
         final chunk = cleaned.sublist(
           i,
@@ -7130,10 +7261,14 @@ class ChatService {
               } catch (_) {}
             }
           }
+        } else {
+          allSucceeded = false;
         }
       }
+      return allSucceeded;
     } catch (e) {
       debugPrint('Record message views error: $e');
+      return false;
     }
   }
 

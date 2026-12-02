@@ -1476,6 +1476,22 @@ class ForumTopicChipStrip extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (topic.unreadMentionsCount > 0) ...[
+                    const SizedBox(width: 5),
+                    iconoir.AtSign(
+                      width: 13,
+                      height: 13,
+                      color: palette.primary,
+                    ),
+                  ],
+                  if (topic.unreadReactionsCount > 0) ...[
+                    const SizedBox(width: 4),
+                    iconoir.HeartSolid(
+                      width: 13,
+                      height: 13,
+                      color: palette.primary,
+                    ),
+                  ],
                   if (topic.unreadCount > 0) ...[
                     const SizedBox(width: 6),
                     Container(
@@ -1488,12 +1504,22 @@ class ForumTopicChipStrip extends StatelessWidget {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        '${topic.unreadCount}',
+                        topic.unreadCount > 99 ? '99+' : '${topic.unreadCount}',
                         style: TextStyle(
                           color: palette.unreadBadgeText,
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
                         ),
+                      ),
+                    ),
+                  ] else if (topic.isMarkedUnread) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: palette.unreadBadge,
+                        shape: BoxShape.circle,
                       ),
                     ),
                   ],

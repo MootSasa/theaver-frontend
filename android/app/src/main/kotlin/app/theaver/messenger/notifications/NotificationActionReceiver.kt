@@ -139,10 +139,23 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             put("reply_to_message_id", threadRootId.toString())
                         }
                     }
-                    val sent = post("$base/api/chats/$chatId/messages", token, deviceId, body.toString(), deadlineMs)
+                    val sent = post("$base/api/chats/$chatId/messages", token, deviceId, body.toString(), deadlineMs).ok
                     if (sent) {
+                        var readMarked = false
+                        var remainingUnread = 0
                         if (deadlineMs - SystemClock.elapsedRealtime() >= 800L) {
-                            post(readUrl, token, deviceId, null, deadlineMs)
+                            val readResp = post(readUrl, token, deviceId, null, deadlineMs)
+                            if (readResp.ok) {
+                                readMarked = true
+                                remainingUnread = readResp.unreadCount ?: 0
+                            }
+                        }
+                        if (readMarked) {
+                            NativeNotificationsChannel.notifyChatDismissed(
+                                chatId = chatId,
+                                markedRead = true,
+                                remainingUnread = remainingUnread,
+                            )
                         }
                         ChatNotificationRenderer.appendOwnReply(appContext, chatId, replyText)
                     } else {
@@ -151,9 +164,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     }
                     settledUi = true
                 } else {
-                    val marked = post(readUrl, token, deviceId, null, deadlineMs)
-                    if (marked) {
-                        ChatNotificationRenderer.cancelChat(appContext, chatId)
+                    val readResp = post(readUrl, token, deviceId, null, deadlineMs)
+                    if (readResp.ok) {
+                        val remainingUnread = readResp.unreadCount ?: 0
+                        NativeNotificationsChannel.notifyChatDismissed(
+                            chatId = chatId,
+                            markedRead = true,
+                            remainingUnread = remainingUnread,
+                        )
+                        if (remainingUnread <= 0) {
+                            ChatNotificationRenderer.cancelChat(appContext, chatId)
+                        } else {
+                            // Multi-topic forum or thread still has unread messages elsewhere:
+                            // clear busy spinner without wiping notifications from other topics.
+                            ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                        }
                     } else {
                         // Keep unread notifications visible if network/auth failed.
                         ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
@@ -181,17 +206,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
     }
 
+    private data class PostResult(val ok: Boolean, val unreadCount: Int? = null)
+
     private fun post(
         url: String,
         token: String,
         deviceId: String,
         json: String?,
         deadlineMs: Long = SystemClock.elapsedRealtime() + 7_500L,
-    ): Boolean {
+    ): PostResult {
         val remainingMs = (deadlineMs - SystemClock.elapsedRealtime()).toInt()
         if (remainingMs <= 500) {
             Log.w(TAG, "POST $url skipped: receiver deadline exhausted")
-            return false
+            return PostResult(false)
         }
         val connTimeout = (remainingMs / 2).coerceIn(250, 2_500)
         val rdTimeout = (remainingMs - connTimeout).coerceIn(250, 4_000)
@@ -209,11 +236,24 @@ class NotificationActionReceiver : BroadcastReceiver() {
         return try {
             if (json != null) conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
-            if (code !in 200..299) Log.w(TAG, "POST $url -> $code")
-            code in 200..299
+            if (code !in 200..299) {
+                Log.w(TAG, "POST $url -> $code")
+                return PostResult(false)
+            }
+            var parsedUnread: Int? = null
+            try {
+                val respText = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (respText.isNotEmpty()) {
+                    val obj = JSONObject(respText)
+                    if (obj.has("unread_count") && !obj.isNull("unread_count")) {
+                        parsedUnread = obj.optInt("unread_count")
+                    }
+                }
+            } catch (_: Throwable) {}
+            PostResult(true, parsedUnread)
         } catch (e: Throwable) {
             Log.w(TAG, "POST $url failed: ${e.message}")
-            false
+            PostResult(false)
         } finally {
             conn.disconnect()
         }

@@ -237,10 +237,20 @@ class ChatRealtimeManager {
         final readerId = event.data['reader_id']?.toString();
         final readAt = event.data['read_at']?.toString();
         final rawOutboxHwm =
-            event.data['last_read_outbox_message_id'] ?? event.data['max_id'];
+            event.data['up_to_message_id'] ??
+            event.data['last_read_outbox_message_id'] ??
+            event.data['max_id'];
         final outboxHwm = rawOutboxHwm is num
             ? rawOutboxHwm.toInt()
             : int.tryParse(rawOutboxHwm?.toString() ?? '');
+        final rawTopicId = event.data['topic_id'];
+        final topicId = rawTopicId is num
+            ? rawTopicId.toInt()
+            : int.tryParse(rawTopicId?.toString() ?? '');
+        final rawThreadRoot = event.data['thread_root_message_id'];
+        final threadRootId = rawThreadRoot is num
+            ? rawThreadRoot.toInt()
+            : int.tryParse(rawThreadRoot?.toString() ?? '');
         final myUserId = WebSocketService().currentUserId;
         if (readChatId != null &&
             myUserId != null &&
@@ -252,12 +262,16 @@ class ChatRealtimeManager {
                 myUserId,
                 outboxHwm,
                 readAt: readAt,
+                topicId: topicId,
+                threadRootMessageId: threadRootId,
               );
             } else {
               await AppDatabase().markMessagesAsRead(
                 readChatId,
                 myUserId,
                 readAt: readAt,
+                topicId: topicId,
+                threadRootMessageId: threadRootId,
               );
             }
           } catch (_) {}
@@ -298,7 +312,10 @@ class ChatRealtimeManager {
 
       case WebSocketEventType.unreadCountUpdated:
         final unreadChatId = event.data['chat_id']?.toString();
-        final unreadCount = event.data['unread_count'] as int? ?? 0;
+        final rawUnread = event.data['unread_count'];
+        final unreadCount = rawUnread is num
+            ? rawUnread.toInt()
+            : (int.tryParse(rawUnread?.toString() ?? '') ?? 0);
         final rawInboxHwm = event.data['last_read_inbox_message_id'];
         final inboxHwm = rawInboxHwm is num
             ? rawInboxHwm.toInt()
@@ -312,10 +329,16 @@ class ChatRealtimeManager {
           } else {
             try {
               if (inboxHwm != null && inboxHwm > 0) {
+                final myUid = await AuthService.getUserId();
                 await AppDatabase().updateChatReadHwm(
                   unreadChatId,
                   lastReadInboxMessageId: inboxHwm,
                   unreadCount: unreadCount,
+                );
+                await AppDatabase().markIncomingMessagesReadUpTo(
+                  unreadChatId,
+                  myUid,
+                  inboxHwm,
                 );
               } else {
                 await AppDatabase()
@@ -505,7 +528,7 @@ class ChatRealtimeManager {
             );
           } catch (_) {}
           if (CommunityService.isCommunityChannelId(clearedChatId)) {
-            CommunityService.resetChannelUnread(clearedChatId);
+            CommunityService.clearChannelAllUnread(clearedChatId);
           } else {
             UnreadCountProvider.activeInstance?.setCount(clearedChatId, 0);
           }
@@ -535,8 +558,13 @@ class ChatRealtimeManager {
         break;
 
       case WebSocketEventType.chatUnreadMarked:
+        final rawTopicId = event.data['topic_id']?.toString().trim() ?? '';
+        if (rawTopicId.isNotEmpty && rawTopicId != '0') {
+          break;
+        }
         final markChatId = event.data['chat_id']?.toString();
-        final isMarked = event.data['is_marked_unread'] == true;
+        final isMarked = event.data['is_marked_unread'] == true ||
+            event.data['is_marked_unread'] == 1;
         if (markChatId != null && markChatId.isNotEmpty) {
           try {
             final dbChat = await AppDatabase().getChat(markChatId);
@@ -547,10 +575,8 @@ class ChatRealtimeManager {
             }
           } catch (_) {}
         }
-        _dispatchForChat(
-          markChatId,
-          (s) => s.onUnreadCountUpdated?.call(event),
-        );
+        // Do NOT forward chatUnreadMarked into onUnreadCountUpdated: this payload
+        // omits `unread_count` and screens would otherwise parse `?? 0`, wiping -1 or >0!
         break;
 
       case WebSocketEventType.messageBurned:
@@ -921,7 +947,10 @@ class ChatRealtimeManager {
             (currentUserId != null &&
                 currentUserId.isNotEmpty &&
                 senderId == currentUserId);
-        if (!isChatVisible && !isOwnMsg && messageType != 'system') {
+        if (!isChatVisible &&
+            !isOwnMsg &&
+            !isThreadComment &&
+            messageType != 'system') {
           CommunityService.incrementChannelUnread(chatId);
         }
       } else if (existing == null && !isThreadComment) {
@@ -1114,8 +1143,14 @@ class ChatRealtimeManager {
     final chatData = event.data['chat'] as Map<String, dynamic>? ?? event.data;
     final chatId = chatData['chat_id']?.toString() ?? chatData['id']?.toString();
     if (chatId == null) return;
+    final chatType = chatData['chat_type']?.toString() ?? 'private';
+    if (chatData['community_id'] != null ||
+        event.data['community_id'] != null ||
+        chatType == 'community_channel' ||
+        CommunityService.isCommunityChannelId(chatId)) {
+      return;
+    }
     try {
-      final chatType = chatData['chat_type']?.toString() ?? 'private';
       final showAuthor = chatData.containsKey('show_author_profiles')
           ? (chatData['show_author_profiles'] == true ||
               chatData['show_author_profiles'] == 1)
@@ -1150,6 +1185,16 @@ class ChatRealtimeManager {
           ? ContactsService.resolvePeerName(lastSenderId, rawLastSenderName)
           : rawLastSenderName;
 
+      final parsedUnread = chatData['unread_count'] is num
+          ? (chatData['unread_count'] as num).toInt()
+          : (int.tryParse(chatData['unread_count']?.toString() ?? '') ?? 0);
+      final isMarkedUnread = chatData['is_marked_unread'] == true ||
+          chatData['is_marked_unread'] == 1;
+      final effectiveNewChatUnread =
+          (parsedUnread == 0 && isMarkedUnread) ? -1 : parsedUnread;
+      final isArchived =
+          chatData['is_archived'] == true || chatData['is_archived'] == 1;
+
       await AppDatabase().saveChat(ChatsCompanion(
         chatId: drift.Value(chatId),
         chatType: drift.Value(chatType),
@@ -1163,10 +1208,13 @@ class ChatRealtimeManager {
         lastMessageGroupedId: drift.Value(chatData['last_message_grouped_id']?.toString()),
         otherUserId: drift.Value(otherUid),
         updatedAt: drift.Value(chatData['updated_at']?.toString() ?? DateTime.now().toIso8601String()),
-        unreadCount: drift.Value(chatData['unread_count'] as int? ?? 0),
+        unreadCount: drift.Value(effectiveNewChatUnread),
         isOnline: drift.Value(chatData['is_online'] == true),
         lastSeen: drift.Value(chatData['last_seen']?.toString()),
-        isPinned: drift.Value(chatData['is_pinned'] == true),
+        isPinned: drift.Value(
+          chatData['is_pinned'] == true || chatData['is_pinned'] == 1,
+        ),
+        isArchived: drift.Value(isArchived),
         showAuthorProfiles: drift.Value(showAuthor),
         signMessages: drift.Value(
           chatData['sign_messages'] == true || chatData['sign_messages'] == 1,
@@ -1201,6 +1249,14 @@ class ChatRealtimeManager {
                 _extractPinnedIds(chatData['pinned_message_ids'])))
             : const drift.Value.absent(),
       ));
+      if (chatType != 'community') {
+        UnreadCountProvider.activeInstance?.setArchived(chatId, isArchived);
+        UnreadCountProvider.activeInstance?.setCount(
+          chatId,
+          effectiveNewChatUnread,
+          chatType: chatType,
+        );
+      }
     } catch (e) {
       debugPrint('ChatRealtimeManager: Error saving new chat to Drift: $e');
     }
@@ -1246,20 +1302,28 @@ class ChatRealtimeManager {
               : event.data['avatar_url']?.toString())
           : existing.avatarUrl;
 
+      final rawUnreadVal = event.data['unread_count'];
+      final parsedUnreadCount = event.data.containsKey('unread_count')
+          ? (rawUnreadVal is num
+              ? rawUnreadVal.toInt()
+              : (int.tryParse(rawUnreadVal?.toString() ?? '') ??
+                  existing.unreadCount))
+          : existing.unreadCount;
+      final parsedIsArchived = event.data.containsKey('is_archived')
+          ? (event.data['is_archived'] == true ||
+              event.data['is_archived'] == 1)
+          : existing.isArchived;
+
       final companion = ChatsCompanion(
-        chatId: drift.Value(chatId),
         name: drift.Value(resolvedName),
         avatarUrl: drift.Value(resolvedAvatar),
-        unreadCount: event.data.containsKey('unread_count')
-            ? drift.Value(event.data['unread_count'] as int? ?? existing.unreadCount)
-            : drift.Value(existing.unreadCount),
+        unreadCount: drift.Value(parsedUnreadCount),
         isPinned: event.data.containsKey('is_pinned')
-            ? drift.Value(event.data['is_pinned'] as bool? ?? existing.isPinned)
-            : drift.Value(existing.isPinned),
-        isArchived: event.data.containsKey('is_archived')
             ? drift.Value(
-                event.data['is_archived'] == true || event.data['is_archived'] == 1)
-            : drift.Value(existing.isArchived),
+                event.data['is_pinned'] == true || event.data['is_pinned'] == 1,
+              )
+            : drift.Value(existing.isPinned),
+        isArchived: drift.Value(parsedIsArchived),
         updatedAt: event.data.containsKey('updated_at')
             ? drift.Value(event.data['updated_at'].toString())
             : drift.Value(existing.updatedAt),
@@ -1311,7 +1375,17 @@ class ChatRealtimeManager {
                 _extractPinnedIds(event.data['pinned_message_ids'])))
             : drift.Value(existing.pinnedMessageIdsJson),
       );
-      await AppDatabase().saveChat(companion);
+      await AppDatabase().updateChat(chatId, companion);
+      if (event.data.containsKey('unread_count') &&
+          !CommunityService.isCommunityChannelId(chatId)) {
+        UnreadCountProvider.activeInstance?.setCount(chatId, parsedUnreadCount);
+      }
+      if (event.data.containsKey('is_archived')) {
+        UnreadCountProvider.activeInstance?.setArchived(
+          chatId,
+          parsedIsArchived,
+        );
+      }
     } catch (e) {
       debugPrint('ChatRealtimeManager: Error updating chat in Drift: $e');
     }

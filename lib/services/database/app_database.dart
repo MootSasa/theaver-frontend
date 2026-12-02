@@ -702,13 +702,24 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
-  /// Реактивный подсчёт общего числа непрочитанных сообщений
+  /// Реактивный подсчёт общего числа непрочитанных сообщений (маркер -1 считается как +1)
   Stream<int> watchTotalUnread() {
-    final sumCol = chats.unreadCount.sum();
-    final query = selectOnly(chats)
-      ..addColumns([sumCol])
-      ..where(chats.chatType.isNotValue('community') & chats.chatType.isNotValue('community_channel'));
-    return query.watchSingleOrNull().map((row) => row?.read(sumCol) ?? 0);
+    final query = select(chats)
+      ..where((t) =>
+          t.isArchived.equals(false) &
+          t.chatType.isNotValue('community') &
+          t.chatType.isNotValue('community_channel'));
+    return query.watch().map((rows) {
+      int total = 0;
+      for (final row in rows) {
+        if (row.unreadCount == -1) {
+          total += 1;
+        } else if (row.unreadCount > 0) {
+          total += row.unreadCount;
+        }
+      }
+      return total;
+    });
   }
 
   /// Получить все чаты, отсортированные по updatedAt (убывание)
@@ -867,12 +878,17 @@ class AppDatabase extends _$AppDatabase {
         .write(ChatsCompanion(isPinned: Value(isPinned)));
   }
 
-  /// Пакетная отметка чатов как прочитанные
+  /// Пакетная отметка чатов как прочитанные (сбрасывает счётчик, упоминания и реакции)
   Future<void> batchMarkAsRead(List<String> chatIds) async {
     if (chatIds.isEmpty) return;
     await ensureInitialized();
-    await (update(chats)..where((t) => t.chatId.isIn(chatIds)))
-        .write(const ChatsCompanion(unreadCount: Value(0)));
+    await (update(chats)..where((t) => t.chatId.isIn(chatIds))).write(
+      const ChatsCompanion(
+        unreadCount: Value(0),
+        unreadMentionsCount: Value(0),
+        unreadReactionsCount: Value(0),
+      ),
+    );
   }
 
   /// Пакетное перемещение чатов в архив или из архива со сбросом закрепа
@@ -1825,21 +1841,51 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
-  /// Обновить счётчики непрочитанных упоминаний и реакций в чате
+  /// Обновить счётчики непрочитанных упоминаний и/или реакций в чате
   Future<void> updateChatUnreadBadges(
     String chatId, {
-    required int unreadMentionsCount,
-    required int unreadReactionsCount,
+    int? unreadMentionsCount,
+    int? unreadReactionsCount,
   }) async {
     if (chatId.isEmpty) return;
+    if (unreadMentionsCount == null && unreadReactionsCount == null) return;
     await ensureInitialized();
     await (update(chats)..where((t) => t.chatId.equals(chatId))).write(
       ChatsCompanion(
-        unreadMentionsCount:
-            Value(unreadMentionsCount < 0 ? 0 : unreadMentionsCount),
-        unreadReactionsCount:
-            Value(unreadReactionsCount < 0 ? 0 : unreadReactionsCount),
+        unreadMentionsCount: unreadMentionsCount != null
+            ? Value(unreadMentionsCount < 0 ? 0 : unreadMentionsCount)
+            : const Value.absent(),
+        unreadReactionsCount: unreadReactionsCount != null
+            ? Value(unreadReactionsCount < 0 ? 0 : unreadReactionsCount)
+            : const Value.absent(),
       ),
+    );
+  }
+
+  /// Монотонно обновить High-Water Mark прочитанных входящих сообщений чата
+  Future<void> updateLastReadInboxMessageId(String chatId, int inboxHwm) async {
+    if (chatId.isEmpty || inboxHwm <= 0) return;
+    await ensureInitialized();
+    final existing = await getChat(chatId);
+    if (existing == null || inboxHwm <= existing.lastReadInboxMessageId) return;
+    await (update(chats)..where((t) => t.chatId.equals(chatId))).write(
+      ChatsCompanion(lastReadInboxMessageId: Value(inboxHwm)),
+    );
+  }
+
+  /// Монотонно обновить High-Water Mark прочитанных исходящих сообщений чата
+  Future<void> updateLastReadOutboxMessageId(
+    String chatId,
+    int outboxHwm,
+  ) async {
+    if (chatId.isEmpty || outboxHwm <= 0) return;
+    await ensureInitialized();
+    final existing = await getChat(chatId);
+    if (existing == null || outboxHwm <= existing.lastReadOutboxMessageId) {
+      return;
+    }
+    await (update(chats)..where((t) => t.chatId.equals(chatId))).write(
+      ChatsCompanion(lastReadOutboxMessageId: Value(outboxHwm)),
     );
   }
 
@@ -1896,11 +1942,14 @@ class AppDatabase extends _$AppDatabase {
     await (delete(messages)..where((t) => t.chatId.equals(chatId))).go();
   }
 
-  /// Пометить сообщения как прочитанные (отправителя в чате) с сохранением времени прочтения read_at
+  /// Пометить отправленные сообщения (sendStatus == 1) как прочитанные (отправителя в чате) с сохранением времени прочтения read_at
   Future<void> markMessagesAsRead(
     String chatId,
     String senderId, {
     String? readAt,
+    int? upToMessageId,
+    int? topicId,
+    int? threadRootMessageId,
   }) async {
     await ensureInitialized();
     final effectiveReadAt = readAt ?? DateTime.now().toUtc().toIso8601String();
@@ -1908,13 +1957,34 @@ class AppDatabase extends _$AppDatabase {
           ..where((t) =>
               t.chatId.equals(chatId) &
               t.senderId.equals(senderId) &
+              t.sendStatus.equals(1) &
               t.isRead.equals(false)))
         .get();
 
     if (unreadMsgs.isEmpty) return;
 
+    final toMark = unreadMsgs.where((msg) {
+      if (topicId != null && topicId > 0 && msg.topicId != topicId) {
+        return false;
+      }
+      if (threadRootMessageId != null &&
+          threadRootMessageId > 0 &&
+          msg.threadRootMessageId != threadRootMessageId.toString()) {
+        return false;
+      }
+      if (upToMessageId != null && upToMessageId > 0) {
+        final sid = int.tryParse(msg.serverId ?? '');
+        if (sid == null || sid <= 0 || sid > upToMessageId) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+
+    if (toMark.isEmpty) return;
+
     await batch((b) {
-      for (final msg in unreadMsgs) {
+      for (final msg in toMark) {
         Map<String, dynamic> mp = {};
         if (msg.mediaPayload != null && msg.mediaPayload!.isNotEmpty) {
           try {
@@ -1935,6 +2005,47 @@ class AppDatabase extends _$AppDatabase {
         );
       }
     });
+  }
+
+  /// Пометить входящие сообщения (senderId != viewerUserId) прочитанными вплоть до upToMessageId
+  Future<void> markIncomingMessagesReadUpTo(
+    String chatId,
+    String? viewerUserId,
+    int upToMessageId, {
+    int? topicId,
+  }) async {
+    if (chatId.isEmpty || upToMessageId <= 0) return;
+    await ensureInitialized();
+    final chatRow = await getChat(chatId);
+    final isChannelChat = chatRow?.chatType == 'channel';
+    final unreadIncoming = await (select(messages)
+          ..where((t) {
+            Expression<bool> pred =
+                t.chatId.equals(chatId) & t.isRead.equals(false);
+            if (!isChannelChat &&
+                viewerUserId != null &&
+                viewerUserId.isNotEmpty) {
+              pred = pred & t.senderId.isNotValue(viewerUserId);
+            }
+            if (topicId != null && topicId > 0) {
+              pred = pred & t.topicId.equals(topicId);
+            }
+            return pred;
+          }))
+        .get();
+    if (unreadIncoming.isEmpty) return;
+
+    final toMarkLocalIds = <String>[];
+    for (final msg in unreadIncoming) {
+      final sid = int.tryParse(msg.serverId ?? '');
+      if (sid != null && sid > 0 && sid <= upToMessageId) {
+        toMarkLocalIds.add(msg.localId);
+      }
+    }
+    if (toMarkLocalIds.isEmpty) return;
+
+    await (update(messages)..where((t) => t.localId.isIn(toMarkLocalIds)))
+        .write(const MessagesCompanion(isRead: Value(true)));
   }
 
   /// Обновить время прочтения (read_at) и/или прослушивания (listened_at) конкретного сообщения
@@ -2174,25 +2285,45 @@ class AppDatabase extends _$AppDatabase {
     String myUserId,
     int maxMessageId, {
     String? readAt,
+    int? topicId,
+    int? threadRootMessageId,
   }) async {
     if (chatId.isEmpty || maxMessageId <= 0) return;
     await ensureInitialized();
-    await updateChatReadHwm(
-      chatId,
-      lastReadOutboxMessageId: maxMessageId,
-    );
+    final isScoped =
+        (topicId != null && topicId > 0) ||
+        (threadRootMessageId != null && threadRootMessageId > 0);
+    if (!isScoped) {
+      await updateChatReadHwm(
+        chatId,
+        lastReadOutboxMessageId: maxMessageId,
+      );
+    }
     final effectiveReadAt = readAt ?? DateTime.now().toUtc().toIso8601String();
     final unreadOutbox = await (select(messages)
-          ..where((t) =>
-              t.chatId.equals(chatId) &
-              (myUserId.isNotEmpty ? t.senderId.equals(myUserId) : const Constant(true)) &
-              t.isRead.equals(false)))
+          ..where((t) {
+            Expression<bool> pred =
+                t.chatId.equals(chatId) &
+                (myUserId.isNotEmpty
+                    ? t.senderId.equals(myUserId)
+                    : const Constant(true)) &
+                t.sendStatus.equals(1) &
+                t.isRead.equals(false);
+            if (topicId != null && topicId > 0) {
+              pred = pred & t.topicId.equals(topicId);
+            }
+            if (threadRootMessageId != null && threadRootMessageId > 0) {
+              pred = pred &
+                  t.threadRootMessageId.equals(threadRootMessageId.toString());
+            }
+            return pred;
+          }))
         .get();
     if (unreadOutbox.isEmpty) return;
 
     await batch((b) {
       for (final msg in unreadOutbox) {
-        final sid = int.tryParse(msg.serverId ?? msg.localId) ?? 0;
+        final sid = int.tryParse(msg.serverId ?? '') ?? 0;
         if (sid > 0 && sid <= maxMessageId) {
           Map<String, dynamic> mp = {};
           if (msg.mediaPayload != null && msg.mediaPayload!.isNotEmpty) {

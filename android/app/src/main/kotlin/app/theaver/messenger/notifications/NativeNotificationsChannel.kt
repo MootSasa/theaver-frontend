@@ -173,13 +173,21 @@ object NativeNotificationsChannel {
         return true
     }
 
-    /** Notifies Dart when the user swipes away a chat notification so repeat reminders are cancelled. */
-    fun notifyChatDismissed(chatId: String) {
+    /** Notifies Dart when a chat notification is dismissed or marked read from the shade. */
+    fun notifyChatDismissed(
+        chatId: String,
+        markedRead: Boolean = false,
+        remainingUnread: Int? = null,
+    ) {
         val ch = channel ?: return
         if (chatId.isEmpty()) return
+        val args = HashMap<String, Any>()
+        args["chat_id"] = chatId
+        if (markedRead) args["marked_read"] = true
+        if (remainingUnread != null) args["remaining_unread"] = remainingUnread
         main.post {
             try {
-                ch.invokeMethod("onChatDismissed", mapOf("chat_id" to chatId))
+                ch.invokeMethod("onChatDismissed", args)
             } catch (_: Throwable) {}
         }
     }

@@ -109,7 +109,9 @@ object ChatNotificationRenderer {
             }
             "read_status_updated" -> {
                 val chatId = data["chat_id"].orEmpty()
-                if (chatId.isNotEmpty()) cancelChat(context, chatId)
+                val badgeOnly = data["badge_only"].equals("true", ignoreCase = true) ||
+                    data["badge_only"] == "1"
+                if (chatId.isNotEmpty() && !badgeOnly) cancelChat(context, chatId)
                 true
             }
             "app_update" -> {

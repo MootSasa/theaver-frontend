@@ -63,7 +63,8 @@ class MediaAlbum {
   String get senderId => primaryMessage.senderId;
   String get chatId => primaryMessage.chatId;
   String get createdAt => primaryMessage.createdAt;
-  bool get isRead => primaryMessage.isRead;
+  bool get isRead =>
+      items.isNotEmpty && items.every((item) => item.message.isRead);
   int get sendStatus {
     if (items.any((item) => item.message.sendStatus == 2)) return 2;
     if (items.any((item) => item.message.sendStatus == 0)) return 0;
