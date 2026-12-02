@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../utils/blur_utils.dart';
 import '../design_system/theav_design_system.dart';
@@ -67,12 +68,14 @@ class ProfileMaterialStyle {
   ui.ImageFilter? blurFilter({double sigma = 14.0}) =>
       allowBlur ? BlurUtils.createMaterialHudBlur(sigma: sigma) : null;
 
-  /// Wraps [child] with [BackdropFilter] only when Material blur is enabled.
+  /// Wraps [child] with [FrostedBlurSurface] only when Material blur is enabled.
   Widget wrapBlur({required Widget child, double sigma = 14.0}) {
-    final filter = blurFilter(sigma: sigma);
-    if (filter == null) return child;
-    return BackdropFilter(
-      filter: filter,
+    if (!allowBlur || sigma <= 0.05) return child;
+    return FrostedBlurSurface(
+      sigma: sigma.clamp(1.0, 16.0),
+      tintColor: Colors.transparent,
+      matteFallbackColor: Colors.transparent,
+      enabled: allowBlur,
       child: child,
     );
   }

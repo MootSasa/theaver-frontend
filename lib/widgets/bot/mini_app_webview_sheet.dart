@@ -24,6 +24,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
@@ -12544,37 +12545,48 @@ class _MiniAppWebViewSheetState extends State<MiniAppWebViewSheet>
                 ),
               ),
             ),
-            Positioned(
-              key: const ValueKey('mini_app_top_scroll_pocket'),
-              top: 0,
-              left: 0,
-              right: 0,
-              child: IgnorePointer(
-                child: BrowserScrollPocket(
-                  edge: LiquidGlassEdge.top,
-                  height: topInset + (isCompact ? 34.0 : 56.0),
-                  color: topPocketBase.withValues(alpha: 0.88),
-                  blurSigma: allowEdgeBlur ? 3.5 : 0.0,
-                ),
-              ),
-            ),
-            Positioned(
-              key: const ValueKey('mini_app_bottom_scroll_pocket'),
-              bottom: 0,
-              left: 0,
-              right: 0,
-              child: IgnorePointer(
-                child: BrowserScrollPocket(
-                  edge: LiquidGlassEdge.bottom,
-                  height: hasActionButtons
-                      ? (media.padding.bottom + 68.0)
-                      : (media.padding.bottom > 0
-                          ? media.padding.bottom + 18.0
-                          : 20.0),
-                  color: bottomPocketBase.withValues(
-                    alpha: hasActionButtons ? 0.86 : (isCompact ? 0.65 : 0.84),
-                  ),
-                  blurSigma: allowEdgeBlur ? 3.0 : 0.0,
+            Positioned.fill(
+              child: BlurBatch(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Positioned(
+                      key: const ValueKey('mini_app_top_scroll_pocket'),
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: IgnorePointer(
+                        child: BrowserScrollPocket(
+                          edge: LiquidGlassEdge.top,
+                          height: topInset + (isCompact ? 34.0 : 56.0),
+                          color: topPocketBase.withValues(alpha: 0.88),
+                          blurSigma: allowEdgeBlur ? 3.5 : 0.0,
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      key: const ValueKey('mini_app_bottom_scroll_pocket'),
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      child: IgnorePointer(
+                        child: BrowserScrollPocket(
+                          edge: LiquidGlassEdge.bottom,
+                          height: hasActionButtons
+                              ? (media.padding.bottom + 68.0)
+                              : (media.padding.bottom > 0
+                                  ? media.padding.bottom + 18.0
+                                  : 20.0),
+                          color: bottomPocketBase.withValues(
+                            alpha: hasActionButtons
+                                ? 0.86
+                                : (isCompact ? 0.65 : 0.84),
+                          ),
+                          blurSigma: allowEdgeBlur ? 3.0 : 0.0,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -12940,11 +12952,13 @@ class BrowserScrollPocket extends StatelessWidget {
           height: height,
           child: height <= 0.5
               ? const SizedBox.shrink()
-              : LiquidGlassScrollEdge(
-                  edge: edge,
-                  color: resolvedColor,
-                  blur: blurSigma,
-                  style: LiquidGlassScrollEdgeStyle.soft,
+              : ProgressiveEdgeBlur(
+                  edge: edge == LiquidGlassEdge.top
+                      ? BlurEdge.top
+                      : BlurEdge.bottom,
+                  tintColor: resolvedColor,
+                  sigma: blurSigma,
+                  enabled: blurSigma > 0.05,
                 ),
         );
       },

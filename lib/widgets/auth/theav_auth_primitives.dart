@@ -5,9 +5,9 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
-import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:motor/motor.dart';
 import 'package:provider/provider.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../services/theav_theme_service.dart';
@@ -972,11 +972,13 @@ class TheavFloatingBottomBar extends StatelessWidget {
             Positioned.fill(
               child: IgnorePointer(
                 child: useGlassEdge
-                    ? LiquidGlassScrollEdge(
-                        edge: LiquidGlassEdge.bottom,
-                        style: LiquidGlassScrollEdgeStyle.soft,
-                        blur: math.max(style.glassProvider?.blur ?? 8.0, 8.0),
-                        color: Colors.transparent,
+                    ? ProgressiveEdgeBlur(
+                        edge: BlurEdge.bottom,
+                        sigma: math.max(style.glassProvider?.blur ?? 8.0, 8.0),
+                        tintColor: Colors.transparent,
+                        fallbackTintColor: palette.background.withValues(
+                          alpha: style.isDark ? 0.84 : 0.88,
+                        ),
                       )
                     : DecoratedBox(
                         decoration: BoxDecoration(

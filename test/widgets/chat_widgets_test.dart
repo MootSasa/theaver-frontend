@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'package:theaver/services/liquid_glass_provider.dart';
 import 'package:theaver/services/chat_service.dart';
 import 'package:theaver/l10n/app_localizations.dart';
@@ -34,7 +35,6 @@ import 'package:theaver/widgets/tiling/static_tile_cache_boundary.dart';
 import 'package:theaver/widgets/tiling/tile_resize_divider.dart';
 import 'package:theaver/widgets/tiling/tile_viewport_scope.dart';
 import 'package:theaver/utils/swipe_back_route.dart';
-import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 
 class _TestAppLocalizations extends AppLocalizations {
   _TestAppLocalizations(super.locale);
@@ -2293,15 +2293,15 @@ void main() {
 
       // Top chat has top scroll edge blur, but NO bottom scroll edge blur
       final topTileEdges = tester
-          .widgetList<LiquidGlassScrollEdge>(
+          .widgetList<ProgressiveEdgeBlur>(
             find.descendant(
               of: find.byKey(const ValueKey('top_tile_scope')),
-              matching: find.byType(LiquidGlassScrollEdge),
+              matching: find.byType(ProgressiveEdgeBlur),
             ),
           )
           .toList();
       expect(topTileEdges.length, equals(1));
-      expect(topTileEdges.first.edge, equals(LiquidGlassEdge.top));
+      expect(topTileEdges.first.edge, equals(BlurEdge.top));
 
       // 2. Bottom chat has 0 top status bar padding and preserves bottom padding (34.0)
       expect(bottomChatTopPadding, equals(0.0));
@@ -2309,15 +2309,15 @@ void main() {
 
       // Bottom chat has NO top scroll edge blur, and only has bottom scroll edge blur
       final bottomTileEdges = tester
-          .widgetList<LiquidGlassScrollEdge>(
+          .widgetList<ProgressiveEdgeBlur>(
             find.descendant(
               of: find.byKey(const ValueKey('bottom_tile_scope')),
-              matching: find.byType(LiquidGlassScrollEdge),
+              matching: find.byType(ProgressiveEdgeBlur),
             ),
           )
           .toList();
       expect(bottomTileEdges.length, equals(1));
-      expect(bottomTileEdges.first.edge, equals(LiquidGlassEdge.bottom));
+      expect(bottomTileEdges.first.edge, equals(BlurEdge.bottom));
 
       // Verify bottom chat's FloatingGlassAppBar has no status-bar height offset
       final topAppBarRect = tester.getRect(

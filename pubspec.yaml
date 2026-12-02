@@ -1,5 +1,6 @@
 name: theaver
 description: Theaver - A secure messaging app.
+publish_to: 'none'
 version: 1.19.0+401
 environment:
   sdk: ">=3.0.0 <4.0.0"
@@ -43,6 +44,8 @@ dependencies:
   webview_flutter_wkwebview: ^3.20.0
   open_file: ^3.3.2
   liquid_glass_easy: ^5.2.0
+  theav_blur:
+    path: packages/theav_blur
   motor: ^1.1.0
   visibility_detector: ^0.4.0+2
   drift: ^2.22.1
@@ -71,7 +74,6 @@ dependencies:
   flutter_secure_storage: ^9.0.0
   encrypt: ^5.0.3
   crypto: ^3.0.3
-  inspire_blur: ^0.4.1
   ios_color_picker: ^3.0.0
   iconoir_flutter: ^7.12.1
   package_info_plus: ^8.0.0

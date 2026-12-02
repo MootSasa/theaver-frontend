@@ -1,0 +1,27 @@
+name: theav_blur
+description: "Universal high-performance progressive, edge, radial, widget, image, and frosted backdrop blur library for Flutter (Impeller + Skia/Web fallback) with LiquidGlassBatch integration."
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ">=3.6.2 <4.0.0"
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  meta: ^1.9.0
+  liquid_glass_easy:
+    path: ../liquid_glass_easy
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  shaders:
+    - lib/assets/shaders/blur_progressive_1pass.frag
+    - lib/assets/shaders/blur_separable_h.frag
+    - lib/assets/shaders/blur_separable_v.frag
+    - lib/assets/shaders/blur_image_edge.frag

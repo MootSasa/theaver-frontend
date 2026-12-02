@@ -16,6 +16,7 @@ import 'package:open_file/open_file.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../config/app_config.dart';
 import '../../l10n/app_localizations.dart';
@@ -45,6 +46,7 @@ import '../../services/profile_theme_provider.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/search_service.dart';
 import '../../services/tiling_layout_controller.dart';
+import '../../utils/blur_utils.dart';
 import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/image_utils.dart';
@@ -7097,17 +7099,11 @@ class ProfileScreenState extends State<ProfileScreen>
 
     final avatarLeft = ui.lerpDouble(collapsedLeft, -extraOverPullSize * 0.5, m)!;
     final avatarTopY = ui.lerpDouble(collapsedTop, 0.0, m)!;
-    final avatarBottomY = avatarTopY + currentHeight;
 
     final blurProgress = ((m - 0.15) / 0.85).clamp(0.0, 1.0);
     final blurFactor = Curves.easeOutCubic.transform(blurProgress);
 
     const double bottomCollapseOverlap = 0.0;
-    final effectiveAvatarBottomY = avatarBottomY;
-
-    // Деликатный оптический блюр нижней кромки аватарки
-    final dissolveOverlayHeight = 36.0 * blurFactor;
-    final dissolveTopY = effectiveAvatarBottomY - dissolveOverlayHeight;
 
     final collapsedSpacerHeight = topOffset +
         ExpandableAvatar.calculateCollapsedPreviewSize(
@@ -7149,7 +7145,7 @@ class ProfileScreenState extends State<ProfileScreen>
 
     // Прогресс приближения кнопки "Стена / Медиа / ..." к верхнему краю экрана:
     // карточка информации плавно ускоряется вверх и полностью уходит за верхнюю границу экрана (y < 0),
-    // а для строки состояния включается LiquidGlassScrollEdge (затемнение + размытие).
+    // а для строки состояния включается ProgressiveEdgeBlur (затемнение + размытие).
     final double distanceToTopBar = currentSlotY - headerTopY;
     final double pillApproachProgress = _expandFactor > 0.0
         ? 0.0
@@ -7683,7 +7679,8 @@ class ProfileScreenState extends State<ProfileScreen>
                                       child: Padding(
                                         padding:
                                             const EdgeInsets.only(bottom: 48),
-                                        child: AnimatedSwitcher(
+                                        child: RepaintBoundary(
+                                          child: AnimatedSwitcher(
                                           duration:
                                               const Duration(milliseconds: 220),
                                           switchInCurve: Curves.easeOutCubic,
@@ -7807,6 +7804,7 @@ class ProfileScreenState extends State<ProfileScreen>
                                                   ),
                                           ),
                                         ),
+                                        ),
                                       ),
                                     ),
                                 ],
@@ -7852,6 +7850,8 @@ class ProfileScreenState extends State<ProfileScreen>
                                 : null,
                             decoration: activeCustomization?.avatarDecoration,
                             showDecoration: scrollOffset <= 2.0,
+                            enableBottomEdgeBlur:
+                                BlurUtils.shouldBlurMaterialHud(context),
                             chatAvatarHeroTag: effectiveChatAvatarHeroTag,
                             onTap: _openFullAvatarViewer,
                             onVerticalDragStart: _handleVerticalDragStart,
@@ -7866,45 +7866,36 @@ class ProfileScreenState extends State<ProfileScreen>
                           ),
                         ),
 
-                      // 5. Мягкое оптическое размытие нижней зоны альфа-перехода аватарки (LiquidGlassScrollEdge)
-                      if (_expandFactor > 0.15 && blurFactor > 0.001)
-                        Positioned(
-                          top: dissolveTopY,
-                          left: 0,
-                          right: 0,
-                          height: dissolveOverlayHeight,
-                          child: LiquidGlassBatch.exclude(
-                            child: LiquidGlassScrollEdge(
-                              edge: LiquidGlassEdge.bottom,
-                              style: LiquidGlassScrollEdgeStyle.soft,
-                              blur: 6.0 * blurFactor,
-                              color: Colors.transparent,
-                            ),
-                          ),
-                        ),
-
-                      // 6. Верхний edge blur + затемнение для строки состояния (LiquidGlassScrollEdge):
-                      // работает как при раскрытой квадратной аватарке, так и при приближении капсулы разделов к верху
+                      // 5. Верхний progressive edge blur + затемнение для строки состояния (`theav_blur`):
+                      // фиксированная высота ClipRect + анимация через uniform `progress` (без перевыделения текстур),
+                      // уважает isGlass и PowerSavingProvider.
                       if (statusBarHeight > 0 && statusBarEdgeProgress > 0.005)
                         Positioned(
                           top: 0,
                           left: 0,
                           right: 0,
-                          height: statusBarHeight + 12.0 * statusBarEdgeProgress,
-                          child: LiquidGlassBatch.exclude(
-                            child: LiquidGlassScrollEdge(
-                              edge: LiquidGlassEdge.top,
-                              style: LiquidGlassScrollEdgeStyle.soft,
-                              blur: math.max(
-                                    context.read<LiquidGlassProvider>().blur,
-                                    10.0,
-                                  ) *
-                                  statusBarEdgeProgress,
-                              color: Colors.black.withValues(
-                                alpha: (effectiveIsDark ? 0.36 : 0.20) *
-                                    statusBarEdgeProgress,
-                              ),
-                            ),
+                          height: statusBarHeight + 12.0,
+                          child: Builder(
+                            builder: (BuildContext context) {
+                              final double providerBlur =
+                                  context.read<LiquidGlassProvider>().blur;
+                              final bool allowBlur = isGlass &&
+                                  BlurUtils.shouldBlurMaterialHud(context) &&
+                                  providerBlur > 0.0;
+                              return BlurBatch.exclude(
+                                child: ProgressiveEdgeBlur(
+                                  edge: BlurEdge.top,
+                                  sigma: allowBlur
+                                      ? math.max(providerBlur, 10.0)
+                                      : 0.0,
+                                  progress: statusBarEdgeProgress,
+                                  enabled: allowBlur,
+                                  tintColor: Colors.black.withValues(
+                                    alpha: effectiveIsDark ? 0.36 : 0.20,
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ),
 
@@ -7964,59 +7955,76 @@ class ProfileScreenState extends State<ProfileScreen>
                           ),
                         ),
 
-                      // 7. ЕДИНАЯ кнопка выбора разделов ("Стена / Медиа / ..."),
-                      // которая едет вместе со скроллом и останавливается на уровне верхнего бара (headerTopY)
-                      ValueListenableBuilder<int>(
-                        valueListenable: _slotMeasureNotifier,
-                        builder: (context, _, pillChild) {
-                          final liveSlotY = _hasSlotMeasurement
-                              ? (_measuredSlotStackY -
-                                  (scrollOffset - _measuredAtScrollOffset) +
-                                  (topSpacerHeight - _measuredAtTopSpacerHeight))
-                              : (topSpacerHeight + 290.0 - scrollOffset);
-                          return Positioned(
-                            top: math.max(minPillTopY, liveSlotY),
-                            left: 68,
-                            right: 68,
-                            child: pillChild!,
-                          );
-                        },
-                        child: IgnorePointer(
-                          ignoring: _isHeaderMenuOpen,
-                          child: Center(
-                            child: ProfileSectionPill(
-                              key: _sectionPillKey,
-                              sections: sections,
-                              selectedIndex: safeSectionIdx,
-                              onSectionSelected: _selectSection,
-                              glassEnabled: isGlass,
-                              isLite: isLite,
-                              hasColoredTheme: hasColoredTheme,
-                              onOpenChanged: (isOpen) {
-                                if (_isSectionMenuOpen != isOpen) {
-                                  setState(() {
-                                    _isSectionMenuOpen = isOpen;
-                                  });
-                                }
-                              },
-                            ),
-                          ),
-                        ),
-                      ),
+                      // 7–8. Общий chrome-батч Liquid Glass для верхней шапки и капсулы разделов:
+                      // кнопка "<", `ProfileSectionPill` и кнопка "•••" делят один backdrop readback
+                      // вместо 3 раздельных (открытое выпадающее меню само выходит через exclude).
+                      Positioned.fill(
+                        child: LiquidGlassBatch(
+                          enabled: isGlass,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              // 7. ЕДИНАЯ кнопка выбора разделов ("Стена / Медиа / ..."),
+                              // которая едет вместе со скроллом и останавливается на уровне верхнего бара (headerTopY)
+                              ValueListenableBuilder<int>(
+                                valueListenable: _slotMeasureNotifier,
+                                builder: (context, _, pillChild) {
+                                  final liveSlotY = _hasSlotMeasurement
+                                      ? (_measuredSlotStackY -
+                                          (scrollOffset -
+                                              _measuredAtScrollOffset) +
+                                          (topSpacerHeight -
+                                              _measuredAtTopSpacerHeight))
+                                      : (topSpacerHeight +
+                                          290.0 -
+                                          scrollOffset);
+                                  return Positioned(
+                                    top: math.max(minPillTopY, liveSlotY),
+                                    left: 68,
+                                    right: 68,
+                                    child: pillChild!,
+                                  );
+                                },
+                                child: IgnorePointer(
+                                  ignoring: _isHeaderMenuOpen,
+                                  child: Center(
+                                    child: ProfileSectionPill(
+                                      key: _sectionPillKey,
+                                      sections: sections,
+                                      selectedIndex: safeSectionIdx,
+                                      onSectionSelected: _selectSection,
+                                      glassEnabled: isGlass,
+                                      isLite: isLite,
+                                      hasColoredTheme: hasColoredTheme,
+                                      onOpenChanged: (isOpen) {
+                                        if (_isSectionMenuOpen != isOpen) {
+                                          setState(() {
+                                            _isSectionMenuOpen = isOpen;
+                                          });
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              ),
 
-                      // 8. Верхняя шапка профиля (Назад | Морфинг-меню •••) на одном уровне headerTopY
-                      Positioned(
-                        top: headerTopY,
-                        left: 0,
-                        right: 0,
-                        child: _buildProfileHeader(
-                          context,
-                          l10n,
-                          effectiveIsDark,
-                          onSurfaceColor,
-                          iconColor: headerIconColor,
-                          glassEnabled: isGlass,
-                          isLite: isLite,
+                              // 8. Верхняя шапка профиля (Назад | Морфинг-меню •••) на одном уровне headerTopY
+                              Positioned(
+                                top: headerTopY,
+                                left: 0,
+                                right: 0,
+                                child: _buildProfileHeader(
+                                  context,
+                                  l10n,
+                                  effectiveIsDark,
+                                  onSurfaceColor,
+                                  iconColor: headerIconColor,
+                                  glassEnabled: isGlass,
+                                  isLite: isLite,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
 
@@ -8736,11 +8744,9 @@ class _RoundHeaderButton extends StatelessWidget {
       return GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
-        child: LiquidGlassBatch.exclude(
-          child: LiquidGlassLens(
-            style: glassStyle,
-            child: buttonChild,
-          ),
+        child: LiquidGlassLens(
+          style: glassStyle,
+          child: buttonChild,
         ),
       );
     }
@@ -9059,33 +9065,37 @@ class _MorphingHeaderMenuButtonState extends State<_MorphingHeaderMenuButton>
           cornerRadius: _ctrlSize / 2,
         ),
       );
+      final bool hasEnclosingBatch =
+          LiquidGlassBatch.backdropIdOf(context) != null;
+      final Widget morphSurface = LiquidGlassMorph(
+        key: const ValueKey<String>('profile_header_menu_morph'),
+        alignment: Alignment.topRight,
+        motion: LiquidGlassMorphMotion.fluid,
+        smoothness: 28,
+        style: glassStyle,
+        child: _isOpen
+            ? _TopMorphMenu(
+                key: const ValueKey<String>('profile_menu'),
+                width: _menuWidth,
+                isDark: widget.isDark,
+                items: widget.items,
+                onItemTap: _handleAction,
+              )
+            : _ThreeDotsGlyph(
+                key: const ValueKey<String>('profile_glyph'),
+                size: _ctrlSize,
+                color: widget.iconColor,
+                onTap: _toggleMenu,
+              ),
+      );
       final Widget morphChild = SizedBox(
         width: _menuWidth,
         height: openHeight,
-        child: LiquidGlassBatch(
-          enabled: !_isOpen,
-          child: LiquidGlassMorph(
-            key: const ValueKey<String>('profile_header_menu_morph'),
-            alignment: Alignment.topRight,
-            motion: LiquidGlassMorphMotion.fluid,
-            smoothness: 28,
-            style: glassStyle,
-            child: _isOpen
-                ? _TopMorphMenu(
-                    key: const ValueKey<String>('profile_menu'),
-                    width: _menuWidth,
-                    isDark: widget.isDark,
-                    items: widget.items,
-                    onItemTap: _handleAction,
-                  )
-                : _ThreeDotsGlyph(
-                    key: const ValueKey<String>('profile_glyph'),
-                    size: _ctrlSize,
-                    color: widget.iconColor,
-                    onTap: _toggleMenu,
-                  ),
-          ),
-        ),
+        child: _isOpen
+            ? LiquidGlassBatch.exclude(child: morphSurface)
+            : (hasEnclosingBatch
+                ? morphSurface
+                : LiquidGlassBatch(child: morphSurface)),
       );
 
       if (widget.onOpenChanged != null) {

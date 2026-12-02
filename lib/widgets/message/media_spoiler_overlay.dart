@@ -1,10 +1,9 @@
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import 'package:theav_blur/theav_blur.dart';
 
-import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import 'spoiler_text_widget.dart';
 
@@ -117,98 +116,83 @@ class _MediaSpoilerOverlayState extends State<MediaSpoilerOverlay>
           if (constraints.hasBoundedWidth && constraints.hasBoundedHeight) {
             _lastSize = Size(constraints.maxWidth, constraints.maxHeight);
           }
-          return Stack(
-            fit: StackFit.passthrough,
-            children: [
-              widget.child,
-              if (!_revealed || _revealController.isAnimating)
-                Positioned.fill(
-                  child: AnimatedBuilder(
-                    animation: _revealController,
-                    builder: (context, _) {
-                      final double opacity =
-                          (1.0 - _revealController.value).clamp(0.0, 1.0);
-                      if (opacity <= 0.0) {
-                        return const SizedBox.shrink();
-                      }
-                      final double sigma = 24.0 * opacity;
-                      final ImageFilter filter = sigma > 0.5
-                          ? BlurUtils.createDownsampledBlur(sigma)
-                          : ImageFilter.blur(sigmaX: 0.0, sigmaY: 0.0);
+          return AnimatedBuilder(
+            animation: _revealController,
+            builder: (context, _) {
+              final double progress =
+                  (1.0 - _revealController.value).clamp(0.0, 1.0);
+              if (_revealed && progress <= 0.001) {
+                return widget.child;
+              }
 
-                      return IgnorePointer(
-                        ignoring: _revealed,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: _handleRevealTap,
-                          child: Opacity(
-                            opacity: opacity,
-                            child: BackdropFilter(
-                              filter: filter,
-                              child: Container(
-                                color: Colors.black.withValues(alpha: 0.28),
-                                child: Stack(
-                                  children: [
-                                    Positioned.fill(
-                                      child: CustomPaint(
-                                        painter: _MediaSpoilerDustPainter(
-                                          repaint: _dustController,
-                                          particles: _particles,
-                                        ),
-                                      ),
-                                    ),
-                                    Center(
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 14,
-                                          vertical: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.black
-                                              .withValues(alpha: 0.52),
-                                          borderRadius:
-                                              BorderRadius.circular(20),
-                                          border: Border.all(
-                                            color: Colors.white
-                                                .withValues(alpha: 0.22),
-                                            width: 0.5,
-                                          ),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            const iconoir.EyeClosed(
-                                              width: 16,
-                                              height: 16,
-                                              color: Colors.white,
-                                            ),
-                                            if (widget.label != null &&
-                                                widget.label!.isNotEmpty) ...[
-                                              const SizedBox(width: 6),
-                                              Text(
-                                                widget.label!,
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
+              return AnimatedWidgetBlur(
+                sigma: 24.0,
+                progress: progress,
+                overlayTint: Colors.black.withValues(alpha: 0.28),
+                disabledCoverColor: const Color(0xF51A1A20),
+                overlayChild: IgnorePointer(
+                  ignoring: _revealed,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _handleRevealTap,
+                    child: Opacity(
+                      opacity: progress,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _MediaSpoilerDustPainter(
+                                repaint: _dustController,
+                                particles: _particles,
                               ),
                             ),
                           ),
-                        ),
-                      );
-                    },
+                          Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.52),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.22),
+                                  width: 0.5,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const iconoir.EyeClosed(
+                                    width: 16,
+                                    height: 16,
+                                    color: Colors.white,
+                                  ),
+                                  if (widget.label != null &&
+                                      widget.label!.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      widget.label!,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-            ],
+                child: widget.child,
+              );
+            },
           );
         },
       ),

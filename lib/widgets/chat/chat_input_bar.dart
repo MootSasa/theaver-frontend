@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:theav_blur/theav_blur.dart';
 import '../../l10n/app_localizations.dart';
 import '../../services/chat_service.dart';
 import '../../services/liquid_glass_provider.dart';
@@ -391,28 +392,19 @@ class _ChatInputBarState extends State<ChatInputBar> {
       isDark: isDark,
       blurEnabled: blurEnabled,
     );
-    final Widget card = Container(
-      decoration: BoxDecoration(
-        color: bannerBg,
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: FrostedBlurSurface(
+        sigma: 10.0,
+        enabled: blurEnabled,
+        tintColor: bannerBg,
+        matteFallbackColor: bannerBg,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isDark ? Colors.white12 : Colors.black12,
           width: blurEnabled ? 0.6 : 0.5,
         ),
-      ),
-      child: content,
-    );
-
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: blurEnabled
-            ? BackdropFilter.grouped(
-                filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
-                child: card,
-              )
-            : card,
+        child: content,
       ),
     );
   }
@@ -450,28 +442,19 @@ class _ChatInputBarState extends State<ChatInputBar> {
       isDark: isDark,
       blurEnabled: blurEnabled,
     );
-    final Widget card = Container(
-      decoration: BoxDecoration(
-        color: pillBg,
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: FrostedBlurSurface(
+        sigma: 10.0,
+        enabled: blurEnabled,
+        tintColor: pillBg,
+        matteFallbackColor: pillBg,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: isDark ? Colors.white12 : Colors.black12,
           width: blurEnabled ? 0.6 : 0.5,
         ),
-      ),
-      child: child,
-    );
-
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: blurEnabled
-            ? BackdropFilter.grouped(
-                filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
-                child: card,
-              )
-            : card,
+        child: child,
       ),
     );
   }

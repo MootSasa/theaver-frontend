@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'chat_selection_header.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/theav_theme.dart';
@@ -1047,32 +1048,18 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
       blurEnabled: blurEnabled,
     );
 
-    final Widget container = Container(
-      decoration: BoxDecoration(
-        color: pillBg,
-        borderRadius: BorderRadius.circular(_kAppBarBorderRadius),
-        border: Border.all(
-          color: themeExt?.palette.borderSubtle ??
-              (isDark ? Colors.white12 : Colors.black12),
-          width: blurEnabled ? 0.6 : 0.5,
-        ),
+    return FrostedBlurSurface(
+      sigma: 10.0,
+      enabled: blurEnabled,
+      tintColor: pillBg,
+      matteFallbackColor: pillBg,
+      borderRadius: BorderRadius.circular(_kAppBarBorderRadius),
+      border: Border.all(
+        color: themeExt?.palette.borderSubtle ??
+            (isDark ? Colors.white12 : Colors.black12),
+        width: blurEnabled ? 0.6 : 0.5,
       ),
       child: child,
-    );
-
-    if (!blurEnabled) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(_kAppBarBorderRadius),
-        child: container,
-      );
-    }
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(_kAppBarBorderRadius),
-      child: BackdropFilter.grouped(
-        filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
-        child: container,
-      ),
     );
   }
 }
@@ -1866,32 +1853,18 @@ class _GlassChatMenuState extends State<GlassChatMenu> {
       lightAlpha: 0.88,
     );
 
-    final Widget container = Container(
-      decoration: BoxDecoration(
-        color: menuBg,
-        borderRadius: BorderRadius.circular(_kAppBarBorderRadius),
-        border: Border.all(
-          color: themeExt?.palette.borderSubtle ??
-              (isDark ? Colors.white12 : Colors.black12),
-          width: blurEnabled ? 0.6 : 0.5,
-        ),
+    return FrostedBlurSurface(
+      sigma: 12.0,
+      enabled: blurEnabled,
+      tintColor: menuBg,
+      matteFallbackColor: menuBg,
+      borderRadius: BorderRadius.circular(_kAppBarBorderRadius),
+      border: Border.all(
+        color: themeExt?.palette.borderSubtle ??
+            (isDark ? Colors.white12 : Colors.black12),
+        width: blurEnabled ? 0.6 : 0.5,
       ),
       child: _buildMenuItems(theme),
-    );
-
-    if (!blurEnabled) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(_kAppBarBorderRadius),
-        child: container,
-      );
-    }
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(_kAppBarBorderRadius),
-      child: BackdropFilter.grouped(
-        filter: BlurUtils.createMaterialHudBlur(sigma: 12.0),
-        child: container,
-      ),
     );
   }
 

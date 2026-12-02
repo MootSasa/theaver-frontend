@@ -1,8 +1,8 @@
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
-import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
+import 'package:theav_blur/theav_blur.dart';
 import '../../models/theav_theme.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/wallpaper_provider.dart';
@@ -103,9 +103,10 @@ class ChatScaffold extends StatelessWidget {
       ],
     );
 
+    final Widget batchedStack = BlurBatch(child: stackContent);
     final Widget groupedStack = BackdropGroup.of(context) == null
-        ? BackdropGroup(child: stackContent)
-        : stackContent;
+        ? BackdropGroup(child: batchedStack)
+        : batchedStack;
 
     return SwipeBackPopScope(
       swipeBackEnabled: !swipeBackBlocked,
@@ -145,17 +146,18 @@ class ChatScaffold extends StatelessWidget {
     // On PC / desktop / web, statusBarHeight is 0, so do not apply blur at all
     if (statusBarHeight <= 0) return const SizedBox.shrink();
 
-    final effectiveBlur = math.max(glassProvider?.blur ?? 8.0, 8.0);
+    final double rawBlur = glassProvider?.blur ?? 8.0;
+    if (rawBlur <= 0.0) return const SizedBox.shrink();
+    final double effectiveBlur = math.max(rawBlur, 8.0);
     return Positioned(
       top: 0,
       left: 0,
       right: 0,
       height: statusBarHeight,
-      child: LiquidGlassScrollEdge(
-        edge: LiquidGlassEdge.top,
-        style: LiquidGlassScrollEdgeStyle.soft,
-        blur: effectiveBlur,
-        color: Colors.transparent,
+      child: ProgressiveEdgeBlur(
+        edge: BlurEdge.top,
+        sigma: effectiveBlur,
+        tintColor: Colors.transparent,
       ),
     );
   }
@@ -231,26 +233,30 @@ class ChatBottomScrollEdge extends StatelessWidget {
     }
     final glassProvider = LiquidGlassProvider.maybeOf(context);
     final isGlass = glassProvider?.enabled ?? false;
-    if (!isGlass) return const SizedBox.shrink();
+    if (!isGlass || !BlurUtils.shouldBlurMaterialHud(context)) {
+      return const SizedBox.shrink();
+    }
 
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     // Hide bottom scroll edge when virtual keyboard is visible
     if (bottomInset > 0) return const SizedBox.shrink();
 
+    final double rawBlur = glassProvider?.blur ?? 8.0;
+    if (rawBlur <= 0.0) return const SizedBox.shrink();
+
     final safeBottom = MediaQuery.paddingOf(context).bottom;
     final edgeHeight = height ?? math.max(safeBottom + 52.0, 52.0);
-    final effectiveBlur = math.max(glassProvider?.blur ?? 8.0, 8.0);
+    final double effectiveBlur = math.max(rawBlur, 8.0);
 
     return Positioned(
       bottom: 0,
       left: 0,
       right: 0,
       height: edgeHeight,
-      child: LiquidGlassScrollEdge(
-        edge: LiquidGlassEdge.bottom,
-        style: LiquidGlassScrollEdgeStyle.soft,
-        blur: effectiveBlur,
-        color: Colors.transparent,
+      child: ProgressiveEdgeBlur(
+        edge: BlurEdge.bottom,
+        sigma: effectiveBlur,
+        tintColor: Colors.transparent,
       ),
     );
   }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../config/app_config.dart';
 import '../../models/theav_theme.dart';
@@ -422,48 +423,35 @@ class _PinnedMessageBannerState extends State<PinnedMessageBanner>
             blurEnabled: blurFilter != null,
           );
 
-    Widget cardBody = Container(
-      decoration: BoxDecoration(
-        color: matteBg,
+    final bool blurActive = blurFilter != null;
+    final Widget cardBody = Material(
+      color: Colors.transparent,
+      child: InkWell(
         borderRadius: BorderRadius.circular(_kCornerRadius),
-        border: Border.all(
-          color: (surfaceStyle.isGlass || blurFilter != null)
-              ? (isDark ? Colors.white12 : Colors.black12)
-              : surfaceStyle.hairlineBorder,
-          width: blurFilter != null ? 0.6 : 0.5,
-        ),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(_kCornerRadius),
-          onTap: () {
-            HapticUtils.tap();
-            widget.onTap();
-          },
-          child: inner,
-        ),
+        onTap: () {
+          HapticUtils.tap();
+          widget.onTap();
+        },
+        child: inner,
       ),
     );
 
-    if (blurFilter != null) {
-      cardBody = BackdropFilter.grouped(
-        filter: blurFilter,
-        child: cardBody,
-      );
-    }
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(_kCornerRadius),
-          boxShadow: surfaceStyle.floatingShadow,
+      child: FrostedBlurSurface(
+        sigma: 10.0,
+        enabled: blurActive,
+        tintColor: matteBg,
+        matteFallbackColor: matteBg,
+        borderRadius: BorderRadius.circular(_kCornerRadius),
+        border: Border.all(
+          color: (surfaceStyle.isGlass || blurActive)
+              ? (isDark ? Colors.white12 : Colors.black12)
+              : surfaceStyle.hairlineBorder,
+          width: blurActive ? 0.6 : 0.5,
         ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(_kCornerRadius),
-          child: cardBody,
-        ),
+        boxShadow: surfaceStyle.floatingShadow,
+        child: cardBody,
       ),
     );
   }
