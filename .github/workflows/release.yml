@@ -804,7 +804,6 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Deploy to Theaver API & SeaweedFS Storage
-        continue-on-error: true
         env:
           THEAVER_API_URL: ${{ secrets.THEAVER_API_URL }}
           THEAVER_ADMIN_SECRET: ${{ secrets.THEAVER_ADMIN_SECRET }}
@@ -820,5 +819,6 @@ jobs:
             --build-number "${{ needs.prepare-release.outputs.build_number }}" \
             --channel "${{ needs.prepare-release.outputs.channel }}" \
             --release-notes-file release_notes.md \
+            --strict \
             $FORCE_FLAG
 

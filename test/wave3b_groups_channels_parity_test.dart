@@ -605,6 +605,13 @@ void main() {
       await tester.pump();
       expect(mentionsLongPresses, 1);
 
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('unread_reactions_fab')),
+          matching: find.byType(iconoir.HeartSolid),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.byKey(const ValueKey('unread_reactions_fab')));
       await tester.pump();
       expect(reactionsTaps, 1);
@@ -713,7 +720,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: reactionIconBox, matching: find.byType(iconoir.Heart)),
+        find.descendant(of: reactionIconBox, matching: find.byType(iconoir.HeartSolid)),
         findsOneWidget,
       );
       // Neither @ nor heart badge should have a filled/bordered Container wrapper.

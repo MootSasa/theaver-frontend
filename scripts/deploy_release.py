@@ -227,6 +227,19 @@ def post_multipart(url, file_path, fields, headers, max_retries=MAX_RETRIES):
                 file=sys.stderr,
                 flush=True,
             )
+            err_text = str(res.get("error", "")).lower() if isinstance(res, dict) else str(res).lower()
+            is_storage_exhausted = (
+                "retry quota exceeded" in err_text
+                or "only 0 volumes left" in err_text
+                or "no space left" in err_text
+            )
+            if is_storage_exhausted and attempt >= 3:
+                print(
+                    f"[Deploy] [ABORT-RETRIES] Storage backend appears full/rate-limited; stopping retries for {file_name}.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                break
             time.sleep(2)
         except (ThrottledConnectionError, TimeoutError, socket.timeout) as e:
             # Quarantine slow/timed-out socket so SNAT allocates a fresh source port immediately
@@ -356,80 +369,107 @@ def main():
     fail_count = 0
     notifiable_targets = set()
 
-    # Deploy web bundle first (smallest and updates live web frontend immediately), then sort remaining files
-    ordered_files = sorted(
-        files_to_deploy,
-        key=lambda p: (0 if "-web." in os.path.basename(p).lower() else 1, os.path.basename(p).lower()),
-    )
+    def _infer_platform_group(path):
+        name = os.path.basename(path).lower()
+        if "-web." in name:
+            return (0, "web")
+        if name.endswith(".apk"):
+            return (1, "android")
+        if name.endswith(".ipa"):
+            return (2, "ios")
+        if "-windows-" in name or name.endswith((".exe", ".msix")):
+            return (3, "windows")
+        if "-linux-" in name or name.endswith((".deb", ".rpm", ".appimage")):
+            return (4, "linux")
+        if "-macos-" in name or name.endswith(".dmg"):
+            return (5, "macos")
+        return (6, "other")
+
+    def _dispatch_platform_notifications(targets_to_notify):
+        if args.no_notify or not targets_to_notify:
+            return
+        notify_endpoint = f"{api_url}/api/admin/version/notify"
+        for plat, ch in sorted(targets_to_notify):
+            print(f"\n[Deploy] Dispatching update notification for {plat}/{ch}...", flush=True)
+            try:
+                n_res, n_status = post_json(notify_endpoint, {"platform": plat, "channel": ch}, headers)
+                if n_status == 200 and n_res.get("success"):
+                    print(
+                        f"[Deploy] [NOTIFY] Notified {plat}/{ch}: targeted={n_res.get('targeted_devices', 0)}, "
+                        f"push_sent={n_res.get('push_sent', 0)}, ws_sent={n_res.get('ws_sent', 0)}",
+                        flush=True,
+                    )
+                else:
+                    print(f"[Deploy] [WARN] Notification dispatch warning ({plat}/{ch}, status={n_status}): {n_res}", flush=True)
+            except Exception as exc:
+                print(f"[Deploy] [WARN] Notification dispatch failed ({plat}/{ch}): {exc}", flush=True)
+
+    # Group files by platform (web -> android -> ios -> windows -> linux -> macos)
+    # so each platform's push/WS notifications dispatch as soon as that platform finishes,
+    # rather than stalling behind unrelated platform uploads.
+    grouped_files = {}
+    for file_path in files_to_deploy:
+        grp_key = _infer_platform_group(file_path)
+        grouped_files.setdefault(grp_key, []).append(file_path)
 
     try:
-        for file_path in ordered_files:
-            fname = os.path.basename(file_path)
-            fsize = os.path.getsize(file_path)
-            print(f"\n[Deploy] Processing {fname} ({fsize} bytes)...", flush=True)
+        for grp_key in sorted(grouped_files.keys()):
+            platform_targets = set()
+            for file_path in sorted(grouped_files[grp_key], key=lambda p: os.path.basename(p).lower()):
+                fname = os.path.basename(file_path)
+                fsize = os.path.getsize(file_path)
+                print(f"\n[Deploy] Processing {fname} ({fsize} bytes)...", flush=True)
 
-            # 1. Stream release binary to SeaweedFS via API in 256 KB chunks
-            upload_endpoint = f"{api_url}/api/admin/upload-release"
-            fields = {"channel": args.channel}
+                # 1. Stream release binary to SeaweedFS via API in 256 KB chunks
+                upload_endpoint = f"{api_url}/api/admin/upload-release"
+                fields = {"channel": args.channel}
 
-            upload_res, status = post_multipart(upload_endpoint, file_path, fields, headers)
-            if status != 200 or not upload_res.get("success"):
-                print(f"[Deploy] [ERROR] Failed to upload {fname}: {upload_res}", file=sys.stderr, flush=True)
-                fail_count += 1
-                continue
+                upload_res, status = post_multipart(upload_endpoint, file_path, fields, headers)
+                if status != 200 or not upload_res.get("success"):
+                    print(f"[Deploy] [ERROR] Failed to upload {fname}: {upload_res}", file=sys.stderr, flush=True)
+                    fail_count += 1
+                    continue
 
-            download_url = upload_res.get("download_url")
-            platform = upload_res.get("platform") or upload_res.get("detected_platform") or "android"
-            arch = upload_res.get("architecture") or upload_res.get("detected_architecture") or "universal"
-            sha256 = upload_res.get("sha256") or ""
-            size_bytes = upload_res.get("size_bytes") or upload_res.get("file_size_bytes") or fsize
+                download_url = upload_res.get("download_url")
+                platform = upload_res.get("platform") or upload_res.get("detected_platform") or "android"
+                arch = upload_res.get("architecture") or upload_res.get("detected_architecture") or "universal"
+                sha256 = upload_res.get("sha256") or ""
+                size_bytes = upload_res.get("size_bytes") or upload_res.get("file_size_bytes") or fsize
 
-            print(f"[Deploy] [OK] Uploaded successfully: {download_url}", flush=True)
-            print(f"[Deploy] Metadata: Platform={platform}, Arch={arch}, Channel={args.channel}, Size={size_bytes}", flush=True)
+                print(f"[Deploy] [OK] Uploaded successfully: {download_url}", flush=True)
+                print(f"[Deploy] Metadata: Platform={platform}, Arch={arch}, Channel={args.channel}, Size={size_bytes}", flush=True)
 
-            # 2. Register release in DB (defer push/WS dispatch until all ABIs are registered)
-            version_endpoint = f"{api_url}/api/admin/version"
-            version_payload = {
-                "platform": platform,
-                "architecture": arch,
-                "channel": args.channel,
-                "latest_version": args.version,
-                "latest_build": args.build_number,
-                "min_supported_build": 1,
-                "force_update": args.force_update,
-                "download_url": download_url,
-                "apk_size_bytes": size_bytes,
-                "sha256": sha256,
-                "release_notes": release_notes,
-                "notify_users": False,
-            }
+                # 2. Register release in DB (defer push/WS dispatch until all ABIs for this platform are registered)
+                version_endpoint = f"{api_url}/api/admin/version"
+                version_payload = {
+                    "platform": platform,
+                    "architecture": arch,
+                    "channel": args.channel,
+                    "latest_version": args.version,
+                    "latest_build": args.build_number,
+                    "min_supported_build": 1,
+                    "force_update": args.force_update,
+                    "download_url": download_url,
+                    "apk_size_bytes": size_bytes,
+                    "sha256": sha256,
+                    "release_notes": release_notes,
+                    "notify_users": False,
+                }
 
-            ver_res, ver_status = post_json(version_endpoint, version_payload, headers)
-            if ver_status != 200 or not ver_res.get("success"):
-                print(f"[Deploy] [ERROR] Failed to register {platform}/{arch}/{args.channel} in database: {ver_res}", file=sys.stderr, flush=True)
-                fail_count += 1
-                continue
+                ver_res, ver_status = post_json(version_endpoint, version_payload, headers)
+                if ver_status != 200 or not ver_res.get("success"):
+                    print(f"[Deploy] [ERROR] Failed to register {platform}/{arch}/{args.channel} in database: {ver_res}", file=sys.stderr, flush=True)
+                    fail_count += 1
+                    continue
 
-            print(f"[Deploy] [OK] Registered in database successfully!", flush=True)
-            success_count += 1
-            notifiable_targets.add((platform, args.channel))
+                print(f"[Deploy] [OK] Registered in database successfully!", flush=True)
+                success_count += 1
+                platform_targets.add((platform, args.channel))
 
-        if not args.no_notify and notifiable_targets:
-            notify_endpoint = f"{api_url}/api/admin/version/notify"
-            for plat, ch in sorted(notifiable_targets):
-                print(f"\n[Deploy] Dispatching update notification for {plat}/{ch}...", flush=True)
-                try:
-                    n_res, n_status = post_json(notify_endpoint, {"platform": plat, "channel": ch}, headers)
-                    if n_status == 200 and n_res.get("success"):
-                        print(
-                            f"[Deploy] [NOTIFY] Notified {plat}/{ch}: targeted={n_res.get('targeted_devices', 0)}, "
-                            f"push_sent={n_res.get('push_sent', 0)}, ws_sent={n_res.get('ws_sent', 0)}",
-                            flush=True,
-                        )
-                    else:
-                        print(f"[Deploy] [WARN] Notification dispatch warning ({plat}/{ch}, status={n_status}): {n_res}", flush=True)
-                except Exception as exc:
-                    print(f"[Deploy] [WARN] Notification dispatch failed ({plat}/{ch}): {exc}", flush=True)
+            new_targets = platform_targets - notifiable_targets
+            if new_targets:
+                _dispatch_platform_notifications(new_targets)
+                notifiable_targets.update(new_targets)
     finally:
         _cleanup_all_conns()
 

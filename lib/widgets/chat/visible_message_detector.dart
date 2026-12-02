@@ -10,6 +10,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 /// visible for [visibleDuration] continuous milliseconds.
 class VisibleMessageDetector extends StatefulWidget {
   final String messageId;
+  final String keyPrefix;
   final Widget child;
   final VoidCallback onMessageSeen;
   final double visibilityThreshold;
@@ -18,6 +19,7 @@ class VisibleMessageDetector extends StatefulWidget {
   const VisibleMessageDetector({
     Key? key,
     required this.messageId,
+    this.keyPrefix = 'msg_visibility_',
     required this.child,
     required this.onMessageSeen,
     this.visibilityThreshold = 0.5,
@@ -35,7 +37,8 @@ class _VisibleMessageDetectorState extends State<VisibleMessageDetector> {
   @override
   void didUpdateWidget(covariant VisibleMessageDetector oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.messageId != widget.messageId) {
+    if (oldWidget.messageId != widget.messageId ||
+        oldWidget.keyPrefix != widget.keyPrefix) {
       _visibleTimer?.cancel();
       _visibleTimer = null;
       _hasBeenSeen = false;
@@ -57,7 +60,7 @@ class _VisibleMessageDetectorState extends State<VisibleMessageDetector> {
     }
 
     return VisibilityDetector(
-      key: Key('msg_visibility_${widget.messageId}'),
+      key: Key('${widget.keyPrefix}${widget.messageId}'),
       onVisibilityChanged: _onVisibilityChanged,
       child: widget.child,
     );
