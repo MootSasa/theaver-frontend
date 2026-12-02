@@ -53,6 +53,7 @@ import '../../widgets/bot/mini_app_webview_sheet.dart';
 import '../../widgets/common/glass_modal_sheet.dart';
 import '../../widgets/common/peer_badges_widget.dart';
 import '../../widgets/common/sync_banner.dart';
+import 'chat_notification_settings_screen.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/profile/profile_banner_layer.dart';
 import '../../widgets/tiling/tile_viewport_scope.dart';
@@ -1182,30 +1183,24 @@ class ProfileScreenState extends State<ProfileScreen>
     try {
       if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty) {
         final cid = _resolvedChatId!;
-        final prefs = await SharedPreferences.getInstance();
-        bool muted;
-        if (prefs.containsKey('muted_chat_$cid')) {
-          muted = prefs.getBool('muted_chat_$cid') ?? false;
-        } else {
-          NotificationSettingsProvider? notifProvider;
-          if (mounted) {
-            try {
-              notifProvider = Provider.of<NotificationSettingsProvider?>(
-                context,
-                listen: false,
-              );
-            } catch (_) {}
-          }
-          muted = notifProvider?.isChatMuted(
-                cid,
-                chatType: _isSystem
-                    ? 'system'
-                    : (_isChannel
-                        ? 'channel'
-                        : (_isGroup ? 'group' : 'private')),
-              ) ??
-              false;
+        NotificationSettingsProvider? notifProvider;
+        if (mounted) {
+          try {
+            notifProvider = Provider.of<NotificationSettingsProvider?>(
+              context,
+              listen: false,
+            );
+          } catch (_) {}
         }
+        final muted = (notifProvider ?? NotificationSettingsProvider.instance)
+            .isChatMuted(
+              cid,
+              chatType: _isSystem
+                  ? 'system'
+                  : (_isChannel
+                      ? 'channel'
+                      : (_isGroup ? 'group' : 'private')),
+            );
         if (mounted && _isMuted != muted) {
           setState(() => _isMuted = muted);
         }
@@ -2640,13 +2635,33 @@ class ProfileScreenState extends State<ProfileScreen>
           if (mounted) {
             setState(() => _isMuted = val);
           }
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setBool('muted_chat_$cid', val);
           widget.onUpdate?.call();
         },
       );
     } else {
       setState(() => _isMuted = !_isMuted);
+      widget.onUpdate?.call();
+    }
+  }
+
+  Future<void> _openChatNotificationSettings() async {
+    final cid = _resolvedChatId;
+    if (cid == null || cid.isEmpty) return;
+    HapticUtils.tap();
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatNotificationSettingsScreen(
+          chatId: cid,
+          chatName: _getDisplayName(),
+          isGroup: _isGroup,
+          isChannel: _isChannel,
+          isSystem: _isSystem,
+        ),
+      ),
+    );
+    if (mounted) {
+      await _loadMuteAndBlockState();
       widget.onUpdate?.call();
     }
   }
@@ -8151,6 +8166,12 @@ class ProfileScreenState extends State<ProfileScreen>
         ),
         if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty) ...[
           _MorphMenuItemData(
+            id: 'chat_notifications',
+            label: _tr(l10n, 'notifications_title', 'Уведомления'),
+            iconBuilder: (color, size) =>
+                iconoir.Bell(color: color, width: size, height: size),
+          ),
+          _MorphMenuItemData(
             id: 'auto_delete',
             label: 'Автоудаление сообщений',
             iconBuilder: (color, size) =>
@@ -8267,6 +8288,12 @@ class ProfileScreenState extends State<ProfileScreen>
         ),
         if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty) ...[
           _MorphMenuItemData(
+            id: 'chat_notifications',
+            label: _tr(l10n, 'notifications_title', 'Уведомления'),
+            iconBuilder: (color, size) =>
+                iconoir.Bell(color: color, width: size, height: size),
+          ),
+          _MorphMenuItemData(
             id: 'auto_delete',
             label: 'Автоудаление сообщений',
             iconBuilder: (color, size) =>
@@ -8352,6 +8379,13 @@ class ProfileScreenState extends State<ProfileScreen>
         iconBuilder: (color, size) =>
             iconoir.Search(color: color, width: size, height: size),
       ),
+      if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty)
+        _MorphMenuItemData(
+          id: 'chat_notifications',
+          label: _tr(l10n, 'notifications_title', 'Уведомления'),
+          iconBuilder: (color, size) =>
+              iconoir.Bell(color: color, width: size, height: size),
+        ),
       _MorphMenuItemData(
         id: 'copy_link',
         label: _tr(l10n, 'profile_menu_copy_link', 'Скопировать ссылку'),
@@ -8432,6 +8466,9 @@ class ProfileScreenState extends State<ProfileScreen>
         break;
       case 'search_chat':
         _handleSearchInChat();
+        break;
+      case 'chat_notifications':
+        unawaited(_openChatNotificationSettings());
         break;
       case 'auto_delete':
         if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty) {

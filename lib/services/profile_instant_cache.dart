@@ -12,6 +12,7 @@ import 'auth_service.dart';
 import 'avatar_sync_service.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
+import 'notification_settings_provider.dart';
 import 'profile_theme_provider.dart';
 
 /// Синхронный снимок данных профиля пользователя (своего или собеседника) для мгновенного открытия без lazy-загрузки.
@@ -428,11 +429,13 @@ class ProfileInstantCache {
     return null;
   }
 
-  bool isChatMutedSync(String? chatId) {
+  bool isChatMutedSync(String? chatId, {String chatType = 'private'}) {
     if (chatId == null || chatId.isEmpty) return false;
-    return _prefs?.getBool('muted_chat_$chatId') ??
-        _groupSnapshots[chatId]?.isMuted ??
-        false;
+    final provider = NotificationSettingsProvider.instance;
+    if (provider.isInitialized) {
+      return provider.isChatMuted(chatId, chatType: chatType);
+    }
+    return _groupSnapshots[chatId]?.isMuted ?? false;
   }
 
   bool isUserBlockedSync(String? userId) {
@@ -860,7 +863,7 @@ class ProfileInstantCache {
         }
 
         final isMuted = resolvedCid != null && resolvedCid.isNotEmpty
-            ? (_prefs?.getBool('muted_chat_$resolvedCid') ?? false)
+            ? isChatMutedSync(resolvedCid, chatType: 'private')
             : (existing?.isMuted ?? false);
 
         final contactOverride = ContactsService.getCached(userId);
@@ -1034,7 +1037,15 @@ class ProfileInstantCache {
         }
       }
 
-      final isMuted = _prefs?.getBool('muted_chat_$chatId') ?? false;
+      final resolvedChatType =
+          (settingsResp.statusCode == 200 && settingsResp.data is Map
+                  ? (settingsResp.data as Map)['chat_type']?.toString()
+                  : null) ??
+              'group';
+      final isMuted = isChatMutedSync(
+        chatId,
+        chatType: resolvedChatType,
+      );
       final snap = CachedGroupProfileSnapshot(
         chatId: chatId,
         name: name,

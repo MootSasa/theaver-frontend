@@ -25,6 +25,7 @@ import '../../services/draft_service.dart';
 import '../../services/chat_actions_helper.dart';
 import '../../services/auth_service.dart';
 import '../../services/contacts_service.dart';
+import '../../services/groups_channels_parity_service.dart';
 import '../../services/websocket_service.dart';
 import '../../services/file_service.dart';
 import '../../services/liquid_glass_provider.dart';
@@ -44,6 +45,7 @@ import 'package:drift/drift.dart' show Value;
 import '../../widgets/chat/liquid_glass_input_field.dart';
 import '../../widgets/chat/floating_glass_app_bar.dart';
 import '../../widgets/chat/chat_scaffold.dart';
+import '../../widgets/chat/groups_channels_parity_widgets.dart';
 import '../../widgets/chat/chat_input_bar.dart';
 import '../../widgets/chat/visible_message_detector.dart';
 import '../../widgets/chat/swipe_to_reply_wrapper.dart';
@@ -747,7 +749,6 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       widget.chatId,
       onRaiseToListenFirstUnplayed: _onRaiseToListenFirstUnplayed,
     );
-    NotificationService().addActiveChat(widget.chatId);
     _stickerInputTarget = ChatStickerInputTarget(
       chatId: widget.chatId,
       chatTitle: widget.otherUserName,
@@ -760,14 +761,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
     StickerService.instance.registerInputTarget(_stickerInputTarget);
 
-    // Notify provider that this chat is open (so unread count is not incremented)
+    // Notify provider that this chat is open (only when tile is visible)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       try {
         _unreadCountProvider = context.read<UnreadCountProvider>();
-        _unreadCountProvider?.openChat(widget.chatId);
       } catch (_) {}
-      NotificationService().cancelChatNotifications(widget.chatId, chatTitle: widget.otherUserName);
+      _isTileVisible = TileViewportScope.isTileVisibleOf(context);
+      _setChatActiveInNotifications(_isTileVisible);
+      if (_isTileVisible) {
+        NotificationService().cancelChatNotifications(widget.chatId, chatTitle: widget.otherUserName);
+      }
       if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS) {
         final activeTileId = TilingLayoutController.instance.activeTileId;
         if (_registeredTileId == null || activeTileId == _registeredTileId) {
@@ -779,12 +783,90 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     });
   }
 
+  bool _isTileVisible = true;
+  bool _isRegisteredAsActive = false;
+  int _unreadReactionsCount = 0;
+
+  void _setChatActiveInNotifications(bool active) {
+    if (active == _isRegisteredAsActive) return;
+    _isRegisteredAsActive = active;
+    if (active) {
+      if (_unreadCountProvider != null) {
+        _unreadCountProvider!.openChat(widget.chatId);
+      } else {
+        NotificationService().addActiveChat(widget.chatId);
+      }
+    } else {
+      if (_unreadCountProvider != null) {
+        _unreadCountProvider!.closeChat(widget.chatId);
+      } else {
+        NotificationService().removeActiveChat(widget.chatId);
+      }
+    }
+  }
+
+  void _onUnreadBadgesUpdated(WebSocketEvent event) {
+    if (!mounted) return;
+    final rawReacts = event.data['unread_reactions_count'];
+    final nextReacts = rawReacts is num
+        ? rawReacts.toInt()
+        : (int.tryParse(rawReacts?.toString() ?? '') ?? _unreadReactionsCount);
+    if (nextReacts != _unreadReactionsCount) {
+      setState(() => _unreadReactionsCount = math.max(0, nextReacts));
+    }
+  }
+
+  Future<void> _jumpToNextUnreadReaction() async {
+    final res = await GroupsChannelsParityService.getUnreadReactions(
+      widget.chatId,
+    );
+    if (!mounted) return;
+    if (res.messageIds.isEmpty) {
+      setState(() => _unreadReactionsCount = res.count);
+      return;
+    }
+    final targetId = res.messageIds.first;
+    _scrollToMessage(targetId);
+    final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
+      widget.chatId,
+      messageIds: [targetId],
+    );
+    if (mounted) {
+      setState(() {
+        _unreadReactionsCount = remaining ?? math.max(0, res.count - 1);
+      });
+    }
+  }
+
+  Future<void> _markAllReactionsRead() async {
+    final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
+      widget.chatId,
+    );
+    if (mounted) {
+      setState(() => _unreadReactionsCount = remaining ?? 0);
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     try {
       _unreadCountProvider = context.read<UnreadCountProvider>();
     } catch (_) {}
+    final visible = TileViewportScope.isTileVisibleOf(context);
+    if (visible != _isTileVisible) {
+      _isTileVisible = visible;
+      _setChatActiveInNotifications(visible);
+      if (visible) {
+        NotificationService().cancelChatNotifications(
+          widget.chatId,
+          chatTitle: widget.otherUserName,
+        );
+        if (_pendingMarkRead.isNotEmpty) {
+          _flushMarkRead();
+        }
+      }
+    }
     final tileId = TileViewportScope.maybeTileIdOf(context);
     if (tileId != _registeredTileId) {
       if (_registeredTileId != null) {
@@ -1094,6 +1176,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           final chatResult = await ChatService.getChat(widget.chatId);
           if (chatResult['success'] == true && mounted) {
             final chat = chatResult['chat'] as ChatDetails;
+            if (chat.unreadReactionsCount != _unreadReactionsCount) {
+              setState(() => _unreadReactionsCount = chat.unreadReactionsCount);
+            }
             for (var participant in chat.participants) {
               if (participant.id != _currentUserId) {
                 setState(() {
@@ -1228,6 +1313,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       onEmojiInteraction: _onEmojiInteraction,
       onUserStatus: _onUserStatusUpdate,
       onUnreadCountUpdated: _onUnreadCountUpdated,
+      onUnreadBadgesUpdated: _onUnreadBadgesUpdated,
       onUserAppearanceUpdated: _onUserAppearanceUpdated,
       onMessagePinned: _onMessagePinned,
       onMessageUnpinned: _onMessageUnpinned,
@@ -1237,6 +1323,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           final val = e.data['has_protected_content'];
           setState(() => _hasProtectedContent = val == true || val == 1 || val == 'true');
         }
+      },
+      onChatHistoryCleared: (_) {
+        if (!mounted) return;
+        setState(() {
+          _messages.clear();
+          _pinnedMessages.clear();
+          _pinnedMessage = null;
+          _unreadCount = 0;
+          _unreadReactionsCount = 0;
+          _showUnreadDivider = false;
+          _firstUnreadMessageId = null;
+          _updateFeedItems();
+        });
       },
       onMessageBurned: _onMessageBurned,
       onChatAutoDeleteUpdated: _onChatAutoDeleteUpdated,
@@ -2891,7 +2990,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Flush pending mark-as-read: find the latest visible message and mark up to it
   Future<void> _flushMarkRead() async {
-    if (_pendingMarkRead.isEmpty || _isMarkingRead) return;
+    if (!_isTileVisible || _pendingMarkRead.isEmpty || _isMarkingRead) return;
     _isMarkingRead = true;
 
     try {
@@ -2953,6 +3052,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Mark all unread messages in this chat as read (used when entering chat)
   Future<void> _markAllMessagesAsRead() async {
+    if (!_isTileVisible) return;
     final result = await ChatService.markMessagesAsRead(
       chatId: widget.chatId,
       chatTitle: widget.otherUserName,
@@ -5807,30 +5907,44 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                         ),
                       ),
                     ),
-                    // Кнопка прокрутки вниз (теперь здесь, в главном Stack чата)
+                    // Кнопка перехода к реакциям и прокрутки вниз
                     Positioned(
                       right: 14,
                       bottom: _inputHeight + 10 + bottomOffset,
-                      child: ValueListenableBuilder<bool>(
-                        valueListenable: _showScrollDownFabNotifier,
-                        builder: (context, showFab, _) => ScrollDownFab(
-                          visible: showFab,
-                          unreadCount: _unreadCount,
-                          onPressed: () {
-                            if (_jumpHistory.isNotEmpty) {
-                              final lastId = _jumpHistory.removeLast();
-                              _scrollToMessage(lastId);
-                            } else if (_isDetachedHistoryWindow) {
-                              _restoreLatestMessagesTail(scrollToBottom: true);
-                            } else {
-                              _scrollController.animateTo(
-                                0,
-                                duration: const Duration(milliseconds: 300),
-                                curve: Curves.easeOut,
-                              );
-                            }
-                          },
-                        ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          UnreadJumpFabsColumn(
+                            unreadMentionsCount: 0,
+                            unreadReactionsCount: _unreadReactionsCount,
+                            onReactionsTap: _jumpToNextUnreadReaction,
+                            onReactionsLongPress: _markAllReactionsRead,
+                          ),
+                          if (_unreadReactionsCount > 0)
+                            const SizedBox(height: 10),
+                          ValueListenableBuilder<bool>(
+                            valueListenable: _showScrollDownFabNotifier,
+                            builder: (context, showFab, _) => ScrollDownFab(
+                              visible: showFab,
+                              unreadCount: _unreadCount,
+                              onPressed: () {
+                                if (_jumpHistory.isNotEmpty) {
+                                  final lastId = _jumpHistory.removeLast();
+                                  _scrollToMessage(lastId);
+                                } else if (_isDetachedHistoryWindow) {
+                                  _restoreLatestMessagesTail(scrollToBottom: true);
+                                } else {
+                                  _scrollController.animateTo(
+                                    0,
+                                    duration: const Duration(milliseconds: 300),
+                                    curve: Curves.easeOut,
+                                  );
+                                }
+                              },
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     // Поле ввода внизу (внутри Stack над сообщениями)
@@ -8414,9 +8528,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     // Clear the open chat indicator in the provider
     try {
-      _unreadCountProvider?.closeChat(widget.chatId);
+      _setChatActiveInNotifications(false);
     } catch (_) {}
-    NotificationService().removeActiveChat(widget.chatId);
 
     if (_isVoiceRecording) {
       _voiceRecorderService.cancelRecording();

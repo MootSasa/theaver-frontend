@@ -60,6 +60,35 @@ class AppIconService extends ChangeNotifier {
       debugPrint('AppIconService.init prefs warning: $e');
     }
 
+    if (!kIsWeb) {
+      final TargetPlatform platform =
+          debugPlatformOverride ?? defaultTargetPlatform;
+      if (platform == TargetPlatform.android || platform == TargetPlatform.iOS) {
+        try {
+          final nativeIcon =
+              await _channel.invokeMethod<dynamic>('getCurrentAppIcon');
+          if (platform == TargetPlatform.android &&
+              nativeIcon is String &&
+              nativeIcon.isNotEmpty) {
+            resolvedId = AppIconVariant.byId(nativeIcon).id;
+          } else if (platform == TargetPlatform.iOS) {
+            if (nativeIcon == null) {
+              resolvedId = AppIconVariant.defaultIconId;
+            } else if (nativeIcon is String &&
+                nativeIcon.startsWith('AppIcon_')) {
+              resolvedId =
+                  AppIconVariant.byId(nativeIcon.substring('AppIcon_'.length))
+                      .id;
+            }
+          }
+        } on MissingPluginException {
+          // Expected in widget tests and unsupported embedders.
+        } catch (e) {
+          debugPrint('AppIconService.init native sync warning: $e');
+        }
+      }
+    }
+
     final changed = resolvedId != _activeIconId;
     _activeIconId = resolvedId;
     _isInitialized = true;

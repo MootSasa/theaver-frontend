@@ -608,7 +608,6 @@ class _AppIconScreenState extends State<AppIconScreen>
         (tp != null && _syncTheme != currentlySynced);
 
     final (liveGlowPrimary, liveGlowSecondary) = _scrubbedGlowColors();
-    final double pressBoost = _pressedIndex == _previewIndex ? 1.0 : 0.0;
 
     return PopScope(
       canPop: !_previewMounted,
@@ -638,26 +637,27 @@ class _AppIconScreenState extends State<AppIconScreen>
                   fit: StackFit.expand,
                   children: [
                   // 1. Banding-free dithered GLSL / Canvas ambient glow layer
-                  //    Continuously scrubbed by _pagePosition + live gyroscope.
+                  //    Continuously scrubbed by _pagePosition + smooth gyroscope.
                   Positioned.fill(
                     child: RepaintBoundary(
                       child: ValueListenableBuilder<Offset>(
                         valueListenable: _gyroTiltNotifier,
                         builder: (context, gyro, _) {
                           final double shiftX =
-                              ((_pointerTiltY + gyro.dy) * 0.24)
-                                  .clamp(-0.08, 0.08);
+                              (gyro.dy * 0.24).clamp(-0.08, 0.08);
                           final double shiftY =
-                              (-(_pointerTiltX + gyro.dx) * 0.20)
-                                  .clamp(-0.06, 0.06);
+                              (-gyro.dx * 0.20).clamp(-0.06, 0.06);
                           return CustomPaint(
+                            key: const ValueKey<String>(
+                              'app_icon_ambient_glow',
+                            ),
                             painter: _AmbientGlowPainter(
                               shader: _glowShader,
                               primary: liveGlowPrimary,
                               secondary: liveGlowSecondary,
                               centerNormalized:
                                   Offset(0.5 + shiftX, 0.36 + shiftY),
-                              boost: pressBoost,
+                              boost: 0.0,
                             ),
                           );
                         },
@@ -1229,81 +1229,83 @@ class _AppIconScreenState extends State<AppIconScreen>
           child: SingleMotionBuilder(
             value: isPressed ? 0.935 : 1.0,
             motion: motion,
-            builder: (context, pressScale, child) {
+            builder: (context, pressScale, _) {
+              final double pressProgress =
+                  ((1.0 - pressScale) / 0.065).clamp(0.0, 1.0);
               return Transform.scale(
                 scale: pressScale.clamp(0.88, 1.04),
-                child: child,
-              );
-            },
-            child: SingleMotionBuilder(
-              value: isActiveIndex ? _pointerTiltX : 0.0,
-              motion: motion,
-              builder: (context, ptrX, _) {
-                return SingleMotionBuilder(
-                  value: isActiveIndex ? _pointerTiltY : 0.0,
+                child: SingleMotionBuilder(
+                  value: isActiveIndex ? _pointerTiltX : 0.0,
                   motion: motion,
-                  builder: (context, ptrY, _) {
-                    return ValueListenableBuilder<Offset>(
-                      valueListenable: _gyroTiltNotifier,
-                      builder: (context, gyro, _) {
-                        // Full gyro on centered icon, subtle 30% depth on side icons.
-                        final double gyroFactor = 0.30 + 0.70 * focus;
-                        final double effectivePitch =
-                            (ptrX + gyro.dx * gyroFactor).clamp(-0.34, 0.34);
-                        final double effectiveYaw =
-                            (ptrY + gyro.dy * gyroFactor + scrollYaw)
-                                .clamp(-0.36, 0.36);
+                  builder: (context, ptrX, _) {
+                    return SingleMotionBuilder(
+                      value: isActiveIndex ? _pointerTiltY : 0.0,
+                      motion: motion,
+                      builder: (context, ptrY, _) {
+                        return ValueListenableBuilder<Offset>(
+                          valueListenable: _gyroTiltNotifier,
+                          builder: (context, gyro, _) {
+                            // Full gyro on centered icon, subtle 30% depth on side icons.
+                            final double gyroFactor = 0.30 + 0.70 * focus;
+                            final double effectivePitch =
+                                (ptrX + gyro.dx * gyroFactor)
+                                    .clamp(-0.34, 0.34);
+                            final double effectiveYaw =
+                                (ptrY + gyro.dy * gyroFactor + scrollYaw)
+                                    .clamp(-0.36, 0.36);
 
-                        final Matrix4 matrix = Matrix4.identity()
-                          ..setEntry(3, 2, 0.0012)
-                          ..rotateX(effectivePitch)
-                          ..rotateY(effectiveYaw);
+                            final Matrix4 matrix = Matrix4.identity()
+                              ..setEntry(3, 2, 0.0012)
+                              ..rotateX(effectivePitch)
+                              ..rotateY(effectiveYaw);
 
-                        final double glintX =
-                            (effectiveYaw * 2.3).clamp(-0.88, 0.88);
-                        final double glintY =
-                            (-effectivePitch * 2.3).clamp(-0.88, 0.88);
+                            final double glintX =
+                                (effectiveYaw * 2.3).clamp(-0.88, 0.88);
+                            final double glintY =
+                                (-effectivePitch * 2.3).clamp(-0.88, 0.88);
 
-                        final double haloAlpha =
-                            (0.36 + (isPressed ? 0.14 : 0.0)) * focus;
-                        final double glintAlpha =
-                            (0.18 + (isPressed ? 0.08 : 0.0)) * focus;
-                        final double borderAlpha = 0.07 + 0.15 * focus;
+                            // Keep halo and specular brightness steady on press
+                            // so touching the icon never flashes the screen.
+                            final double haloAlpha = 0.36 * focus;
+                            final double glintAlpha = 0.18 * focus;
+                            final double borderAlpha = 0.07 + 0.15 * focus;
 
-                        return SizedBox(
-                          width: _heroBoxSize,
-                          height: _heroBoxSize,
-                          child: Stack(
-                            clipBehavior: Clip.none,
-                            alignment: Alignment.center,
-                            children: [
-                              // Natural, unclipped two-stage squircle shadow
-                              // and colored ambient bounce painted directly on
-                              // the 2D canvas outside the 3D Matrix4 transform
-                              // (zero hard box cutoff and zero GPU shimmer).
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: CustomPaint(
-                                    painter: _NaturalSquircleShadowPainter(
-                                      glowColor: variant.glowSecondary,
-                                      haloAlpha: haloAlpha,
-                                      farShadowAlpha: math.max(
-                                        0.16,
-                                        (isPressed ? 0.44 : 0.40) - dist * 0.22,
+                            return SizedBox(
+                              width: _heroBoxSize,
+                              height: _heroBoxSize,
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                alignment: Alignment.center,
+                                children: [
+                                  // Natural, unclipped two-stage squircle shadow
+                                  // and colored ambient bounce painted directly on
+                                  // the 2D canvas outside the 3D Matrix4 transform
+                                  // (zero hard box cutoff and zero GPU shimmer).
+                                  Positioned.fill(
+                                    child: IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: _NaturalSquircleShadowPainter(
+                                          glowColor: variant.glowSecondary,
+                                          haloAlpha: haloAlpha,
+                                          farShadowAlpha: math.max(
+                                            0.16,
+                                            (0.40 + 0.04 * pressProgress) -
+                                                dist * 0.22,
+                                          ),
+                                          nearShadowAlpha: math.max(
+                                            0.12,
+                                            (0.30 + 0.08 * pressProgress) -
+                                                dist * 0.16,
+                                          ),
+                                          tiltOffset: Offset(
+                                            -effectiveYaw * 22.0,
+                                            effectivePitch * 16.0,
+                                          ),
+                                          pressProgress: pressProgress,
+                                        ),
                                       ),
-                                      nearShadowAlpha: math.max(
-                                        0.12,
-                                        (isPressed ? 0.38 : 0.30) - dist * 0.16,
-                                      ),
-                                      tiltOffset: Offset(
-                                        -effectiveYaw * 22.0,
-                                        effectivePitch * 16.0,
-                                      ),
-                                      isPressed: isPressed,
                                     ),
                                   ),
-                                ),
-                              ),
 
                               // Interactive 3D Icon Squircle
                               MouseRegion(
@@ -1497,6 +1499,8 @@ class _AppIconScreenState extends State<AppIconScreen>
                 );
               },
             ),
+              );
+            },
           ),
         ),
       ),
@@ -1615,7 +1619,7 @@ class _NaturalSquircleShadowPainter extends CustomPainter {
   final double farShadowAlpha;
   final double nearShadowAlpha;
   final Offset tiltOffset;
-  final bool isPressed;
+  final double pressProgress;
 
   const _NaturalSquircleShadowPainter({
     required this.glowColor,
@@ -1623,7 +1627,7 @@ class _NaturalSquircleShadowPainter extends CustomPainter {
     required this.farShadowAlpha,
     required this.nearShadowAlpha,
     required this.tiltOffset,
-    required this.isPressed,
+    required this.pressProgress,
   });
 
   static const SquircleBorder _squircle = SquircleBorder();
@@ -1631,6 +1635,7 @@ class _NaturalSquircleShadowPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final Rect baseRect = Offset.zero & size;
+    final double t = pressProgress.clamp(0.0, 1.0);
 
     // 1. Colored squircle bounce halo (follows exact squircle shape, soft Gaussian decay)
     if (haloAlpha > 0.004) {
@@ -1645,10 +1650,11 @@ class _NaturalSquircleShadowPainter extends CustomPainter {
       );
     }
 
-    // 2. Wide diffused elevation shadow (natural soft falloff, tightens on press)
-    final double farY = isPressed ? 10.0 : 20.0;
-    final double farBlur = isPressed ? 15.0 : 28.0;
-    final Rect farRect = baseRect.deflate(isPressed ? 6.0 : 2.0).shift(
+    // 2. Wide diffused elevation shadow (smoothly tightens as the icon depresses)
+    final double farY = ui.lerpDouble(20.0, 11.0, t)!;
+    final double farBlur = ui.lerpDouble(28.0, 17.0, t)!;
+    final double farDeflate = ui.lerpDouble(2.0, 5.0, t)!;
+    final Rect farRect = baseRect.deflate(farDeflate).shift(
           Offset(tiltOffset.dx, farY + tiltOffset.dy),
         );
     canvas.drawPath(
@@ -1659,8 +1665,8 @@ class _NaturalSquircleShadowPainter extends CustomPainter {
     );
 
     // 3. Crisp near ambient-occlusion contact shadow right under the squircle
-    final double nearY = isPressed ? 4.0 : 8.0;
-    final double nearBlur = isPressed ? 5.0 : 10.0;
+    final double nearY = ui.lerpDouble(8.0, 4.0, t)!;
+    final double nearBlur = ui.lerpDouble(10.0, 5.5, t)!;
     final Rect nearRect = baseRect.deflate(3.0).shift(
           Offset(tiltOffset.dx * 0.4, nearY + tiltOffset.dy * 0.4),
         );
@@ -1679,7 +1685,7 @@ class _NaturalSquircleShadowPainter extends CustomPainter {
       oldDelegate.farShadowAlpha != farShadowAlpha ||
       oldDelegate.nearShadowAlpha != nearShadowAlpha ||
       oldDelegate.tiltOffset != tiltOffset ||
-      oldDelegate.isPressed != isPressed;
+      oldDelegate.pressProgress != pressProgress;
 }
 
 class _CircularBackButton extends StatelessWidget {

@@ -3,7 +3,11 @@ package app.theaver.messenger.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.RemoteInput
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -40,7 +44,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 return@Thread
                             }
                             val body = JSONObject().put("reason", "declined").toString()
-                            post("$base/api/calls/$callId/decline", token, body)
+                            post("$base/api/calls/$callId/decline", token, store.deviceId, body)
                         } catch (e: Throwable) {
                             Log.e(TAG, "call decline failed", e)
                         } finally {
@@ -65,8 +69,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (chatId.isEmpty()) return
         when (intent.action) {
             ACTION_DISMISSED -> {
-                // User swiped the conversation away: start a fresh history next time.
-                NotificationStore(appContext).clearChat(chatId)
+                // User swiped the conversation away: clear history, refresh summary,
+                // and inform Dart so any scheduled repeat reminder for this chat is cancelled.
+                ChatNotificationRenderer.onChatDismissed(appContext, chatId)
+                NativeNotificationsChannel.notifyChatDismissed(chatId)
                 return
             }
             ChatNotificationRenderer.ACTION_REPLY, ChatNotificationRenderer.ACTION_MARK_READ -> Unit
@@ -81,62 +87,122 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val action = intent.action
         val pending = goAsync()
         Thread {
+            var settledUi = false
             try {
                 val store = NotificationStore(appContext)
                 val base = store.baseUrl.trimEnd('/')
                 val token = store.authToken
-                val failPrefix = if (store.locale.startsWith("en", ignoreCase = true)) {
-                    "⚠️ Failed to send"
+                val deviceId = store.deviceId
+                val isEn = store.locale.startsWith("en", ignoreCase = true)
+                val failMsg = if (isEn) {
+                    "Failed to send message"
                 } else {
-                    "⚠️ Не отправлено"
+                    "Не удалось отправить сообщение"
                 }
                 if (base.isEmpty() || token.isEmpty()) {
                     Log.w(TAG, "not configured (no base URL / token)")
+                    ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                    settledUi = true
                     if (action == ChatNotificationRenderer.ACTION_REPLY && replyText.isNotEmpty()) {
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "$failPrefix: $replyText")
+                        showToast(appContext, failMsg)
                     }
                     return@Thread
                 }
+                val deadlineMs = SystemClock.elapsedRealtime() + 7_500L
+                val meta = store.readChatMeta(chatId)
+                val topicId = meta?.get("topic_id")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                val threadRootId = meta?.get("thread_root_message_id")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
+                val readUrl = buildString {
+                    append("$base/api/chats/$chatId/messages/read")
+                    val params = mutableListOf<String>()
+                    if (topicId != null) params.add("topic_id=$topicId")
+                    if (threadRootId != null) params.add("thread_root_message_id=$threadRootId")
+                    if (params.isNotEmpty()) {
+                        append("?")
+                        append(params.joinToString("&"))
+                    }
+                }
+
                 if (action == ChatNotificationRenderer.ACTION_REPLY) {
                     if (replyText.isEmpty()) {
                         ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                        settledUi = true
                         return@Thread
                     }
                     val body = JSONObject().apply {
                         put("content", replyText)
                         put("message_type", "text")
                         put("local_id", UUID.randomUUID().toString())
+                        if (topicId != null) put("topic_id", topicId)
+                        if (threadRootId != null) {
+                            put("thread_root_message_id", threadRootId)
+                            put("reply_to_message_id", threadRootId.toString())
+                        }
                     }
-                    val sent = post("$base/api/chats/$chatId/messages", token, body.toString())
+                    val sent = post("$base/api/chats/$chatId/messages", token, deviceId, body.toString(), deadlineMs)
                     if (sent) {
-                        post("$base/api/chats/$chatId/messages/read", token, null)
+                        if (deadlineMs - SystemClock.elapsedRealtime() >= 800L) {
+                            post(readUrl, token, deviceId, null, deadlineMs)
+                        }
                         ChatNotificationRenderer.appendOwnReply(appContext, chatId, replyText)
                     } else {
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "$failPrefix: $replyText")
+                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                        showToast(appContext, failMsg)
                     }
+                    settledUi = true
                 } else {
-                    val marked = post("$base/api/chats/$chatId/messages/read", token, null)
+                    val marked = post(readUrl, token, deviceId, null, deadlineMs)
                     if (marked) {
                         ChatNotificationRenderer.cancelChat(appContext, chatId)
                     } else {
                         // Keep unread notifications visible if network/auth failed.
                         ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
                     }
+                    settledUi = true
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "action failed", e)
+                if (!settledUi) {
+                    try {
+                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                    } catch (_: Throwable) {}
+                }
             } finally {
                 pending.finish()
             }
         }.start()
     }
 
-    private fun post(url: String, token: String, json: String?): Boolean {
+    private fun showToast(context: Context, text: String) {
+        Handler(Looper.getMainLooper()).post {
+            try {
+                Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun post(
+        url: String,
+        token: String,
+        deviceId: String,
+        json: String?,
+        deadlineMs: Long = SystemClock.elapsedRealtime() + 7_500L,
+    ): Boolean {
+        val remainingMs = (deadlineMs - SystemClock.elapsedRealtime()).toInt()
+        if (remainingMs <= 500) {
+            Log.w(TAG, "POST $url skipped: receiver deadline exhausted")
+            return false
+        }
+        val connTimeout = (remainingMs / 2).coerceIn(250, 2_500)
+        val rdTimeout = (remainingMs - connTimeout).coerceIn(250, 4_000)
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 10_000
+            connectTimeout = connTimeout
+            readTimeout = rdTimeout
             setRequestProperty("Authorization", "Bearer $token")
+            if (deviceId.isNotEmpty()) {
+                setRequestProperty("X-Device-ID", deviceId)
+            }
             setRequestProperty("Content-Type", "application/json")
             doOutput = json != null
         }

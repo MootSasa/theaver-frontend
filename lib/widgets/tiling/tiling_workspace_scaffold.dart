@@ -351,6 +351,7 @@ class _TilingWorkspaceScaffoldState extends State<TilingWorkspaceScaffold>
 
   Widget _buildChatTileWidget(
     ChatTileDescriptor descriptor, {
+    bool isVisible = true,
     bool hasTopNeighbor = false,
     bool hasBottomNeighbor = false,
     bool enableMultiPaneSwipeClose = true,
@@ -378,6 +379,7 @@ class _TilingWorkspaceScaffoldState extends State<TilingWorkspaceScaffold>
         child: TileViewportScope(
           tileId: descriptor.tileId,
           isChatTile: true,
+          isVisible: isVisible,
           hasTopNeighbor: hasTopNeighbor,
           hasBottomNeighbor: hasBottomNeighbor,
           child: _MultiPaneChatTileSwipeCloser(
@@ -597,7 +599,11 @@ class _TilingWorkspaceScaffoldState extends State<TilingWorkspaceScaffold>
     final showChat = _controller.singlePaneShowingChat && activeChat != null;
     final leftMainTile = _buildLeftMainTile();
     final chatTileWidget = activeChat != null
-        ? _buildChatTileWidget(activeChat, enableMultiPaneSwipeClose: false)
+        ? _buildChatTileWidget(
+            activeChat,
+            isVisible: showChat,
+            enableMultiPaneSwipeClose: false,
+          )
         : null;
 
     return AnimatedBuilder(

@@ -23,16 +23,20 @@ class NotificationService: UNNotificationServiceExtension {
     static let storageUrlKey = "notif_storage_url"
     static let authTokenKey = "notif_auth_token"
     static let userIdKey = "notif_user_id"
+    static let deviceIdKey = "notif_device_id"
     static let messageCategory = "message"
+    static let channelMessageCategory = "channel_message"
   }
 
   private static let avatarTimeout: TimeInterval = 5
   private static let avatarMaxPixelSize = 256
+  private static let maxDownloadBytes: Int64 = 5 * 1024 * 1024
 
   private var contentHandler: ((UNNotificationContent) -> Void)?
   private var bestAttemptContent: UNMutableNotificationContent?
   private var delivered = false
   private let deliverLock = NSLock()
+  private let sessionLock = NSLock()
   private var session: URLSession?
 
   // MARK: - UNNotificationServiceExtension
@@ -50,19 +54,59 @@ class NotificationService: UNNotificationServiceExtension {
     bestAttemptContent = content
 
     let userInfo = request.content.userInfo
-    guard NotificationService.string(userInfo, "type") == "new_message",
+    let pushType = NotificationService.string(userInfo, "type") ?? ""
+    let isTest = NotificationService.string(userInfo, "is_test")?.lowercased() == "true"
+
+    // Redact notification if the user has logged out locally.
+    let storedToken = sharedDefaults?.string(forKey: Shared.authTokenKey) ?? ""
+    let storedUserId = sharedDefaults?.string(forKey: Shared.userIdKey) ?? ""
+    if !isTest && (storedToken.isEmpty || storedUserId.isEmpty) {
+      content.title = "Theaver"
+      content.body = ""
+      content.subtitle = ""
+      content.sound = nil
+      content.attachments = []
+      content.categoryIdentifier = ""
+      deliver(content)
+      return
+    }
+
+    let senderId = NotificationService.string(userInfo, "sender_id")
+    if !isTest, let sid = senderId, !storedUserId.isEmpty, sid == storedUserId, pushType != "scheduled_reminder" {
+      content.title = "Theaver"
+      content.body = ""
+      content.sound = nil
+      deliver(content)
+      return
+    }
+
+    let supportedMessageTypes: Set<String> = [
+      "new_message",
+      "reaction",
+      "channel_live_started",
+      "scheduled_reminder",
+      "join_request",
+      "security_alert",
+    ]
+    guard supportedMessageTypes.contains(pushType),
           let chatId = NotificationService.string(userInfo, "chat_id") else {
       deliver(content)
       return
     }
 
+    let chatType = (NotificationService.string(userInfo, "chat_type") ?? "private").lowercased()
+    let isChannel = chatType == "channel" || NotificationService.string(userInfo, "is_channel")?.lowercased() == "true"
+    let isReadOnlyType = isChannel ||
+      chatType == "system" ||
+      pushType == "security_alert" ||
+      pushType == "join_request" ||
+      pushType == "scheduled_reminder"
+
     // Grouping per chat + reply/read actions + OS badge.
     if content.threadIdentifier.isEmpty {
       content.threadIdentifier = "chat_\(chatId)"
     }
-    if content.categoryIdentifier.isEmpty {
-      content.categoryIdentifier = Shared.messageCategory
-    }
+    content.categoryIdentifier = isReadOnlyType ? Shared.channelMessageCategory : Shared.messageCategory
     if let badgeStr = NotificationService.string(userInfo, "badge_count"),
        let badge = Int(badgeStr),
        badge >= 0 {
@@ -74,12 +118,9 @@ class NotificationService: UNNotificationServiceExtension {
       return
     }
 
-    let chatType = (NotificationService.string(userInfo, "chat_type") ?? "private").lowercased()
-    let isChannel = chatType == "channel"
     let isGroup = !isChannel && (chatType == "group" || chatType == "supergroup" || NotificationService.string(userInfo, "is_group")?.lowercased() == "true")
     let previewHidden = NotificationService.string(userInfo, "preview_hidden")?.lowercased() == "true"
     let chatName = NotificationService.string(userInfo, "chat_name")
-    let senderId = NotificationService.string(userInfo, "sender_id")
     let senderName = NotificationService.string(userInfo, "sender_name")
 
     // Group bodies are formatted by the backend as "Sender: text" (for devices without
@@ -100,24 +141,29 @@ class NotificationService: UNNotificationServiceExtension {
     // Who is shown as the "person" of the notification.
     let personName: String
     let personKey: String
-    let personAvatarUrl: String?
-    let groupAvatarUrl: String?
-    if isGroup {
+    let personAvatarRaw: String?
+    let groupAvatarRaw: String?
+    if previewHidden {
+      personName = chatName ?? senderName ?? (content.title.isEmpty ? "Theaver" : content.title)
+      personKey = "chat_\(chatId)"
+      personAvatarRaw = nil
+      groupAvatarRaw = nil
+    } else if isGroup {
       personName = senderName ?? (content.title.isEmpty ? (chatName ?? "Theaver") : content.title)
       personKey = senderId ?? personName
-      personAvatarUrl = NotificationService.string(userInfo, "sender_avatar_url")
-      groupAvatarUrl = NotificationService.string(userInfo, "avatar_url")
+      personAvatarRaw = NotificationService.string(userInfo, "sender_avatar_url")
+      groupAvatarRaw = NotificationService.string(userInfo, "avatar_url")
     } else if isChannel {
       // Channel posts are shown as coming from the channel itself.
       personName = chatName ?? senderName ?? (content.title.isEmpty ? "Theaver" : content.title)
       personKey = "chat_\(chatId)"
-      personAvatarUrl = NotificationService.string(userInfo, "avatar_url")
-      groupAvatarUrl = nil
+      personAvatarRaw = NotificationService.string(userInfo, "avatar_url")
+      groupAvatarRaw = nil
     } else {
       personName = senderName ?? chatName ?? (content.title.isEmpty ? "Theaver" : content.title)
       personKey = senderId ?? "chat_\(chatId)"
-      personAvatarUrl = NotificationService.string(userInfo, "avatar_url") ?? NotificationService.string(userInfo, "sender_avatar_url")
-      groupAvatarUrl = nil
+      personAvatarRaw = NotificationService.string(userInfo, "avatar_url") ?? NotificationService.string(userInfo, "sender_avatar_url")
+      groupAvatarRaw = nil
     }
 
     let group = DispatchGroup()
@@ -125,16 +171,18 @@ class NotificationService: UNNotificationServiceExtension {
     var groupImageData: Data?
     var mediaImageData: Data?
 
-    if let url = resolveUrl(personAvatarUrl) {
+    if let raw = personAvatarRaw, let url = resolveUrl(raw) {
+      let acrop = NotificationService.parseAvatarCrop(raw)
       group.enter()
-      downloadImage(url) { data in
+      downloadImage(url, cropRect: acrop) { data in
         personImageData = data
         group.leave()
       }
     }
-    if isGroup, let url = resolveUrl(groupAvatarUrl) {
+    if isGroup, let raw = groupAvatarRaw, let url = resolveUrl(raw) {
+      let acrop = NotificationService.parseAvatarCrop(raw)
       group.enter()
-      downloadImage(url) { data in
+      downloadImage(url, cropRect: acrop) { data in
         groupImageData = data
         group.leave()
       }
@@ -152,9 +200,12 @@ class NotificationService: UNNotificationServiceExtension {
       if let mData = mediaImageData {
         let tmpUrl = FileManager.default.temporaryDirectory
           .appendingPathComponent(UUID().uuidString + ".jpg")
-        if (try? mData.write(to: tmpUrl)) != nil,
-           let attachment = try? UNNotificationAttachment(identifier: "media", url: tmpUrl, options: nil) {
-          content.attachments = [attachment]
+        if (try? mData.write(to: tmpUrl)) != nil {
+          if let attachment = try? UNNotificationAttachment(identifier: "media", url: tmpUrl, options: nil) {
+            content.attachments = [attachment]
+          } else {
+            try? FileManager.default.removeItem(at: tmpUrl)
+          }
         }
       }
       let avatarData = personImageData ?? NotificationService.initialsImageData(name: personName, key: personKey)
@@ -173,7 +224,7 @@ class NotificationService: UNNotificationServiceExtension {
   }
 
   override func serviceExtensionTimeWillExpire() {
-    session?.invalidateAndCancel()
+    invalidateSession()
     if let content = bestAttemptContent {
       deliver(content)
     } else {
@@ -256,7 +307,7 @@ class NotificationService: UNNotificationServiceExtension {
 
   // MARK: - Delivery
 
-  /// Calls the content handler exactly once.
+  /// Calls the content handler exactly once and releases URLSession resources.
   private func deliver(_ content: UNNotificationContent) {
     deliverLock.lock()
     if delivered {
@@ -267,12 +318,15 @@ class NotificationService: UNNotificationServiceExtension {
     let handler = contentHandler
     contentHandler = nil
     deliverLock.unlock()
+    invalidateSession()
     handler?(content)
   }
 
   // MARK: - Avatars
 
   private func makeSession() -> URLSession {
+    sessionLock.lock()
+    defer { sessionLock.unlock() }
     if let existing = session {
       return existing
     }
@@ -285,44 +339,101 @@ class NotificationService: UNNotificationServiceExtension {
     return created
   }
 
+  private func invalidateSession() {
+    sessionLock.lock()
+    let current = session
+    session = nil
+    sessionLock.unlock()
+    current?.invalidateAndCancel()
+  }
+
   private func downloadImage(
     _ url: URL,
     maxPixelSize: Int = NotificationService.avatarMaxPixelSize,
     asJPEG: Bool = false,
+    cropRect: CGRect? = nil,
     completion: @escaping (Data?) -> Void
   ) {
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: NotificationService.avatarTimeout)
-    if let token = sharedDefaults?.string(forKey: Shared.authTokenKey), !token.isEmpty,
+    let isPresigned = url.absoluteString.range(of: "X-Amz-Signature", options: .caseInsensitive) != nil
+    if !isPresigned,
+       let token = sharedDefaults?.string(forKey: Shared.authTokenKey), !token.isEmpty,
        isOwnHost(url) {
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+      if let deviceId = sharedDefaults?.string(forKey: Shared.deviceIdKey), !deviceId.isEmpty {
+        request.setValue(deviceId, forHTTPHeaderField: "X-Device-ID")
+      }
     }
-    let task = makeSession().dataTask(with: request) { data, response, error in
+    let task = makeSession().downloadTask(with: request) { fileUrl, response, error in
       guard error == nil,
-            let data = data, !data.isEmpty,
+            let fileUrl = fileUrl,
             let http = response as? HTTPURLResponse,
             (200..<300).contains(http.statusCode) else {
         completion(nil)
         return
       }
-      completion(NotificationService.thumbnailData(from: data, maxPixelSize: maxPixelSize, asJPEG: asJPEG))
+      if http.expectedContentLength > NotificationService.maxDownloadBytes {
+        completion(nil)
+        return
+      }
+      let attrs = try? FileManager.default.attributesOfItem(atPath: fileUrl.path)
+      let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+      guard fileSize > 0, fileSize <= NotificationService.maxDownloadBytes else {
+        completion(nil)
+        return
+      }
+      completion(NotificationService.thumbnailData(fromFileUrl: fileUrl, maxPixelSize: maxPixelSize, asJPEG: asJPEG, cropRect: cropRect))
     }
     task.resume()
   }
 
-  /// Decodes (and downsamples) the image; returns PNG/JPEG data or nil if it is not an image.
-  private static func thumbnailData(from data: Data, maxPixelSize: Int = avatarMaxPixelSize, asJPEG: Bool = false) -> Data? {
+  /// Parses `#acrop=nx,ny,nw,nh` normalized crop fragment.
+  private static func parseAvatarCrop(_ raw: String) -> CGRect? {
+    guard let hashIdx = raw.firstIndex(of: "#") else { return nil }
+    let frag = String(raw[raw.index(after: hashIdx)...])
+    guard let part = frag.split(separator: "&").first(where: { $0.hasPrefix("acrop=") }) else { return nil }
+    let nums = part.dropFirst("acrop=".count).split(separator: ",").compactMap { Double($0) }
+    guard nums.count == 4 else { return nil }
+    let x = max(0.0, min(1.0, nums[0]))
+    let y = max(0.0, min(1.0, nums[1]))
+    let w = max(0.01, min(1.0 - x, nums[2]))
+    let h = max(0.01, min(1.0 - y, nums[3]))
+    return CGRect(x: x, y: y, width: w, height: h)
+  }
+
+  /// Decodes (and downsamples) the image directly from disk to stay well within NSE's 24 MB memory cap.
+  private static func thumbnailData(
+    fromFileUrl fileUrl: URL,
+    maxPixelSize: Int = avatarMaxPixelSize,
+    asJPEG: Bool = false,
+    cropRect: CGRect? = nil
+  ) -> Data? {
     let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
-    guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+    guard let source = CGImageSourceCreateWithURL(fileUrl as CFURL, sourceOptions as CFDictionary) else {
       return nil
     }
+    let decodeMax = cropRect != nil ? max(maxPixelSize * 2, 512) : maxPixelSize
     let thumbOptions: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,
       kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+      kCGImageSourceThumbnailMaxPixelSize: decodeMax,
     ]
-    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+    guard var cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
       return nil
+    }
+    if let norm = cropRect {
+      let w = CGFloat(cgImage.width)
+      let h = CGFloat(cgImage.height)
+      let pixelRect = CGRect(
+        x: norm.origin.x * w,
+        y: norm.origin.y * h,
+        width: norm.size.width * w,
+        height: norm.size.height * h
+      ).integral.intersection(CGRect(x: 0, y: 0, width: w, height: h))
+      if pixelRect.width >= 4, pixelRect.height >= 4, let cropped = cgImage.cropping(to: pixelRect) {
+        cgImage = cropped
+      }
     }
     let image = UIImage(cgImage: cgImage)
     return asJPEG ? image.jpegData(compressionQuality: 0.85) : image.pngData()
@@ -392,12 +503,30 @@ class NotificationService: UNNotificationServiceExtension {
     return base.isEmpty ? nil : base
   }
 
-  /// Resolves absolute / relative avatar URLs:
-  /// "/avatars/..." -> storage base URL, other "/..." -> API base URL.
+  /// Resolves absolute / relative avatar URLs, stripping any `#acrop=...` fragment
+  /// and rewriting `/avatars/...` (non-presigned) through the API avatar proxy.
   private func resolveUrl(_ raw: String?) -> URL? {
-    guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
+    guard let rawTrimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTrimmed.isEmpty else {
       return nil
     }
+    var value = rawTrimmed.components(separatedBy: "#").first ?? rawTrimmed
+    if value.isEmpty { return nil }
+    let apiBase = NotificationService.normalizedBase(sharedDefaults?.string(forKey: Shared.baseUrlKey))
+    let storageBase = NotificationService.normalizedBase(sharedDefaults?.string(forKey: Shared.storageUrlKey))
+    let isPresigned = value.range(of: "X-Amz-Signature", options: .caseInsensitive) != nil
+
+    if !isPresigned, let api = apiBase {
+      if value.hasPrefix("/avatars/") {
+        value = "\(api)/api/files/avatar/\(value.dropFirst("/avatars/".count))"
+      } else if let storage = storageBase, value.hasPrefix("\(storage)/avatars/") {
+        value = "\(api)/api/files/avatar/\(value.dropFirst("\(storage)/avatars/".count))"
+      } else if value.hasPrefix("https://storage.theaver.app/avatars/") {
+        value = "\(api)/api/files/avatar/\(value.dropFirst("https://storage.theaver.app/avatars/".count))"
+      } else if value.hasPrefix("http://storage.theaver.app/avatars/") {
+        value = "\(api)/api/files/avatar/\(value.dropFirst("http://storage.theaver.app/avatars/".count))"
+      }
+    }
+
     let lower = value.lowercased()
     if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
       return URL(string: value)
@@ -406,8 +535,6 @@ class NotificationService: UNNotificationServiceExtension {
       return URL(string: "https:" + value)
     }
     let path = value.hasPrefix("/") ? value : "/" + value
-    let apiBase = NotificationService.normalizedBase(sharedDefaults?.string(forKey: Shared.baseUrlKey))
-    let storageBase = NotificationService.normalizedBase(sharedDefaults?.string(forKey: Shared.storageUrlKey))
     let base: String?
     if path.hasPrefix("/avatars/") {
       base = storageBase ?? apiBase
@@ -426,9 +553,14 @@ class NotificationService: UNNotificationServiceExtension {
     return nil
   }
 
-  /// The auth token is only sent to our own API / storage hosts.
+  /// The auth token is only sent over HTTPS (or loopback) to our own API / storage hosts.
   private func isOwnHost(_ url: URL) -> Bool {
     guard let host = url.host?.lowercased() else {
+      return false
+    }
+    let scheme = url.scheme?.lowercased() ?? ""
+    let isLoopback = host == "localhost" || host == "127.0.0.1"
+    guard scheme == "https" || isLoopback else {
       return false
     }
     let bases = [Shared.baseUrlKey, Shared.storageUrlKey].compactMap { key -> String? in

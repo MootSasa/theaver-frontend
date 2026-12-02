@@ -82,10 +82,17 @@ class PushDetectorHandler(private val context: Context) {
                         result.success(KeepAliveService.isServiceRunning())
                     }
                     "startCallForegroundService" -> {
-                        val title = call.argument<String>("title") ?: "Активный звонок"
+                        val isEn = app.theaver.messenger.notifications.NotificationStore(context)
+                            .locale.startsWith("en", ignoreCase = true)
+                        val title = call.argument<String>("title")?.ifBlank { null }
+                            ?: if (isEn) "Active call" else "Активный звонок"
                         val isVideo = call.argument<Boolean>("is_video") ?: false
                         val isScreenShare = call.argument<Boolean>("is_screen_share") ?: false
                         CallForegroundService.startCallService(context, title, isVideo, isScreenShare)
+                        result.success(true)
+                    }
+                    "prepareScreenShare" -> {
+                        MainActivity.getCurrentActivity()?.armScreenShareCapture()
                         result.success(true)
                     }
                     "promoteCallToMediaProjection" -> {
@@ -139,7 +146,9 @@ class PushDetectorHandler(private val context: Context) {
      * Uses GoogleApiAvailability via reflection, and blocks false positives on Huawei devices.
      */
     private fun isGmsAvailable(): Boolean {
-        val isHuawei = isHuaweiDevice()
+        val manufacturer = android.os.Build.MANUFACTURER.lowercase()
+        val brand = android.os.Build.BRAND.lowercase()
+        val isStrictHuawei = manufacturer.contains("huawei") || brand.contains("huawei")
 
         // 1. Check via GoogleApiAvailability (ConnectionResult.SUCCESS = 0)
         try {
@@ -149,9 +158,9 @@ class PushDetectorHandler(private val context: Context) {
             val isAvailableMethod = clazz.getMethod("isGooglePlayServicesAvailable", Context::class.java)
             val statusCode = isAvailableMethod.invoke(instance, context) as? Int ?: -1
             if (statusCode == 0) {
-                // If Google Play Services is actually functional, allow GMS
-                // UNLESS it's a Huawei device where HMS Core is installed and should take priority
-                if (isHuawei && isHmsAvailable()) {
+                // Global Honor devices ship full GMS as primary push (even if Huawei Health / HMS Core is installed).
+                // Only prefer HMS over GMS on Huawei-branded devices where HMS Core is present.
+                if (isStrictHuawei && isHmsAvailable()) {
                     return false
                 }
                 return true
@@ -161,8 +170,8 @@ class PushDetectorHandler(private val context: Context) {
             // GoogleApiAvailability class not found or reflection failed
         }
 
-        // 2. Fallback check: only treat Huawei/Honor as non-GMS when HMS Core is present
-        if (isHuawei && isHmsAvailable()) return false
+        // 2. Fallback check: only prefer HMS over GMS on Huawei-branded devices when HMS Core is present
+        if (isStrictHuawei && isHmsAvailable()) return false
         return try {
             val pm = context.packageManager
             val info = pm.getPackageInfo("com.google.android.gms", 0)
@@ -348,7 +357,7 @@ class PushDetectorHandler(private val context: Context) {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                 for (sbn in nm.activeNotifications) {
                     val id = sbn.id
-                    if (id == 77701 || id == 77702) continue
+                    if (id == 77701 || id == 77702 || id == 9402) continue
                     val rawTag = sbn.tag
                     if (rawTag != null) {
                         nm.cancel(rawTag, id)

@@ -29,6 +29,7 @@ import '../../services/glass_toast_service.dart';
 import '../../services/groups_channels_parity_service.dart';
 import '../../services/media_send_coordinator.dart';
 import '../../services/message_context_menu_service.dart';
+import '../../services/notification_service.dart';
 import '../../services/peer_customization_cache.dart';
 import '../../services/screen_protection_service.dart';
 import '../../services/sticker_service.dart';
@@ -42,6 +43,7 @@ import '../../utils/swipe_back_route.dart';
 import '../../widgets/chat/attachment_picker_bottom_sheet.dart';
 import '../../widgets/chat/channel_post_card.dart';
 import '../../widgets/chat/chat_input_bar.dart';
+import '../../widgets/tiling/tile_viewport_scope.dart';
 import '../../widgets/chat/chat_scaffold.dart';
 import '../../widgets/chat/emoji_sticker_panel.dart';
 import '../../widgets/chat/floating_glass_app_bar.dart';
@@ -143,6 +145,47 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   final List<Message> _comments = [];
   String? _currentUserId;
   String? _linkedChatId;
+  String? _activeNotificationChatId;
+  bool _isTileVisible = true;
+  int _lastMarkedReadCommentId = 0;
+
+  void _syncActiveNotificationChat(String? chatId) {
+    final next =
+        (_isTileVisible && chatId != null && chatId.isNotEmpty) ? chatId : null;
+    if (next == _activeNotificationChatId) return;
+    if (_activeNotificationChatId != null) {
+      NotificationService().removeActiveChat(_activeNotificationChatId!);
+    }
+    _activeNotificationChatId = next;
+    if (next != null) {
+      NotificationService().addActiveChat(next);
+    }
+  }
+
+  void _markVisibleCommentsAsRead() {
+    if (!mounted || !_isTileVisible) return;
+    final linkedId = _linkedChatId;
+    if (linkedId == null || linkedId.isEmpty) return;
+    int maxServerId = 0;
+    for (final c in _comments) {
+      if (c.sendStatus != 1) continue;
+      final parsed = int.tryParse(c.id);
+      if (parsed != null && parsed > maxServerId) {
+        maxServerId = parsed;
+      }
+    }
+    if (maxServerId <= _lastMarkedReadCommentId) return;
+    final targetMaxId = maxServerId;
+    unawaited(() async {
+      final res = await ChatService.markMessagesReadUpTo(
+        chatId: linkedId,
+        messageId: targetMaxId.toString(),
+      );
+      if (res['success'] == true && targetMaxId > _lastMarkedReadCommentId) {
+        _lastMarkedReadCommentId = targetMaxId;
+      }
+    }());
+  }
   String? _rootMessageId;
   int _commentsCount = 0;
   bool _hasMore = false;
@@ -233,6 +276,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         (widget.linkedChatId != null && widget.linkedChatId!.isNotEmpty)
         ? widget.linkedChatId
         : null;
+    _syncActiveNotificationChat(_linkedChatId);
 
     _emojiPanelController = AnimationController(
       vsync: this,
@@ -290,6 +334,19 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TileViewportScope.isTileVisibleOf(context);
+    if (visible != _isTileVisible) {
+      _isTileVisible = visible;
+      _syncActiveNotificationChat(_linkedChatId);
+      if (visible) {
+        _markVisibleCommentsAsRead();
+      }
+    }
+  }
+
+  @override
   void dispose() {
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     _transitionTimer?.cancel();
@@ -308,6 +365,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     _mediaSendSub?.cancel();
     _channelSubscription?.cancel();
     _groupSubscription?.cancel();
+    _syncActiveNotificationChat(null);
     unawaited(ScreenProtectionService.instance.release(_screenProtectionKey));
     super.dispose();
   }
@@ -569,6 +627,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     final linkedId = event.data['linked_chat_id']?.toString().trim();
     if (linkedId != null && linkedId.isNotEmpty && linkedId != _linkedChatId) {
       _linkedChatId = linkedId;
+      _syncActiveNotificationChat(linkedId);
       _bindLinkedGroupSubscription();
     }
     final rootMsgId = event.data['root_message_id']?.toString().trim();
@@ -602,6 +661,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         _upsertComment(incomingComment);
       }
     });
+    if (incomingComment != null && !incomingComment.isOwn && _isTileVisible) {
+      _markVisibleCommentsAsRead();
+    }
   }
 
   void _onMediaSendEvent(MediaSendEvent event) {
@@ -709,6 +771,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           _sortCommentsAscending();
         });
         if (event.type == MediaSendEventType.replacedWithServer) {
+          _syncActiveNotificationChat(_linkedChatId);
           _bindLinkedGroupSubscription();
         }
         break;
@@ -764,6 +827,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     });
     if (wasAtBottom) {
       _scrollToBottom();
+    }
+    if (!msg.isOwn && _isTileVisible) {
+      _markVisibleCommentsAsRead();
     }
   }
 
@@ -991,6 +1057,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
     if (sent.chatId.isNotEmpty && _linkedChatId == null) {
       _linkedChatId = sent.chatId;
+      _syncActiveNotificationChat(_linkedChatId);
     }
     final normalized = sent.copyWith(
       localId: (localId != null && localId.isNotEmpty) ? localId : sent.localId,
@@ -1183,7 +1250,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     if (res.success) {
       _resolvePendingDraftReply(serverLoaded: true);
     }
+    _syncActiveNotificationChat(_linkedChatId);
     _bindLinkedGroupSubscription();
+    _markVisibleCommentsAsRead();
     unawaited(_syncProtectionFromDb());
     if (_canComment && _linkedChatId != null && _linkedChatId!.isNotEmpty) {
       unawaited(_loadSendAsPeers());

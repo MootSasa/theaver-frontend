@@ -8,6 +8,8 @@ class WebNotificationHelper {
 
   static Future<bool> requestPermission() async => false;
 
+  static bool get hasPermission => false;
+
   static bool get isTabFocused => true;
 
   static void showBrowserNotification({
@@ -16,8 +18,16 @@ class WebNotificationHelper {
     String? iconUrl,
     String? tag,
     VoidCallback? onTap,
+    VoidCallback? onClose,
     bool requireInteraction = false,
+    bool silent = false,
   }) {}
+
+  static void closeByTag(String tag) {}
+
+  static void closeByTagPrefix(String prefix) {}
+
+  static void closeAll() {}
 
   static void updateBadgeCount(int count) {}
 

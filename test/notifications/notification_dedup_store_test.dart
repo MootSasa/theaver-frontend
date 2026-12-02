@@ -41,5 +41,16 @@ void main() {
     final c = NotificationDedupStore.keyFor(kind: 'msg', chatId: '1', fallbackText: 'yo');
     expect(a, b);
     expect(a == c, isFalse);
+    expect(NotificationDedupStore.stableStringHash32('hello'), 99162322);
+  });
+
+  test('concurrent checkAndMark in same isolate deduplicates without race', () async {
+    final store = NotificationDedupStore();
+    final key = NotificationDedupStore.keyFor(kind: 'msg', chatId: '5', messageId: '99');
+    final results = await Future.wait<bool>([
+      store.checkAndMark(key),
+      store.checkAndMark(key),
+    ]);
+    expect(results, <bool>[false, true]);
   });
 }

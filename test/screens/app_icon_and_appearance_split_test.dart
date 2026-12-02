@@ -739,12 +739,19 @@ void main() {
         );
 
         // Press down near top-right corner of the active icon -> the touched
-        // top-right corner (+x, -y) must push INTO the screen (+z > 0).
+        // top-right corner (+x, -y) must push INTO the screen (+z > 0) WITHOUT
+        // triggering any full-screen ambient glow flash or jump.
+        final glowFinder = find.byKey(
+          const ValueKey<String>('app_icon_ambient_glow'),
+        );
+        final initialGlowPainter = tester.widget<CustomPaint>(glowFinder).painter!;
         final heroRect = tester.getRect(activeTransformFinder);
         final gesture = await tester.startGesture(
           Offset(heroRect.right - 20, heroRect.top + 20),
         );
         await tester.pump();
+        final pressedGlowPainter = tester.widget<CustomPaint>(glowFinder).painter!;
+        expect(pressedGlowPainter.shouldRepaint(initialGlowPainter), isFalse);
         await tester.pump(const Duration(milliseconds: 120));
         final pressedMatrix =
             tester.widget<Transform>(activeTransformFinder).transform;
@@ -832,6 +839,43 @@ void main() {
           ),
           findsOneWidget,
         );
+      },
+    );
+
+    test(
+      'AppIconService.init reconciles active icon from native Android and iOS channels',
+      () async {
+        // Android returns raw iconId string.
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(iconChannel, (MethodCall call) async {
+          if (call.method == 'getCurrentAppIcon') return 'royal_crown';
+          return true;
+        });
+        AppIconService.instance.resetForTesting();
+        AppIconService.instance.debugPlatformOverride = TargetPlatform.android;
+        await AppIconService.instance.init();
+        expect(AppIconService.instance.activeIconId, 'royal_crown');
+
+        // iOS returns AppIcon_<id> or null for primary default.
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(iconChannel, (MethodCall call) async {
+          if (call.method == 'getCurrentAppIcon') return 'AppIcon_gta6_vice';
+          return true;
+        });
+        AppIconService.instance.resetForTesting();
+        AppIconService.instance.debugPlatformOverride = TargetPlatform.iOS;
+        await AppIconService.instance.init();
+        expect(AppIconService.instance.activeIconId, 'gta6_vice');
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(iconChannel, (MethodCall call) async {
+          if (call.method == 'getCurrentAppIcon') return null;
+          return true;
+        });
+        AppIconService.instance.resetForTesting('royal_crown');
+        AppIconService.instance.debugPlatformOverride = TargetPlatform.iOS;
+        await AppIconService.instance.init();
+        expect(AppIconService.instance.activeIconId, AppIconVariant.defaultIconId);
       },
     );
   });

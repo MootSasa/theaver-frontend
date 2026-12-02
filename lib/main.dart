@@ -44,10 +44,11 @@ import 'l10n/app_localizations.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'screens/call/voice_call_screen.dart';
 import 'screens/call/video_call_screen.dart';
-import 'screens/call/group_call_screen.dart';
 import 'services/call_state_provider.dart';
 import 'widgets/call/active_call_top_banner.dart';
 import 'widgets/call/call_pip_overlay.dart';
+import 'widgets/call/incoming_call_overlay.dart';
+import 'widgets/notifications/in_app_notification_banner.dart';
 import 'screens/chat/user_profile_screen.dart';
 import 'screens/search/search_screen.dart';
 import 'utils/swipe_back_route.dart';
@@ -133,8 +134,13 @@ void main() async {
   if (pushType == PushServiceType.gms) {
     try {
       await Firebase.initializeApp();
-      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-      debugPrint('Firebase initialized successfully with background handler');
+      // On Android, TheaverFirebaseMessagingService renders all pushes natively
+      // and FlutterFirebaseMessagingReceiver is removed — avoid spinning up a
+      // redundant cold background Dart isolate on Android.
+      if (kIsWeb || !Platform.isAndroid) {
+        FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+      }
+      debugPrint('Firebase initialized successfully');
     } catch (e) {
       debugPrint('Firebase initialization skipped: $e');
     }
@@ -186,47 +192,7 @@ class TheaverApp extends StatelessWidget {
 
   void _restoreActiveCall(BuildContext context) {
     final callProvider = context.read<CallStateProvider>();
-    final call = callProvider.activeCall;
-    if (call == null) return;
-    callProvider.setMinimized(false);
-    final nav = DeepLinkService().navigatorKey.currentState;
-    if (nav == null) return;
-
-    if (call.callType == 'group' || call.callType == 'stage') {
-      nav.push(
-        MaterialPageRoute(
-          builder: (_) => GroupCallScreen(
-            callId: call.id,
-            chatId: call.chatId,
-            userId: 'local',
-            title: call.title,
-            isStage: call.callType == 'stage',
-          ),
-        ),
-      );
-    } else if (call.isVideo || callProvider.isVideoOn) {
-      nav.push(
-        MaterialPageRoute(
-          builder: (_) => VideoCallScreen(
-            callId: call.id,
-            chatId: call.chatId,
-            isCaller: true,
-            peerName: call.title,
-          ),
-        ),
-      );
-    } else {
-      nav.push(
-        MaterialPageRoute(
-          builder: (_) => VoiceCallScreen(
-            callId: call.id,
-            chatId: call.chatId,
-            isCaller: true,
-            peerName: call.title,
-          ),
-        ),
-      );
-    }
+    callProvider.openActiveCallScreen();
   }
 
   @override
@@ -288,23 +254,33 @@ class TheaverApp extends StatelessWidget {
             navigatorObservers: [TilingBackGuardNavigatorObserver()],
             home: const SplashScreen(),
             builder: (context, child) {
-              return AppLockGate(
-                child: Stack(
-                  children: [
-                    ActiveCallTopBanner(
-                      onRestoreCall: () => _restoreActiveCall(context),
-                      child: MinimizedMiniAppHost(
-                        navigatorKey: DeepLinkService().navigatorKey,
-                        child: child ?? const SizedBox.shrink(),
-                      ),
+              return Stack(
+                children: [
+                  AppLockGate(
+                    child: Stack(
+                      children: [
+                        ActiveCallTopBanner(
+                          onRestoreCall: () => _restoreActiveCall(context),
+                          child: MinimizedMiniAppHost(
+                            navigatorKey: DeepLinkService().navigatorKey,
+                            child: child ?? const SizedBox.shrink(),
+                          ),
+                        ),
+                        CallPipOverlay(
+                          onRestoreCall: () => _restoreActiveCall(context),
+                        ),
+                        const InAppNotificationBannerOverlay(),
+                        const FloatingVideoNoteOverlay(),
+                        const FloatingVideoPipOverlay(),
+                      ],
                     ),
-                    CallPipOverlay(
-                      onRestoreCall: () => _restoreActiveCall(context),
-                    ),
-                    const FloatingVideoNoteOverlay(),
-                    const FloatingVideoPipOverlay(),
-                  ],
-                ),
+                  ),
+                  // Mounted above AppLockGate so users can answer or decline
+                  // incoming calls even while the PIN/biometric lock screen is up.
+                  IncomingCallOverlay(
+                    onCallAccepted: () => _restoreActiveCall(context),
+                  ),
+                ],
               );
             },
             onGenerateRoute: (settings) {

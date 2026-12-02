@@ -250,14 +250,27 @@ private final class WebViewPullToRefreshHandler: NSObject {
     static let storageUrlKey = "notif_storage_url"
     static let authTokenKey = "notif_auth_token"
     static let userIdKey = "notif_user_id"
+    static let deviceIdKey = "notif_device_id"
+    static let localeKey = "notif_locale"
 
     static let messageCategory = "message"
+    static let channelMessageCategory = "channel_message"
     static let callCategory = "incoming_call"
     static let replyAction = "reply"
     static let markReadAction = "mark_read"
+    static let acceptCallAction = "accept_call"
+    static let declineCallAction = "decline_call"
 
     static var defaults: UserDefaults? {
       return UserDefaults(suiteName: appGroupId)
+    }
+
+    static func isEnglishLocale() -> Bool {
+      if let configured = defaults?.string(forKey: localeKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+         !configured.isEmpty {
+        return configured.lowercased().hasPrefix("en")
+      }
+      return Locale.preferredLanguages.first?.lowercased().hasPrefix("en") ?? false
     }
 
     /// Non-empty string from a push / channel value (String or NSNumber).
@@ -297,13 +310,19 @@ private final class WebViewPullToRefreshHandler: NSObject {
       }
       return token
     }
+
+    static func deviceId() -> String? {
+      guard let did = defaults?.string(forKey: deviceIdKey), !did.isEmpty else {
+        return nil
+      }
+      return did
+    }
   }
 
-  /// Message (reply / read) and call (accept / decline) categories. Merged with the
-  /// categories already registered (flutter_local_notifications registers the same ids;
-  /// ours win, the definitions are identical).
+  /// Message (reply / read), channel (read-only), and call (accept / decline) categories.
+  /// Merged with the categories already registered.
   private func registerNotificationCategories() {
-    let isEn = Locale.preferredLanguages.first?.lowercased().hasPrefix("en") ?? false
+    let isEn = NativeNotifications.isEnglishLocale()
     let reply = UNTextInputNotificationAction(
       identifier: NativeNotifications.replyAction,
       title: isEn ? "Reply" : "Ответить",
@@ -323,9 +342,23 @@ private final class WebViewPullToRefreshHandler: NSObject {
       intentIdentifiers: [],
       options: []
     )
+    let channelMessageCategory = UNNotificationCategory(
+      identifier: NativeNotifications.channelMessageCategory,
+      actions: [markRead],
+      intentIdentifiers: [],
+      options: []
+    )
 
-    let accept = UNNotificationAction(identifier: "accept_call", title: isEn ? "Accept" : "Принять", options: [.foreground])
-    let decline = UNNotificationAction(identifier: "decline_call", title: isEn ? "Decline" : "Отклонить", options: [.destructive])
+    let accept = UNNotificationAction(
+      identifier: NativeNotifications.acceptCallAction,
+      title: isEn ? "Accept" : "Принять",
+      options: [.foreground]
+    )
+    let decline = UNNotificationAction(
+      identifier: NativeNotifications.declineCallAction,
+      title: isEn ? "Decline" : "Отклонить",
+      options: [.destructive]
+    )
     let callCategory = UNNotificationCategory(
       identifier: NativeNotifications.callCategory,
       actions: [accept, decline],
@@ -333,7 +366,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       options: []
     )
 
-    let ours: Set<UNNotificationCategory> = [messageCategory, callCategory]
+    let ours: Set<UNNotificationCategory> = [messageCategory, channelMessageCategory, callCategory]
     let ourIds = Set(ours.map { $0.identifier })
     let center = UNUserNotificationCenter.current()
     center.getNotificationCategories { existing in
@@ -344,16 +377,20 @@ private final class WebViewPullToRefreshHandler: NSObject {
 
   private func setupNativeNotifications(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: NativeNotifications.channelName, binaryMessenger: messenger)
-    channel.setMethodCallHandler { (call, result) in
+    channel.setMethodCallHandler { [weak self] (call, result) in
       let args = call.arguments as? [String: Any]
       switch call.method {
       case "configure":
+        var localeChanged = false
         if let defaults = NativeNotifications.defaults, let args = args {
+          let prevLocale = defaults.string(forKey: NativeNotifications.localeKey)
           let mapping: [(String, String)] = [
             ("base_url", NativeNotifications.baseUrlKey),
             ("storage_url", NativeNotifications.storageUrlKey),
             ("token", NativeNotifications.authTokenKey),
             ("user_id", NativeNotifications.userIdKey),
+            ("device_id", NativeNotifications.deviceIdKey),
+            ("locale", NativeNotifications.localeKey),
           ]
           for (argKey, defaultsKey) in mapping {
             guard args.keys.contains(argKey) else { continue }
@@ -364,6 +401,11 @@ private final class WebViewPullToRefreshHandler: NSObject {
               defaults.removeObject(forKey: defaultsKey)
             }
           }
+          let newLocale = defaults.string(forKey: NativeNotifications.localeKey)
+          localeChanged = newLocale != prevLocale
+        }
+        if localeChanged {
+          self?.registerNotificationCategories()
         }
         result(nil)
       case "setBadgeCount":
@@ -378,6 +420,25 @@ private final class WebViewPullToRefreshHandler: NSObject {
             AppDelegate.removeDeliveredMessageNotifications(chatId: chatId, messageIds: idSet, completion: nil)
           }
         }
+        result(nil)
+      case "onMessageEdited":
+        if let chatId = NativeNotifications.string(args?["chat_id"]),
+           let msgId = NativeNotifications.string(args?["message_id"]) {
+          let newText = NativeNotifications.string(args?["message_text"]) ?? ""
+          let previewHidden = (args?["preview_hidden"] as? Bool) ?? false
+          AppDelegate.updateDeliveredMessageNotification(
+            chatId: chatId,
+            messageId: msgId,
+            newText: newText,
+            previewHidden: previewHidden,
+            completion: nil
+          )
+        }
+        result(nil)
+      case "cancelCall":
+        let callId = NativeNotifications.string(args?["call_id"]) ?? ""
+        let chatId = NativeNotifications.string(args?["chat_id"]) ?? ""
+        AppDelegate.removeDeliveredCallNotifications(callId: callId, chatId: chatId, completion: nil)
         result(nil)
       case "cancelChat":
         if let chatId = NativeNotifications.string(args?["chat_id"]) {
@@ -404,6 +465,60 @@ private final class WebViewPullToRefreshHandler: NSObject {
       } else {
         UIApplication.shared.applicationIconBadgeNumber = safeCount
       }
+    }
+  }
+
+  /// Removes delivered call notifications matching [callId] or [chatId] (or all call notifications if both empty).
+  private static func removeDeliveredCallNotifications(
+    callId: String,
+    chatId: String,
+    completion: (() -> Void)?
+  ) {
+    let center = UNUserNotificationCenter.current()
+    center.getDeliveredNotifications { notifications in
+      let ids = notifications.filter { notification in
+        let content = notification.request.content
+        let isCall = content.categoryIdentifier == NativeNotifications.callCategory ||
+          NativeNotifications.string(content.userInfo["type"]) == "incoming_call"
+        guard isCall else { return false }
+        if callId.isEmpty && chatId.isEmpty { return true }
+        if !callId.isEmpty && NativeNotifications.string(content.userInfo["call_id"]) == callId { return true }
+        if !chatId.isEmpty && NativeNotifications.string(content.userInfo["chat_id"]) == chatId { return true }
+        return false
+      }.map { $0.request.identifier }
+      if !ids.isEmpty {
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+      }
+      completion?()
+    }
+  }
+
+  /// Updates an existing delivered notification's body in-place when a message is edited.
+  private static func updateDeliveredMessageNotification(
+    chatId: String,
+    messageId: String,
+    newText: String,
+    previewHidden: Bool,
+    completion: (() -> Void)?
+  ) {
+    let threadId = "chat_\(chatId)"
+    let center = UNUserNotificationCenter.current()
+    center.getDeliveredNotifications { notifications in
+      guard let match = notifications.first(where: { n in
+        let c = n.request.content
+        let sameChat = c.threadIdentifier == threadId || NativeNotifications.string(c.userInfo["chat_id"]) == chatId
+        let msgId = NativeNotifications.string(c.userInfo["id"]) ?? NativeNotifications.string(c.userInfo["message_id"])
+        return sameChat && msgId == messageId
+      }), let updated = match.request.content.mutableCopy() as? UNMutableNotificationContent else {
+        completion?()
+        return
+      }
+      let isEn = NativeNotifications.isEnglishLocale()
+      let hidden = previewHidden || NativeNotifications.string(updated.userInfo["preview_hidden"])?.lowercased() == "true"
+      updated.body = (hidden || newText.isEmpty) ? (isEn ? "New message" : "Новое сообщение") : newText
+      updated.sound = nil
+      let req = UNNotificationRequest(identifier: match.request.identifier, content: updated, trigger: nil)
+      center.add(req) { _ in completion?() }
     }
   }
 
@@ -458,11 +573,26 @@ private final class WebViewPullToRefreshHandler: NSObject {
   ) {
     let action = response.actionIdentifier
     let request = response.notification.request
+    let userInfo = request.content.userInfo
+    if action == NativeNotifications.declineCallAction,
+       request.trigger is UNPushNotificationTrigger {
+      let callId = NativeNotifications.string(userInfo["call_id"]) ?? ""
+      let chatId = NativeNotifications.string(userInfo["chat_id"]) ?? ""
+      handleNativeDeclineCall(callId: callId, chatId: chatId, completionHandler: completionHandler)
+      return
+    }
     if action == NativeNotifications.replyAction || action == NativeNotifications.markReadAction,
        request.trigger is UNPushNotificationTrigger,
-       let chatId = NativeNotifications.string(request.content.userInfo["chat_id"]) {
+       let chatId = NativeNotifications.string(userInfo["chat_id"]) {
       let text = (response as? UNTextInputNotificationResponse)?.userText
-      handleNativeChatAction(action: action, chatId: chatId, text: text, completionHandler: completionHandler)
+      let topicId = NativeNotifications.string(userInfo["topic_id"])
+      handleNativeChatAction(
+        action: action,
+        chatId: chatId,
+        topicId: topicId,
+        text: text,
+        completionHandler: completionHandler
+      )
       return
     }
     super.userNotificationCenter(center, didReceive: response, withCompletionHandler: completionHandler)
@@ -476,7 +606,42 @@ private final class WebViewPullToRefreshHandler: NSObject {
     let pushType = NativeNotifications.string(userInfo["type"])
     if pushType == "read_status_updated",
        let chatId = NativeNotifications.string(userInfo["chat_id"]) {
+      if let badgeStr = NativeNotifications.string(userInfo["badge_count"]),
+         let badge = Int(badgeStr), badge >= 0 {
+        AppDelegate.setAppBadgeCount(badge)
+      }
       AppDelegate.removeDeliveredChatNotifications(chatId: chatId) {
+        super.application(
+          application,
+          didReceiveRemoteNotification: userInfo,
+          fetchCompletionHandler: completionHandler
+        )
+      }
+      return
+    }
+    if pushType == "call_ended" {
+      let callId = NativeNotifications.string(userInfo["call_id"]) ?? ""
+      let chatId = NativeNotifications.string(userInfo["chat_id"]) ?? ""
+      AppDelegate.removeDeliveredCallNotifications(callId: callId, chatId: chatId) {
+        super.application(
+          application,
+          didReceiveRemoteNotification: userInfo,
+          fetchCompletionHandler: completionHandler
+        )
+      }
+      return
+    }
+    if pushType == "message_edited",
+       let chatId = NativeNotifications.string(userInfo["chat_id"]),
+       let msgId = NativeNotifications.string(userInfo["message_id"]) ?? NativeNotifications.string(userInfo["id"]) {
+      let newText = NativeNotifications.string(userInfo["message_text"]) ?? ""
+      let previewHidden = NativeNotifications.string(userInfo["preview_hidden"])?.lowercased() == "true"
+      AppDelegate.updateDeliveredMessageNotification(
+        chatId: chatId,
+        messageId: msgId,
+        newText: newText,
+        previewHidden: previewHidden
+      ) {
         super.application(
           application,
           didReceiveRemoteNotification: userInfo,
@@ -520,11 +685,57 @@ private final class WebViewPullToRefreshHandler: NSObject {
     )
   }
 
+  private func handleNativeDeclineCall(
+    callId: String,
+    chatId: String,
+    completionHandler: @escaping () -> Void
+  ) {
+    let lock = NSLock()
+    var finished = false
+    var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+    func finish() {
+      lock.lock()
+      if finished {
+        lock.unlock()
+        return
+      }
+      finished = true
+      lock.unlock()
+      DispatchQueue.main.async {
+        completionHandler()
+        if backgroundTask != .invalid {
+          UIApplication.shared.endBackgroundTask(backgroundTask)
+          backgroundTask = .invalid
+        }
+      }
+    }
+
+    backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "theaver.decline_call") {
+      finish()
+    }
+
+    AppDelegate.removeDeliveredCallNotifications(callId: callId, chatId: chatId) {
+      guard !callId.isEmpty,
+            let base = NativeNotifications.apiBase(),
+            let token = NativeNotifications.authToken(),
+            let encodedCallId = callId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+            let declineUrl = URL(string: "\(base)/api/calls/\(encodedCallId)/decline") else {
+        finish()
+        return
+      }
+      AppDelegate.postJSON(url: declineUrl, token: token, body: ["reason": "declined"]) { _ in
+        finish()
+      }
+    }
+  }
+
   /// Sends the reply and/or marks the chat as read directly via the REST API, so the
   /// actions work even when the app was killed (iOS launches it in the background).
   private func handleNativeChatAction(
     action: String,
     chatId: String,
+    topicId: String?,
     text: String?,
     completionHandler: @escaping () -> Void
   ) {
@@ -553,18 +764,25 @@ private final class WebViewPullToRefreshHandler: NSObject {
       finish()
     }
 
+    let topicInt = topicId.flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
+    let readQuery = topicInt != nil ? "?topic_id=\(topicInt!)" : ""
+
     guard let base = NativeNotifications.apiBase(),
           let token = NativeNotifications.authToken(),
           let encodedChatId = chatId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
           let messagesUrl = URL(string: "\(base)/api/chats/\(encodedChatId)/messages"),
-          let readUrl = URL(string: "\(base)/api/chats/\(encodedChatId)/messages/read") else {
+          let readUrl = URL(string: "\(base)/api/chats/\(encodedChatId)/messages/read\(readQuery)") else {
       finish()
       return
     }
 
     let markRead: (@escaping () -> Void) -> Void = { done in
-      AppDelegate.postJSON(url: readUrl, token: token, body: [:]) { _ in
-        AppDelegate.removeDeliveredChatNotifications(chatId: chatId) {
+      AppDelegate.postJSON(url: readUrl, token: token, body: [:]) { success in
+        if success {
+          AppDelegate.removeDeliveredChatNotifications(chatId: chatId) {
+            done()
+          }
+        } else {
           done()
         }
       }
@@ -580,11 +798,14 @@ private final class WebViewPullToRefreshHandler: NSObject {
       finish()
       return
     }
-    let body: [String: Any] = [
+    var body: [String: Any] = [
       "content": message,
       "message_type": "text",
       "local_id": UUID().uuidString.lowercased(),
     ]
+    if let tid = topicInt {
+      body["topic_id"] = tid
+    }
     AppDelegate.postJSON(url: messagesUrl, token: token, body: body) { success in
       if success {
         markRead { finish() }
@@ -600,11 +821,14 @@ private final class WebViewPullToRefreshHandler: NSObject {
     body: [String: Any],
     completion: @escaping (Bool) -> Void
   ) {
-    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    if let deviceId = NativeNotifications.deviceId() {
+      request.setValue(deviceId, forHTTPHeaderField: "X-Device-ID")
+    }
     request.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [])
     URLSession.shared.dataTask(with: request) { _, response, error in
       let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -614,9 +838,12 @@ private final class WebViewPullToRefreshHandler: NSObject {
 
   /// Local notification shown when a background reply could not be sent.
   private static func showReplyFailedNotification(chatId: String, completion: @escaping () -> Void) {
+    let isEn = NativeNotifications.isEnglishLocale()
     let content = UNMutableNotificationContent()
     content.title = "Theaver"
-    content.body = "Не удалось отправить сообщение. Откройте чат, чтобы повторить."
+    content.body = isEn
+      ? "Failed to send message. Open the chat to try again."
+      : "Не удалось отправить сообщение. Откройте чат, чтобы повторить."
     content.threadIdentifier = "chat_\(chatId)"
     content.userInfo = ["type": "new_message", "chat_id": chatId]
     let request = UNNotificationRequest(
@@ -1335,7 +1562,16 @@ private final class WebViewPullToRefreshHandler: NSObject {
             return
           }
           UIApplication.shared.setAlternateIconName(iconName) { error in
-            result(error == nil)
+            if let error = error {
+              NSLog("Theaver setAlternateIconName(%@) failed: %@", iconName ?? "primary", error.localizedDescription)
+              result(FlutterError(
+                code: "SET_ALTERNATE_ICON_FAILED",
+                message: error.localizedDescription,
+                details: nil
+              ))
+            } else {
+              result(true)
+            }
           }
         }
       case "getCurrentAppIcon":

@@ -36,6 +36,21 @@ class TheaverHmsMessageService : FlutterHmsMessageService() {
             emptyMap()
         }
         if (data.isNotEmpty() && ChatNotificationRenderer.handlePush(applicationContext, data)) {
+            val type = data["type"]
+            if (ChatNotificationRenderer.isProcessForeground() &&
+                (type == "incoming_call" ||
+                    type == "call_ended" ||
+                    type == "app_update" ||
+                    type == "message_deleted" ||
+                    type == "message_edited" ||
+                    type == "read_status_updated")
+            ) {
+                NativeNotificationsChannel.forwardPushToDart(data)
+            }
+            return
+        }
+        if (data.isNotEmpty() && ChatNotificationRenderer.isProcessForeground()) {
+            NativeNotificationsChannel.forwardPushToDart(data)
             return
         }
         super.onMessageReceived(remoteMessage)

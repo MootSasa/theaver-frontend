@@ -122,6 +122,33 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     return 'Через $hours ч';
   }
 
+  String _formatMinutesOfDay(int minutes) {
+    final normalized = ((minutes % 1440) + 1440) % 1440;
+    final h = (normalized ~/ 60).toString().padLeft(2, '0');
+    final m = (normalized % 60).toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  Future<void> _pickDndTime({
+    required BuildContext context,
+    required int currentMinutes,
+    required ValueChanged<int> onPicked,
+  }) async {
+    HapticUtils.tap();
+    final normalized = ((currentMinutes % 1440) + 1440) % 1440;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: normalized ~/ 60, minute: normalized % 60),
+      builder: (ctx, child) => MediaQuery(
+        data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: true),
+        child: child ?? const SizedBox.shrink(),
+      ),
+    );
+    if (picked != null) {
+      onPicked(picked.hour * 60 + picked.minute);
+    }
+  }
+
   void _showRepeatPicker(BuildContext context, int current, ValueChanged<int> onChanged) {
     HapticUtils.tap();
     final options = [0, 5, 10, 30, 60, 120];
@@ -393,6 +420,16 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                           );
                         },
                       ),
+                      AdaptiveSwitchListTile(
+                        secondary: const Icon(Icons.favorite_outline, color: Color(0xFF0088CC)),
+                        title: Text(l10n.translate('notifications_reactions')),
+                        subtitle: Text(l10n.translate('notifications_reactions_desc')),
+                        value: s.reactionsNotifications,
+                        onChanged: (val) {
+                          HapticUtils.selection();
+                          provider.updateGlobalSettings(reactionsNotifications: val);
+                        },
+                      ),
                     ],
                   ),
 
@@ -490,6 +527,36 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                           provider.updateGlobalSettings(foregroundNotifications: val);
                         },
                       ),
+                      AdaptiveSwitchListTile(
+                        secondary: const Icon(Icons.chat_bubble_outline, color: Color(0xFF0088CC)),
+                        title: Text(l10n.translate('notifications_popup')),
+                        subtitle: Text(l10n.translate('notifications_popup_desc')),
+                        value: s.popupEnabled,
+                        onChanged: (val) {
+                          HapticUtils.selection();
+                          provider.updateGlobalSettings(popupEnabled: val);
+                        },
+                      ),
+                      AdaptiveSwitchListTile(
+                        secondary: const Icon(Icons.visibility_outlined, color: Color(0xFF0088CC)),
+                        title: Text(l10n.translate('notifications_preview')),
+                        subtitle: Text(l10n.translate('notifications_content_preview_desc')),
+                        value: s.contentPreview,
+                        onChanged: (val) {
+                          HapticUtils.selection();
+                          provider.updateGlobalSettings(contentPreview: val);
+                        },
+                      ),
+                      AdaptiveSwitchListTile(
+                        secondary: const Icon(Icons.switch_account_outlined, color: Color(0xFF0088CC)),
+                        title: Text(l10n.translate('notifications_other_accounts')),
+                        subtitle: Text(l10n.translate('notifications_other_accounts_desc')),
+                        value: s.accountNotifications,
+                        onChanged: (val) {
+                          HapticUtils.selection();
+                          provider.updateGlobalSettings(accountNotifications: val);
+                        },
+                      ),
                       ListTile(
                         leading: const Icon(Icons.settings_applications_outlined, color: Color(0xFF0088CC)),
                         title: const Text('Системные настройки уведомлений'),
@@ -522,10 +589,8 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                       ),
                       AdaptiveSwitchListTile(
                         secondary: const Icon(Icons.archive_outlined, color: Color(0xFF0088CC)),
-                        title: const Text('Не заглушать архивные чаты'),
-                        subtitle: const Text(
-                          'Оставлять уведомления для архивных чатов, если у них включён звук',
-                        ),
+                        title: Text(l10n.translate('notifications_keep_archived_unmuted')),
+                        subtitle: Text(l10n.translate('archive_keep_unmuted_desc')),
                         value: s.keepArchivedUnmuted,
                         onChanged: (val) {
                           HapticUtils.selection();
@@ -592,6 +657,71 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                             onSubmitted: (_) => _addGlobalKeyword(
                               provider,
                               s.globalKeywords,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+
+                  // === Тихие часы (Не беспокоить) ===
+                  SettingsGroup(
+                    title: l10n.translate('notifications_dnd_section'),
+                    children: [
+                      AdaptiveSwitchListTile(
+                        secondary: const Icon(Icons.bedtime_outlined, color: Color(0xFF0088CC)),
+                        title: Text(l10n.translate('notifications_dnd_title')),
+                        subtitle: Text(l10n.translate('notifications_dnd_desc')),
+                        value: s.dndEnabled,
+                        onChanged: (val) {
+                          HapticUtils.selection();
+                          provider.updateGlobalSettings(
+                            dndEnabled: val,
+                            dndTimezoneOffsetMinutes:
+                                DateTime.now().timeZoneOffset.inMinutes,
+                          );
+                        },
+                      ),
+                      if (s.dndEnabled) ...[
+                        ListTile(
+                          leading: const Icon(Icons.schedule, color: Color(0xFF0088CC)),
+                          title: Text(l10n.translate('notifications_dnd_start')),
+                          trailing: Text(
+                            _formatMinutesOfDay(s.dndStartMinute),
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF0088CC),
+                            ),
+                          ),
+                          onTap: () => _pickDndTime(
+                            context: context,
+                            currentMinutes: s.dndStartMinute,
+                            onPicked: (mins) => provider.updateGlobalSettings(
+                              dndStartMinute: mins,
+                              dndTimezoneOffsetMinutes:
+                                  DateTime.now().timeZoneOffset.inMinutes,
+                            ),
+                          ),
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.wb_sunny_outlined, color: Color(0xFF0088CC)),
+                          title: Text(l10n.translate('notifications_dnd_end')),
+                          trailing: Text(
+                            _formatMinutesOfDay(s.dndEndMinute),
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF0088CC),
+                            ),
+                          ),
+                          onTap: () => _pickDndTime(
+                            context: context,
+                            currentMinutes: s.dndEndMinute,
+                            onPicked: (mins) => provider.updateGlobalSettings(
+                              dndEndMinute: mins,
+                              dndTimezoneOffsetMinutes:
+                                  DateTime.now().timeZoneOffset.inMinutes,
                             ),
                           ),
                         ),

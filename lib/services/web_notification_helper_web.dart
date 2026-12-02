@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 import 'package:flutter/foundation.dart';
 import 'package:web/web.dart' as web;
 
 class WebNotificationHelper {
   static bool _initialized = false;
   static bool _isWindowFocused = true;
+  static final Map<String, web.Notification> _activeByTag =
+      <String, web.Notification>{};
 
   static void init({
     required VoidCallback onTabHidden,
@@ -90,6 +93,14 @@ class WebNotificationHelper {
     }
   }
 
+  static bool get hasPermission {
+    try {
+      return web.Notification.permission == 'granted';
+    } catch (_) {
+      return false;
+    }
+  }
+
   static bool get isTabFocused {
     try {
       return web.document.visibilityState == 'visible' &&
@@ -106,7 +117,9 @@ class WebNotificationHelper {
     String? iconUrl,
     String? tag,
     VoidCallback? onTap,
+    VoidCallback? onClose,
     bool requireInteraction = false,
+    bool silent = false,
   }) {
     try {
       if (web.Notification.permission != 'granted') {
@@ -117,29 +130,56 @@ class WebNotificationHelper {
       final icon = (iconUrl != null && iconUrl.isNotEmpty)
           ? iconUrl
           : '/icons/Icon-192.png';
+      final effectiveTag = tag ?? 'theaver-msg';
+      try {
+        final prev = _activeByTag.remove(effectiveTag);
+        if (prev != null) {
+          prev.onclose = null;
+          prev.close();
+        }
+      } catch (_) {}
 
       final options = web.NotificationOptions(
         body: body,
         icon: icon,
-        tag: tag ?? 'theaver-msg',
+        tag: effectiveTag,
         renotify: tag != null,
         requireInteraction: requireInteraction,
+        silent: silent,
       );
 
       final notif = web.Notification(title, options);
+      _activeByTag[effectiveTag] = notif;
+      var closedByTimerOrTap = false;
+      notif.onclose = ((web.Event _) {
+        if (identical(_activeByTag[effectiveTag], notif)) {
+          _activeByTag.remove(effectiveTag);
+        }
+        if (!closedByTimerOrTap) {
+          onClose?.call();
+        }
+      }).toJS;
       notif.onclick = ((web.Event event) {
+        closedByTimerOrTap = true;
         try {
           event.preventDefault();
           web.window.focus();
           notif.close();
+          if (identical(_activeByTag[effectiveTag], notif)) {
+            _activeByTag.remove(effectiveTag);
+          }
         } catch (_) {}
         onTap?.call();
       }).toJS;
 
       if (!requireInteraction) {
         Timer(const Duration(seconds: 8), () {
+          closedByTimerOrTap = true;
           try {
             notif.close();
+            if (identical(_activeByTag[effectiveTag], notif)) {
+              _activeByTag.remove(effectiveTag);
+            }
           } catch (_) {}
         });
       }
@@ -148,9 +188,57 @@ class WebNotificationHelper {
     }
   }
 
+  static void closeByTag(String tag) {
+    if (tag.isEmpty) return;
+    try {
+      final prev = _activeByTag.remove(tag);
+      if (prev != null) {
+        prev.onclose = null;
+        prev.close();
+      }
+    } catch (_) {}
+  }
+
+  static void closeByTagPrefix(String prefix) {
+    if (prefix.isEmpty) return;
+    try {
+      final keys = _activeByTag.keys.where((k) => k.startsWith(prefix)).toList();
+      for (final k in keys) {
+        try {
+          final prev = _activeByTag.remove(k);
+          if (prev != null) {
+            prev.onclose = null;
+            prev.close();
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  static void closeAll() {
+    try {
+      final all = _activeByTag.values.toList();
+      _activeByTag.clear();
+      for (final n in all) {
+        try {
+          n.onclose = null;
+          n.close();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   static void updateBadgeCount(int count) {
     try {
       web.document.title = count > 0 ? '($count) Theaver' : 'Theaver';
+    } catch (_) {}
+    try {
+      final nav = web.window.navigator as JSObject;
+      if (count > 0 && nav.hasProperty('setAppBadge'.toJS).toDart) {
+        nav.callMethod('setAppBadge'.toJS, count.toJS);
+      } else if (count <= 0 && nav.hasProperty('clearAppBadge'.toJS).toDart) {
+        nav.callMethod('clearAppBadge'.toJS);
+      }
     } catch (_) {}
   }
 

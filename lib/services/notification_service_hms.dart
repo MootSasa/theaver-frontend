@@ -30,7 +30,8 @@ class HMSPushService {
 
   String? _token;
   String? _lastTokenError;
-  Map<String, dynamic>? _initialNotificationData;
+  bool _gettingToken = false;
+  Completer<String?>? _pendingTokenCompleter;
 
   /// Текущий HMS Push токен
   String? get token => _token;
@@ -41,11 +42,6 @@ class HMSPushService {
   /// Получить данные уведомления, открывшего приложение при холодном старте
   Future<Map<String, dynamic>?> getInitialNotification() async {
     if (!Platform.isAndroid) return null;
-    if (_initialNotificationData != null && _initialNotificationData!.isNotEmpty) {
-      final data = _initialNotificationData;
-      _initialNotificationData = null;
-      return data;
-    }
     try {
       final dynamic event = await Push.getInitialNotification();
       if (event != null) {
@@ -83,7 +79,7 @@ class HMSPushService {
     }
   }
 
-  Future<String?> _getNativeHmsToken() async {
+  Future<String?> _getNativeHmsToken({bool emitToStream = false}) async {
     if (!Platform.isAndroid) return null;
     try {
       final token = await _detectorChannel
@@ -91,9 +87,12 @@ class HMSPushService {
           .timeout(const Duration(seconds: 6));
       final clean = token?.trim();
       if (clean != null && clean.isNotEmpty) {
+        final changed = _token != clean;
         _token = clean;
         _lastTokenError = null;
-        _tokenController.add(clean);
+        if (emitToStream && changed) {
+          _tokenController.add(clean);
+        }
         return clean;
       }
     } catch (e) {
@@ -128,18 +127,8 @@ class HMSPushService {
     }
 
     final completer = Completer<String?>();
-    late final StreamSubscription<String> sub;
-    sub = _tokenController.stream.listen((token) {
-      if (token.isNotEmpty && !completer.isCompleted) {
-        completer.complete(token);
-      }
-    }, onError: (e) {
-      _lastTokenError = e.toString();
-      debugPrint('HMSPushService: getTokenStream error: $e');
-      if (!completer.isCompleted) {
-        completer.complete(null);
-      }
-    });
+    _gettingToken = true;
+    _pendingTokenCompleter = completer;
 
     try {
       // Запрос токена от HMS Core с явным scope 'HCM' (fallback к '' для старых версий)
@@ -169,7 +158,10 @@ class HMSPushService {
       debugPrint('HMSPushService: getToken failed: $e');
       return _token;
     } finally {
-      await sub.cancel();
+      _gettingToken = false;
+      if (identical(_pendingTokenCompleter, completer)) {
+        _pendingTokenCompleter = null;
+      }
     }
   }
 
@@ -230,10 +222,20 @@ class HMSPushService {
       debugPrint('HMSPushService: token received: ${token.substring(0, token.length > 20 ? 20 : token.length)}...');
       _token = token;
       _lastTokenError = null;
-      _tokenController.add(token);
+      final pending = _pendingTokenCompleter;
+      if (pending != null && !pending.isCompleted) {
+        pending.complete(token);
+      }
+      if (!_gettingToken) {
+        _tokenController.add(token);
+      }
     }, onError: (e) {
       _lastTokenError = e.toString();
       debugPrint('HMSPushService: token error: $e');
+      final pending = _pendingTokenCompleter;
+      if (pending != null && !pending.isCompleted) {
+        pending.complete(null);
+      }
     });
 
     Push.onMessageReceivedStream.listen((RemoteMessage message) {
@@ -261,20 +263,6 @@ class HMSPushService {
       }
     }, onError: (e) {
       debugPrint('HMSPushService: notification open error: $e');
-    });
-
-    // Проверка начального уведомления при холодном старте
-    Push.getInitialNotification().then((dynamic event) {
-      if (event != null) {
-        debugPrint('HMSPushService: getInitialNotification: $event');
-        final Map<String, dynamic> data = _extractMap(event);
-        if (data.isNotEmpty) {
-          _initialNotificationData = data;
-          _messageOpenedAppController.add(data);
-        }
-      }
-    }).catchError((e) {
-      debugPrint('HMSPushService: getInitialNotification error: $e');
     });
   }
 

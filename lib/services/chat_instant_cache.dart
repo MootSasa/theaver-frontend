@@ -685,6 +685,10 @@ class ChatInstantCache {
     clearMemory();
   }
 
+  void clearChat(String chatId) {
+    _snapshots.remove(chatId);
+  }
+
   void clearMemory() {
     _snapshots.clear();
   }

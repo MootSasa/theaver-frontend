@@ -1,6 +1,8 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <gio/gio.h>
+#include <glib/gstdio.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -14,7 +16,104 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
-// Callback for app_icon MethodChannel on Linux GTK.
+// Updates user-level Freedesktop hicolor icon and .desktop entry so Wayland
+// compositors (GNOME Shell / Ubuntu Dock / KDE Plasma) reflect the chosen icon.
+static void update_linux_desktop_icon(const gchar* png_path) {
+  if (png_path == nullptr || png_path[0] == '\0') {
+    return;
+  }
+
+  const gchar* data_dir = g_get_user_data_dir();
+  if (data_dir == nullptr || data_dir[0] == '\0') {
+    return;
+  }
+
+  // 1. Copy icon into ~/.local/share/icons/hicolor/256x256/apps/<app-id>.png
+  g_autofree gchar* icon_dir = g_build_filename(
+      data_dir, "icons", "hicolor", "256x256", "apps", nullptr);
+  if (g_mkdir_with_parents(icon_dir, 0755) == 0) {
+    g_autofree gchar* icon_name = g_strdup_printf("%s.png", APPLICATION_ID);
+    g_autofree gchar* dst_icon =
+        g_build_filename(icon_dir, icon_name, nullptr);
+    g_autoptr(GFile) src_file = g_file_new_for_path(png_path);
+    g_autoptr(GFile) dst_file = g_file_new_for_path(dst_icon);
+    g_file_copy(src_file, dst_file, G_FILE_COPY_OVERWRITE, nullptr, nullptr,
+                nullptr, nullptr);
+  }
+
+  // 2. Create or update ~/.local/share/applications/<app-id>.desktop
+  g_autofree gchar* apps_dir =
+      g_build_filename(data_dir, "applications", nullptr);
+  if (g_mkdir_with_parents(apps_dir, 0755) == 0) {
+    g_autofree gchar* desktop_name =
+        g_strdup_printf("%s.desktop", APPLICATION_ID);
+    g_autofree gchar* desktop_path =
+        g_build_filename(apps_dir, desktop_name, nullptr);
+
+    g_autoptr(GKeyFile) key_file = g_key_file_new();
+    gboolean loaded = g_key_file_load_from_file(
+        key_file, desktop_path,
+        static_cast<GKeyFileFlags>(G_KEY_FILE_KEEP_COMMENTS |
+                                   G_KEY_FILE_KEEP_TRANSLATIONS),
+        nullptr);
+    if (!loaded) {
+      g_autofree gchar* exe_path =
+          g_file_read_link("/proc/self/exe", nullptr);
+      g_key_file_set_string(key_file, "Desktop Entry", "Type", "Application");
+      g_key_file_set_string(key_file, "Desktop Entry", "Name", "Theaver");
+      if (exe_path != nullptr && exe_path[0] != '\0') {
+        g_key_file_set_string(key_file, "Desktop Entry", "Exec", exe_path);
+      }
+      g_key_file_set_string(key_file, "Desktop Entry", "Categories",
+                            "Network;InstantMessaging;Chat;");
+      g_key_file_set_boolean(key_file, "Desktop Entry", "Terminal", FALSE);
+    }
+    g_key_file_set_string(key_file, "Desktop Entry", "Icon", png_path);
+    g_key_file_set_string(key_file, "Desktop Entry", "StartupWMClass",
+                          APPLICATION_ID);
+    g_key_file_save_to_file(key_file, desktop_path, nullptr);
+  }
+
+  // 3. Trigger non-blocking icon theme cache refresh if gtk-update-icon-cache exists.
+  g_autofree gchar* cache_tool =
+      g_find_program_in_path("gtk-update-icon-cache");
+  if (cache_tool != nullptr) {
+    g_autofree gchar* hicolor_root =
+        g_build_filename(data_dir, "icons", "hicolor", nullptr);
+    gchar* argv[] = {cache_tool, const_cast<gchar*>("-f"),
+                     const_cast<gchar*>("-t"), hicolor_root, nullptr};
+    g_spawn_async(nullptr, argv, nullptr, G_SPAWN_DEFAULT, nullptr, nullptr,
+                  nullptr, nullptr);
+  }
+}
+
+// Emits com.canonical.Unity.LauncherEntry.Update D-Bus signal so Ubuntu Dock,
+// Dash-to-Dock, KDE Plasma, Cinnamon, and Plank display an unread count badge.
+static gboolean update_linux_launcher_badge(gint64 count) {
+  g_autoptr(GError) err = nullptr;
+  g_autoptr(GDBusConnection) bus =
+      g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &err);
+  if (bus == nullptr) {
+    return FALSE;
+  }
+
+  GVariantBuilder props;
+  g_variant_builder_init(&props, G_VARIANT_TYPE("a{sv}"));
+  g_variant_builder_add(&props, "{sv}", "count",
+                        g_variant_new_int64(count > 0 ? count : 0));
+  g_variant_builder_add(&props, "{sv}", "count-visible",
+                        g_variant_new_boolean(count > 0));
+
+  g_autofree gchar* app_uri =
+      g_strdup_printf("application://%s.desktop", APPLICATION_ID);
+  GVariant* params = g_variant_new("(sa{sv})", app_uri, &props);
+  gboolean emitted = g_dbus_connection_emit_signal(
+      bus, nullptr, "/app/theaver/messenger",
+      "com.canonical.Unity.LauncherEntry", "Update", params, &err);
+  return emitted;
+}
+
+// Callback for app_icon MethodChannel on Linux GTK (X11 + Wayland).
 static void app_icon_method_call_cb(FlMethodChannel* channel,
                                     FlMethodCall* method_call,
                                     gpointer user_data) {
@@ -32,10 +131,29 @@ static void app_icon_method_call_cb(FlMethodChannel* channel,
         const gchar* png_path = fl_value_get_string(path_val);
         if (png_path != nullptr && png_path[0] != '\0' && window != nullptr) {
           g_autoptr(GError) err = nullptr;
-          updated = gtk_window_set_icon_from_file(window, png_path, &err);
+          gboolean win_ok =
+              gtk_window_set_icon_from_file(window, png_path, &err);
+          g_clear_error(&err);
+          gboolean def_ok =
+              gtk_window_set_default_icon_from_file(png_path, &err);
+          update_linux_desktop_icon(png_path);
+          updated = win_ok || def_ok;
         }
       }
     }
+    g_autoptr(FlValue) result = fl_value_new_bool(updated);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  } else if (g_strcmp0(method, "setLauncherBadge") == 0) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    gint64 count = 0;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* count_val = fl_value_lookup_string(args, "count");
+      if (count_val != nullptr &&
+          fl_value_get_type(count_val) == FL_VALUE_TYPE_INT) {
+        count = fl_value_get_int(count_val);
+      }
+    }
+    gboolean updated = update_linux_launcher_badge(count);
     g_autoptr(FlValue) result = fl_value_new_bool(updated);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else {

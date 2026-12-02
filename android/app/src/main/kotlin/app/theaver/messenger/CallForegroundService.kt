@@ -51,16 +51,22 @@ class CallForegroundService : Service() {
         @Volatile
         private var instance: CallForegroundService? = null
 
-        private var currentTitle: String = "Активный звонок"
+        private var currentTitle: String = ""
         private var currentIsVideo: Boolean = false
+
+        private fun defaultCallTitle(context: Context): String {
+            val isEn = app.theaver.messenger.notifications.NotificationStore(context)
+                .locale.startsWith("en", ignoreCase = true)
+            return if (isEn) "Active call" else "Активный звонок"
+        }
 
         fun startCallService(
             context: Context,
-            title: String = "Активный звонок",
+            title: String = "",
             isVideo: Boolean = false,
             isScreenShare: Boolean = false
         ) {
-            currentTitle = title.ifEmpty { "Активный звонок" }
+            currentTitle = title.ifEmpty { defaultCallTitle(context) }
             currentIsVideo = isVideo
             val activeInstance = instance
             if (activeInstance != null && isRunning) {
@@ -135,15 +141,26 @@ class CallForegroundService : Service() {
         isVideo: Boolean,
         includeMediaProjection: Boolean
     ) {
-        currentTitle = title
+        val resolvedTitle = title.ifEmpty { defaultCallTitle(this) }
+        currentTitle = resolvedTitle
         currentIsVideo = isVideo
-        val notification = buildNotification(title, isVideo, includeMediaProjection)
-        startOrUpdateForeground(notification, isVideo, includeMediaProjection)
+        val notification = buildNotification(resolvedTitle, isVideo, includeMediaProjection)
+        val (started, mediaProjectionGranted) = startOrUpdateForeground(notification, isVideo, includeMediaProjection)
+        if (!started) {
+            isRunning = false
+            isMediaProjectionActive = false
+            stopSelf()
+            return
+        }
+        if (includeMediaProjection && !mediaProjectionGranted) {
+            try {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.notify(NOTIFICATION_ID, buildNotification(resolvedTitle, isVideo, false))
+            } catch (_: Throwable) {}
+        }
         acquireLocks()
         isRunning = true
-        if (includeMediaProjection) {
-            isMediaProjectionActive = true
-        }
+        isMediaProjectionActive = mediaProjectionGranted
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -154,22 +171,25 @@ class CallForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val title = intent?.getStringExtra(EXTRA_CALL_TITLE) ?: currentTitle
+        val title = intent?.getStringExtra(EXTRA_CALL_TITLE)?.ifEmpty { null }
+            ?: currentTitle.ifEmpty { defaultCallTitle(this) }
         val isVideo = intent?.getBooleanExtra(EXTRA_IS_VIDEO, currentIsVideo) ?: currentIsVideo
         val includeMediaProjection = action == ACTION_PROMOTE_MEDIA_PROJECTION ||
                 (intent?.getBooleanExtra(EXTRA_IS_SCREEN_SHARE, false) == true)
 
         updateForegroundImmediate(title, isVideo, includeMediaProjection)
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
+    /** Returns Pair(started, mediaProjectionGranted). */
     private fun startOrUpdateForeground(
         notification: Notification,
         isVideo: Boolean,
         includeMediaProjection: Boolean
-    ) {
+    ): Pair<Boolean, Boolean> {
         try {
+            var securityFallback = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 var fgType = 0
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -199,8 +219,9 @@ class CallForegroundService : Service() {
                     try {
                         startForeground(NOTIFICATION_ID, notification, fgType)
                         Log.d(TAG, "CallForegroundService started with fgType=$fgType (mediaProjection=$includeMediaProjection)")
-                        return
+                        return true to includeMediaProjection
                     } catch (se: SecurityException) {
+                        securityFallback = true
                         Log.w(TAG, "startForeground with fgType=$fgType threw SecurityException, trying fallback: ${se.message}")
                         // Fallback if mediaProjection or camera was not allowed yet
                         if (includeMediaProjection) {
@@ -210,7 +231,7 @@ class CallForegroundService : Service() {
                                     notification,
                                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                                 )
-                                return
+                                return true to true
                             } catch (e2: Exception) {
                                 Log.w(TAG, "Fallback mediaProjection failed: ${e2.message}")
                             }
@@ -227,16 +248,24 @@ class CallForegroundService : Service() {
                                         notification,
                                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                                     )
-                                    return
+                                    return true to false
                                 } catch (_: Exception) {}
                             }
                         }
                     }
                 }
+                // On Android 14+ (API 34+), calling untyped startForeground() activates all
+                // manifest types (including mediaProjection) and always throws SecurityException.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    Log.e(TAG, "All typed startForeground attempts failed on API 34+, stopping service cleanly")
+                    return false to false
+                }
             }
             startForeground(NOTIFICATION_ID, notification)
+            return true to (!securityFallback && includeMediaProjection)
         } catch (e: Exception) {
             Log.e(TAG, "Error in startOrUpdateForeground: ${e.message}")
+            return false to false
         }
     }
 
@@ -323,12 +352,18 @@ class CallForegroundService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val isEn = app.theaver.messenger.notifications.NotificationStore(this)
+                .locale.startsWith("en", ignoreCase = true)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Активный звонок",
+                if (isEn) "Active call" else "Активный звонок",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Отображается во время активного звонка или трансляции экрана"
+                description = if (isEn) {
+                    "Shown during an active call or screen sharing"
+                } else {
+                    "Отображается во время активного звонка или трансляции экрана"
+                }
                 setShowBadge(false)
                 enableVibration(false)
                 setSound(null, null)
@@ -343,6 +378,8 @@ class CallForegroundService : Service() {
         isVideo: Boolean,
         isScreenShare: Boolean
     ): Notification {
+        val isEn = app.theaver.messenger.notifications.NotificationStore(this)
+            .locale.startsWith("en", ignoreCase = true)
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -353,10 +390,18 @@ class CallForegroundService : Service() {
         }
         val pendingIntent = PendingIntent.getActivity(this, 0, launchIntent, pendingFlags)
 
-        val subtitle = when {
-            isScreenShare -> "Идёт демонстрация экрана — нажмите, чтобы вернуться"
-            isVideo -> "Идёт видеозвонок — нажмите, чтобы вернуться"
-            else -> "Идёт аудиозвонок — нажмите, чтобы вернуться"
+        val subtitle = if (isEn) {
+            when {
+                isScreenShare -> "Screen sharing in progress — tap to return"
+                isVideo -> "Video call in progress — tap to return"
+                else -> "Voice call in progress — tap to return"
+            }
+        } else {
+            when {
+                isScreenShare -> "Идёт демонстрация экрана — нажмите, чтобы вернуться"
+                isVideo -> "Идёт видеозвонок — нажмите, чтобы вернуться"
+                else -> "Идёт аудиозвонок — нажмите, чтобы вернуться"
+            }
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)

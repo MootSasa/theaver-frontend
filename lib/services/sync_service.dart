@@ -13,8 +13,11 @@ import 'draft_service.dart';
 import 'file_service.dart';
 import 'media_cache_manager.dart';
 import 'media_send_coordinator.dart';
+import 'notification_service.dart';
+import 'notification_settings_provider.dart';
 import 'peer_customization_cache.dart';
 import 'profile_instant_cache.dart';
+import 'unread_count_provider.dart';
 import 'websocket_service.dart';
 import 'database/app_database.dart';
 import '../models/profile_customization.dart';
@@ -201,12 +204,28 @@ class SyncService {
       if (tooLong) {
         debugPrint(
             'SyncService: Server returned too_long=true, refreshing chats & advancing USN to $maxUsn');
+        var refreshedChats = false;
         try {
-          await ChatService.getChats();
+          final chatsRes = await ChatService.getChats();
+          if (chatsRes['success'] == true && chatsRes['chats'] is List<Chat>) {
+            final serverChats = (chatsRes['chats'] as List<Chat>)
+                .where((c) => !c.isCommunityChannel)
+                .toList();
+            if (serverChats.isNotEmpty) {
+              await _db.saveChats(
+                serverChats.map((c) => c.toCompanion()).toList(),
+              );
+            }
+            UnreadCountProvider.activeInstance?.loadFromChats(serverChats);
+            refreshedChats = true;
+          }
+          await CommunityService.getCommunities();
         } catch (e) {
           debugPrint('SyncService: too_long getChats refresh failed: $e');
         }
-        await _db.setLastKnownUsn(userId, maxUsn);
+        if (refreshedChats) {
+          await _db.setLastKnownUsn(userId, maxUsn);
+        }
         return;
       }
 
@@ -235,9 +254,15 @@ class SyncService {
   /// Применить одно событие обновления к локальной БД
   Future<void> _applyEvent(Map<String, dynamic> event) async {
     final eventType = event['event_type'] as String?;
-    final payload = event['payload'] as Map<String, dynamic>? ?? {};
+    final rawPayload = event['payload'] as Map<String, dynamic>? ?? {};
     final chatId =
-        event['chat_id']?.toString() ?? payload['chat_id']?.toString();
+        event['chat_id']?.toString() ?? rawPayload['chat_id']?.toString();
+    final payload = (chatId != null &&
+            chatId.isNotEmpty &&
+            (rawPayload['chat_id'] == null ||
+                rawPayload['chat_id'].toString().isEmpty))
+        ? <String, dynamic>{...rawPayload, 'chat_id': chatId}
+        : rawPayload;
 
     switch (eventType) {
       case 'new_message':
@@ -320,8 +345,10 @@ class SyncService {
           final existingChat = await _db.getChat(markChatId);
           if (isMarked && (existingChat == null || existingChat.unreadCount == 0)) {
             await _db.updateUnreadCount(markChatId, -1);
+            UnreadCountProvider.activeInstance?.setCount(markChatId, -1);
           } else if (!isMarked && existingChat?.unreadCount == -1) {
             await _db.updateUnreadCount(markChatId, 0);
+            UnreadCountProvider.activeInstance?.setCount(markChatId, 0);
           }
         }
         break;
@@ -330,9 +357,17 @@ class SyncService {
         if (chatId != null) {
           await _db.deleteChat(chatId);
           await _db.deleteMessagesForChat(chatId);
+          if (CommunityService.isCommunityChannelId(chatId)) {
+            CommunityService.resetChannelUnread(chatId);
+          } else {
+            UnreadCountProvider.activeInstance?.clear(chatId);
+          }
+          ChatInstantCache.instance.clearChat(chatId);
+          NotificationService().cancelChatNotifications(chatId);
         }
         break;
       case 'history_cleared':
+      case 'chat_history_cleared':
         if (chatId != null) {
           await _db.deleteMessagesForChat(chatId);
           await _db.updateChatPinnedMessageId(
@@ -341,7 +376,40 @@ class SyncService {
             pinnedMessageIds: const [],
             updatePinnedMessageIds: true,
           );
+          await _db.updateUnreadCount(chatId, 0);
+          await _db.updateChatUnreadBadges(
+            chatId,
+            unreadMentionsCount: 0,
+            unreadReactionsCount: 0,
+          );
           await _db.refreshChatLastMessageFromDb(chatId, allowClear: true);
+          if (CommunityService.isCommunityChannelId(chatId)) {
+            CommunityService.resetChannelUnread(chatId);
+          } else {
+            UnreadCountProvider.activeInstance?.clear(chatId);
+          }
+          ChatInstantCache.instance.clearChat(chatId);
+          NotificationService().cancelChatNotifications(chatId);
+        }
+        break;
+      case 'unread_badges_updated':
+        final badgeChatId = payload['chat_id']?.toString() ?? chatId;
+        if (badgeChatId != null && badgeChatId.isNotEmpty) {
+          await _db.updateChatUnreadBadges(
+            badgeChatId,
+            unreadMentionsCount: _parseInt(payload['unread_mentions_count']),
+            unreadReactionsCount: _parseInt(payload['unread_reactions_count']),
+          );
+        }
+        break;
+      case 'notification_settings_updated':
+        final scope = payload['scope']?.toString() ?? 'all';
+        final provider = NotificationSettingsProvider.instance;
+        if (scope == 'global' || scope == 'all') {
+          provider.loadSettingsFromServer();
+        }
+        if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
+          provider.loadExceptionsFromServer();
         }
         break;
       case 'draft_updated':
@@ -818,13 +886,6 @@ class SyncService {
 
     // Also update chat's last message if message is newer (only for standalone chats, not community channels)
     final chat = await _db.getChat(chatId);
-    if (isCommunityChannel) {
-      if (chat != null) {
-        await _db.deleteChat(chatId);
-      }
-      return;
-    }
-
     final msgCreatedAt = payload['created_at']?.toString() ?? '';
     final safeCreatedAt = msgCreatedAt.isNotEmpty
         ? msgCreatedAt
@@ -833,6 +894,22 @@ class SyncService {
         payload['message_type'] == 'round';
     final messageType = payload['message_type']?.toString() ?? 'text';
     final content = payload['content']?.toString() ?? '';
+    final myUid = await AuthService.getUserId();
+    final isOwnSyncMsg = payload['is_own'] == true ||
+        payload['is_own'] == 1 ||
+        (myUid != null && myUid.isNotEmpty && syncSenderId == myUid);
+    final shouldIncUnread =
+        !isOwnSyncMsg && messageType != 'system' && !isThreadComment;
+
+    if (isCommunityChannel) {
+      if (chat != null) {
+        await _db.deleteChat(chatId);
+      }
+      if (shouldIncUnread && !NotificationService().isChatActive(chatId)) {
+        CommunityService.incrementChannelUnread(chatId);
+      }
+      return;
+    }
 
     if (chat != null) {
       bool isNewer = true;
@@ -846,6 +923,8 @@ class SyncService {
         }
       }
       if (isNewer) {
+        final effectiveIncUnread =
+            shouldIncUnread && !NotificationService().isChatActive(chatId);
         await _db.updateChatLastMessage(
           chatId: chatId,
           content: content,
@@ -856,10 +935,13 @@ class SyncService {
           groupedId: groupedId,
           senderId: syncSenderId.isNotEmpty ? syncSenderId : null,
           senderName: resolvedSyncSenderName,
-          incrementUnread: false,
+          incrementUnread: effectiveIncUnread,
         );
+        if (effectiveIncUnread) {
+          UnreadCountProvider.activeInstance?.increment(chatId);
+        }
       }
-    } else {
+    } else if (!isThreadComment) {
       final stubChatType = payload['chat_type']?.toString() ?? 'private';
       // Upsert chat stub so it immediately appears in the chat list
       await _db.saveChat(ChatsCompanion(
@@ -877,9 +959,12 @@ class SyncService {
         lastMessageSenderName: Value(resolvedSyncSenderName),
         otherUserId: Value(syncSenderId.isNotEmpty ? syncSenderId : null),
         updatedAt: Value(safeCreatedAt),
-        unreadCount: const Value(1),
+        unreadCount: Value(shouldIncUnread ? 1 : 0),
         showAuthorProfiles: Value(stubChatType != 'channel'),
       ));
+      if (shouldIncUnread) {
+        UnreadCountProvider.activeInstance?.setCount(chatId, 1);
+      }
     }
   }
 
@@ -993,7 +1078,7 @@ class SyncService {
     final chatId = payload['chat_id']?.toString();
     if (chatId == null) return;
 
-    final unreadCount = payload['unread_count'] as int?;
+    final unreadCount = _parseNullableInt(payload['unread_count']);
     final rawInboxHwm = payload['last_read_inbox_message_id'];
     final inboxHwm = rawInboxHwm is num
         ? rawInboxHwm.toInt()
@@ -1020,6 +1105,22 @@ class SyncService {
         lastReadOutboxMessageId: outboxHwm,
         unreadCount: unreadCount,
       );
+      if (unreadCount != null) {
+        if (CommunityService.isCommunityChannelId(chatId)) {
+          CommunityService.incrementChannelUnread(chatId, absoluteUnread: unreadCount);
+        } else {
+          UnreadCountProvider.activeInstance?.setCount(chatId, unreadCount);
+        }
+      }
+      if (unreadCount == 0) {
+        final existingChat = await _db.getChat(chatId);
+        await _db.updateChatUnreadBadges(
+          chatId,
+          unreadMentionsCount: 0,
+          unreadReactionsCount: existingChat?.unreadReactionsCount ?? 0,
+        );
+        NotificationService().cancelChatNotifications(chatId);
+      }
     }
   }
 
@@ -1150,13 +1251,16 @@ class SyncService {
             : payload['avatar_url']?.toString())
         : chat.avatarUrl;
 
+    final parsedChatUnread = payload.containsKey('unread_count')
+        ? _parseNullableInt(payload['unread_count'])
+        : null;
     // Build companion with only updated fields
     final companion = ChatsCompanion(
       chatId: Value(chatId),
       name: Value(resolvedName),
       avatarUrl: Value(resolvedAvatar),
-      unreadCount: payload.containsKey('unread_count')
-          ? Value(payload['unread_count'] as int? ?? chat.unreadCount)
+      unreadCount: parsedChatUnread != null
+          ? Value(parsedChatUnread)
           : Value(chat.unreadCount),
       isPinned: payload.containsKey('is_pinned')
           ? Value(payload['is_pinned'] as bool? ?? chat.isPinned)
@@ -1214,6 +1318,20 @@ class SyncService {
     );
 
     await _db.saveChat(companion);
+    if (parsedChatUnread != null) {
+      if (CommunityService.isCommunityChannelId(chatId)) {
+        CommunityService.incrementChannelUnread(
+          chatId,
+          absoluteUnread: parsedChatUnread,
+        );
+      } else {
+        UnreadCountProvider.activeInstance?.setCount(
+          chatId,
+          parsedChatUnread,
+          chatType: chat.chatType,
+        );
+      }
+    }
   }
 
   /// Создать локальное pending-сообщение (оптимистичный UI)

@@ -12,6 +12,8 @@ import '../models/call_models.dart';
 import '../models/community_models.dart';
 import 'auth_service.dart';
 import 'database/app_database.dart';
+import 'notification_service.dart';
+import 'unread_count_provider.dart';
 
 /// REST client for Theaver Communities (`/api/communities/*`).
 class CommunityService {
@@ -19,6 +21,10 @@ class CommunityService {
   static final Map<String, Community> _cache = {};
   static bool _loadedFromDisk = false;
   static String? _loadedUserId;
+
+  /// Incremented whenever any cached community's channel unread count changes so
+  /// MainScreen and other listeners can refresh community tiles & badges live.
+  static final ValueNotifier<int> unreadRevision = ValueNotifier<int>(0);
 
   static Future<String> _currentPrefsKey() async {
     final userId = await AuthService.getUserId() ?? 'anon';
@@ -55,20 +61,55 @@ class CommunityService {
     );
   }
 
+  static void _clearRemovedCommunityState(
+    String cleanId, {
+    Community? previous,
+    bool notifyRevision = true,
+  }) {
+    UnreadCountProvider.activeInstance?.removeCommunity('community_$cleanId');
+    if (previous != null) {
+      for (final ch in previous.channels) {
+        unawaited(NotificationService().cancelChatNotifications(ch.id));
+      }
+    }
+    if (notifyRevision) {
+      unreadRevision.value++;
+    }
+  }
+
+  static void _syncCommunityUnreadToProvider(Community community) {
+    final provider = UnreadCountProvider.activeInstance;
+    if (provider == null) return;
+    final syntheticId = 'community_${community.id}';
+    if (community.totalUnreadCount > 0) {
+      provider.setCount(
+        syntheticId,
+        community.totalUnreadCount,
+        chatType: 'community',
+      );
+    } else if (provider.getCount(syntheticId) > 0) {
+      // Reset stale positive count to 0 while preserving local -1 mark-as-unread.
+      provider.setCount(syntheticId, 0, chatType: 'community');
+    }
+  }
+
   /// Stores a [Community] in the in-memory lookup cache, persists to SharedPreferences,
   /// and syncs it to the local Drift [AppDatabase] `chats` table (`chatType: 'community'`)
   /// ONLY if the current user is actually a member (`community.isMember == true`).
-  static void cacheCommunity(Community community) {
+  static void cacheCommunity(Community community, {bool syncUnread = true}) {
     if (community.id.isEmpty) return;
     final sanitized = _stripFakeLocalChannels(community);
     if (!sanitized.isMember) {
-      _cache.remove(sanitized.id);
+      final prev = _cache.remove(sanitized.id);
       unawaited(_persistCacheToDisk());
-      unawaited(AppDatabase().deleteChat('community_${sanitized.id}'));
+      unawaited(
+        AppDatabase().deleteChat('community_${sanitized.id}').catchError((_) {}),
+      );
+      _clearRemovedCommunityState(sanitized.id, previous: prev);
       return;
     }
     final prev = _cache[sanitized.id];
-    var merged = (prev != null &&
+    final merged = (prev != null &&
             sanitized.channels.isEmpty &&
             prev.channels.isNotEmpty)
         ? sanitized.copyWith(
@@ -79,21 +120,10 @@ class CommunityService {
             roles: sanitized.roles.isNotEmpty ? sanitized.roles : prev.roles,
           )
         : sanitized;
-    if (prev != null && merged.channels.isNotEmpty) {
-      final prevUnreadByCh = <String, int>{
-        for (final ch in prev.channels) ch.id: ch.unreadCount,
-      };
-      merged = merged.copyWith(
-        channels: merged.channels.map((ch) {
-          final existingUnread = prevUnreadByCh[ch.id] ?? 0;
-          if (ch.unreadCount == 0 && existingUnread > 0) {
-            return ch.copyWith(unreadCount: existingUnread);
-          }
-          return ch;
-        }).toList(),
-      );
-    }
     _cache[sanitized.id] = merged;
+    if (syncUnread) {
+      _syncCommunityUnreadToProvider(merged);
+    }
     unawaited(_persistCacheToDisk());
     unawaited(_syncCommunityToDb(merged));
   }
@@ -104,9 +134,12 @@ class CommunityService {
         ? communityId.substring('community_'.length)
         : communityId;
     if (cleanId.isEmpty) return;
-    _cache.remove(cleanId);
+    final prev = _cache.remove(cleanId);
     unawaited(_persistCacheToDisk());
-    unawaited(AppDatabase().deleteChat('community_$cleanId'));
+    unawaited(
+      AppDatabase().deleteChat('community_$cleanId').catchError((_) {}),
+    );
+    _clearRemovedCommunityState(cleanId, previous: prev);
   }
 
   /// Increments (or sets) the unread count for a community channel and updates
@@ -124,6 +157,12 @@ class CommunityService {
         updatedChannels[idx] = target.copyWith(unreadCount: nextUnread);
         final updatedComm = comm.copyWith(channels: updatedChannels);
         _cache[entry.key] = updatedComm;
+        UnreadCountProvider.activeInstance?.setCount(
+          'community_${updatedComm.id}',
+          updatedComm.totalUnreadCount,
+          chatType: 'community',
+        );
+        unreadRevision.value++;
         unawaited(_persistCacheToDisk());
         unawaited(_syncCommunityToDb(updatedComm));
         return;
@@ -229,7 +268,7 @@ class CommunityService {
       // Ensure individual community channels are never stored as standalone chats on the main screen
       for (final ch in c.channels) {
         if (ch.id.isNotEmpty) {
-          unawaited(db.deleteChat(ch.id));
+          unawaited(db.deleteChat(ch.id).catchError((_) {}));
         }
       }
       final activeVoice = c.activeVoiceCount;
@@ -297,15 +336,27 @@ class CommunityService {
         final staleIds =
             _cache.keys.where((id) => !serverIds.contains(id)).toList();
         for (final staleId in staleIds) {
-          _cache.remove(staleId);
-          unawaited(AppDatabase().deleteChat('community_$staleId'));
+          final prev = _cache.remove(staleId);
+          unawaited(
+            AppDatabase().deleteChat('community_$staleId').catchError((_) {}),
+          );
+          _clearRemovedCommunityState(
+            staleId,
+            previous: prev,
+            notifyRevision: false,
+          );
         }
         for (final c in serverList) {
-          _cache[c.id] = c;
-          unawaited(_syncCommunityToDb(c));
+          cacheCommunity(c, syncUnread: false);
         }
-        unawaited(_persistCacheToDisk());
-        return serverList;
+        final activeMembers = _cache.values.where((c) => c.isMember).toList();
+        final activeIds = activeMembers.map((c) => 'community_${c.id}').toSet();
+        UnreadCountProvider.activeInstance?.pruneStaleCommunities(activeIds);
+        for (final c in activeMembers) {
+          _syncCommunityUnreadToProvider(c);
+        }
+        unreadRevision.value++;
+        return activeMembers;
       }
     } catch (e) {
       debugPrint('[CommunityService] getCommunities error: $e');
@@ -379,8 +430,12 @@ class CommunityService {
           if (comm.isMember) {
             cacheCommunity(comm);
           } else {
-            _cache.remove(cleanId);
-            unawaited(AppDatabase().deleteChat('community_$cleanId'));
+            final prev = _cache.remove(cleanId);
+            unawaited(_persistCacheToDisk());
+            unawaited(
+              AppDatabase().deleteChat('community_$cleanId').catchError((_) {}),
+            );
+            _clearRemovedCommunityState(cleanId, previous: prev);
           }
           return comm;
         }
@@ -602,11 +657,12 @@ class CommunityService {
     final cleanId = communityId.startsWith('community_')
         ? communityId.substring('community_'.length)
         : communityId;
-    _cache.remove(cleanId);
+    final prev = _cache.remove(cleanId);
     unawaited(_persistCacheToDisk());
     try {
       await AppDatabase().deleteChat('community_$cleanId');
     } catch (_) {}
+    _clearRemovedCommunityState(cleanId, previous: prev);
     if (cleanId.startsWith('local_')) {
       return true;
     }
@@ -663,11 +719,12 @@ class CommunityService {
         headers: await _headers(),
       );
       if (response.statusCode == 200) {
-        _cache.remove(cleanId);
+        final prev = _cache.remove(cleanId);
         unawaited(_persistCacheToDisk());
         try {
           await AppDatabase().deleteChat('community_$cleanId');
         } catch (_) {}
+        _clearRemovedCommunityState(cleanId, previous: prev);
         return true;
       }
     } catch (e) {

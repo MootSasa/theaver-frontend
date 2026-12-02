@@ -7,6 +7,7 @@ import '../../models/name_color_preset.dart';
 import '../../models/profile_customization.dart';
 import '../../models/theav_theme.dart';
 import '../../screens/settings/profile_screen.dart';
+import '../../services/account_manager.dart';
 import '../../services/chat_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/profile_theme_provider.dart';
@@ -889,6 +890,7 @@ class _DirectEntityMessageRendererState
         bool isCode = false;
         String? linkUrl;
         String? mentionUsername;
+        String? textMentionUserId;
         String? botCommand;
         String? hashtag;
 
@@ -928,6 +930,11 @@ class _DirectEntityMessageRendererState
                   e.offset + e.length,
                 );
                 break;
+              case 'text_mention':
+                if (e.userId != null && e.userId!.isNotEmpty) {
+                  textMentionUserId = e.userId;
+                }
+                break;
               case 'bot_command':
                 botCommand = EntityParser.safeSubstring(
                   segmentText,
@@ -953,16 +960,35 @@ class _DirectEntityMessageRendererState
           sliceStyle = sliceStyle.copyWith(fontStyle: FontStyle.italic);
         }
 
+        final currentAcct = AccountManager().currentAccount;
+        final myUsername = currentAcct?.username?.trim().toLowerCase() ?? '';
+        final myUserId = currentAcct?.userId.trim() ?? '';
+        final bool isSelfMention =
+            (mentionUsername != null &&
+                myUsername.isNotEmpty &&
+                mentionUsername.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase() ==
+                    myUsername) ||
+            (textMentionUserId != null &&
+                myUserId.isNotEmpty &&
+                textMentionUserId == myUserId);
+
         final bool hasLink = linkUrl != null && linkUrl.isNotEmpty;
         final bool hasInteractiveToken =
             (mentionUsername != null && mentionUsername.isNotEmpty) ||
+                (textMentionUserId != null && textMentionUserId.isNotEmpty) ||
                 (botCommand != null && botCommand.isNotEmpty) ||
                 (hashtag != null && hashtag.isNotEmpty);
         if (hasLink) {
           sliceStyle = sliceStyle.copyWith(color: rangeLinkColor);
           isUnderline = true;
         } else if (hasInteractiveToken) {
-          sliceStyle = sliceStyle.copyWith(color: rangeLinkColor);
+          sliceStyle = sliceStyle.copyWith(
+            color: rangeLinkColor,
+            fontWeight: isSelfMention ? FontWeight.w700 : sliceStyle.fontWeight,
+            backgroundColor: isSelfMention
+                ? rangeLinkColor.withValues(alpha: 0.16)
+                : sliceStyle.backgroundColor,
+          );
         }
 
         if (isUnderline || isStrike) {
@@ -991,6 +1017,7 @@ class _DirectEntityMessageRendererState
           sliceStyle = sliceStyle.copyWith(
             color: Colors.transparent,
             decorationColor: Colors.transparent,
+            backgroundColor: Colors.transparent,
           );
         }
 
@@ -999,6 +1026,18 @@ class _DirectEntityMessageRendererState
           if (hasLink) {
             final targetUrl = linkUrl;
             recognizer = _createTapRecognizer(() => _handleLinkTap(targetUrl));
+          } else if (textMentionUserId != null && textMentionUserId.isNotEmpty) {
+            final targetUserId = textMentionUserId;
+            final targetName = sliceText;
+            recognizer = _createTapRecognizer(() {
+              Navigator.of(context).pushNamed(
+                '/profile',
+                arguments: <String, dynamic>{
+                  'userId': targetUserId,
+                  'name': targetName,
+                },
+              );
+            });
           } else if (mentionUsername != null && mentionUsername.isNotEmpty) {
             final targetMention = mentionUsername;
             recognizer =

@@ -7,17 +7,23 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
+import android.media.AudioAttributes
+import android.media.ExifInterface
+import android.net.Uri
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -36,9 +42,12 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
 
 /**
@@ -61,7 +70,7 @@ object ChatNotificationRenderer {
     const val GROUP_KEY = "app.theaver.messenger.MESSAGES"
     private const val SUMMARY_TAG = "messages_summary"
     private const val SUMMARY_ID = 1
-    private const val ACCENT = 0xFF5B7FFF.toInt()
+    private const val ACCENT = 0xFFD97E1A.toInt()
 
     const val ACTION_REPLY = "app.theaver.messenger.notifications.REPLY"
     const val ACTION_MARK_READ = "app.theaver.messenger.notifications.MARK_READ"
@@ -70,6 +79,11 @@ object ChatNotificationRenderer {
     const val EXTRA_TAP_PAYLOAD = "theaver_notification_payload"
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val chatGenerations = ConcurrentHashMap<String, AtomicLong>()
+    private val globalGeneration = AtomicLong(0L)
+
+    private fun chatGen(chatId: String): AtomicLong =
+        chatGenerations.computeIfAbsent(chatId) { AtomicLong(0L) }
 
     fun tagFor(chatId: String) = "chat_$chatId"
 
@@ -81,7 +95,14 @@ object ChatNotificationRenderer {
      */
     fun handlePush(context: Context, data: Map<String, String>): Boolean {
         return when (data["type"]) {
-            "new_message" -> {
+            "new_message",
+            "reaction",
+            "channel_live_started",
+            "scheduled_reminder",
+            "join_request",
+            "security_alert",
+            "chat_invite",
+            "contact_added" -> {
                 if (data["message_type"] == "call") return true
                 runBlockingIfPossible { show(context, data, fromPush = true) }
                 true
@@ -109,6 +130,10 @@ object ChatNotificationRenderer {
             }
             "message_deleted" -> {
                 val chatId = data["chat_id"].orEmpty()
+                if (chatId.isNotEmpty() && data["sync_deleted"] == "true") {
+                    runBlockingIfPossible { cancelChat(context, chatId) }
+                    return true
+                }
                 val ids = parseMessageIdList(data["message_ids"], data["message_id"])
                 if (chatId.isNotEmpty() && ids.isNotEmpty()) {
                     runBlockingIfPossible { handleMessagesDeleted(context, chatId, ids) }
@@ -160,7 +185,7 @@ object ChatNotificationRenderer {
     /**
      * Runs [block] on the current thread when it is a worker thread (FCM/HMS services
      * deliver on a background thread and the process may die right after return);
-     * on the main thread it hands off to the executor and waits briefly.
+     * on the main thread it hands off to the executor and waits briefly (< ANR limit).
      */
     private fun runBlockingIfPossible(block: () -> Unit) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -176,7 +201,7 @@ object ChatNotificationRenderer {
             }
         }
         try {
-            latch.await(8, TimeUnit.SECONDS)
+            latch.await(3, TimeUnit.SECONDS)
         } catch (_: InterruptedException) {
         }
     }
@@ -201,15 +226,27 @@ object ChatNotificationRenderer {
     private fun show(context: Context, data: Map<String, String>, fromPush: Boolean) {
         try {
             val store = NotificationStore(context)
-            val chatId = data["chat_id"].orEmpty()
+            val pushType = data["type"].orEmpty()
+            val chatId = data["chat_id"].orEmpty().ifEmpty {
+                if (pushType == "contact_added") {
+                    val sid = data["sender_id"].orEmpty()
+                    if (sid.isNotEmpty()) "contact_$sid" else ""
+                } else {
+                    ""
+                }
+            }
             if (chatId.isEmpty()) return
 
+            val isTest = data["is_test"] == "true" || chatId == "0"
+            if (fromPush && !isTest && (store.authToken.isEmpty() || store.userId.isEmpty())) {
+                return
+            }
+
             val senderId = data["sender_id"].orEmpty()
-            if (senderId.isNotEmpty() && senderId == store.userId) return
+            if (senderId.isNotEmpty() && senderId == store.userId && pushType != "scheduled_reminder") return
 
             if (fromPush &&
-                data["is_test"] != "true" &&
-                chatId != "0" &&
+                !isTest &&
                 store.appInForeground &&
                 isProcessForeground()
             ) {
@@ -217,13 +254,23 @@ object ChatNotificationRenderer {
                 if (!store.foregroundNotificationsEnabled || store.activeChatIds.contains(chatId)) return
             }
 
+            val expectedGlobalGen = globalGeneration.get()
+            val expectedChatGen = chatGen(chatId).get()
+
             val isEn = isEnglish(data, store)
-            val messageId = data["id"] ?: data["message_id"] ?: ""
+            val isLiveStarted = pushType == "channel_live_started"
+            val messageId = data["id"] ?: data["message_id"]
+                ?: (if (isLiveStarted) data["call_id"] else null) ?: ""
             val text = data["message_text"]?.takeIf { it.isNotBlank() }
-                ?: if (isEn) "New message" else "Новое сообщение"
+                ?: if (isLiveStarted) {
+                    if (isEn) "Live stream started" else "Началась прямая трансляция"
+                } else {
+                    if (isEn) "New message" else "Новое сообщение"
+                }
+            val isRepeat = data["is_repeat"] == "true"
             if (messageId.isNotEmpty()) {
-                if (store.checkAndMarkShown("msg:$chatId:$messageId")) return
-            } else if (store.checkAndMarkShown("msg:$chatId:t:${text.hashCode()}")) {
+                if (store.checkAndMarkShown("msg:$chatId:$messageId", skipCheck = isRepeat)) return
+            } else if (store.checkAndMarkShown("msg:$chatId:t:${text.hashCode()}", skipCheck = isRepeat)) {
                 return
             }
 
@@ -232,38 +279,102 @@ object ChatNotificationRenderer {
             val isGroup = !isChannel && (data["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
             val chatName = data["chat_name"]?.takeIf { it.isNotBlank() } ?: data["sender_name"] ?: "Theaver"
             val senderName = data["sender_name"].orEmpty()
+            val previewHidden = data["preview_hidden"] == "true"
 
             // Avatars may be missing in one of the sources (WebSocket / FCM / HMS):
-            // remember the last known ones so every notification shows an avatar.
-            val senderAvatarFromData = data["sender_avatar_url"].orEmpty()
-            val chatAvatarUrl = data["avatar_url"].orEmpty()
-                .ifEmpty { if (!isGroup && !isChannel) senderAvatarFromData else "" }
-                .ifEmpty { store.knownAvatar("chat:$chatId") }
-            if (chatAvatarUrl.isNotEmpty()) store.rememberAvatar("chat:$chatId", chatAvatarUrl)
-            val senderAvatarUrl = if (isGroup) {
-                senderAvatarFromData.ifEmpty { if (senderId.isNotEmpty()) store.knownAvatar("user:$senderId") else "" }
+            // remember the last known ones, EXCEPT when preview is hidden or the payload
+            // explicitly sent an empty avatar_url (user removed photo / hidden preview).
+            val hasExplicitAvatarKey = data.containsKey("avatar_url")
+            val hasExplicitSenderAvatarKey = data.containsKey("sender_avatar_url")
+            val senderAvatarFromData = if (previewHidden) "" else data["sender_avatar_url"].orEmpty()
+            val chatAvatarUrl = if (previewHidden) {
+                ""
+            } else {
+                val rawChatAv = data["avatar_url"].orEmpty()
+                    .ifEmpty { if (isLiveStarted) data["caller_avatar"].orEmpty() else "" }
+                    .ifEmpty { if (!isGroup && !isChannel) senderAvatarFromData else "" }
+                if (rawChatAv.isNotEmpty()) {
+                    rawChatAv
+                } else if (!hasExplicitAvatarKey) {
+                    store.knownAvatar("chat:$chatId")
+                } else {
+                    ""
+                }
+            }
+            if (!previewHidden) {
+                if (chatAvatarUrl.isNotEmpty()) {
+                    store.rememberAvatar("chat:$chatId", chatAvatarUrl)
+                } else if (hasExplicitAvatarKey) {
+                    store.removeAvatar("chat:$chatId")
+                }
+            }
+            val senderAvatarUrl = if (previewHidden) {
+                ""
+            } else if (isGroup) {
+                if (senderAvatarFromData.isNotEmpty()) {
+                    senderAvatarFromData
+                } else if (!hasExplicitSenderAvatarKey && senderId.isNotEmpty()) {
+                    store.knownAvatar("user:$senderId")
+                } else {
+                    ""
+                }
             } else {
                 chatAvatarUrl
             }
-            if (senderId.isNotEmpty() && senderAvatarUrl.isNotEmpty()) store.rememberAvatar("user:$senderId", senderAvatarUrl)
+            if (!previewHidden && senderId.isNotEmpty()) {
+                if (senderAvatarUrl.isNotEmpty()) {
+                    store.rememberAvatar("user:$senderId", senderAvatarUrl)
+                } else if (hasExplicitSenderAvatarKey) {
+                    store.removeAvatar("user:$senderId")
+                }
+            }
             val resolved = if (chatAvatarUrl == data["avatar_url"]) data else HashMap(data).apply { put("avatar_url", chatAvatarUrl) }
-            val mediaUrl = if (data["preview_hidden"] == "true") "" else data["media_url"].orEmpty()
+            val mediaUrl = if (previewHidden) "" else data["media_url"].orEmpty()
 
             store.saveChatMeta(chatId, resolved)
-            val history = store.appendHistory(
-                chatId,
-                NotificationStore.HistoryEntry(
-                    text = text,
-                    senderName = if (isGroup) senderName else chatName,
-                    senderKey = senderId.ifEmpty { senderName.ifEmpty { chatName } },
-                    avatarUrl = senderAvatarUrl,
-                    timestamp = System.currentTimeMillis(),
-                    isOwn = false,
-                    messageId = messageId,
-                    mediaUrl = mediaUrl,
+            val history = if (isRepeat) {
+                val existing = store.readHistory(chatId)
+                if (existing.isNotEmpty()) existing else store.appendHistory(
+                    chatId,
+                    NotificationStore.HistoryEntry(
+                        text = text,
+                        senderName = if (isGroup) senderName else chatName,
+                        senderKey = senderId.ifEmpty { senderName.ifEmpty { chatName } },
+                        avatarUrl = senderAvatarUrl,
+                        timestamp = System.currentTimeMillis(),
+                        isOwn = false,
+                        messageId = messageId,
+                        mediaUrl = mediaUrl,
+                    )
                 )
+            } else {
+                store.appendHistory(
+                    chatId,
+                    NotificationStore.HistoryEntry(
+                        text = text,
+                        senderName = if (isGroup) senderName else chatName,
+                        senderKey = senderId.ifEmpty { senderName.ifEmpty { chatName } },
+                        avatarUrl = senderAvatarUrl,
+                        timestamp = System.currentTimeMillis(),
+                        isOwn = false,
+                        messageId = messageId,
+                        mediaUrl = mediaUrl,
+                    )
+                )
+            }
+            post(
+                context,
+                store,
+                resolved,
+                chatId,
+                chatName,
+                isGroup,
+                isChannel,
+                history,
+                silentUpdate = false,
+                expectedGlobalGen = expectedGlobalGen,
+                expectedChatGen = expectedChatGen,
             )
-            post(context, store, resolved, chatId, chatName, isGroup, isChannel, history, silentUpdate = false)
         } catch (e: Throwable) {
             Log.e(TAG, "show failed", e)
         }
@@ -272,6 +383,8 @@ object ChatNotificationRenderer {
     /** Re-renders the chat after an inline reply (adds "Вы: …" / "You: …" without alerting). */
     fun appendOwnReply(context: Context, chatId: String, text: String) {
         try {
+            val expectedGlobalGen = globalGeneration.get()
+            val expectedChatGen = chatGen(chatId).get()
             val store = NotificationStore(context)
             val meta = store.readChatMeta(chatId) ?: return
             val chatType = meta["chat_type"].orEmpty()
@@ -294,7 +407,12 @@ object ChatNotificationRenderer {
                     messageId = "",
                 )
             )
-            post(context, store, meta, chatId, chatName, isGroup, isChannel, history, silentUpdate = true)
+            post(
+                context, store, meta, chatId, chatName, isGroup, isChannel, history,
+                silentUpdate = true,
+                expectedGlobalGen = expectedGlobalGen,
+                expectedChatGen = expectedChatGen,
+            )
         } catch (e: Throwable) {
             Log.e(TAG, "appendOwnReply failed", e)
         }
@@ -302,12 +420,17 @@ object ChatNotificationRenderer {
 
     private fun handleMessagesDeleted(context: Context, chatId: String, ids: Set<String>) {
         try {
+            val expectedGlobalGen = globalGeneration.get()
+            val expectedChatGen = chatGen(chatId).get()
             val store = NotificationStore(context)
             val remaining = store.removeMessages(chatId, ids) ?: return
             val meta = store.readChatMeta(chatId)
             val isEn = isEnglish(meta, store)
             if (remaining.isEmpty()) {
-                NotificationManagerCompat.from(context).cancel(tagFor(chatId), 0)
+                val nm = NotificationManagerCompat.from(context)
+                val tag = tagFor(chatId)
+                nm.cancel(tag, 0)
+                cancelHmsOsNotification(context, nm, tag)
                 updateSummary(context, store, isEn)
                 return
             }
@@ -316,7 +439,12 @@ object ChatNotificationRenderer {
             val isChannel = chatType == "channel" || meta["is_channel"] == "true"
             val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
             val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
-            post(context, store, meta, chatId, chatName, isGroup, isChannel, remaining, silentUpdate = true)
+            post(
+                context, store, meta, chatId, chatName, isGroup, isChannel, remaining,
+                silentUpdate = true,
+                expectedGlobalGen = expectedGlobalGen,
+                expectedChatGen = expectedChatGen,
+            )
         } catch (e: Throwable) {
             Log.e(TAG, "handleMessagesDeleted failed", e)
         }
@@ -330,6 +458,8 @@ object ChatNotificationRenderer {
         previewHidden: Boolean,
     ) {
         try {
+            val expectedGlobalGen = globalGeneration.get()
+            val expectedChatGen = chatGen(chatId).get()
             val store = NotificationStore(context)
             val meta = store.readChatMeta(chatId) ?: return
             val isEn = isEnglish(meta, store)
@@ -343,7 +473,12 @@ object ChatNotificationRenderer {
             val isChannel = chatType == "channel" || meta["is_channel"] == "true"
             val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
             val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
-            post(context, store, meta, chatId, chatName, isGroup, isChannel, updated, silentUpdate = true)
+            post(
+                context, store, meta, chatId, chatName, isGroup, isChannel, updated,
+                silentUpdate = true,
+                expectedGlobalGen = expectedGlobalGen,
+                expectedChatGen = expectedChatGen,
+            )
         } catch (e: Throwable) {
             Log.e(TAG, "handleMessageEdited failed", e)
         }
@@ -360,12 +495,15 @@ object ChatNotificationRenderer {
         isChannel: Boolean,
         history: List<NotificationStore.HistoryEntry>,
         silentUpdate: Boolean,
+        expectedGlobalGen: Long? = null,
+        expectedChatGen: Long? = null,
     ) {
         val isEn = isEnglish(data, store)
         val nm = NotificationManagerCompat.from(context)
-        val channelId = resolveChannel(context, data, chatId, isGroup, isChannel)
+        val channelId = resolveChannel(context, store, data, chatId, isGroup, isChannel)
+        val fetchDeadlineMs = SystemClock.elapsedRealtime() + 4_500L
 
-        val chatAvatar = loadAvatar(context, store, data["avatar_url"].orEmpty(), chatName, chatId)
+        val chatAvatar = loadAvatar(context, store, data["avatar_url"].orEmpty(), chatName, chatId, fetchDeadlineMs)
         val chatIcon = IconCompat.createWithBitmap(chatAvatar)
 
         val me = Person.Builder().setName(if (isEn) "You" else "Вы").setKey("me").build()
@@ -378,7 +516,7 @@ object ChatNotificationRenderer {
                 val icon = if (!isGroup && !isChannel) {
                     chatIcon
                 } else {
-                    IconCompat.createWithBitmap(loadAvatar(context, store, e.avatarUrl, name, key))
+                    IconCompat.createWithBitmap(loadAvatar(context, store, e.avatarUrl, name, key, fetchDeadlineMs))
                 }
                 Person.Builder().setName(name).setKey(key).setIcon(icon).build()
             }
@@ -391,7 +529,7 @@ object ChatNotificationRenderer {
             val msg = NotificationCompat.MessagingStyle.Message(e.text, e.timestamp, personFor(e))
             if (e.mediaUrl.isNotEmpty()) {
                 try {
-                    loadMediaFile(context, store, e.mediaUrl)?.let { file ->
+                    loadMediaFile(context, store, e.mediaUrl, fetchDeadlineMs)?.let { file ->
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                         msg.setData("image/jpeg", uri)
                     }
@@ -399,6 +537,11 @@ object ChatNotificationRenderer {
             }
             style.addMessage(msg)
         }
+
+        // Check cancellation generation AFTER network/avatar/media I/O so an in-flight
+        // fetch never resurrects a notification for a chat the user already opened/cancelled.
+        if (expectedGlobalGen != null && globalGeneration.get() != expectedGlobalGen) return
+        if (expectedChatGen != null && chatGen(chatId).get() != expectedChatGen) return
 
         // Conversation shortcut: on Android 11+ the notification shows the chat avatar
         // in place of the app icon and lands in the "Conversations" section.
@@ -424,11 +567,16 @@ object ChatNotificationRenderer {
             Log.w(TAG, "shortcut push failed: ${e.message}")
         }
 
+        val isRepeat = data["is_repeat"] == "true"
         val throttled = !silentUpdate &&
+            !isRepeat &&
             data["is_mention"] != "true" &&
+            data["is_keyword_match"] != "true" &&
             data["is_test"] != "true" &&
+            data["type"] != "security_alert" &&
             store.shouldThrottleAlert(chatId)
         val isSilentMessage = silentUpdate || data["silent"] == "true" || throttled
+        val unreadInNotif = if (store.badgeEnabled) history.count { !it.isOwn } else 0
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
@@ -446,12 +594,24 @@ object ChatNotificationRenderer {
             )
             .setShowWhen(true)
             .setWhen(history.lastOrNull()?.timestamp ?: System.currentTimeMillis())
-            .setNumber(history.count { !it.isOwn })
+            .setNumber(unreadInNotif)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(tapIntent(context, chatId, tapPayload))
             .setDeleteIntent(actionIntent(context, NotificationActionReceiver.ACTION_DISMISSED, chatId, mutable = false))
 
-        if (!isChannel) {
+        val pushType = data["type"].orEmpty()
+        val isSyntheticContact = chatId.startsWith("contact_")
+        val canReply = !isChannel &&
+            !isSyntheticContact &&
+            chatId != "0" &&
+            data["is_test"] != "true" &&
+            data["chat_type"] != "system" &&
+            pushType != "security_alert" &&
+            pushType != "join_request" &&
+            pushType != "scheduled_reminder" &&
+            pushType != "chat_invite" &&
+            pushType != "contact_added"
+        if (canReply) {
             val remoteInput = RemoteInput.Builder(KEY_REPLY_TEXT)
                 .setLabel(if (isEn) "Message" else "Сообщение")
                 .build()
@@ -468,16 +628,18 @@ object ChatNotificationRenderer {
                     .build()
             )
         }
-        builder.addAction(
-            NotificationCompat.Action.Builder(
-                R.drawable.ic_notification,
-                if (isEn) "Mark as read" else "Прочитано",
-                actionIntent(context, ACTION_MARK_READ, chatId, mutable = false),
+        if (chatId != "0" && !isSyntheticContact && data["is_test"] != "true") {
+            builder.addAction(
+                NotificationCompat.Action.Builder(
+                    R.drawable.ic_notification,
+                    if (isEn) "Mark as read" else "Прочитано",
+                    actionIntent(context, ACTION_MARK_READ, chatId, mutable = false),
+                )
+                    .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+                    .setShowsUserInterface(false)
+                    .build()
             )
-                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
-                .setShowsUserInterface(false)
-                .build()
-        )
+        }
 
         try {
             nm.notify(tagFor(chatId), 0, builder.build())
@@ -497,11 +659,15 @@ object ChatNotificationRenderer {
             nm.cancel(SUMMARY_TAG, SUMMARY_ID)
             return
         }
+        val chatHistories = chats.map { chatId ->
+            chatId to store.readHistory(chatId)
+        }
+        val total = chatHistories.sumOf { (_, h) -> h.count { !it.isOwn } }
+        val sortedRecent = chatHistories.sortedByDescending { (_, h) ->
+            h.lastOrNull()?.timestamp ?: 0L
+        }
         val inbox = NotificationCompat.InboxStyle()
-        var total = 0
-        chats.take(6).forEach { chatId ->
-            val h = store.readHistory(chatId)
-            total += h.count { !it.isOwn }
+        sortedRecent.take(6).forEach { (_, h) ->
             h.lastOrNull()?.let { e ->
                 inbox.addLine(if (e.senderName.isNotEmpty()) "${e.senderName}: ${e.text}" else e.text)
             }
@@ -512,14 +678,21 @@ object ChatNotificationRenderer {
             "Новые сообщения: ${chats.size} чата(ов)"
         }
         inbox.setSummaryText(summaryText)
-        ensureBaseChannel(context, CHANNEL_PRIVATE)
-        val summary = NotificationCompat.Builder(context, CHANNEL_PRIVATE)
+        val summaryChannel = if (store.badgeEnabled) {
+            ensureBaseChannel(context, CHANNEL_PRIVATE)
+            CHANNEL_PRIVATE
+        } else {
+            val noBadgeId = "${CHANNEL_PRIVATE}_nobadge"
+            ensureBaseChannel(context, noBadgeId, baseId = CHANNEL_PRIVATE, showBadge = false)
+            noBadgeId
+        }
+        val summary = NotificationCompat.Builder(context, summaryChannel)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
             .setContentTitle("Theaver")
             .setContentText(summaryText)
             .setStyle(inbox)
-            .setNumber(total)
+            .setNumber(if (store.badgeEnabled) total else 0)
             .setGroup(GROUP_KEY)
             .setGroupSummary(true)
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
@@ -575,7 +748,16 @@ object ChatNotificationRenderer {
         }
     }
 
+    /** Called when user swipes away a single chat notification. */
+    fun onChatDismissed(context: Context, chatId: String) {
+        chatGen(chatId).incrementAndGet()
+        val store = NotificationStore(context)
+        store.clearChat(chatId)
+        updateSummary(context, store, isEnglish(null, store))
+    }
+
     fun cancelChat(context: Context, chatId: String) {
+        chatGen(chatId).incrementAndGet()
         val store = NotificationStore(context)
         store.clearChat(chatId)
         val tag = tagFor(chatId)
@@ -592,10 +774,11 @@ object ChatNotificationRenderer {
             } catch (_: Throwable) {}
         }
         cancelHmsOsNotification(context, nm, tag)
-        updateSummary(context, store)
+        updateSummary(context, store, isEnglish(null, store))
     }
 
     fun cancelAll(context: Context) {
+        globalGeneration.incrementAndGet()
         val store = NotificationStore(context)
         val nm = NotificationManagerCompat.from(context)
         store.activeNotificationChats.forEach { tag ->
@@ -609,8 +792,13 @@ object ChatNotificationRenderer {
                 sysNm?.activeNotifications?.forEach { sbn ->
                     val isMessageChannel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         sbn.notification?.channelId?.let { ch ->
-                            ch == CHANNEL_PRIVATE || ch == CHANNEL_GROUP || ch == CHANNEL_CHANNELS ||
-                                ch == CHANNEL_MENTIONS || ch == CHANNEL_SILENT || ch.startsWith("chat_")
+                            ch.startsWith(CHANNEL_PRIVATE) ||
+                                ch.startsWith(CHANNEL_GROUP) ||
+                                ch.startsWith(CHANNEL_CHANNELS) ||
+                                ch.startsWith(CHANNEL_MENTIONS) ||
+                                ch.startsWith(CHANNEL_REACTIONS) ||
+                                ch.startsWith(CHANNEL_SILENT) ||
+                                ch.startsWith("chat_")
                         } == true
                     if (sbn.tag?.startsWith("chat_") == true ||
                         (!sbn.isOngoing && sbn.id != APP_UPDATE_ID && isMessageChannel)
@@ -633,13 +821,19 @@ object ChatNotificationRenderer {
         isGroup: Boolean,
         isChannel: Boolean,
     ): String = JSONObject().apply {
-        put("type", "new_message")
+        val rawType = data["type"]?.trim()?.takeIf { it.isNotEmpty() } ?: "new_message"
+        val rawChatType = data["chat_type"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (isChannel) "channel" else if (isGroup) "group" else "private"
+        put("type", rawType)
         put("chat_id", chatId)
         put("chat_name", chatName)
         put("is_group", isGroup)
         put("is_channel", isChannel)
-        put("chat_type", if (isChannel) "channel" else if (isGroup) "group" else "private")
+        put("chat_type", rawChatType)
         data["avatar_url"]?.takeIf { it.isNotEmpty() }?.let { put("avatar_url", it) }
+        data["sender_id"]?.takeIf { it.isNotEmpty() }?.let { put("sender_id", it) }
+        data["topic_id"]?.takeIf { it.isNotEmpty() }?.let { put("topic_id", it) }
+        data["thread_root_message_id"]?.takeIf { it.isNotEmpty() }?.let { put("thread_root_message_id", it) }
         (data["id"] ?: data["message_id"])?.takeIf { it.isNotEmpty() }?.let { put("id", it) }
     }.toString()
 
@@ -681,10 +875,37 @@ object ChatNotificationRenderer {
     private const val CHANNEL_GROUP = "group_chats"
     private const val CHANNEL_CHANNELS = "channels"
     private const val CHANNEL_MENTIONS = "mentions"
+    private const val CHANNEL_REACTIONS = "reactions"
     private const val CHANNEL_SILENT = "messages_silent"
     private const val CHANNEL_APP_UPDATES = "app_updates"
     private const val APP_UPDATE_TAG = "app_update"
     private const val APP_UPDATE_ID = 9402
+    private val BUNDLED_SOUNDS = setOf("crystal", "aurora", "pulse", "bamboo", "chime")
+
+    private fun resolveNativeAppBuild(context: Context, store: NotificationStore): Int {
+        // Prefer the installed APK's real versionCode so a cold push right after an app
+        // upgrade never uses a stale SharedPreferences appBuild written by the old version.
+        val pkgBuild = try {
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pi.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                pi.versionCode
+            }
+        } catch (_: Throwable) {
+            0
+        }
+        return if (pkgBuild > 0) pkgBuild else store.appBuild
+    }
 
     @SuppressLint("MissingPermission")
     private fun showAppUpdate(context: Context, data: Map<String, String>, fromPush: Boolean) {
@@ -693,7 +914,7 @@ object ChatNotificationRenderer {
             val store = NotificationStore(context)
 
             // Guard against stale pushes or older notifications after the user already updated.
-            val rawLocal = store.appBuild
+            val rawLocal = resolveNativeAppBuild(context, store)
             val normalizedLocal = if (rawLocal in 1000..9999 && latestBuild in 1..999) {
                 rawLocal % 1000
             } else if (rawLocal > latestBuild && latestBuild >= 1000) {
@@ -775,6 +996,10 @@ object ChatNotificationRenderer {
 
             try {
                 nm.notify(APP_UPDATE_TAG, APP_UPDATE_ID, builder.build())
+                if (latestBuild > 0) {
+                    cancelHmsOsNotification(context, nm, "app_update_$latestBuild")
+                }
+                cancelHmsOsNotification(context, nm, APP_UPDATE_TAG)
             } catch (_: SecurityException) {
             }
         } catch (e: Throwable) {
@@ -784,6 +1009,7 @@ object ChatNotificationRenderer {
 
     private fun resolveChannel(
         context: Context,
+        store: NotificationStore,
         data: Map<String, String>,
         chatId: String,
         isGroup: Boolean,
@@ -792,10 +1018,12 @@ object ChatNotificationRenderer {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         fun exists(id: String) = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || nm.getNotificationChannel(id) != null
 
+        val showBadge = store.badgeEnabled
         // Sender-silent broadcasts always route to CHANNEL_SILENT, overriding per-chat channels.
         if (data["silent"] == "true") {
-            ensureBaseChannel(context, CHANNEL_SILENT)
-            return CHANNEL_SILENT
+            val id = if (showBadge) CHANNEL_SILENT else "${CHANNEL_SILENT}_nobadge"
+            ensureBaseChannel(context, id, baseId = CHANNEL_SILENT, showBadge = showBadge)
+            return id
         }
 
         // 1. Server-provided per-device channel, 2. locally created per-chat channel.
@@ -810,32 +1038,164 @@ object ChatNotificationRenderer {
             val custom = "chat_${chatId}_v$version"
             if (exists(custom)) return custom
         }
+
+        val rawSound = data["sound"].orEmpty().trim().lowercase()
+        val rawVib = data["vibration"].orEmpty().trim().lowercase()
+        val soundOff = rawSound == "none"
+        val customSound = rawSound.takeIf { it in BUNDLED_SOUNDS }
+        val vibMode = when (rawVib) {
+            "none", "false", "disabled", "off" -> "none"
+            "short" -> "short"
+            "long" -> "long"
+            "double_short", "doubleshort" -> "double_short"
+            "triple_short", "tripleshort" -> "triple_short"
+            else -> "default"
+        }
+
         val base = when {
-            data["sound"] == "none" -> CHANNEL_SILENT
-            data["is_mention"] == "true" -> CHANNEL_MENTIONS
+            soundOff && vibMode == "none" -> CHANNEL_SILENT
+            data["type"] == "reaction" || data["is_reaction"] == "true" -> CHANNEL_REACTIONS
+            data["is_mention"] == "true" || data["is_keyword_match"] == "true" -> CHANNEL_MENTIONS
             isChannel -> CHANNEL_CHANNELS
             isGroup -> CHANNEL_GROUP
             else -> CHANNEL_PRIVATE
         }
-        ensureBaseChannel(context, base)
-        return base
+
+        if (base == CHANNEL_SILENT) {
+            val id = if (showBadge) CHANNEL_SILENT else "${CHANNEL_SILENT}_nobadge"
+            ensureBaseChannel(context, id, baseId = CHANNEL_SILENT, showBadge = showBadge)
+            return id
+        }
+        val badgeSuffix = if (showBadge) "" else "_nobadge"
+        if (customSound != null || soundOff || vibMode != "default") {
+            val soundPart = if (soundOff) "none" else (customSound ?: "default")
+            val dynamicId = "${base}_s_${soundPart}_v_${vibMode}$badgeSuffix"
+            ensureCustomVariantChannel(context, store, dynamicId, base, soundPart, vibMode, showBadge)
+            return dynamicId
+        }
+        val baseWithBadge = "$base$badgeSuffix"
+        ensureBaseChannel(context, baseWithBadge, baseId = base, showBadge = showBadge)
+        return baseWithBadge
     }
 
-    /** Creates a base channel if Flutter has not created it yet (cold start from push). */
-    private fun ensureBaseChannel(context: Context, id: String) {
+    private fun baseChannelLabelAndImportance(id: String, isEn: Boolean): Pair<String, Int> = when (id) {
+        CHANNEL_GROUP -> (if (isEn) "Group chats" else "Групповые чаты") to NotificationManager.IMPORTANCE_HIGH
+        CHANNEL_CHANNELS -> (if (isEn) "Channels" else "Каналы") to NotificationManager.IMPORTANCE_DEFAULT
+        CHANNEL_MENTIONS -> (if (isEn) "Mentions" else "Упоминания") to NotificationManager.IMPORTANCE_HIGH
+        CHANNEL_REACTIONS -> (if (isEn) "Reactions" else "Реакции") to NotificationManager.IMPORTANCE_DEFAULT
+        CHANNEL_SILENT -> (if (isEn) "Silent messages" else "Беззвучные сообщения") to NotificationManager.IMPORTANCE_HIGH
+        CHANNEL_APP_UPDATES -> (if (isEn) "App updates" else "Обновления приложения") to NotificationManager.IMPORTANCE_HIGH
+        else -> (if (isEn) "Private chats" else "Личные чаты") to NotificationManager.IMPORTANCE_HIGH
+    }
+
+    /** Refreshes localized display names of existing base channels after a locale change. */
+    fun refreshLocalizedChannelNames(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val isEn = NotificationStore(context).locale.startsWith("en", ignoreCase = true)
+        listOf(
+            CHANNEL_PRIVATE,
+            CHANNEL_GROUP,
+            CHANNEL_CHANNELS,
+            CHANNEL_MENTIONS,
+            CHANNEL_REACTIONS,
+            CHANNEL_SILENT,
+            CHANNEL_APP_UPDATES,
+        ).forEach { id ->
+            val (name, _) = baseChannelLabelAndImportance(id, isEn)
+            nm.getNotificationChannel(id)?.let { existing ->
+                existing.name = name
+                nm.createNotificationChannel(existing)
+            }
+            nm.getNotificationChannel("${id}_nobadge")?.let { existingNoBadge ->
+                existingNoBadge.name = name
+                nm.createNotificationChannel(existingNoBadge)
+            }
+        }
+    }
+
+    private fun ensureCustomVariantChannel(
+        context: Context,
+        store: NotificationStore,
+        id: String,
+        baseId: String,
+        soundPart: String,
+        vibMode: String,
+        showBadge: Boolean = true,
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (nm.getNotificationChannel(id) != null) return
-        val (name, importance) = when (id) {
-            CHANNEL_GROUP -> "Групповые чаты" to NotificationManager.IMPORTANCE_HIGH
-            CHANNEL_CHANNELS -> "Каналы" to NotificationManager.IMPORTANCE_DEFAULT
-            CHANNEL_MENTIONS -> "Упоминания" to NotificationManager.IMPORTANCE_HIGH
-            CHANNEL_SILENT -> "Беззвучные сообщения" to NotificationManager.IMPORTANCE_HIGH
-            CHANNEL_APP_UPDATES -> "Обновления приложения" to NotificationManager.IMPORTANCE_HIGH
-            else -> "Личные чаты" to NotificationManager.IMPORTANCE_HIGH
+        val isEn = store.locale.startsWith("en", ignoreCase = true)
+        val (baseName, importance) = baseChannelLabelAndImportance(baseId, isEn)
+        val suffix = buildString {
+            if (soundPart == "none") append(if (isEn) "silent" else "без звука")
+            else if (soundPart != "default") append(soundPart)
+            if (vibMode != "default") {
+                if (isNotEmpty()) append(", ")
+                append(
+                    when (vibMode) {
+                        "none" -> if (isEn) "no vib" else "без вибр."
+                        "short" -> if (isEn) "short vib" else "корот. вибр."
+                        "double_short" -> if (isEn) "double vib" else "двойн. вибр."
+                        "triple_short" -> if (isEn) "triple vib" else "тройн. вибр."
+                        else -> if (isEn) "long vib" else "длин. вибр."
+                    }
+                )
+            }
         }
+        val name = if (suffix.isEmpty()) baseName else "$baseName ($suffix)"
         val channel = NotificationChannel(id, name, importance)
-        if (id == CHANNEL_SILENT) {
+        channel.setShowBadge(showBadge)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        when (soundPart) {
+            "none" -> channel.setSound(null, null)
+            in BUNDLED_SOUNDS -> channel.setSound(
+                Uri.parse("android.resource://${context.packageName}/raw/$soundPart"),
+                audioAttrs,
+            )
+        }
+        when (vibMode) {
+            "none" -> channel.enableVibration(false)
+            "short" -> {
+                channel.enableVibration(true)
+                channel.vibrationPattern = longArrayOf(0, 120)
+            }
+            "double_short" -> {
+                channel.enableVibration(true)
+                channel.vibrationPattern = longArrayOf(0, 120, 100, 120)
+            }
+            "triple_short" -> {
+                channel.enableVibration(true)
+                channel.vibrationPattern = longArrayOf(0, 100, 80, 100, 80, 100)
+            }
+            "long" -> {
+                channel.enableVibration(true)
+                channel.vibrationPattern = longArrayOf(0, 450, 150, 450)
+            }
+            else -> channel.enableVibration(true)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    /** Creates a base channel if Flutter has not created it yet (cold start from push). */
+    private fun ensureBaseChannel(
+        context: Context,
+        id: String,
+        baseId: String = id,
+        showBadge: Boolean = true,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (nm.getNotificationChannel(id) != null) return
+        val isEn = NotificationStore(context).locale.startsWith("en", ignoreCase = true)
+        val (name, importance) = baseChannelLabelAndImportance(baseId, isEn)
+        val channel = NotificationChannel(id, name, importance)
+        channel.setShowBadge(showBadge)
+        if (baseId == CHANNEL_SILENT) {
             channel.setSound(null, null)
             channel.enableVibration(false)
         }
@@ -846,8 +1206,35 @@ object ChatNotificationRenderer {
 
     private const val AVATAR_SIZE = 192
 
+    private data class AvatarCrop(val x: Float, val y: Float, val w: Float, val h: Float)
+
+    private fun parseAvatarCrop(rawUrl: String): AvatarCrop? {
+        val fragIdx = rawUrl.indexOf('#')
+        if (fragIdx == -1) return null
+        val frag = rawUrl.substring(fragIdx + 1)
+        val part = frag.split('&').firstOrNull { it.startsWith("acrop=") } ?: return null
+        val nums = part.removePrefix("acrop=").split(',').mapNotNull { it.toFloatOrNull() }
+        if (nums.size != 4) return null
+        val (x, y, w, h) = nums
+        if (w <= 0.01f || h <= 0.01f || x < 0f || y < 0f || x >= 1f || y >= 1f) return null
+        return AvatarCrop(
+            x = x.coerceIn(0f, 1f),
+            y = y.coerceIn(0f, 1f),
+            w = w.coerceIn(0.01f, 1f - x.coerceIn(0f, 1f)),
+            h = h.coerceIn(0.01f, 1f - y.coerceIn(0f, 1f)),
+        )
+    }
+
     /** Loads (or generates) a circular avatar bitmap. Never throws. */
-    internal fun loadAvatar(context: Context, store: NotificationStore, rawUrl: String, name: String, seed: String): Bitmap {
+    internal fun loadAvatar(
+        context: Context,
+        store: NotificationStore,
+        rawUrl: String,
+        name: String,
+        seed: String,
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): Bitmap {
+        val acrop = parseAvatarCrop(rawUrl)
         val url = resolveUrl(store, rawUrl)
         if (url != null) {
             try {
@@ -856,9 +1243,9 @@ object ChatNotificationRenderer {
                     val bytes = Base64.decode(url.substring(comma + 1), Base64.DEFAULT)
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 } else {
-                    loadCached(context, store, url)
+                    loadCached(context, store, url, deadlineMs)
                 }
-                if (bitmap != null) return circle(bitmap)
+                if (bitmap != null) return circle(bitmap, acrop)
             } catch (e: Throwable) {
                 Log.w(TAG, "avatar load failed: ${e.message}")
             }
@@ -924,12 +1311,16 @@ object ChatNotificationRenderer {
     private const val MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024L
 
     private fun isOwnHost(store: NotificationStore, targetUrl: String): Boolean {
-        val targetHost = try {
-            URL(targetUrl).host.lowercase()
+        val parsed = try {
+            URL(targetUrl)
         } catch (_: Throwable) {
             return false
         }
+        val targetHost = parsed.host.lowercase()
         if (targetHost.isEmpty()) return false
+        val isHttps = parsed.protocol.equals("https", ignoreCase = true)
+        val isLoopback = targetHost == "localhost" || targetHost == "127.0.0.1" || targetHost == "10.0.2.2"
+        if (!isHttps && !isLoopback) return false
         for (rawBase in listOf(store.baseUrl, store.storageUrl)) {
             val trimmed = rawBase.trim()
             if (trimmed.isEmpty()) continue
@@ -948,23 +1339,37 @@ object ChatNotificationRenderer {
         url: String,
         targetFile: File,
         pruneDir: File? = null,
+        deadlineMs: Long = Long.MAX_VALUE,
     ): Boolean {
-        var currentUrl = url
+        var currentUrl = url.substringBefore('#')
         var finalConn: HttpURLConnection? = null
         try {
             for (hop in 0..2) {
                 if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) {
                     return false
                 }
+                val remainingMs = if (deadlineMs == Long.MAX_VALUE) {
+                    3_000
+                } else {
+                    (deadlineMs - SystemClock.elapsedRealtime()).toInt()
+                }
+                if (remainingMs <= 350) {
+                    return false
+                }
+                val connTimeout = (remainingMs / 2).coerceIn(200, 2_000)
+                val rdTimeout = (remainingMs - connTimeout).coerceIn(200, 2_500)
                 val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 4000
-                    readTimeout = 4000
+                    connectTimeout = connTimeout
+                    readTimeout = rdTimeout
                     instanceFollowRedirects = false
                     if (isOwnHost(store, currentUrl) &&
                         !currentUrl.contains("X-Amz-Signature", ignoreCase = true) &&
                         store.authToken.isNotBlank()
                     ) {
                         setRequestProperty("Authorization", "Bearer ${store.authToken}")
+                        if (store.deviceId.isNotEmpty()) {
+                            setRequestProperty("X-Device-ID", store.deviceId)
+                        }
                     }
                 }
                 val code = try {
@@ -986,13 +1391,17 @@ object ChatNotificationRenderer {
             val conn = finalConn ?: return false
             try {
                 if (conn.responseCode !in 200..299) return false
-                val tmp = File(targetFile.parentFile, "${targetFile.name}.${Thread.currentThread().id}.part")
+                val tmp = File(targetFile.parentFile, "${targetFile.name}.${UUID.randomUUID()}.part")
                 var total = 0L
                 val buf = ByteArray(16 * 1024)
                 var ok = true
                 conn.inputStream.use { input ->
                     FileOutputStream(tmp).use { output ->
                         while (true) {
+                            if (deadlineMs > 0L && SystemClock.elapsedRealtime() > deadlineMs) {
+                                ok = false
+                                break
+                            }
                             val n = input.read(buf)
                             if (n < 0) break
                             total += n
@@ -1008,10 +1417,12 @@ object ChatNotificationRenderer {
                     tmp.delete()
                     return false
                 }
-                if (targetFile.exists()) targetFile.delete()
                 if (!tmp.renameTo(targetFile)) {
-                    tmp.delete()
-                    return false
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tmp.renameTo(targetFile)) {
+                        tmp.delete()
+                        return false
+                    }
                 }
                 pruneCacheDir(pruneDir ?: targetFile.parentFile)
                 return true
@@ -1052,7 +1463,12 @@ object ChatNotificationRenderer {
         } catch (_: Throwable) {}
     }
 
-    private fun loadMediaFile(context: Context, store: NotificationStore, rawUrl: String): File? {
+    private fun loadMediaFile(
+        context: Context,
+        store: NotificationStore,
+        rawUrl: String,
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): File? {
         val url = resolveUrl(store, rawUrl) ?: return null
         if (!url.startsWith("http://") && !url.startsWith("https://")) return null
         val dir = File(context.cacheDir, "notif_media").apply { mkdirs() }
@@ -1061,21 +1477,26 @@ object ChatNotificationRenderer {
         if (jpgFile.exists() && jpgFile.length() > 0 && System.currentTimeMillis() - jpgFile.lastModified() < 7 * 24 * 3600_000L) {
             return jpgFile
         }
-        val rawTmp = File(dir, "$key.raw.tmp")
-        if (!downloadToCacheFile(store, url, rawTmp, pruneDir = dir)) return null
+        val uid = UUID.randomUUID().toString()
+        val rawTmp = File(dir, "$key.$uid.raw.tmp")
+        if (!downloadToCacheFile(store, url, rawTmp, pruneDir = dir, deadlineMs = deadlineMs)) return null
         val bmp = decodeSampled(rawTmp, MAX_MEDIA_SIDE)
         rawTmp.delete()
         if (bmp == null) return null
-        val outTmp = File(dir, "$key.jpg.tmp")
+        val outTmp = File(dir, "$key.$uid.jpg.tmp")
         return try {
             FileOutputStream(outTmp).use { out ->
                 bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
             }
             bmp.recycle()
-            if (jpgFile.exists()) jpgFile.delete()
-            if (outTmp.renameTo(jpgFile)) jpgFile else {
-                outTmp.delete()
-                null
+            if (outTmp.renameTo(jpgFile)) {
+                jpgFile
+            } else {
+                if (jpgFile.exists()) jpgFile.delete()
+                if (outTmp.renameTo(jpgFile)) jpgFile else {
+                    outTmp.delete()
+                    null
+                }
             }
         } catch (_: Throwable) {
             bmp.recycle()
@@ -1084,13 +1505,18 @@ object ChatNotificationRenderer {
         }
     }
 
-    private fun loadCached(context: Context, store: NotificationStore, url: String): Bitmap? {
+    private fun loadCached(
+        context: Context,
+        store: NotificationStore,
+        url: String,
+        deadlineMs: Long = Long.MAX_VALUE,
+    ): Bitmap? {
         val dir = File(context.cacheDir, "notif_avatars").apply { mkdirs() }
         val file = File(dir, sha1(stableCacheKeyUrl(url)) + ".img")
         if (file.exists() && file.length() > 0 && System.currentTimeMillis() - file.lastModified() < 7 * 24 * 3600_000L) {
             decodeSampled(file)?.let { return it }
         }
-        if (!downloadToCacheFile(store, url, file, pruneDir = dir)) return null
+        if (!downloadToCacheFile(store, url, file, pruneDir = dir, deadlineMs = deadlineMs)) return null
         return decodeSampled(file)
     }
 
@@ -1099,21 +1525,74 @@ object ChatNotificationRenderer {
         BitmapFactory.decodeFile(file.path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= targetSize && bounds.outHeight / (sample * 2) >= targetSize) sample *= 2
-        return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        while (
+            bounds.outWidth / (sample * 2) > 0 &&
+            bounds.outHeight / (sample * 2) > 0 &&
+            (bounds.outWidth / (sample * 2) >= targetSize || bounds.outHeight / (sample * 2) >= targetSize)
+        ) {
+            sample *= 2
+        }
+        val decoded = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return null
+        return applyExifOrientation(file, decoded)
     }
 
-    private fun circle(src: Bitmap): Bitmap {
+    private fun applyExifOrientation(file: File, bitmap: Bitmap): Bitmap {
+        val orientation = try {
+            ExifInterface(file.path).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        } catch (_: Throwable) {
+            return bitmap
+        }
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return try {
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated != bitmap) bitmap.recycle()
+            rotated
+        } catch (_: Throwable) {
+            bitmap
+        }
+    }
+
+    private fun circle(src: Bitmap, acrop: AvatarCrop? = null): Bitmap {
         val size = AVATAR_SIZE
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         canvas.drawOval(RectF(0f, 0f, size.toFloat(), size.toFloat()), paint)
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-        val side = minOf(src.width, src.height)
-        val left = (src.width - side) / 2
-        val top = (src.height - side) / 2
-        canvas.drawBitmap(src, Rect(left, top, left + side, top + side), Rect(0, 0, size, size), paint)
+        val srcRect = if (acrop != null) {
+            val left = (acrop.x * src.width).toInt().coerceIn(0, (src.width - 1).coerceAtLeast(0))
+            val top = (acrop.y * src.height).toInt().coerceIn(0, (src.height - 1).coerceAtLeast(0))
+            val right = ((acrop.x + acrop.w) * src.width).toInt().coerceIn(left + 1, src.width)
+            val bottom = ((acrop.y + acrop.h) * src.height).toInt().coerceIn(top + 1, src.height)
+            Rect(left, top, right, bottom)
+        } else {
+            val side = minOf(src.width, src.height)
+            val left = (src.width - side) / 2
+            val top = (src.height - side) / 2
+            Rect(left, top, left + side, top + side)
+        }
+        canvas.drawBitmap(src, srcRect, Rect(0, 0, size, size), paint)
+        if (!src.isRecycled) src.recycle()
         return out
     }
 

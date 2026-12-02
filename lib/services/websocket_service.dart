@@ -54,8 +54,12 @@ enum WebSocketEventType {
   unreadBadgesUpdated,
   contactUpdated,
   contactDeleted,
+  chatHistoryCleared,
+  memberJoined,
+  notificationSettingsUpdated,
   rpcResult,
   rpcError,
+  unknown,
 }
 
 /// Exception thrown when a WebSocket RPC call returns an rpc_error or fails.
@@ -209,12 +213,19 @@ class WebSocketEvent {
         return WebSocketEventType.contactUpdated;
       case 'contact_deleted':
         return WebSocketEventType.contactDeleted;
+      case 'history_cleared':
+      case 'chat_history_cleared':
+        return WebSocketEventType.chatHistoryCleared;
+      case 'member_joined':
+        return WebSocketEventType.memberJoined;
+      case 'notification_settings_updated':
+        return WebSocketEventType.notificationSettingsUpdated;
       case 'rpc_result':
         return WebSocketEventType.rpcResult;
       case 'rpc_error':
         return WebSocketEventType.rpcError;
       default:
-        return WebSocketEventType.connected;
+        return WebSocketEventType.unknown;
     }
   }
 }
@@ -332,8 +343,25 @@ class WebSocketService {
 
   String? _currentUserId;
   String? _activeChatId;
+  List<String> _activeChatIds = const <String>[];
   String _appState = 'foreground';
   bool _pushAvailable = false;
+
+  static String? extractDeviceIdFromJwt(String? jwt) {
+    if (jwt == null || jwt.isEmpty) return null;
+    try {
+      final parts = jwt.split('.');
+      if (parts.length != 3) return null;
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = utf8.decode(base64Url.decode(normalized));
+      final map = jsonDecode(decoded);
+      if (map is Map) {
+        final devId = map['device_id']?.toString().trim();
+        if (devId != null && devId.isNotEmpty) return devId;
+      }
+    } catch (_) {}
+    return null;
+  }
 
   /// Update current user ID (call when switching accounts)
   Future<void> updateUserId(String? userId) async {
@@ -399,9 +427,10 @@ class WebSocketService {
         return false;
       }
 
-      // Build WebSocket URL with token AND device_id
+      // Build WebSocket URL with token AND canonical device_id (JWT claim first,
+      // matching NotificationService push-token registration).
       final accountManager = AccountManager();
-      var deviceId = accountManager.currentDeviceId;
+      var deviceId = extractDeviceIdFromJwt(token) ?? accountManager.currentDeviceId;
       if (deviceId == null || deviceId.isEmpty) {
         try {
           final prefs = await SharedPreferences.getInstance();
@@ -843,11 +872,19 @@ class WebSocketService {
   void sendClientState({
     required bool isForeground,
     String? activeChatId,
+    List<String>? activeChatIds,
     required bool pushAvailable,
   }) {
     _appState = isForeground ? 'foreground' : 'background';
     _activeChatId =
         (activeChatId != null && activeChatId.isNotEmpty) ? activeChatId : null;
+    if (activeChatIds != null) {
+      _activeChatIds = activeChatIds.where((id) => id.isNotEmpty).toList();
+    } else if (_activeChatId != null) {
+      _activeChatIds = <String>[_activeChatId!];
+    } else {
+      _activeChatIds = const <String>[];
+    }
     _pushAvailable = pushAvailable;
     _sendClientStateNow();
   }
@@ -856,6 +893,7 @@ class WebSocketService {
     sendMessage('client_state', {
       'app_state': _appState,
       'chat_id': _activeChatId ?? '',
+      'active_chat_ids': _appState == 'foreground' ? _activeChatIds : const <String>[],
       'push_available': _pushAvailable,
     });
   }

@@ -28,14 +28,17 @@ class KeepAliveService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startInForeground()
-        acquireWakeLock()
-        isRunning = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!startInForegroundSafe()) {
+            isRunning = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        acquireWakeLock()
         isRunning = true
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -55,12 +58,18 @@ class KeepAliveService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val isEn = app.theaver.messenger.notifications.NotificationStore(this)
+                .locale.startsWith("en", ignoreCase = true)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Фоновое подключение",
+                if (isEn) "Background connection" else "Фоновое подключение",
                 NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Поддержание фонового подключения для доставки сообщений"
+                description = if (isEn) {
+                    "Maintains background connection for message delivery"
+                } else {
+                    "Поддержание фонового подключения для доставки сообщений"
+                }
                 setShowBadge(false)
                 enableVibration(false)
                 setSound(null, null)
@@ -70,18 +79,22 @@ class KeepAliveService : Service() {
         }
     }
 
-    private fun startInForeground() {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val pendingIntent = if (launchIntent != null) {
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            PendingIntent.getActivity(this, 0, launchIntent, flags)
-        } else {
-            null
+    private fun startInForegroundSafe(): Boolean {
+        val isEn = app.theaver.messenger.notifications.NotificationStore(this)
+            .locale.startsWith("en", ignoreCase = true)
+        // Explicit MainActivity intent avoids pointing at a disabled <activity-alias>
+        // after switching the app icon via AppIconChannel.
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pendingIntent = PendingIntent.getActivity(this, 0, launchIntent, piFlags)
 
         val iconRes = try {
             val resId = resources.getIdentifier("ic_notification", "drawable", packageName)
@@ -92,7 +105,7 @@ class KeepAliveService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Theaver")
-            .setContentText("Фоновое соединение активно")
+            .setContentText(if (isEn) "Background connection active" else "Фоновое соединение активно")
             .setSmallIcon(iconRes)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -100,14 +113,22 @@ class KeepAliveService : Service() {
             .setContentIntent(pendingIntent)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+                )
+            } else {
+                // On API < 34, AndroidManifest declares remoteMessaging (introduced in API 34);
+                // calling 2-arg startForeground avoids mismatched FOREGROUND_SERVICE_TYPE_DATA_SYNC crash.
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: Exception) {
+            android.util.Log.w("KeepAliveService", "startForeground failed: ${e.message}")
+            false
         }
     }
 

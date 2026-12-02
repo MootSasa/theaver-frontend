@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../../l10n/app_localizations.dart';
 import 'notification_channels.dart';
 import 'notification_history_store.dart';
 import 'notification_images.dart';
@@ -45,13 +46,19 @@ class MessageNotificationPresenter {
   static const String actionReply = 'reply';
   static const String actionMarkRead = 'mark_read';
   static const String darwinMessageCategory = 'message';
+  static const String darwinChannelMessageCategory = 'channel_message';
   static const String darwinCallCategory = 'incoming_call';
   static const int _summaryId = 1;
   static const String _summaryTag = 'messages_summary';
-  static const Color _accent = Color(0xFF5B7FFF);
+  static const Color _accent = Color(0xFFD97E1A);
 
   static bool get _isAndroid => !kIsWeb && Platform.isAndroid;
   static bool get _isDarwin => !kIsWeb && (Platform.isIOS || Platform.isMacOS);
+  static bool get _isEn {
+    final code = AppLocalizations.current?.locale.languageCode;
+    if (code != null && code.isNotEmpty) return code.toLowerCase().startsWith('en');
+    return !kIsWeb && Platform.localeName.toLowerCase().startsWith('en');
+  }
 
   /// Android tag of a chat notification (shared with the backend).
   static String tagFor(String chatId) => 'chat_$chatId';
@@ -73,47 +80,64 @@ class MessageNotificationPresenter {
     return hash == 0 || hash == 1 ? hash + 2 : hash;
   }
 
-  /// Darwin notification categories (reply/read for messages, accept/decline for calls).
-  static List<DarwinNotificationCategory> darwinCategories() => <DarwinNotificationCategory>[
-        DarwinNotificationCategory(
-          darwinMessageCategory,
-          actions: <DarwinNotificationAction>[
-            DarwinNotificationAction.text(
-              actionReply,
-              'Ответить',
-              buttonTitle: 'Отправить',
-              placeholder: 'Сообщение',
-            ),
-            DarwinNotificationAction.plain(actionMarkRead, 'Прочитано'),
-          ],
-        ),
-        DarwinNotificationCategory(
-          darwinCallCategory,
-          actions: <DarwinNotificationAction>[
-            DarwinNotificationAction.plain(
-              'accept_call',
-              'Принять',
-              options: <DarwinNotificationActionOption>{
-                DarwinNotificationActionOption.foreground,
-              },
-            ),
-            DarwinNotificationAction.plain(
-              'decline_call',
-              'Отклонить',
-              options: <DarwinNotificationActionOption>{
-                DarwinNotificationActionOption.destructive,
-              },
-            ),
-          ],
-        ),
-      ];
+  /// Darwin notification categories (reply/read for messages, read-only for channels,
+  /// accept/decline for calls). On iOS, AppDelegate registers localized categories itself.
+  static List<DarwinNotificationCategory> darwinCategories() {
+    final isEn = _isEn;
+    return <DarwinNotificationCategory>[
+      DarwinNotificationCategory(
+        darwinMessageCategory,
+        actions: <DarwinNotificationAction>[
+          DarwinNotificationAction.text(
+            actionReply,
+            isEn ? 'Reply' : 'Ответить',
+            buttonTitle: isEn ? 'Send' : 'Отправить',
+            placeholder: isEn ? 'Message' : 'Сообщение',
+          ),
+          DarwinNotificationAction.plain(
+            actionMarkRead,
+            isEn ? 'Mark as read' : 'Прочитано',
+          ),
+        ],
+      ),
+      DarwinNotificationCategory(
+        darwinChannelMessageCategory,
+        actions: <DarwinNotificationAction>[
+          DarwinNotificationAction.plain(
+            actionMarkRead,
+            isEn ? 'Mark as read' : 'Прочитано',
+          ),
+        ],
+      ),
+      DarwinNotificationCategory(
+        darwinCallCategory,
+        actions: <DarwinNotificationAction>[
+          DarwinNotificationAction.plain(
+            'accept_call',
+            isEn ? 'Accept' : 'Принять',
+            options: <DarwinNotificationActionOption>{
+              DarwinNotificationActionOption.foreground,
+            },
+          ),
+          DarwinNotificationAction.plain(
+            'decline_call',
+            isEn ? 'Decline' : 'Отклонить',
+            options: <DarwinNotificationActionOption>{
+              DarwinNotificationActionOption.destructive,
+            },
+          ),
+        ],
+      ),
+    ];
+  }
 
   /// Shows (or updates) the conversation notification for [m].
   Future<void> present(
     ChatMessageNotification m, {
     MessagePresentationOptions options = const MessagePresentationOptions(),
   }) async {
-    final text = options.showPreview ? m.text : 'Новое сообщение';
+    final hiddenText = _isEn ? 'New message' : 'Новое сообщение';
+    final text = options.showPreview ? m.text : hiddenText;
     final history = await NotificationHistoryStore.append(
       m.chatId,
       NotificationHistoryEntry(
@@ -150,7 +174,7 @@ class MessageNotificationPresenter {
       m.chatId,
       NotificationHistoryEntry(
         text: text,
-        senderName: 'Вы',
+        senderName: _isEn ? 'You' : 'Вы',
         senderKey: 'me',
         timestampMs: DateTime.now().millisecondsSinceEpoch,
         isOwn: true,
@@ -182,6 +206,13 @@ class MessageNotificationPresenter {
     }
     DarwinNotificationDetails? darwin;
     if (_isDarwin) {
+      final isReadOnly = m.isChannel ||
+          m.chatType == 'system' ||
+          m.notificationType == 'security_alert' ||
+          m.notificationType == 'join_request' ||
+          m.notificationType == 'scheduled_reminder' ||
+          m.notificationType == 'chat_invite' ||
+          m.notificationType == 'contact_added';
       darwin = DarwinNotificationDetails(
         presentAlert: !silentUpdate,
         presentBanner: !silentUpdate,
@@ -189,7 +220,8 @@ class MessageNotificationPresenter {
         presentBadge: true,
         presentSound: options.soundEnabled && !silentUpdate,
         threadIdentifier: tagFor(m.chatId),
-        categoryIdentifier: darwinMessageCategory,
+        categoryIdentifier:
+            isReadOnly ? darwinChannelMessageCategory : darwinMessageCategory,
         subtitle: null,
       );
     }
@@ -222,6 +254,7 @@ class MessageNotificationPresenter {
               isGroup: m.isGroup,
               isChannel: m.isChannel,
               isMention: m.isMention,
+              isReaction: m.isReaction,
               soundEnabled: options.soundEnabled,
             ));
 
@@ -230,7 +263,8 @@ class MessageNotificationPresenter {
         ? await downloadOrGetCachedAvatar(m.senderAvatarUrl)
         : chatAvatarPath;
 
-    const me = Person(name: 'Вы', key: 'me');
+    final isEn = _isEn;
+    final me = Person(name: isEn ? 'You' : 'Вы', key: 'me');
     final people = <String, Person>{};
     Person personFor(NotificationHistoryEntry e) {
       if (e.isOwn) return me;
@@ -257,6 +291,14 @@ class MessageNotificationPresenter {
       messages: messages,
     );
 
+    final isReadOnly = m.isChannel ||
+        m.chatType == 'system' ||
+        m.notificationType == 'security_alert' ||
+        m.notificationType == 'join_request' ||
+        m.notificationType == 'scheduled_reminder' ||
+        m.notificationType == 'chat_invite' ||
+        m.notificationType == 'contact_added';
+
     return AndroidNotificationDetails(
       channelId,
       customChannel != null ? m.chatName : NotificationChannels.label(channelId),
@@ -280,21 +322,29 @@ class MessageNotificationPresenter {
       when: DateTime.now().millisecondsSinceEpoch,
       showWhen: true,
       visibility: NotificationVisibility.private,
-      actions: m.isChannel
-          ? const <AndroidNotificationAction>[
-              AndroidNotificationAction(actionMarkRead, 'Прочитано', cancelNotification: true),
+      actions: isReadOnly
+          ? <AndroidNotificationAction>[
+              AndroidNotificationAction(
+                actionMarkRead,
+                isEn ? 'Mark as read' : 'Прочитано',
+                cancelNotification: true,
+              ),
             ]
-          : const <AndroidNotificationAction>[
+          : <AndroidNotificationAction>[
               AndroidNotificationAction(
                 actionReply,
-                'Ответить',
+                isEn ? 'Reply' : 'Ответить',
                 inputs: <AndroidNotificationActionInput>[
-                  AndroidNotificationActionInput(label: 'Сообщение'),
+                  AndroidNotificationActionInput(label: isEn ? 'Message' : 'Сообщение'),
                 ],
                 cancelNotification: false,
                 allowGeneratedReplies: true,
               ),
-              AndroidNotificationAction(actionMarkRead, 'Прочитано', cancelNotification: true),
+              AndroidNotificationAction(
+                actionMarkRead,
+                isEn ? 'Mark as read' : 'Прочитано',
+                cancelNotification: true,
+              ),
             ],
     );
   }
@@ -350,7 +400,9 @@ class MessageNotificationPresenter {
       final e = h.last;
       lines.add(e.senderName.isNotEmpty ? '${e.senderName}: ${e.text}' : e.text);
     }
-    final summary = 'Новые сообщения в ${chats.length} чатах';
+    final summary = _isEn
+        ? 'New messages in ${chats.length} chats'
+        : 'Новые сообщения в ${chats.length} чатах';
     await plugin.show(
       _summaryId,
       'Theaver',

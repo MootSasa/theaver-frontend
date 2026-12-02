@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../l10n/app_localizations.dart';
+
 /// Android notification channel registry.
 ///
 /// Channel IDs must match the backend (`backend/services/notification/payload.go`),
@@ -17,6 +19,7 @@ class NotificationChannels {
   static const String groupChats = 'group_chats';
   static const String channels = 'channels';
   static const String mentions = 'mentions';
+  static const String reactions = 'reactions';
   static const String silent = 'messages_silent';
   static const String incomingCalls = 'incoming_calls_v3';
   static const String missedCalls = 'missed_calls';
@@ -33,107 +36,153 @@ class NotificationChannels {
     'theaver_silent_messages',
   ];
 
-  static const Map<String, String> _labels = <String, String>{
+  static bool _isEn([String? localeCode]) {
+    final code = localeCode ??
+        AppLocalizations.current?.locale.languageCode ??
+        (!kIsWeb ? Platform.localeName : 'ru');
+    return code.toLowerCase().startsWith('en');
+  }
+
+  static const Map<String, String> _labelsRu = <String, String>{
     privateChats: 'Личные чаты',
     groupChats: 'Групповые чаты',
     channels: 'Каналы',
     mentions: 'Упоминания',
+    reactions: 'Реакции',
     silent: 'Беззвучные сообщения',
     incomingCalls: 'Входящие звонки',
     missedCalls: 'Пропущенные звонки',
     appUpdates: 'Обновления приложения',
   };
 
-  static const Map<String, String> _descriptions = <String, String>{
+  static const Map<String, String> _labelsEn = <String, String>{
+    privateChats: 'Private chats',
+    groupChats: 'Group chats',
+    channels: 'Channels',
+    mentions: 'Mentions',
+    reactions: 'Reactions',
+    silent: 'Silent messages',
+    incomingCalls: 'Incoming calls',
+    missedCalls: 'Missed calls',
+    appUpdates: 'App updates',
+  };
+
+  static const Map<String, String> _descriptionsRu = <String, String>{
     privateChats: 'Новые сообщения в личных чатах',
     groupChats: 'Новые сообщения в группах',
     channels: 'Новые посты в каналах',
     mentions: 'Упоминания и ответы на ваши сообщения',
+    reactions: 'Реакции на ваши сообщения',
     silent: 'Сообщения из чатов, где отключён звук',
     incomingCalls: 'Полноэкранные уведомления о входящих звонках',
     missedCalls: 'Пропущенные звонки',
     appUpdates: 'Выход новых версий Theaver',
   };
 
-  static String label(String id) => _labels[id] ?? 'Уведомления';
-  static String description(String id) =>
-      _descriptions[id] ?? 'Уведомления Theaver';
+  static const Map<String, String> _descriptionsEn = <String, String>{
+    privateChats: 'New messages in private chats',
+    groupChats: 'New messages in groups',
+    channels: 'New posts in channels',
+    mentions: 'Mentions and replies to your messages',
+    reactions: 'Reactions to your messages',
+    silent: 'Messages from muted or silent chats',
+    incomingCalls: 'Full-screen incoming call notifications',
+    missedCalls: 'Missed calls',
+    appUpdates: 'New Theaver releases',
+  };
+
+  static String label(String id, {String? localeCode}) => _isEn(localeCode)
+      ? (_labelsEn[id] ?? 'Notifications')
+      : (_labelsRu[id] ?? 'Уведомления');
+
+  static String description(String id, {String? localeCode}) => _isEn(localeCode)
+      ? (_descriptionsEn[id] ?? 'Theaver notifications')
+      : (_descriptionsRu[id] ?? 'Уведомления Theaver');
 
   /// Base channel for a chat without individual settings.
   static String forChat({
     required bool isGroup,
     bool isChannel = false,
     bool isMention = false,
+    bool isReaction = false,
     bool soundEnabled = true,
   }) {
     if (!soundEnabled) return silent;
+    if (isReaction) return reactions;
     if (isMention) return mentions;
     if (isChannel) return channels;
     if (isGroup) return groupChats;
     return privateChats;
   }
 
-  static const List<AndroidNotificationChannel> _baseChannels =
+  static List<AndroidNotificationChannel> _buildBaseChannels({String? localeCode}) =>
       <AndroidNotificationChannel>[
-    AndroidNotificationChannel(
-      privateChats,
-      'Личные чаты',
-      description: 'Новые сообщения в личных чатах',
-      importance: Importance.high,
-    ),
-    AndroidNotificationChannel(
-      groupChats,
-      'Групповые чаты',
-      description: 'Новые сообщения в группах',
-      importance: Importance.high,
-    ),
-    AndroidNotificationChannel(
-      channels,
-      'Каналы',
-      description: 'Новые посты в каналах',
-      importance: Importance.defaultImportance,
-    ),
-    AndroidNotificationChannel(
-      mentions,
-      'Упоминания',
-      description: 'Упоминания и ответы на ваши сообщения',
-      importance: Importance.high,
-    ),
-    AndroidNotificationChannel(
-      silent,
-      'Беззвучные сообщения',
-      description: 'Сообщения из чатов, где отключён звук',
-      importance: Importance.high,
-      playSound: false,
-      enableVibration: false,
-    ),
-    // Note: incoming_calls_v3 is created natively in CallNotificationRenderer.kt with
-    // RingtoneManager.TYPE_RINGTONE + USAGE_NOTIFICATION_RINGTONE so Flutter does not
-    // pre-create it with a short default notification sound.
-    AndroidNotificationChannel(
-      missedCalls,
-      'Пропущенные звонки',
-      description: 'Пропущенные звонки',
-      importance: Importance.defaultImportance,
-      playSound: false,
-    ),
-    AndroidNotificationChannel(
-      appUpdates,
-      'Обновления приложения',
-      description: 'Выход новых версий Theaver',
-      importance: Importance.high,
-    ),
-  ];
+        AndroidNotificationChannel(
+          privateChats,
+          label(privateChats, localeCode: localeCode),
+          description: description(privateChats, localeCode: localeCode),
+          importance: Importance.high,
+        ),
+        AndroidNotificationChannel(
+          groupChats,
+          label(groupChats, localeCode: localeCode),
+          description: description(groupChats, localeCode: localeCode),
+          importance: Importance.high,
+        ),
+        AndroidNotificationChannel(
+          channels,
+          label(channels, localeCode: localeCode),
+          description: description(channels, localeCode: localeCode),
+          importance: Importance.defaultImportance,
+        ),
+        AndroidNotificationChannel(
+          mentions,
+          label(mentions, localeCode: localeCode),
+          description: description(mentions, localeCode: localeCode),
+          importance: Importance.high,
+        ),
+        AndroidNotificationChannel(
+          reactions,
+          label(reactions, localeCode: localeCode),
+          description: description(reactions, localeCode: localeCode),
+          importance: Importance.defaultImportance,
+        ),
+        AndroidNotificationChannel(
+          silent,
+          label(silent, localeCode: localeCode),
+          description: description(silent, localeCode: localeCode),
+          importance: Importance.high,
+          playSound: false,
+          enableVibration: false,
+        ),
+        // Note: incoming_calls_v3 is created natively in CallNotificationRenderer.kt with
+        // RingtoneManager.TYPE_RINGTONE + USAGE_NOTIFICATION_RINGTONE so Flutter does not
+        // pre-create it with a short default notification sound.
+        AndroidNotificationChannel(
+          missedCalls,
+          label(missedCalls, localeCode: localeCode),
+          description: description(missedCalls, localeCode: localeCode),
+          importance: Importance.defaultImportance,
+          playSound: false,
+        ),
+        AndroidNotificationChannel(
+          appUpdates,
+          label(appUpdates, localeCode: localeCode),
+          description: description(appUpdates, localeCode: localeCode),
+          importance: Importance.high,
+        ),
+      ];
 
-  /// Creates all base channels. Safe to call from any isolate and repeatedly:
-  /// Android ignores re-creation of an existing channel (importance is immutable).
+  /// Creates all base channels with localized names. Safe to call from any isolate and repeatedly.
   static Future<void> ensureBaseChannels(
-      FlutterLocalNotificationsPlugin plugin) async {
+    FlutterLocalNotificationsPlugin plugin, {
+    String? localeCode,
+  }) async {
     if (kIsWeb || !Platform.isAndroid) return;
     final android = plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
     if (android == null) return;
-    for (final channel in _baseChannels) {
+    for (final channel in _buildBaseChannels(localeCode: localeCode)) {
       try {
         await android.createNotificationChannel(channel);
       } catch (e) {
@@ -207,12 +256,15 @@ class NotificationChannels {
     final newVersion = (oldVersion ?? 0) + 1;
     final newId = chatChannelId(chatId, newVersion);
 
+    final isEn = _isEn();
     try {
       await android.createNotificationChannelGroup(
-        const AndroidNotificationChannelGroup(
+        AndroidNotificationChannelGroup(
           customChatsGroup,
-          'Особые настройки чатов',
-          description: 'Чаты с индивидуальным звуком и вибрацией',
+          isEn ? 'Custom chat settings' : 'Особые настройки чатов',
+          description: isEn
+              ? 'Chats with individual sound and vibration'
+              : 'Чаты с индивидуальным звуком и вибрацией',
         ),
       );
     } catch (_) {}
@@ -221,8 +273,10 @@ class NotificationChannels {
     await android.createNotificationChannel(
       AndroidNotificationChannel(
         newId,
-        chatTitle.isNotEmpty ? chatTitle : 'Чат $chatId',
-        description: isGroup ? 'Сообщения группы' : 'Сообщения чата',
+        chatTitle.isNotEmpty ? chatTitle : (isEn ? 'Chat $chatId' : 'Чат $chatId'),
+        description: isEn
+            ? (isGroup ? 'Group messages' : 'Chat messages')
+            : (isGroup ? 'Сообщения группы' : 'Сообщения чата'),
         groupId: customChatsGroup,
         importance: Importance.high,
         playSound: !silentSound,

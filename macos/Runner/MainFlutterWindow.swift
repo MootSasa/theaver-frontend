@@ -524,8 +524,20 @@ class MainFlutterWindow: NSWindow {
           result(false)
           return
         }
+        let isDefault = (args?["isDefault"] as? Bool) ?? false
         DispatchQueue.main.async {
           NSApplication.shared.applicationIconImage = image
+          NSApplication.shared.dockTile.display()
+          // When running outside App Sandbox with a writable .app bundle, also
+          // persist the custom bundle icon in Finder/Launchpad/Dock.
+          let bundlePath = Bundle.main.bundlePath
+          if FileManager.default.isWritableFile(atPath: bundlePath) {
+            NSWorkspace.shared.setIcon(
+              isDefault ? nil : image,
+              forFile: bundlePath,
+              options: []
+            )
+          }
           result(true)
         }
       default:

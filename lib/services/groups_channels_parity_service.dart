@@ -1132,13 +1132,15 @@ class GroupsChannelsParityService {
   // ==================== UNREAD MENTIONS & REACTIONS ====================
 
   static Future<UnreadBadgeItemsResult> getUnreadMentions(
-    String chatId,
-  ) async {
+    String chatId, {
+    int? topicId,
+  }) async {
     try {
       final headers = await _headers();
       if (headers == null) return const UnreadBadgeItemsResult();
+      final query = (topicId != null && topicId > 0) ? '?topic_id=$topicId' : '';
       final resp = await http.get(
-        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/unread-mentions'),
+        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/unread-mentions$query'),
         headers: headers,
       );
       final data = _decode(resp.body);
@@ -1158,6 +1160,7 @@ class GroupsChannelsParityService {
     String chatId, {
     List<String>? messageIds,
     String? upToMessageId,
+    int? topicId,
   }) async {
     try {
       final headers = await _headers();
@@ -1168,6 +1171,7 @@ class GroupsChannelsParityService {
               messageIds.map((id) => int.tryParse(id) ?? id).toList(),
         if (upToMessageId != null && upToMessageId.isNotEmpty)
           'up_to_message_id': int.tryParse(upToMessageId) ?? upToMessageId,
+        if (topicId != null && topicId > 0) 'topic_id': topicId,
       };
       final resp = await http.post(
         Uri.parse(
@@ -1187,13 +1191,15 @@ class GroupsChannelsParityService {
   }
 
   static Future<UnreadBadgeItemsResult> getUnreadReactions(
-    String chatId,
-  ) async {
+    String chatId, {
+    int? topicId,
+  }) async {
     try {
       final headers = await _headers();
       if (headers == null) return const UnreadBadgeItemsResult();
+      final query = (topicId != null && topicId > 0) ? '?topic_id=$topicId' : '';
       final resp = await http.get(
-        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/unread-reactions'),
+        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/unread-reactions$query'),
         headers: headers,
       );
       final data = _decode(resp.body);
@@ -1213,6 +1219,7 @@ class GroupsChannelsParityService {
     String chatId, {
     List<String>? messageIds,
     String? upToMessageId,
+    int? topicId,
   }) async {
     try {
       final headers = await _headers();
@@ -1223,6 +1230,7 @@ class GroupsChannelsParityService {
               messageIds.map((id) => int.tryParse(id) ?? id).toList(),
         if (upToMessageId != null && upToMessageId.isNotEmpty)
           'up_to_message_id': int.tryParse(upToMessageId) ?? upToMessageId,
+        if (topicId != null && topicId > 0) 'topic_id': topicId,
       };
       final resp = await http.post(
         Uri.parse(

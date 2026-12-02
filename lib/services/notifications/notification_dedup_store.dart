@@ -16,6 +16,21 @@ class NotificationDedupStore {
   /// In-memory mirror for fast checks within one isolate.
   final Map<String, int> _memory = <String, int>{};
 
+  /// Keys currently undergoing an async SharedPreferences check in this isolate.
+  /// Prevents concurrent calls (e.g. simultaneous WS + push handlers) from both
+  /// passing the memory check before either finishes writing.
+  final Set<String> _inFlight = <String>{};
+
+  /// Deterministic 32-bit hash matching Java/Kotlin String.hashCode() so
+  /// fallback dedup keys stay consistent between Dart and Android native code.
+  static int stableStringHash32(String input) {
+    var h = 0;
+    for (var i = 0; i < input.length; i++) {
+      h = ((31 * h) + input.codeUnitAt(i)) & 0xFFFFFFFF;
+    }
+    return h.toSigned(32);
+  }
+
   /// Builds a dedup key. Message IDs are preferred; text is a fallback for
   /// payloads without an ID.
   static String keyFor({
@@ -27,7 +42,7 @@ class NotificationDedupStore {
     if (messageId != null && messageId.isNotEmpty) {
       return '$kind:$chatId:$messageId';
     }
-    return '$kind:$chatId:t:${(fallbackText ?? '').hashCode}';
+    return '$kind:$chatId:t:${stableStringHash32(fallbackText ?? '')}';
   }
 
   /// Returns true if [key] was already registered within [ttl]; otherwise
@@ -38,7 +53,9 @@ class NotificationDedupStore {
 
     final mem = _memory[key];
     if (mem != null && mem >= cutoff) return true;
+    if (_inFlight.contains(key)) return true;
 
+    _inFlight.add(key);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
@@ -53,6 +70,8 @@ class NotificationDedupStore {
       await prefs.setStringList(_prefsKey, serialize(entries, capacity));
     } catch (_) {
       _memory[key] = ts;
+    } finally {
+      _inFlight.remove(key);
     }
     _memory.removeWhere((_, t) => t < cutoff);
     return false;
