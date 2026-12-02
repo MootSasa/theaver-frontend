@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import 'package:theav_blur/theav_blur.dart';
 import '../../config/app_config.dart';
 import '../../models/profile_customization.dart';
 import '../../utils/haptic_utils.dart';
@@ -97,6 +98,10 @@ class ExpandableAvatar extends StatefulWidget {
   /// Опциональный билдер плейсхолдера вместо первой буквы [displayName]
   final Widget Function(BuildContext context, double iconSize)? fallbackBuilder;
 
+  /// Включено ли оптическое прогрессивное размытие нижней кромки аватарки
+  /// (при `false` сохраняется только плавное альфа-растворение).
+  final bool enableBottomEdgeBlur;
+
   /// Опциональный обработчик завершения вертикального перетаскивания
   final GestureDragEndCallback? onVerticalDragEnd;
 
@@ -116,6 +121,7 @@ class ExpandableAvatar extends StatefulWidget {
     this.backgroundColor,
     this.decoration,
     this.showDecoration = true,
+    this.enableBottomEdgeBlur = true,
     this.displayName = '',
     this.heroTagPrefix = 'avatar_hero',
     this.chatAvatarHeroTag,
@@ -439,7 +445,7 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
     final dissolveProgress = Curves.easeInOutCubic
         .transform(((progress - 0.15) / 0.85).clamp(0.0, 1.0));
 
-    Widget innerStack = Stack(
+    Widget photoLayer = Stack(
       clipBehavior: Clip.hardEdge,
       fit: StackFit.expand,
       children: [
@@ -469,6 +475,32 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
                     ),
                   ),
           ),
+      ],
+    );
+
+    // Однопроходный прогрессивный блюр + истинное альфа-растворение нижней
+    // кромки развёрнутой аватарки без BackdropFilter readback и отдельного ShaderMask.
+    if (dissolveProgress > 0.001) {
+      final double safeHeight = math.max(1.0, boxHeight);
+      final double overlapShift =
+          (widget.bottomCollapseOverlap * dissolveProgress)
+              .clamp(0.0, safeHeight * 0.45);
+      photoLayer = WidgetEdgeBlur(
+        edge: BlurEdge.bottom,
+        blurExtent: 36.0 + overlapShift,
+        dissolveExtent: 44.0 + overlapShift,
+        sigma: 6.0,
+        progress: dissolveProgress,
+        enabled: widget.enableBottomEdgeBlur,
+        child: photoLayer,
+      );
+    }
+
+    final Widget innerStack = Stack(
+      clipBehavior: Clip.hardEdge,
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(child: photoLayer),
 
         // 3. Верхний градиентный скрайм для контраста индикаторов историй
         _buildTopGradientScrim(progress),
@@ -477,38 +509,6 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
         _buildStoryIndicators(context, progress),
       ],
     );
-
-    // Истинное альфа-растворение нижней кромки развёрнутой аватарки в реальный фон/градиент экрана
-    if (dissolveProgress > 0.001) {
-      final safeHeight = math.max(1.0, boxHeight);
-      final overlapShift =
-          (widget.bottomCollapseOverlap * dissolveProgress).clamp(0.0, safeHeight * 0.45);
-      final endStop = ((safeHeight - overlapShift) / safeHeight).clamp(0.10, 1.0);
-      final dissolveHeight = 44.0 * dissolveProgress;
-      final startStop =
-          (endStop - (dissolveHeight / safeHeight)).clamp(0.0, endStop);
-      final midStop =
-          (startStop + (endStop - startStop) * 0.55).clamp(startStop, endStop);
-
-      innerStack = ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (Rect bounds) {
-          return LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: [0.0, startStop, midStop, endStop, 1.0],
-            colors: [
-              Colors.white,
-              Colors.white,
-              Colors.white.withValues(alpha: 1.0 - 0.55 * dissolveProgress),
-              Colors.white.withValues(alpha: 1.0 - 1.0 * dissolveProgress),
-              Colors.white.withValues(alpha: 1.0 - 1.0 * dissolveProgress),
-            ],
-          ).createShader(bounds);
-        },
-        child: innerStack,
-      );
-    }
 
     Widget avatarContentBox = Container(
       width: boxWidth,

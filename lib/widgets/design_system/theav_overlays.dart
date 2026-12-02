@@ -7,6 +7,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
@@ -1144,10 +1145,10 @@ class TheavDialog<T> extends StatelessWidget {
         ),
       );
     } else {
-      final blurFilter = style.isGlass
-          ? style.getBlurFilter(sigma: 26.0)
-          : style.getMaterialHudBlurFilter(sigma: 12.0);
-      final Color dialogBg = (!style.isGlass && blurFilter != null)
+      final bool blurActive =
+          style.isGlass ? style.allowBlur : style.allowMaterialBlur;
+      final double dialogSigma = style.isGlass ? 26.0 : 12.0;
+      final Color dialogBg = (!style.isGlass && blurActive)
           ? BlurUtils.resolveMaterialHudColor(
               style.overlayFill,
               isDark: style.isDark,
@@ -1156,35 +1157,28 @@ class TheavDialog<T> extends StatelessWidget {
               lightAlpha: 0.88,
             )
           : style.overlayFill;
-      final Color borderColor = (style.isGlass || blurFilter != null)
+      final Color borderColor = (style.isGlass || blurActive)
           ? (style.isDark
               ? Colors.white.withValues(alpha: style.isGlass ? 0.16 : 0.12)
               : Colors.black.withValues(alpha: style.isGlass ? 0.08 : 0.07))
           : style.hairlineBorder;
 
-      card = Container(
+      card = ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 344),
-        decoration: BoxDecoration(
-          color: dialogBg,
+        child: FrostedBlurSurface(
+          sigma: dialogSigma,
+          enabled: blurActive,
+          tintColor: dialogBg,
+          matteFallbackColor: style.overlayFill,
           borderRadius: BorderRadius.circular(22),
           border: Border.all(
             color: borderColor,
-            width: (style.isGlass || blurFilter != null) ? 0.6 : 0.5,
+            width: (style.isGlass || blurActive) ? 0.6 : 0.5,
           ),
           boxShadow: style.floatingShadow,
+          child: innerContent,
         ),
-        child: innerContent,
       );
-
-      if (blurFilter != null) {
-        card = ClipRRect(
-          borderRadius: BorderRadius.circular(22),
-          child: BackdropFilter.grouped(
-            filter: blurFilter,
-            child: card,
-          ),
-        );
-      }
       if (op < 0.999) {
         card = Opacity(opacity: op, child: card);
       }

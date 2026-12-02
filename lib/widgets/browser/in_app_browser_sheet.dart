@@ -10,6 +10,7 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
@@ -3180,38 +3181,47 @@ class _InAppBrowserSheetState extends State<InAppBrowserSheet>
               ),
             ),
           ),
-          Positioned(
-            key: const ValueKey('in_app_browser_top_scroll_pocket'),
-            top: 0,
-            left: 0,
-            right: 0,
-            child: IgnorePointer(
-              child: BrowserScrollPocket(
-                edge: LiquidGlassEdge.top,
-                height: topInset + (isCompact ? 20.0 : 24.0),
-                color: topPocketBase.withValues(alpha: 0.88),
-                blurSigma: allowEdgeBlur ? 3.5 : 0.0,
-              ),
-            ),
-          ),
-          Positioned(
-            key: const ValueKey('in_app_browser_bottom_scroll_pocket'),
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: IgnorePointer(
-              child: BrowserScrollPocket(
-                edge: LiquidGlassEdge.bottom,
-                height: math.max(
-                  isCompact
-                      ? (bottomInset > 0 ? bottomInset + 8.0 : 0.0)
-                      : (bottomInset + 24.0),
-                  0.0,
-                ),
-                color: bottomPocketBase.withValues(
-                  alpha: isCompact ? 0.65 : 0.84,
-                ),
-                blurSigma: allowEdgeBlur ? 3.0 : 0.0,
+          Positioned.fill(
+            child: BlurBatch(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned(
+                    key: const ValueKey('in_app_browser_top_scroll_pocket'),
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: BrowserScrollPocket(
+                        edge: LiquidGlassEdge.top,
+                        height: topInset + (isCompact ? 20.0 : 24.0),
+                        color: topPocketBase.withValues(alpha: 0.88),
+                        blurSigma: allowEdgeBlur ? 3.5 : 0.0,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    key: const ValueKey('in_app_browser_bottom_scroll_pocket'),
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: BrowserScrollPocket(
+                        edge: LiquidGlassEdge.bottom,
+                        height: math.max(
+                          isCompact
+                              ? (bottomInset > 0 ? bottomInset + 8.0 : 0.0)
+                              : (bottomInset + 24.0),
+                          0.0,
+                        ),
+                        color: bottomPocketBase.withValues(
+                          alpha: isCompact ? 0.65 : 0.84,
+                        ),
+                        blurSigma: allowEdgeBlur ? 3.0 : 0.0,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

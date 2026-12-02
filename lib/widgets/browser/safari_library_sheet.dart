@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../services/browser_data_service.dart';
@@ -947,7 +947,7 @@ class _SafariLibrarySheetState extends State<SafariLibrarySheet> {
 }
 
 /// Applies subtle top and bottom alpha feathering via [ShaderMask] together with
-/// sibling [LiquidGlassScrollEdge] soft-blur overlays outside scrollables.
+/// sibling [ProgressiveEdgeBlur] overlays outside scrollables.
 class SafariFeatherScrollView extends StatefulWidget {
   final ScrollController controller;
   final String edgeKeyPrefix;
@@ -1080,43 +1080,47 @@ class _SafariFeatherScrollViewState extends State<SafariFeatherScrollView> {
           )
         : scrollChild;
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        maskedContent,
-        if (_topStrength > 0.02)
-          Positioned(
-            key: ValueKey('${widget.edgeKeyPrefix}_top_scroll_edge'),
-            top: 0,
-            left: 0,
-            right: 0,
-            child: IgnorePointer(
-              child: LiquidGlassScrollEdge(
-                edge: LiquidGlassEdge.top,
-                height: 24.0,
-                style: LiquidGlassScrollEdgeStyle.soft,
-                color: sheetTint.withValues(alpha: 0.22 * _topStrength),
-                blur: allowEdgeBlur ? 4.2 * _topStrength : 0.0,
+    return BlurBatch(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          maskedContent,
+          if (_topStrength > 0.02)
+            Positioned(
+              key: ValueKey('${widget.edgeKeyPrefix}_top_scroll_edge'),
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: ProgressiveEdgeBlur(
+                  edge: BlurEdge.top,
+                  extent: 24.0,
+                  tintColor: sheetTint.withValues(alpha: 0.22),
+                  sigma: 4.2,
+                  progress: _topStrength,
+                  enabled: allowEdgeBlur,
+                ),
               ),
             ),
-          ),
-        if (_bottomStrength > 0.02)
-          Positioned(
-            key: ValueKey('${widget.edgeKeyPrefix}_bottom_scroll_edge'),
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: IgnorePointer(
-              child: LiquidGlassScrollEdge(
-                edge: LiquidGlassEdge.bottom,
-                height: 26.0,
-                style: LiquidGlassScrollEdgeStyle.soft,
-                color: sheetTint.withValues(alpha: 0.24 * _bottomStrength),
-                blur: allowEdgeBlur ? 4.4 * _bottomStrength : 0.0,
+          if (_bottomStrength > 0.02)
+            Positioned(
+              key: ValueKey('${widget.edgeKeyPrefix}_bottom_scroll_edge'),
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: ProgressiveEdgeBlur(
+                  edge: BlurEdge.bottom,
+                  extent: 26.0,
+                  tintColor: sheetTint.withValues(alpha: 0.24),
+                  sigma: 4.4,
+                  progress: _bottomStrength,
+                  enabled: allowEdgeBlur,
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'package:theaver/screens/settings/browser_vault_and_data_screen.dart';
@@ -551,14 +552,15 @@ void main() {
         final topPocketFinder = find.byKey(
           const ValueKey('in_app_browser_top_scroll_pocket'),
         );
-        final LiquidGlassScrollEdge topEdge =
-            tester.widget<LiquidGlassScrollEdge>(
+        final ProgressiveEdgeBlur topEdge =
+            tester.widget<ProgressiveEdgeBlur>(
           find.descendant(
             of: topPocketFinder,
-            matching: find.byType(LiquidGlassScrollEdge),
+            matching: find.byType(ProgressiveEdgeBlur),
           ),
         );
-        expect(topEdge.style, LiquidGlassScrollEdgeStyle.soft);
+        expect(topEdge.edge, BlurEdge.top);
+        expect(topEdge.sigma, greaterThan(0.0));
         final topPocketBoxes = tester.widgetList<DecoratedBox>(
           find.descendant(
             of: topPocketFinder,
@@ -2789,13 +2791,14 @@ void main() {
           tester.getRect(viewportGuard),
           const Rect.fromLTWH(0, 0, 400, 800),
         );
-        final topEdge = tester.widget<LiquidGlassScrollEdge>(
+        final topEdge = tester.widget<ProgressiveEdgeBlur>(
           find.descendant(
             of: topPocketFinder,
-            matching: find.byType(LiquidGlassScrollEdge),
+            matching: find.byType(ProgressiveEdgeBlur),
           ),
         );
-        expect(topEdge.style, LiquidGlassScrollEdgeStyle.soft);
+        expect(topEdge.edge, BlurEdge.top);
+        expect(topEdge.sigma, greaterThan(0.0));
 
         expect(miniSession.browserTopClearance, closeTo(82.0, 0.01));
         expect(miniSession.browserCompactTopClearance, closeTo(62.0, 0.01));

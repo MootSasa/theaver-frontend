@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'glass_mode.dart';
 import 'power_saving_provider.dart';
 import 'settings_service.dart';
@@ -164,8 +165,10 @@ class LiquidGlassProvider extends ChangeNotifier {
     );
   }
 
-  /// Синхронизирует глобальную конфигурацию пакета `liquid_glass_easy` (5.2.0).
+  /// Синхронизирует глобальную конфигурацию пакета `liquid_glass_easy` (5.2.0)
+  /// и `theav_blur`.
   void syncEngineConfiguration({bool? isUltraDarkBackdrop}) {
+    BlurConfig.enabled = PowerSavingProvider.instance.allowBlur;
     LiquidGlassConfiguration.shapeCache = true;
     final LiquidGlassBlurMethod method = isShaderBlurActive
         ? LiquidGlassBlurMethod.shader

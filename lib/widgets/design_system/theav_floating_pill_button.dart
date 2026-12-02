@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
@@ -88,12 +89,14 @@ class TheavFloatingSurface extends StatelessWidget {
       );
     }
 
-    final bool suppressBlur = !enableBlur;
-    final blurFilter = suppressBlur
-        ? null
-        : surfaceStyle.getMaterialHudBlurFilter(sigma: 10.0);
+    final bool blurEnabled =
+        enableBlur && surfaceStyle.allowMaterialBlur;
+    final Color matteBg = colorOverride ??
+        (surfaceStyle.palette.appBarBackground != Colors.transparent
+            ? surfaceStyle.palette.appBarBackground
+            : surfaceStyle.palette.surface);
     final Color bg = colorOverride != null
-        ? (blurFilter != null
+        ? (blurEnabled
             ? BlurUtils.resolveMaterialHudColor(
                 colorOverride!,
                 isDark: surfaceStyle.isDark,
@@ -102,40 +105,20 @@ class TheavFloatingSurface extends StatelessWidget {
                 lightAlpha: 0.88,
               )
             : colorOverride!)
-        : (blurFilter != null
-            ? surfaceStyle.hudFill
-            : (surfaceStyle.palette.appBarBackground != Colors.transparent
-                ? surfaceStyle.palette.appBarBackground
-                : surfaceStyle.palette.surface));
+        : (blurEnabled ? surfaceStyle.hudFill : matteBg);
 
-    Widget box = DecoratedBox(
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(borderRadius),
-        border: Border.all(
-          color: surfaceStyle.hudBorder,
-          width: blurFilter != null ? 0.6 : 0.5,
-        ),
+    return FrostedBlurSurface(
+      sigma: 10.0,
+      enabled: blurEnabled,
+      tintColor: bg,
+      matteFallbackColor: matteBg,
+      borderRadius: BorderRadius.circular(borderRadius),
+      border: Border.all(
+        color: surfaceStyle.hudBorder,
+        width: blurEnabled ? 0.6 : 0.5,
       ),
+      boxShadow: surfaceStyle.floatingShadow,
       child: content,
-    );
-
-    if (blurFilter != null) {
-      box = BackdropFilter.grouped(
-        filter: blurFilter,
-        child: box,
-      );
-    }
-
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(borderRadius),
-        boxShadow: surfaceStyle.floatingShadow,
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(borderRadius),
-        child: box,
-      ),
     );
   }
 }

@@ -43,6 +43,7 @@ import 'services/chat_instant_cache.dart';
 import 'utils/emoji_utils.dart';
 import 'l10n/app_localizations.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'screens/call/voice_call_screen.dart';
 import 'screens/call/video_call_screen.dart';
 import 'services/call_state_provider.dart';
@@ -149,12 +150,15 @@ void main() async {
     debugPrint('Firebase skipped: GMS not available (pushType=$pushType)');
   }
 
-  // Preload Liquid Glass shaders if supported
+  // Preload Liquid Glass and Theav Blur shaders if supported
   if (SettingsService.isLiquidGlassSupported) {
     try {
-      await LiquidGlassShaders.ensureLoaded();
+      await Future.wait<void>(<Future<void>>[
+        LiquidGlassShaders.ensureLoaded(),
+        BlurShaders.ensureLoaded(),
+      ]);
     } catch (e) {
-      debugPrint('Failed to preload LiquidGlassShaders: $e');
+      debugPrint('Failed to preload shaders: $e');
     }
   }
 

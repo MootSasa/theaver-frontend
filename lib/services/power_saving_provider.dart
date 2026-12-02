@@ -1,6 +1,7 @@
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:screen_brightness/screen_brightness.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'settings_service.dart';
 
 /// Провайдер энергосбережения, синхронизированный с [SettingsService].
@@ -37,12 +38,14 @@ class PowerSavingProvider extends ChangeNotifier {
 
   Future<void> init() async {
     _loadFromSettingsService();
+    BlurConfig.enabled = allowBlur;
     await _syncScreenBrightness();
     notifyListeners();
   }
 
   Future<void> reloadForUser() async {
     _loadFromSettingsService();
+    BlurConfig.enabled = allowBlur;
     await _syncScreenBrightness();
     notifyListeners();
   }
@@ -75,6 +78,7 @@ class PowerSavingProvider extends ChangeNotifier {
       disableLocationServices: disableLocationServices,
     );
     _settings = settingsService.powerSavingSettings;
+    BlurConfig.enabled = allowBlur;
     await _syncScreenBrightness();
     notifyListeners();
   }
@@ -102,6 +106,7 @@ class PowerSavingProvider extends ChangeNotifier {
   @visibleForTesting
   void setSettingsForTest(PowerSavingSettings settings) {
     _settings = settings;
+    BlurConfig.enabled = allowBlur;
     notifyListeners();
   }
 }

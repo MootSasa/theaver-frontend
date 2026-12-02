@@ -1,8 +1,9 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import 'package:theav_blur/theav_blur.dart';
+
+import '../../utils/blur_utils.dart';
 
 /// AppBar с матовым блюр-эффектом (без Liquid Glass).
 ///
@@ -58,14 +59,16 @@ class MatteAppBar extends StatelessWidget
       ),
       child: SizedBox(
         height: totalHeight,
-        child: ClipRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-            child: Container(
-              color: isDark
-                  ? Colors.black.withValues(alpha: 0.6)
-                  : Colors.white.withValues(alpha: 0.7),
-              child: Stack(
+        child: FrostedBlurSurface(
+          sigma: 20.0,
+          enabled: BlurUtils.shouldBlurMaterialHud(context),
+          tintColor: isDark
+              ? Colors.black.withValues(alpha: 0.6)
+              : Colors.white.withValues(alpha: 0.7),
+          matteFallbackColor: isDark
+              ? const Color(0xFF141418)
+              : const Color(0xFFF6F6F8),
+          child: Stack(
                 children: [
                   // Содержимое AppBar поверх блюра
                   Positioned(
@@ -138,8 +141,6 @@ class MatteAppBar extends StatelessWidget
                     ),
                 ],
               ),
-            ),
-          ),
         ),
       ),
     );
