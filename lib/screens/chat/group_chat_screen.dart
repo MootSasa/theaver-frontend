@@ -236,6 +236,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   bool _hasLoadedSendAsPeers = false;
   int _unreadMentionsCount = 0;
   int _unreadReactionsCount = 0;
+  final Set<String> _unreadReactionMessageIds = <String>{};
+  final Set<String> _pendingMarkReactionsRead = <String>{};
+  Timer? _markReactionsReadTimer;
+  bool _isMarkingReactionsRead = false;
 
   // Wave 4B bots & mini apps state
   List<BotCommand> _groupBotCommands = const [];
@@ -1813,6 +1817,12 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         if (_pendingMarkRead.isNotEmpty) {
           _flushMarkRead();
         }
+        if (_pendingMarkReactionsRead.isNotEmpty) {
+          _flushMarkReactionsRead();
+        } else if (_unreadReactionsCount > 0 &&
+            _unreadReactionMessageIds.isEmpty) {
+          unawaited(_refreshUnreadReactionIds());
+        }
       }
     }
     final tileId = TileViewportScope.maybeTileIdOf(context);
@@ -1942,6 +1952,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       },
       onChatHistoryCleared: (_) {
         if (!mounted) return;
+        _pendingMarkReactionsRead.clear();
+        _markReactionsReadTimer?.cancel();
         setState(() {
           _messages.clear();
           _pinnedMessages.clear();
@@ -1949,6 +1961,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           _unreadCount = 0;
           _unreadMentionsCount = 0;
           _unreadReactionsCount = 0;
+          _unreadReactionMessageIds.clear();
           _showUnreadDivider = false;
           _firstUnreadMessageId = null;
           _updateFeedItems();
@@ -2077,6 +2090,11 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     if (_activeTopicId == null) {
       _unreadMentionsCount = chat.unreadMentionsCount;
       _unreadReactionsCount = chat.unreadReactionsCount;
+      if (chat.unreadReactionsCount == 0) {
+        _unreadReactionMessageIds.clear();
+      } else {
+        unawaited(_refreshUnreadReactionIds());
+      }
     }
     if (_isAdmin) {
       unawaited(_loadPendingJoinRequestsCount());
@@ -2204,6 +2222,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     } else {
       DraftService().flushDraft(_draftKey);
     }
+    _pendingMarkReactionsRead.clear();
+    _markReactionsReadTimer?.cancel();
     setState(() {
       _activeTopic = topic;
       _messages.clear();
@@ -2212,6 +2232,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       _unreadCount = 0;
       _unreadMentionsCount = 0;
       _unreadReactionsCount = 0;
+      _unreadReactionMessageIds.clear();
       _showUnreadDivider = false;
       _firstUnreadMessageId = null;
       _isLoading = true;
@@ -2233,6 +2254,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     } else {
       DraftService().flushDraft(_draftKey);
     }
+    _pendingMarkReactionsRead.clear();
+    _markReactionsReadTimer?.cancel();
     setState(() {
       _activeTopic = null;
       _messages.clear();
@@ -2241,6 +2264,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       _unreadCount = 0;
       _unreadMentionsCount = 0;
       _unreadReactionsCount = 0;
+      _unreadReactionMessageIds.clear();
       _showUnreadDivider = false;
       _firstUnreadMessageId = null;
       _isLoading = true;
@@ -2273,10 +2297,16 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _unreadCount = serverUnread;
         _unreadMentionsCount = serverMentions;
         _unreadReactionsCount = serverReactions;
+        if (serverReactions == 0) {
+          _unreadReactionMessageIds.clear();
+        }
         _firstUnreadMessageId = firstUnread;
         _showUnreadDivider = serverUnread > 0 && firstUnread != null;
         _updateFeedItems();
       });
+      if (serverReactions > 0) {
+        unawaited(_refreshUnreadReactionIds());
+      }
     } catch (_) {}
   }
 
@@ -2393,6 +2423,79 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     }
   }
 
+  Future<void> _refreshUnreadReactionIds() async {
+    final targetTopicId = _activeTopicId;
+    try {
+      final res = await GroupsChannelsParityService.getUnreadReactions(
+        widget.chatId,
+        topicId: targetTopicId,
+      );
+      if (!mounted || _activeTopicId != targetTopicId) return;
+      final nextIds = res.messageIds
+          .where((id) => !_pendingMarkReactionsRead.contains(id))
+          .toSet();
+      final changed = nextIds.length != _unreadReactionMessageIds.length ||
+          !_unreadReactionMessageIds.containsAll(nextIds) ||
+          res.count != _unreadReactionsCount;
+      if (changed) {
+        setState(() {
+          _unreadReactionMessageIds
+            ..clear()
+            ..addAll(nextIds);
+          _unreadReactionsCount = res.count;
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _onReactionMessageVisible(String messageId) {
+    if (!_isTileVisible || !_unreadReactionMessageIds.contains(messageId)) {
+      return;
+    }
+    if (_pendingMarkReactionsRead.contains(messageId)) return;
+    _pendingMarkReactionsRead.add(messageId);
+    _markReactionsReadTimer?.cancel();
+    _markReactionsReadTimer = Timer(
+      const Duration(milliseconds: 350),
+      _flushMarkReactionsRead,
+    );
+  }
+
+  Future<void> _flushMarkReactionsRead() async {
+    if (!_isTileVisible ||
+        _isMarkingReactionsRead ||
+        _pendingMarkReactionsRead.isEmpty) {
+      return;
+    }
+    _isMarkingReactionsRead = true;
+    final targetTopicId = _activeTopicId;
+    final idsToMark = _pendingMarkReactionsRead.toList();
+    _pendingMarkReactionsRead.clear();
+    try {
+      final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
+        widget.chatId,
+        messageIds: idsToMark,
+        topicId: targetTopicId,
+      );
+      if (remaining != null && mounted && _activeTopicId == targetTopicId) {
+        setState(() {
+          _unreadReactionMessageIds.removeAll(idsToMark);
+          _unreadReactionsCount = remaining;
+        });
+      }
+    } catch (_) {
+    } finally {
+      _isMarkingReactionsRead = false;
+      if (_pendingMarkReactionsRead.isNotEmpty && mounted) {
+        _markReactionsReadTimer?.cancel();
+        _markReactionsReadTimer = Timer(
+          const Duration(milliseconds: 250),
+          _flushMarkReactionsRead,
+        );
+      }
+    }
+  }
+
   Future<void> _jumpToNextUnreadReaction() async {
     final res = await GroupsChannelsParityService.getUnreadReactions(
       widget.chatId,
@@ -2400,7 +2503,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     );
     if (!mounted) return;
     if (res.messageIds.isEmpty) {
-      setState(() => _unreadReactionsCount = res.count);
+      setState(() {
+        _unreadReactionsCount = res.count;
+        _unreadReactionMessageIds.clear();
+      });
       return;
     }
     final targetId = res.messageIds.first;
@@ -2412,18 +2518,25 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     );
     if (mounted) {
       setState(() {
+        _unreadReactionMessageIds.remove(targetId);
+        _pendingMarkReactionsRead.remove(targetId);
         _unreadReactionsCount = remaining ?? math.max(0, res.count - 1);
       });
     }
   }
 
   Future<void> _markAllReactionsRead() async {
+    _pendingMarkReactionsRead.clear();
+    _markReactionsReadTimer?.cancel();
     final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
       widget.chatId,
       topicId: _activeTopicId,
     );
     if (mounted) {
-      setState(() => _unreadReactionsCount = remaining ?? 0);
+      setState(() {
+        _unreadReactionMessageIds.clear();
+        _unreadReactionsCount = remaining ?? 0;
+      });
     }
   }
 
@@ -2556,6 +2669,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   void _onAppPaused() {
     _markReadTimer?.cancel();
     _flushMarkRead();
+    _markReactionsReadTimer?.cancel();
+    unawaited(_flushMarkReactionsRead());
     _stopMyTyping();
     if (_isVideoRecording) {
       _onVideoRecordingCancelled();
@@ -2667,7 +2782,13 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               _unreadCount = serverUnreadCount;
               _unreadMentionsCount = mentionsCount;
               _unreadReactionsCount = reactionsCount;
+              if (reactionsCount == 0) {
+                _unreadReactionMessageIds.clear();
+              }
             });
+            if (reactionsCount > 0) {
+              unawaited(_refreshUnreadReactionIds());
+            }
             if (_activeTopicId == null) {
               if (CommunityService.isCommunityChannelId(widget.chatId)) {
                 CommunityService.incrementChannelUnread(
@@ -3013,8 +3134,14 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _unreadCount = serverUnread;
         _unreadMentionsCount = serverMentions;
         _unreadReactionsCount = serverReactions;
+        if (serverReactions == 0) {
+          _unreadReactionMessageIds.clear();
+        }
         _updateFeedItems();
       });
+      if (serverReactions > 0) {
+        unawaited(_refreshUnreadReactionIds());
+      }
     } catch (_) {}
   }
 
@@ -3034,10 +3161,22 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       '${event.data['unread_reactions_count'] ?? ''}',
     );
     if (mentions == null && reactions == null) return;
+    if (reactions == 0) {
+      _pendingMarkReactionsRead.clear();
+      _markReactionsReadTimer?.cancel();
+    }
     setState(() {
       if (mentions != null) _unreadMentionsCount = mentions;
-      if (reactions != null) _unreadReactionsCount = reactions;
+      if (reactions != null) {
+        _unreadReactionsCount = reactions;
+        if (reactions == 0) {
+          _unreadReactionMessageIds.clear();
+        }
+      }
     });
+    if (reactions != null && reactions > 0) {
+      unawaited(_refreshUnreadReactionIds());
+    }
   }
 
   bool _belongsToActiveTopic(Message message) {
@@ -3758,12 +3897,18 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _unreadCount = serverUnread;
         _unreadMentionsCount = serverMentions;
         _unreadReactionsCount = serverReactions;
+        if (serverReactions == 0) {
+          _unreadReactionMessageIds.clear();
+        }
         _firstUnreadMessageId = unreadInfo['first_unread_message_id'] as String?;
         if (_unreadCount > 0 && _firstUnreadMessageId != null) {
           _showUnreadDivider = true;
         }
         _updateFeedItems();
       });
+      if (serverReactions > 0) {
+        unawaited(_refreshUnreadReactionIds());
+      }
       if (_activeTopicId == null) {
         if (CommunityService.isCommunityChannelId(widget.chatId)) {
           CommunityService.incrementChannelUnread(
@@ -5930,6 +6075,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     // Flush any pending mark-as-read and draft before leaving
     _markReadTimer?.cancel();
     _flushMarkRead();
+    _markReactionsReadTimer?.cancel();
+    unawaited(_flushMarkReactionsRead());
     if (_activeTopicId == null &&
         !_isDetachedHistoryWindow &&
         _messages.isNotEmpty) {
@@ -7659,6 +7806,27 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       );
     }
 
+    if (_unreadReactionMessageIds.isNotEmpty) {
+      final unreadReactionIds = album.items
+          .where((ai) => _unreadReactionMessageIds.contains(ai.id))
+          .map((ai) => ai.id)
+          .toList();
+      if (unreadReactionIds.isNotEmpty) {
+        albumWidget = VisibleMessageDetector(
+          keyPrefix: 'reaction_visibility_',
+          messageId: unreadReactionIds.first,
+          onMessageSeen: () {
+            for (final id in unreadReactionIds) {
+              _onReactionMessageVisible(id);
+            }
+          },
+          visibilityThreshold: 0.3,
+          visibleDuration: const Duration(milliseconds: 300),
+          child: albumWidget,
+        );
+      }
+    }
+
     final platform = Theme.of(context).platform;
     final bool isDesktop = platform == TargetPlatform.windows ||
         platform == TargetPlatform.linux ||
@@ -8072,6 +8240,17 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       messageWidget = VisibleMessageDetector(
         messageId: message.id,
         onMessageSeen: () => _onMessageVisible(message.id),
+        visibilityThreshold: 0.3,
+        visibleDuration: const Duration(milliseconds: 300),
+        child: messageWidget,
+      );
+    }
+
+    if (_unreadReactionMessageIds.contains(message.id)) {
+      messageWidget = VisibleMessageDetector(
+        keyPrefix: 'reaction_visibility_',
+        messageId: message.id,
+        onMessageSeen: () => _onReactionMessageVisible(message.id),
         visibilityThreshold: 0.3,
         visibleDuration: const Duration(milliseconds: 300),
         child: messageWidget,

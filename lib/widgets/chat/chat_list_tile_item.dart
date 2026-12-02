@@ -369,7 +369,7 @@ class ChatListTileItem extends StatelessWidget {
                   height: 18,
                   child: Center(
                     widthFactor: 1.0,
-                    child: iconoir.Heart(
+                    child: iconoir.HeartSolid(
                       width: 16,
                       height: 16,
                       color: primaryColor,

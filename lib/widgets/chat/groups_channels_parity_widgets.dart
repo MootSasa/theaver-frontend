@@ -1204,7 +1204,7 @@ class UnreadJumpFabsColumn extends StatelessWidget {
             onTap: onReactionsTap,
             onLongPress: onReactionsLongPress,
             tooltip: 'Перейти к реакции (удерживайте чтобы прочитать все)',
-            iconBuilder: (color) => iconoir.Heart(
+            iconBuilder: (color) => iconoir.HeartSolid(
               width: 20,
               height: 20,
               color: color,

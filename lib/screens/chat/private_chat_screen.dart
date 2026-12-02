@@ -786,6 +786,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   bool _isTileVisible = true;
   bool _isRegisteredAsActive = false;
   int _unreadReactionsCount = 0;
+  final Set<String> _unreadReactionMessageIds = <String>{};
+  final Set<String> _pendingMarkReactionsRead = <String>{};
+  Timer? _markReactionsReadTimer;
+  bool _isMarkingReactionsRead = false;
 
   void _setChatActiveInNotifications(bool active) {
     if (active == _isRegisteredAsActive) return;
@@ -805,14 +809,99 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
   }
 
+  Future<void> _refreshUnreadReactionIds() async {
+    try {
+      final res = await GroupsChannelsParityService.getUnreadReactions(
+        widget.chatId,
+      );
+      if (!mounted) return;
+      final nextIds = res.messageIds
+          .where((id) => !_pendingMarkReactionsRead.contains(id))
+          .toSet();
+      final changed = nextIds.length != _unreadReactionMessageIds.length ||
+          !_unreadReactionMessageIds.containsAll(nextIds) ||
+          res.count != _unreadReactionsCount;
+      if (changed) {
+        setState(() {
+          _unreadReactionMessageIds
+            ..clear()
+            ..addAll(nextIds);
+          _unreadReactionsCount = res.count;
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _onReactionMessageVisible(String messageId) {
+    if (!_isTileVisible || !_unreadReactionMessageIds.contains(messageId)) {
+      return;
+    }
+    if (_pendingMarkReactionsRead.contains(messageId)) return;
+    _pendingMarkReactionsRead.add(messageId);
+    _markReactionsReadTimer?.cancel();
+    _markReactionsReadTimer = Timer(
+      const Duration(milliseconds: 350),
+      _flushMarkReactionsRead,
+    );
+  }
+
+  Future<void> _flushMarkReactionsRead() async {
+    if (!_isTileVisible ||
+        _isMarkingReactionsRead ||
+        _pendingMarkReactionsRead.isEmpty) {
+      return;
+    }
+    _isMarkingReactionsRead = true;
+    final idsToMark = _pendingMarkReactionsRead.toList();
+    _pendingMarkReactionsRead.clear();
+    try {
+      final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
+        widget.chatId,
+        messageIds: idsToMark,
+      );
+      if (remaining != null && mounted) {
+        setState(() {
+          _unreadReactionMessageIds.removeAll(idsToMark);
+          _unreadReactionsCount = remaining;
+        });
+      }
+    } catch (_) {
+    } finally {
+      _isMarkingReactionsRead = false;
+      if (_pendingMarkReactionsRead.isNotEmpty && mounted) {
+        _markReactionsReadTimer?.cancel();
+        _markReactionsReadTimer = Timer(
+          const Duration(milliseconds: 250),
+          _flushMarkReactionsRead,
+        );
+      }
+    }
+  }
+
   void _onUnreadBadgesUpdated(WebSocketEvent event) {
     if (!mounted) return;
     final rawReacts = event.data['unread_reactions_count'];
-    final nextReacts = rawReacts is num
-        ? rawReacts.toInt()
-        : (int.tryParse(rawReacts?.toString() ?? '') ?? _unreadReactionsCount);
-    if (nextReacts != _unreadReactionsCount) {
-      setState(() => _unreadReactionsCount = math.max(0, nextReacts));
+    final nextReacts = math.max(
+      0,
+      rawReacts is num
+          ? rawReacts.toInt()
+          : (int.tryParse(rawReacts?.toString() ?? '') ?? _unreadReactionsCount),
+    );
+    if (nextReacts == 0) {
+      _pendingMarkReactionsRead.clear();
+      _markReactionsReadTimer?.cancel();
+    }
+    if (nextReacts != _unreadReactionsCount ||
+        (nextReacts == 0 && _unreadReactionMessageIds.isNotEmpty)) {
+      setState(() {
+        _unreadReactionsCount = nextReacts;
+        if (nextReacts == 0) {
+          _unreadReactionMessageIds.clear();
+        }
+      });
+    }
+    if (nextReacts > 0) {
+      unawaited(_refreshUnreadReactionIds());
     }
   }
 
@@ -822,7 +911,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
     if (!mounted) return;
     if (res.messageIds.isEmpty) {
-      setState(() => _unreadReactionsCount = res.count);
+      setState(() {
+        _unreadReactionsCount = res.count;
+        _unreadReactionMessageIds.clear();
+      });
       return;
     }
     final targetId = res.messageIds.first;
@@ -833,17 +925,24 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
     if (mounted) {
       setState(() {
+        _unreadReactionMessageIds.remove(targetId);
+        _pendingMarkReactionsRead.remove(targetId);
         _unreadReactionsCount = remaining ?? math.max(0, res.count - 1);
       });
     }
   }
 
   Future<void> _markAllReactionsRead() async {
+    _pendingMarkReactionsRead.clear();
+    _markReactionsReadTimer?.cancel();
     final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
       widget.chatId,
     );
     if (mounted) {
-      setState(() => _unreadReactionsCount = remaining ?? 0);
+      setState(() {
+        _unreadReactionMessageIds.clear();
+        _unreadReactionsCount = remaining ?? 0;
+      });
     }
   }
 
@@ -864,6 +963,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         );
         if (_pendingMarkRead.isNotEmpty) {
           _flushMarkRead();
+        }
+        if (_pendingMarkReactionsRead.isNotEmpty) {
+          _flushMarkReactionsRead();
+        } else if (_unreadReactionsCount > 0 &&
+            _unreadReactionMessageIds.isEmpty) {
+          unawaited(_refreshUnreadReactionIds());
         }
       }
     }
@@ -1041,6 +1146,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   void _onAppPaused() {
     _markReadTimer?.cancel();
     _flushMarkRead();
+    _markReactionsReadTimer?.cancel();
+    unawaited(_flushMarkReactionsRead());
     _stopMyTyping();
     if (_isVideoRecording) {
       _onVideoRecordingCancelled();
@@ -1162,9 +1269,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           final unreadInfo = await ChatService.getUnreadInfo(chatId: widget.chatId);
           if (unreadInfo['success'] == true && mounted) {
             final serverUnreadCount = unreadInfo['unread_count'] as int? ?? 0;
+            final serverReactionsCount =
+                unreadInfo['unread_reactions_count'] as int? ??
+                    _unreadReactionsCount;
             setState(() {
               _unreadCount = serverUnreadCount;
+              _unreadReactionsCount = serverReactionsCount;
+              if (serverReactionsCount == 0) {
+                _unreadReactionMessageIds.clear();
+              }
             });
+            if (serverReactionsCount > 0) {
+              unawaited(_refreshUnreadReactionIds());
+            }
             try {
               context.read<UnreadCountProvider>().setCount(widget.chatId, serverUnreadCount);
             } catch (_) {}
@@ -1177,7 +1294,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           if (chatResult['success'] == true && mounted) {
             final chat = chatResult['chat'] as ChatDetails;
             if (chat.unreadReactionsCount != _unreadReactionsCount) {
-              setState(() => _unreadReactionsCount = chat.unreadReactionsCount);
+              setState(() {
+                _unreadReactionsCount = chat.unreadReactionsCount;
+                if (chat.unreadReactionsCount == 0) {
+                  _unreadReactionMessageIds.clear();
+                }
+              });
+            }
+            if (chat.unreadReactionsCount > 0) {
+              unawaited(_refreshUnreadReactionIds());
             }
             for (var participant in chat.participants) {
               if (participant.id != _currentUserId) {
@@ -1326,12 +1451,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       },
       onChatHistoryCleared: (_) {
         if (!mounted) return;
+        _pendingMarkReactionsRead.clear();
+        _markReactionsReadTimer?.cancel();
         setState(() {
           _messages.clear();
           _pinnedMessages.clear();
           _pinnedMessage = null;
           _unreadCount = 0;
           _unreadReactionsCount = 0;
+          _unreadReactionMessageIds.clear();
           _showUnreadDivider = false;
           _firstUnreadMessageId = null;
           _updateFeedItems();
@@ -4044,8 +4172,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final unreadInfo = await ChatService.getUnreadInfo(chatId: widget.chatId);
     if (unreadInfo['success'] == true && mounted) {
       final serverUnread = unreadInfo['unread_count'] as int? ?? 0;
+      final serverReactions =
+          unreadInfo['unread_reactions_count'] as int? ?? _unreadReactionsCount;
       setState(() {
         _unreadCount = serverUnread;
+        _unreadReactionsCount = serverReactions;
+        if (serverReactions == 0) {
+          _unreadReactionMessageIds.clear();
+        }
         _firstUnreadMessageId =
             unreadInfo['first_unread_message_id'] as String?;
         // Установить разделитель при входе в чат (если есть непрочитанные)
@@ -4054,6 +4188,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         }
         _updateFeedItems();
       });
+      if (serverReactions > 0) {
+        unawaited(_refreshUnreadReactionIds());
+      }
       try {
         _unreadCountProvider?.setCount(widget.chatId, serverUnread);
       } catch (_) {}
@@ -6176,6 +6313,27 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
     }
 
+    if (_unreadReactionMessageIds.isNotEmpty) {
+      final unreadReactionIds = album.items
+          .where((ai) => _unreadReactionMessageIds.contains(ai.id))
+          .map((ai) => ai.id)
+          .toList();
+      if (unreadReactionIds.isNotEmpty) {
+        albumWidget = VisibleMessageDetector(
+          keyPrefix: 'reaction_visibility_',
+          messageId: unreadReactionIds.first,
+          onMessageSeen: () {
+            for (final id in unreadReactionIds) {
+              _onReactionMessageVisible(id);
+            }
+          },
+          visibilityThreshold: 0.3,
+          visibleDuration: const Duration(milliseconds: 300),
+          child: albumWidget,
+        );
+      }
+    }
+
     final platform = Theme.of(context).platform;
     final bool isDesktop = platform == TargetPlatform.windows ||
         platform == TargetPlatform.linux ||
@@ -6449,6 +6607,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       messageWidget = VisibleMessageDetector(
         messageId: message.id,
         onMessageSeen: () => _onMessageVisible(message.id),
+        visibilityThreshold: 0.3,
+        visibleDuration: const Duration(milliseconds: 300),
+        child: messageWidget,
+      );
+    }
+
+    // Wrap messages with unread reactions so viewing/scrolling past them clears the heart badge
+    if (_unreadReactionMessageIds.contains(message.id)) {
+      messageWidget = VisibleMessageDetector(
+        keyPrefix: 'reaction_visibility_',
+        messageId: message.id,
+        onMessageSeen: () => _onReactionMessageVisible(message.id),
         visibilityThreshold: 0.3,
         visibleDuration: const Duration(milliseconds: 300),
         child: messageWidget,
@@ -8493,6 +8663,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     // Flush any pending mark-as-read and draft before leaving
     _markReadTimer?.cancel();
     _flushMarkRead();
+    _markReactionsReadTimer?.cancel();
+    unawaited(_flushMarkReactionsRead());
     if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
       ChatInstantCache.instance.putMessages(widget.chatId, _messages);
     }
