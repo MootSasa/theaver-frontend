@@ -148,6 +148,12 @@ class _ForumTopicsScreenState extends State<ForumTopicsScreen> {
     _sub = ChatRealtimeManager().bindChat(
       chatId: widget.chatId,
       onForumTopicUpdated: _onForumTopicUpdated,
+      onUnreadCountUpdated: (_) {
+        if (mounted) unawaited(_loadTopics(silent: true));
+      },
+      onUnreadBadgesUpdated: (_) {
+        if (mounted) unawaited(_loadTopics(silent: true));
+      },
       onNewMessage: (event) {
         final msg = event.data['message'] is Map
             ? Map<String, dynamic>.from(event.data['message'] as Map)
@@ -174,13 +180,68 @@ class _ForumTopicsScreenState extends State<ForumTopicsScreen> {
       return;
     }
     if (rawTopic is Map) {
-      final updated = ForumTopic.fromJson(Map<String, dynamic>.from(rawTopic));
+      final rawMap = Map<String, dynamic>.from(rawTopic);
+      final parsed = ForumTopic.fromJson(rawMap);
       setState(() {
-        final idx = _topics.indexWhere((t) => t.id == updated.id);
+        final idx = _topics.indexWhere((t) => t.id == parsed.id);
         if (idx != -1) {
-          _topics[idx] = updated;
+          // Preserve per-user unread counters and last-message preview when the
+          // chat-wide metadata broadcast omits those viewer-specific fields.
+          final existing = _topics[idx];
+          _topics[idx] = existing.copyWith(
+            title: rawMap.containsKey('title') ? parsed.title : existing.title,
+            iconColor: rawMap.containsKey('icon_color')
+                ? parsed.iconColor
+                : existing.iconColor,
+            iconEmoji: rawMap.containsKey('icon_emoji')
+                ? parsed.iconEmoji
+                : existing.iconEmoji,
+            isGeneral: rawMap.containsKey('is_general')
+                ? parsed.isGeneral
+                : existing.isGeneral,
+            isClosed: rawMap.containsKey('is_closed')
+                ? parsed.isClosed
+                : existing.isClosed,
+            isPinned: rawMap.containsKey('is_pinned')
+                ? parsed.isPinned
+                : existing.isPinned,
+            isHidden: rawMap.containsKey('is_hidden')
+                ? parsed.isHidden
+                : existing.isHidden,
+            unreadCount: rawMap.containsKey('unread_count')
+                ? parsed.unreadCount
+                : existing.unreadCount,
+            isMarkedUnread: rawMap.containsKey('is_marked_unread')
+                ? parsed.isMarkedUnread
+                : existing.isMarkedUnread,
+            unreadMentionsCount: rawMap.containsKey('unread_mentions_count')
+                ? parsed.unreadMentionsCount
+                : existing.unreadMentionsCount,
+            unreadReactionsCount: rawMap.containsKey('unread_reactions_count')
+                ? parsed.unreadReactionsCount
+                : existing.unreadReactionsCount,
+            lastMessageId: rawMap.containsKey('last_message_id')
+                ? parsed.lastMessageId
+                : existing.lastMessageId,
+            lastMessage: rawMap.containsKey('last_message')
+                ? parsed.lastMessage
+                : existing.lastMessage,
+            lastMessageType: rawMap.containsKey('last_message_type')
+                ? parsed.lastMessageType
+                : existing.lastMessageType,
+            lastMessageAt: rawMap.containsKey('last_message_at')
+                ? parsed.lastMessageAt
+                : existing.lastMessageAt,
+            lastMessageSenderId: rawMap.containsKey('last_message_sender_id')
+                ? parsed.lastMessageSenderId
+                : existing.lastMessageSenderId,
+            lastMessageSenderName:
+                rawMap.containsKey('last_message_sender_name')
+                    ? parsed.lastMessageSenderName
+                    : existing.lastMessageSenderName,
+          );
         } else {
-          _topics.add(updated);
+          _topics.add(parsed);
         }
         _sortTopics();
       });
@@ -762,24 +823,66 @@ class _ForumTopicsScreenState extends State<ForumTopicsScreen> {
         ],
       ),
       subtitle: preview,
-      trailing: topic.unreadCount > 0
-          ? Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: palette.unreadBadge,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                topic.unreadCount > 99 ? '99+' : '${topic.unreadCount}',
-                style: TextStyle(
-                  color: palette.unreadBadgeText,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+      trailing: (topic.unreadCount > 0 ||
+              topic.isMarkedUnread ||
+              topic.unreadMentionsCount > 0 ||
+              topic.unreadReactionsCount > 0)
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (topic.unreadMentionsCount > 0) ...[
+                  iconoir.AtSign(
+                    width: 15,
+                    height: 15,
+                    color: palette.primary,
+                  ),
+                  if (topic.unreadReactionsCount > 0 ||
+                      topic.unreadCount > 0 ||
+                      topic.isMarkedUnread)
+                    const SizedBox(width: 5),
+                ],
+                if (topic.unreadReactionsCount > 0) ...[
+                  iconoir.HeartSolid(
+                    width: 15,
+                    height: 15,
+                    color: palette.primary,
+                  ),
+                  if (topic.unreadCount > 0 || topic.isMarkedUnread)
+                    const SizedBox(width: 5),
+                ],
+                if (topic.unreadCount > 0)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: palette.unreadBadge,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      topic.unreadCount > 99 ? '99+' : '${topic.unreadCount}',
+                      style: TextStyle(
+                        color: palette.unreadBadgeText,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  )
+                else if (topic.isMarkedUnread)
+                  Container(
+                    width: 12,
+                    height: 12,
+                    decoration: BoxDecoration(
+                      color: palette.unreadBadge,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+              ],
             )
           : null,
-      showChevron: topic.unreadCount <= 0,
+      showChevron: topic.unreadCount <= 0 &&
+          !topic.isMarkedUnread &&
+          topic.unreadMentionsCount <= 0 &&
+          topic.unreadReactionsCount <= 0,
       onTap: () => _openTopic(topic),
       onLongPress: _canManageExistingTopics
           ? () => _showTopicActions(topic)

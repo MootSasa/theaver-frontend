@@ -277,6 +277,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       {}; // Messages queued to be marked as read (debounced)
   Timer? _markReadTimer; // Debounce timer for batch mark-as-read
   bool _isMarkingRead = false; // Prevent concurrent mark-as-read calls
+  bool _forceFlushReadAfterCurrent = false;
 
   // WebSocket & Realtime
   final WebSocketService _wsService = WebSocketService();
@@ -784,12 +785,80 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   bool _isTileVisible = true;
+  bool _isAppResumed =
+      WidgetsBinding.instance.lifecycleState == null ||
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+  bool _isInitialPositionReady = false;
   bool _isRegisteredAsActive = false;
   int _unreadReactionsCount = 0;
   final Set<String> _unreadReactionMessageIds = <String>{};
   final Set<String> _pendingMarkReactionsRead = <String>{};
   Timer? _markReactionsReadTimer;
   bool _isMarkingReactionsRead = false;
+  bool _forceFlushReactionsReadAfterCurrent = false;
+  bool _isJumpingToReaction = false;
+  int _readRetryToken = 0;
+  int _reactionReadRetryToken = 0;
+  late final String _detectorScopeId =
+      'dm_${widget.chatId}_${identityHashCode(this)}';
+
+  bool get _canActivelyRead =>
+      _isInitialPositionReady &&
+      _isTileVisible &&
+      _isAppResumed &&
+      !_isProgrammaticJump;
+
+  void _clearUnreadDividerState() {
+    _showUnreadDivider = false;
+    _firstUnreadMessageId = null;
+    _firstUnreadFeedIndex = -1;
+  }
+
+  void _advanceFirstUnreadAnchorIfNeeded(Set<String> removedIds) {
+    if (_firstUnreadMessageId == null ||
+        !removedIds.contains(_firstUnreadMessageId)) {
+      return;
+    }
+    String? nextAnchor;
+    for (int i = _messages.length - 1; i >= 0; i--) {
+      final m = _messages[i];
+      final isIncoming = _isReadOnlySystemChat || m.senderId != _currentUserId;
+      if (isIncoming && !m.isRead) {
+        nextAnchor = m.id;
+        break;
+      }
+    }
+    _firstUnreadMessageId = nextAnchor;
+    if (nextAnchor == null) {
+      _showUnreadDivider = false;
+      _firstUnreadFeedIndex = -1;
+    }
+  }
+
+  String? _findNewestNumericMessageId() {
+    for (final m in _messages) {
+      final id = int.tryParse(m.id);
+      if (id != null && id > 0) return m.id;
+    }
+    return null;
+  }
+
+  Future<void> _autoUnmarkManualUnreadIfNeeded({
+    bool forceFromServer = false,
+  }) async {
+    if (!_isTileVisible || !_isAppResumed) return;
+    final providerMarked =
+        _unreadCountProvider?.isMarkedUnread(widget.chatId) ?? false;
+    if (!forceFromServer && !providerMarked && _unreadCount != -1) return;
+    _unreadCountProvider?.clear(widget.chatId);
+    try {
+      await AppDatabase().updateUnreadCount(widget.chatId, 0);
+    } catch (_) {}
+    if (mounted && _unreadCount == -1) {
+      setState(() => _unreadCount = 0);
+    }
+    unawaited(ChatService.unmarkChatUnread(widget.chatId));
+  }
 
   void _setChatActiveInNotifications(bool active) {
     if (active == _isRegisteredAsActive) return;
@@ -814,7 +883,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       final res = await GroupsChannelsParityService.getUnreadReactions(
         widget.chatId,
       );
-      if (!mounted) return;
+      if (!mounted || !res.success) return;
       final nextIds = res.messageIds
           .where((id) => !_pendingMarkReactionsRead.contains(id))
           .toSet();
@@ -833,7 +902,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onReactionMessageVisible(String messageId) {
-    if (!_isTileVisible || !_unreadReactionMessageIds.contains(messageId)) {
+    if (!_canActivelyRead || !_unreadReactionMessageIds.contains(messageId)) {
       return;
     }
     if (_pendingMarkReactionsRead.contains(messageId)) return;
@@ -845,41 +914,75 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
   }
 
-  Future<void> _flushMarkReactionsRead() async {
-    if (!_isTileVisible ||
-        _isMarkingReactionsRead ||
+  Future<void> _flushMarkReactionsRead({bool force = false}) async {
+    if ((!force && (!_isTileVisible || !_isAppResumed)) ||
         _pendingMarkReactionsRead.isEmpty) {
       return;
     }
+    if (_isMarkingReactionsRead) {
+      if (force) {
+        _forceFlushReactionsReadAfterCurrent = true;
+      }
+      return;
+    }
     _isMarkingReactionsRead = true;
+    _forceFlushReactionsReadAfterCurrent = false;
     final idsToMark = _pendingMarkReactionsRead.toList();
     _pendingMarkReactionsRead.clear();
+    bool succeeded = false;
     try {
       final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
         widget.chatId,
         messageIds: idsToMark,
       );
-      if (remaining != null && mounted) {
-        setState(() {
-          _unreadReactionMessageIds.removeAll(idsToMark);
-          _unreadReactionsCount = remaining;
-        });
+      if (remaining != null) {
+        succeeded = true;
+        if (mounted) {
+          setState(() {
+            _unreadReactionMessageIds.removeAll(idsToMark);
+            _unreadReactionsCount = remaining;
+          });
+        }
+      } else {
+        // Re-queue failed reaction reads so they retry on next reconnect/resume/scroll
+        _pendingMarkReactionsRead.addAll(idsToMark);
       }
     } catch (_) {
+      _pendingMarkReactionsRead.addAll(idsToMark);
     } finally {
       _isMarkingReactionsRead = false;
-      if (_pendingMarkReactionsRead.isNotEmpty && mounted) {
-        _markReactionsReadTimer?.cancel();
-        _markReactionsReadTimer = Timer(
-          const Duration(milliseconds: 250),
-          _flushMarkReactionsRead,
-        );
+      final drainForced = _forceFlushReactionsReadAfterCurrent;
+      _forceFlushReactionsReadAfterCurrent = false;
+      // Only auto-drain IDs queued during this flight when the request succeeded
+      // (avoid infinite retry storm while offline or unauthorized).
+      if (succeeded && _pendingMarkReactionsRead.isNotEmpty) {
+        if (mounted && ((_isTileVisible && _isAppResumed) || drainForced)) {
+          _markReactionsReadTimer?.cancel();
+          if (drainForced && !(_isTileVisible && _isAppResumed)) {
+            unawaited(_flushMarkReactionsRead(force: true));
+          } else {
+            _markReactionsReadTimer = Timer(
+              const Duration(milliseconds: 400),
+              _flushMarkReactionsRead,
+            );
+          }
+        } else if (!mounted) {
+          final remIds = _pendingMarkReactionsRead.toList();
+          _pendingMarkReactionsRead.clear();
+          unawaited(
+            GroupsChannelsParityService.markUnreadReactionsRead(
+              widget.chatId,
+              messageIds: remIds,
+            ),
+          );
+        }
       }
     }
   }
 
   void _onUnreadBadgesUpdated(WebSocketEvent event) {
     if (!mounted) return;
+    if (!event.data.containsKey('unread_reactions_count')) return;
     final rawReacts = event.data['unread_reactions_count'];
     final nextReacts = math.max(
       0,
@@ -891,12 +994,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _pendingMarkReactionsRead.clear();
       _markReactionsReadTimer?.cancel();
     }
+    final bool reactedUp = nextReacts > _unreadReactionsCount;
     if (nextReacts != _unreadReactionsCount ||
         (nextReacts == 0 && _unreadReactionMessageIds.isNotEmpty)) {
       setState(() {
         _unreadReactionsCount = nextReacts;
         if (nextReacts == 0) {
           _unreadReactionMessageIds.clear();
+        } else if (reactedUp) {
+          _reactionReadRetryToken++;
         }
       });
     }
@@ -906,29 +1012,39 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _jumpToNextUnreadReaction() async {
-    final res = await GroupsChannelsParityService.getUnreadReactions(
-      widget.chatId,
-    );
-    if (!mounted) return;
-    if (res.messageIds.isEmpty) {
-      setState(() {
-        _unreadReactionsCount = res.count;
-        _unreadReactionMessageIds.clear();
-      });
-      return;
-    }
-    final targetId = res.messageIds.first;
-    _scrollToMessage(targetId);
-    final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
-      widget.chatId,
-      messageIds: [targetId],
-    );
-    if (mounted) {
-      setState(() {
-        _unreadReactionMessageIds.remove(targetId);
-        _pendingMarkReactionsRead.remove(targetId);
-        _unreadReactionsCount = remaining ?? math.max(0, res.count - 1);
-      });
+    if (_isJumpingToReaction) return;
+    _isJumpingToReaction = true;
+    try {
+      final res = await GroupsChannelsParityService.getUnreadReactions(
+        widget.chatId,
+      );
+      if (!mounted || !res.success) return;
+      if (res.messageIds.isEmpty) {
+        setState(() {
+          _unreadReactionsCount = res.count;
+          _unreadReactionMessageIds.clear();
+        });
+        return;
+      }
+      final targetId = res.messageIds.first;
+      await _scrollToMessage(targetId);
+      if (!mounted) return;
+      final loadedTarget = _messages.any((m) => m.id == targetId);
+      if (!loadedTarget) return;
+      final remaining =
+          await GroupsChannelsParityService.markUnreadReactionsRead(
+        widget.chatId,
+        messageIds: [targetId],
+      );
+      if (mounted && remaining != null) {
+        setState(() {
+          _unreadReactionMessageIds.remove(targetId);
+          _pendingMarkReactionsRead.remove(targetId);
+          _unreadReactionsCount = remaining;
+        });
+      }
+    } finally {
+      _isJumpingToReaction = false;
     }
   }
 
@@ -938,10 +1054,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
       widget.chatId,
     );
-    if (mounted) {
+    if (mounted && remaining != null) {
       setState(() {
         _unreadReactionMessageIds.clear();
-        _unreadReactionsCount = remaining ?? 0;
+        _unreadReactionsCount = remaining;
       });
     }
   }
@@ -954,6 +1070,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     } catch (_) {}
     final visible = TileViewportScope.isTileVisibleOf(context);
     if (visible != _isTileVisible) {
+      if (!visible) {
+        // Flush any already-seen reads before hiding the tile, and stop timers
+        _markReadTimer?.cancel();
+        if (_pendingMarkRead.isNotEmpty) {
+          unawaited(_flushMarkRead(force: true));
+        }
+        _markReactionsReadTimer?.cancel();
+        if (_pendingMarkReactionsRead.isNotEmpty) {
+          unawaited(_flushMarkReactionsRead(force: true));
+        }
+      }
       _isTileVisible = visible;
       _setChatActiveInNotifications(visible);
       if (visible) {
@@ -961,14 +1088,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           widget.chatId,
           chatTitle: widget.otherUserName,
         );
-        if (_pendingMarkRead.isNotEmpty) {
-          _flushMarkRead();
-        }
-        if (_pendingMarkReactionsRead.isNotEmpty) {
-          _flushMarkReactionsRead();
-        } else if (_unreadReactionsCount > 0 &&
-            _unreadReactionMessageIds.isEmpty) {
-          unawaited(_refreshUnreadReactionIds());
+        if (_isInitialPositionReady && _isAppResumed) {
+          unawaited(_autoUnmarkManualUnreadIfNeeded());
+          if (_pendingMarkRead.isNotEmpty) {
+            unawaited(_flushMarkRead());
+          }
+          if (_pendingMarkReactionsRead.isNotEmpty) {
+            unawaited(_flushMarkReactionsRead());
+          } else if (_unreadReactionsCount > 0 &&
+              _unreadReactionMessageIds.isEmpty) {
+            unawaited(_refreshUnreadReactionIds());
+          }
+          _readRetryToken++;
+          _reactionReadRetryToken++;
         }
       }
     }
@@ -1129,9 +1261,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    final nextResumed = state == AppLifecycleState.resumed;
+    if (nextResumed != _isAppResumed) {
+      _isAppResumed = nextResumed;
+      if (mounted) {
+        setState(() {});
+      }
+    }
+    if (nextResumed) {
       _onAppResumed();
-    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+    } else {
       _onAppPaused();
     }
   }
@@ -1140,14 +1279,29 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (!_wsService.isConnected) {
       _wsService.connect();
     }
+    if (_isInitialPositionReady && _isTileVisible) {
+      unawaited(_autoUnmarkManualUnreadIfNeeded());
+      if (_pendingMarkRead.isNotEmpty) {
+        unawaited(_flushMarkRead());
+      }
+      if (_pendingMarkReactionsRead.isNotEmpty) {
+        unawaited(_flushMarkReactionsRead());
+      }
+      if (mounted) {
+        setState(() {
+          _readRetryToken++;
+          _reactionReadRetryToken++;
+        });
+      }
+    }
     _triggerSilentSync();
   }
 
   void _onAppPaused() {
     _markReadTimer?.cancel();
-    _flushMarkRead();
+    unawaited(_flushMarkRead(force: true));
     _markReactionsReadTimer?.cancel();
-    unawaited(_flushMarkReactionsRead());
+    unawaited(_flushMarkReactionsRead(force: true));
     _stopMyTyping();
     if (_isVideoRecording) {
       _onVideoRecordingCancelled();
@@ -1264,27 +1418,59 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           debugPrint('Drift saveMessages error in sync: $e');
         }
 
+        if (_canActivelyRead) {
+          if (_pendingMarkRead.isNotEmpty) {
+            await _flushMarkRead();
+          }
+          if (_pendingMarkReactionsRead.isNotEmpty) {
+            await _flushMarkReactionsRead();
+          }
+        }
+
         // Update unread count
         try {
           final unreadInfo = await ChatService.getUnreadInfo(chatId: widget.chatId);
           if (unreadInfo['success'] == true && mounted) {
             final serverUnreadCount = unreadInfo['unread_count'] as int? ?? 0;
+            final isMarkedUnread = unreadInfo['is_marked_unread'] == true;
+            final firstUnreadId =
+                unreadInfo['first_unread_message_id'] as String?;
             final serverReactionsCount =
                 unreadInfo['unread_reactions_count'] as int? ??
                     _unreadReactionsCount;
             setState(() {
-              _unreadCount = serverUnreadCount;
+              _unreadCount = (serverUnreadCount == 0 &&
+                      isMarkedUnread &&
+                      (!_isTileVisible || !_isAppResumed))
+                  ? -1
+                  : serverUnreadCount;
               _unreadReactionsCount = serverReactionsCount;
               if (serverReactionsCount == 0) {
                 _unreadReactionMessageIds.clear();
+              }
+              if (serverUnreadCount > 0 &&
+                  firstUnreadId != null &&
+                  !_showUnreadDivider) {
+                _firstUnreadMessageId = firstUnreadId;
+                _showUnreadDivider = true;
+                _updateFeedItems();
               }
             });
             if (serverReactionsCount > 0) {
               unawaited(_refreshUnreadReactionIds());
             }
-            try {
-              context.read<UnreadCountProvider>().setCount(widget.chatId, serverUnreadCount);
-            } catch (_) {}
+            if (serverUnreadCount == 0 && isMarkedUnread && _canActivelyRead) {
+              unawaited(_autoUnmarkManualUnreadIfNeeded(forceFromServer: true));
+            } else {
+              try {
+                context.read<UnreadCountProvider>().setCount(
+                      widget.chatId,
+                      (serverUnreadCount == 0 && isMarkedUnread)
+                          ? -1
+                          : serverUnreadCount,
+                    );
+              } catch (_) {}
+            }
           }
         } catch (_) {}
 
@@ -1449,22 +1635,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           setState(() => _hasProtectedContent = val == true || val == 1 || val == 'true');
         }
       },
-      onChatHistoryCleared: (_) {
-        if (!mounted) return;
-        _pendingMarkReactionsRead.clear();
-        _markReactionsReadTimer?.cancel();
-        setState(() {
-          _messages.clear();
-          _pinnedMessages.clear();
-          _pinnedMessage = null;
-          _unreadCount = 0;
-          _unreadReactionsCount = 0;
-          _unreadReactionMessageIds.clear();
-          _showUnreadDivider = false;
-          _firstUnreadMessageId = null;
-          _updateFeedItems();
-        });
-      },
+      onChatHistoryCleared: (_) => _resetStateForClearedHistory(),
       onMessageBurned: _onMessageBurned,
       onChatAutoDeleteUpdated: _onChatAutoDeleteUpdated,
       onChatAppearanceUpdated: _onChatAppearanceUpdated,
@@ -1812,7 +1983,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
       setState(() {
         _messages.removeWhere((m) => deletedIds.contains(m.id));
+        _detachedLatestBackup.removeWhere((m) => deletedIds.contains(m.id));
         _selectedMessageIds.removeAll(deletedIds);
+        _pendingMarkRead.removeAll(deletedIds);
+        _pendingMarkReactionsRead.removeAll(deletedIds);
+        _unreadReactionMessageIds.removeAll(deletedIds);
+        _advanceFirstUnreadAnchorIfNeeded(deletedIds);
         if (replyDeleted) {
           _replyToMessage = null;
           _isQuote = false;
@@ -1944,7 +2120,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onUnreadCountUpdated(WebSocketEvent event) {
-    final newUnreadCount = event.data['unread_count'] as int? ?? 0;
+    if (!event.data.containsKey('unread_count')) return;
+    final rawCount = event.data['unread_count'];
+    final newUnreadCount = rawCount is num
+        ? rawCount.toInt()
+        : int.tryParse(rawCount?.toString() ?? '');
+    if (newUnreadCount == null) return;
     if (mounted) {
       setState(() {
         _unreadCount = newUnreadCount;
@@ -1968,6 +2149,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     switch (event.type) {
       case MediaSendEventType.inserted:
         setState(() {
+          _clearUnreadDividerState();
           final targetList =
               _isDetachedHistoryWindow ? _detachedLatestBackup : _messages;
           for (final msg in event.messages) {
@@ -2159,9 +2341,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     } catch (_) {}
 
     if (mounted) {
-      final isFromOther = message.senderId != _currentUserId;
+      final isFromOther = _isReadOnlySystemChat || message.senderId != _currentUserId;
       final isNearBottom = !_isDetachedHistoryWindow &&
           (!_scrollController.hasClients || _scrollController.offset <= 150.0);
+      final isActivelyViewingBottom = isNearBottom && _canActivelyRead;
 
       setState(() {
         // If typing user sent message, immediately cancel typing
@@ -2192,8 +2375,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         } else {
           _messages.insert(0, message);
         }
-        if (isFromOther && !isNearBottom) {
-          _unreadCount++;
+        if (!isFromOther) {
+          _clearUnreadDividerState();
+        } else if (!isActivelyViewingBottom) {
+          _unreadCount = (_unreadCount < 0 ? 0 : _unreadCount) + 1;
           if (!_showUnreadDivider) {
             _firstUnreadMessageId = message.id;
             _showUnreadDivider = true;
@@ -2202,8 +2387,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         _updateFeedItems();
       });
 
-      // Only mark as read automatically if the user is at the bottom of the chat
-      if (isFromOther && isNearBottom) {
+      // Only mark as read automatically if the user is actively viewing the bottom of this chat
+      if (isFromOther && isActivelyViewingBottom) {
         _onMessageVisible(message.id);
       }
     }
@@ -2587,6 +2772,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
     if (mounted) {
       setState(() {
+        _clearUnreadDividerState();
         _messages.insert(0, optimistic);
         _updateFeedItems();
       });
@@ -2672,6 +2858,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
     if (mounted) {
       setState(() {
+        _clearUnreadDividerState();
         _messages.insert(0, optimistic);
         _updateFeedItems();
       });
@@ -3044,30 +3231,66 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onMessageRead(WebSocketEvent event) {
-    // Handle read status update - mark all our messages in this chat as read
+    // Handle read status update - mark our sent messages up to up_to_message_id as read
     final readerId = event.data['reader_id']?.toString();
     if (readerId == _currentUserId) return; // We are the reader, not the sender
     final readAt = event.data['read_at']?.toString() ??
         DateTime.now().toUtc().toIso8601String();
+    final rawUpTo = event.data['up_to_message_id'] ??
+        event.data['last_read_outbox_message_id'] ??
+        event.data['max_id'];
+    final upToId = rawUpTo is num
+        ? rawUpTo.toInt()
+        : int.tryParse(rawUpTo?.toString() ?? '');
+
+    bool shouldMarkMessage(Message m) {
+      if (m.senderId != _currentUserId || m.sendStatus != 1) return false;
+      if (upToId != null && upToId > 0) {
+        final msgNum = int.tryParse(m.id);
+        return msgNum != null && msgNum > 0 && msgNum <= upToId;
+      }
+      return true;
+    }
 
     if (mounted) {
       setState(() {
-        // Mark all messages sent by current user as read
         for (int i = 0; i < _messages.length; i++) {
-          if (_messages[i].senderId == _currentUserId) {
+          if (shouldMarkMessage(_messages[i]) && !_messages[i].isRead) {
             _messages[i] = _messages[i].copyWith(
               isRead: true,
               readAt: _messages[i].readAt ?? readAt,
             );
           }
         }
+        for (int i = 0; i < _detachedLatestBackup.length; i++) {
+          if (shouldMarkMessage(_detachedLatestBackup[i]) &&
+              !_detachedLatestBackup[i].isRead) {
+            _detachedLatestBackup[i] = _detachedLatestBackup[i].copyWith(
+              isRead: true,
+              readAt: _detachedLatestBackup[i].readAt ?? readAt,
+            );
+          }
+        }
         _updateFeedItems();
       });
 
-      // Обновить статус isRead и read_at в Drift для персистенции
+      // Обновить статус isRead и read_at в Drift с учётом HWM
       final db = AppDatabase();
       try {
-        db.markMessagesAsRead(widget.chatId, _currentUserId ?? '', readAt: readAt);
+        if (upToId != null && upToId > 0) {
+          db.markOutboxMessagesReadUpTo(
+            widget.chatId,
+            _currentUserId ?? '',
+            upToId,
+            readAt: readAt,
+          );
+        } else {
+          db.markMessagesAsRead(
+            widget.chatId,
+            _currentUserId ?? '',
+            readAt: readAt,
+          );
+        }
       } catch (e) {
         debugPrint('Drift markMessagesAsRead error: $e');
       }
@@ -3106,101 +3329,199 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   /// Called by VisibleMessageDetector when an unread incoming message becomes visible.
   /// Queues the message for batch mark-as-read (debounced).
   void _onMessageVisible(String messageId) {
+    if (!_canActivelyRead) return;
+    final parsedId = int.tryParse(messageId);
+    if (parsedId == null || parsedId <= 0) return;
     if (_pendingMarkRead.contains(messageId)) return;
     _pendingMarkRead.add(messageId);
 
     // Debounce: flush after 300ms of no new visible messages
     _markReadTimer?.cancel();
     _markReadTimer = Timer(const Duration(milliseconds: 300), () {
-      _flushMarkRead();
+      unawaited(_flushMarkRead());
     });
   }
 
-  /// Flush pending mark-as-read: find the latest visible message and mark up to it
-  Future<void> _flushMarkRead() async {
-    if (!_isTileVisible || _pendingMarkRead.isEmpty || _isMarkingRead) return;
+  /// Flush pending mark-as-read: find the highest numeric server message ID and mark up to it.
+  /// When [force] is true (e.g. on pause/dispose), flushes already-queued seen messages even if
+  /// the screen is leaving or another flush is in flight so seen messages are never dropped.
+  Future<void> _flushMarkRead({bool force = false}) async {
+    if ((!force && !_canActivelyRead) || _pendingMarkRead.isEmpty) return;
+
+    int maxServerId = 0;
+    for (final id in _pendingMarkRead) {
+      final parsed = int.tryParse(id);
+      if (parsed != null && parsed > maxServerId) {
+        maxServerId = parsed;
+      }
+    }
+
+    if (_isMarkingRead) {
+      if (force && maxServerId > 0) {
+        _forceFlushReadAfterCurrent = true;
+      }
+      return;
+    }
+
+    if (maxServerId <= 0) {
+      _pendingMarkRead.clear();
+      return;
+    }
+
     _isMarkingRead = true;
+    _forceFlushReadAfterCurrent = false;
+    final batch = Set<String>.from(_pendingMarkRead);
+    _pendingMarkRead.clear();
+    bool succeeded = false;
 
     try {
-      // Find the latest message among the pending ones (highest created_at = lowest index in reversed list)
-      String? latestMessageId;
-      int latestIndex = -1;
-      for (final id in _pendingMarkRead) {
-        final idx = _messages.indexWhere((m) => m.id == id);
-        if (idx != -1 && idx < (latestIndex == -1 ? 999999 : latestIndex)) {
-          latestIndex = idx;
-          latestMessageId = id;
-        }
-      }
-
-      _pendingMarkRead.clear();
-
-      if (latestMessageId == null) return;
-
-      // Mark all messages up to and including this one as read
       final result = await ChatService.markMessagesReadUpTo(
         chatId: widget.chatId,
-        messageId: latestMessageId,
+        messageId: maxServerId.toString(),
       );
 
-      final markedCount = result['marked_count'] as int? ?? 0;
-      if (mounted && latestIndex >= 0) {
-        setState(() {
-          for (int i = latestIndex; i < _messages.length; i++) {
-            if (_messages[i].senderId != _currentUserId &&
-                !_messages[i].isRead) {
-              _messages[i] = _messages[i].copyWith(isRead: true);
-            }
-          }
-          if (markedCount > 0) {
-            _unreadCount = (_unreadCount - markedCount).clamp(0, _unreadCount);
-          }
-          _updateFeedItems();
-        });
-      }
-      _resolvePendingDraftReply();
+      if (result['success'] == true) {
+        succeeded = true;
+        final rawServerUnread = result['unread_count'];
+        final serverUnread = rawServerUnread is num
+            ? rawServerUnread.toInt()
+            : int.tryParse(rawServerUnread?.toString() ?? '');
 
-      if (markedCount > 0) {
-        _wsService.sendMessageRead(widget.chatId, markedCount: markedCount);
-
-        // Update the provider
         if (mounted) {
-          final provider = context.read<UnreadCountProvider>();
-          provider.decrement(widget.chatId, markedCount);
+          setState(() {
+            for (int i = 0; i < _messages.length; i++) {
+              final m = _messages[i];
+              final isIncoming =
+                  _isReadOnlySystemChat || m.senderId != _currentUserId;
+              final msgId = int.tryParse(m.id);
+              if (isIncoming &&
+                  !m.isRead &&
+                  msgId != null &&
+                  msgId > 0 &&
+                  msgId <= maxServerId) {
+                _messages[i] = m.copyWith(isRead: true);
+              }
+            }
+            for (int i = 0; i < _detachedLatestBackup.length; i++) {
+              final m = _detachedLatestBackup[i];
+              final isIncoming =
+                  _isReadOnlySystemChat || m.senderId != _currentUserId;
+              final msgId = int.tryParse(m.id);
+              if (isIncoming &&
+                  !m.isRead &&
+                  msgId != null &&
+                  msgId > 0 &&
+                  msgId <= maxServerId) {
+                _detachedLatestBackup[i] = m.copyWith(isRead: true);
+              }
+            }
+            if (serverUnread != null) {
+              _unreadCount = serverUnread;
+            }
+            _updateFeedItems();
+          });
         }
+        _resolvePendingDraftReply();
+
+        if (serverUnread != null) {
+          try {
+            _unreadCountProvider?.setCount(widget.chatId, serverUnread);
+          } catch (_) {}
+        }
+      } else if (result['permanent_error'] != true) {
+        // Transient network/server failure — re-queue batch without poisoning local isRead
+        _pendingMarkRead.addAll(batch);
       }
+    } catch (_) {
+      _pendingMarkRead.addAll(batch);
     } finally {
       _isMarkingRead = false;
-      if (_pendingMarkRead.isNotEmpty && mounted) {
-        _markReadTimer?.cancel();
-        _markReadTimer = Timer(const Duration(milliseconds: 200), _flushMarkRead);
+      final drainForced = _forceFlushReadAfterCurrent;
+      _forceFlushReadAfterCurrent = false;
+      if (succeeded && _pendingMarkRead.isNotEmpty) {
+        if (mounted && (_canActivelyRead || drainForced)) {
+          _markReadTimer?.cancel();
+          if (drainForced && !_canActivelyRead) {
+            unawaited(_flushMarkRead(force: true));
+          } else {
+            _markReadTimer = Timer(
+              const Duration(milliseconds: 400),
+              () => unawaited(_flushMarkRead()),
+            );
+          }
+        } else if (!mounted) {
+          int remainingMax = 0;
+          for (final id in _pendingMarkRead) {
+            final parsed = int.tryParse(id);
+            if (parsed != null && parsed > remainingMax) {
+              remainingMax = parsed;
+            }
+          }
+          _pendingMarkRead.clear();
+          if (remainingMax > 0) {
+            unawaited(
+              ChatService.markMessagesReadUpTo(
+                chatId: widget.chatId,
+                messageId: remainingMax.toString(),
+              ),
+            );
+          }
+        }
       }
     }
   }
 
-  /// Mark all unread messages in this chat as read (used when entering chat)
+  /// Mark all unread messages in this chat as read (fallback when no unread anchor exists)
   Future<void> _markAllMessagesAsRead() async {
-    if (!_isTileVisible) return;
-    final result = await ChatService.markMessagesAsRead(
-      chatId: widget.chatId,
-      chatTitle: widget.otherUserName,
-    );
-    final markedCount = result['marked_count'] as int? ?? 0;
-    if (markedCount > 0) {
-      _wsService.sendMessageRead(widget.chatId, markedCount: markedCount);
+    if (!_isTileVisible || !_isAppResumed) return;
+    // Prefer read-up-to newest numeric message so unseen unread reactions are NOT wiped
+    final newestId = _findNewestNumericMessageId();
+    final Map<String, dynamic> result;
+    if (newestId != null) {
+      result = await ChatService.markMessagesReadUpTo(
+        chatId: widget.chatId,
+        messageId: newestId,
+      );
+    } else {
+      result = await ChatService.markMessagesAsRead(
+        chatId: widget.chatId,
+        chatTitle: widget.otherUserName,
+      );
     }
+    final markedCount = result['marked_count'] as int? ?? 0;
 
     if (result['success'] == true || markedCount > 0) {
+      final rawServerUnread = result['unread_count'];
+      final serverUnread = rawServerUnread is num
+          ? rawServerUnread.toInt()
+          : (int.tryParse(rawServerUnread?.toString() ?? '') ?? 0);
       // Optimistically clear unread count, but KEEP the divider
       // (_showUnreadDivider and _firstUnreadMessageId persist until user leaves chat)
       if (mounted) {
         setState(() {
-          _unreadCount = 0;
+          _unreadCount = serverUnread;
+          if (newestId != null) {
+            final maxId = int.tryParse(newestId) ?? 0;
+            for (int i = 0; i < _messages.length; i++) {
+              final m = _messages[i];
+              final isIncoming =
+                  _isReadOnlySystemChat || m.senderId != _currentUserId;
+              final msgId = int.tryParse(m.id);
+              if (isIncoming &&
+                  !m.isRead &&
+                  msgId != null &&
+                  msgId > 0 &&
+                  msgId <= maxId) {
+                _messages[i] = m.copyWith(isRead: true);
+              }
+            }
+            _updateFeedItems();
+          }
         });
       }
 
       try {
-        _unreadCountProvider?.clear(widget.chatId);
+        _unreadCountProvider?.setCount(widget.chatId, serverUnread);
       } catch (_) {}
     }
   }
@@ -3682,14 +4003,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       triggerHighlightOnce();
     } finally {
       _isProgrammaticJump = false;
-      if (mounted && _scrollController.hasClients) {
-        final shouldShowFab = _isDetachedHistoryWindow ||
-            _jumpHistory.isNotEmpty ||
-            _scrollController.offset > _newestMessageHeight;
-        if (_showScrollDownFabNotifier.value != shouldShowFab) {
-          _showScrollDownFabNotifier.value = shouldShowFab;
+      if (mounted) {
+        setState(() {});
+        if (_scrollController.hasClients) {
+          final shouldShowFab = _isDetachedHistoryWindow ||
+              _jumpHistory.isNotEmpty ||
+              _scrollController.offset > _newestMessageHeight;
+          if (_showScrollDownFabNotifier.value != shouldShowFab) {
+            _showScrollDownFabNotifier.value = shouldShowFab;
+          }
+          _scheduleStickyDateUpdate();
         }
-        _scheduleStickyDateUpdate();
       }
     }
   }
@@ -3822,8 +4146,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       if (renderBox != null && renderBox.hasSize && renderBox.size.height > 20.0) {
         _newestMessageHeight = renderBox.size.height;
       }
-      if (_unreadCount > 0) {
-        _onMessageVisible(firstMsgId);
+      if (!_isProgrammaticJump && _canActivelyRead && _unreadCount > 0) {
+        final newestNumericId = _findNewestNumericMessageId();
+        if (newestNumericId != null) {
+          _onMessageVisible(newestNumericId);
+        }
       }
     }
     final double threshold = _newestMessageHeight;
@@ -4169,65 +4496,88 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
 
     // Get unread info
-    final unreadInfo = await ChatService.getUnreadInfo(chatId: widget.chatId);
-    if (unreadInfo['success'] == true && mounted) {
-      final serverUnread = unreadInfo['unread_count'] as int? ?? 0;
-      final serverReactions =
-          unreadInfo['unread_reactions_count'] as int? ?? _unreadReactionsCount;
-      setState(() {
-        _unreadCount = serverUnread;
-        _unreadReactionsCount = serverReactions;
-        if (serverReactions == 0) {
-          _unreadReactionMessageIds.clear();
-        }
-        _firstUnreadMessageId =
-            unreadInfo['first_unread_message_id'] as String?;
-        // Установить разделитель при входе в чат (если есть непрочитанные)
-        if (_unreadCount > 0 && _firstUnreadMessageId != null) {
-          _showUnreadDivider = true;
-        }
-        _updateFeedItems();
-      });
-      if (serverReactions > 0) {
-        unawaited(_refreshUnreadReactionIds());
-      }
-      try {
-        _unreadCountProvider?.setCount(widget.chatId, serverUnread);
-      } catch (_) {}
-    }
-
-    // Load saved keyboard height
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final savedHeight = prefs.getDouble('keyboard_height');
-      if (savedHeight != null && savedHeight > 100 && mounted) {
-        ChatInstantCache.instance
-            .setKeyboardHeight(savedHeight, chatId: widget.chatId);
-        if ((savedHeight - _keyboardHeight).abs() > 0.5) {
-          setState(() {
-            _keyboardHeight = savedHeight;
-          });
+      final unreadInfo = await ChatService.getUnreadInfo(chatId: widget.chatId);
+      if (unreadInfo['success'] == true && mounted) {
+        final serverUnread = unreadInfo['unread_count'] as int? ?? 0;
+        final isMarkedUnread = unreadInfo['is_marked_unread'] == true ||
+            (_unreadCountProvider?.isMarkedUnread(widget.chatId) ?? false);
+        final serverReactions =
+            unreadInfo['unread_reactions_count'] as int? ??
+                _unreadReactionsCount;
+        final bool keepManualMarkHidden =
+            serverUnread == 0 && isMarkedUnread && (!_isTileVisible || !_isAppResumed);
+        setState(() {
+          _unreadCount = keepManualMarkHidden ? -1 : serverUnread;
+          _unreadReactionsCount = serverReactions;
+          if (serverReactions == 0) {
+            _unreadReactionMessageIds.clear();
+          }
+          _firstUnreadMessageId =
+              unreadInfo['first_unread_message_id'] as String?;
+          // Установить разделитель при входе в чат (если есть непрочитанные)
+          if (_unreadCount > 0 && _firstUnreadMessageId != null) {
+            _showUnreadDivider = true;
+          }
+          _updateFeedItems();
+        });
+        if (serverReactions > 0) {
+          unawaited(_refreshUnreadReactionIds());
+        }
+        if (serverUnread == 0 && isMarkedUnread && _isTileVisible && _isAppResumed) {
+          _unreadCountProvider?.clear(widget.chatId);
+          try {
+            await AppDatabase().updateUnreadCount(widget.chatId, 0);
+          } catch (_) {}
+          unawaited(ChatService.unmarkChatUnread(widget.chatId));
+        } else {
+          try {
+            _unreadCountProvider?.setCount(
+              widget.chatId,
+              keepManualMarkHidden ? -1 : serverUnread,
+            );
+          } catch (_) {}
         }
       }
-    } catch (e) {
-      debugPrint('Error loading keyboard height: $e');
-    }
 
-    // Ensure message loading has completed
-    await loadMessagesFuture;
+      // Load saved keyboard height
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final savedHeight = prefs.getDouble('keyboard_height');
+        if (savedHeight != null && savedHeight > 100 && mounted) {
+          ChatInstantCache.instance
+              .setKeyboardHeight(savedHeight, chatId: widget.chatId);
+          if ((savedHeight - _keyboardHeight).abs() > 0.5) {
+            setState(() {
+              _keyboardHeight = savedHeight;
+            });
+          }
+        }
+      } catch (e) {
+        debugPrint('Error loading keyboard height: $e');
+      }
 
-    // Scroll to initial message if specified (e.g. from cross-chat navigation)
-    if (widget.initialMessageId != null) {
-      _scrollToMessage(widget.initialMessageId!);
-    } else if (_firstUnreadMessageId != null) {
-      // Scroll to first unread message if exists (before marking as read,
-      // so user can see where they left off)
-      _scrollToFirstUnread();
-    }
+      // Ensure message loading has completed
+      await loadMessagesFuture;
 
-    // If user opened chat without an unread divider anchor, mark messages as read
-    if (_firstUnreadMessageId == null && _unreadCount > 0) {
-      _markAllMessagesAsRead();
+      // Scroll to initial message if specified (e.g. from cross-chat navigation)
+      if (widget.initialMessageId != null) {
+        await _scrollToMessage(widget.initialMessageId!);
+      } else if (_firstUnreadMessageId != null) {
+        // Scroll to first unread message if exists (before marking as read,
+        // so user can see where they left off)
+        await _scrollToFirstUnread();
+      } else if (_unreadCount > 0 && _isTileVisible && _isAppResumed) {
+        // If user opened chat without an unread divider anchor, mark messages as read
+        await _markAllMessagesAsRead();
+      }
+    } finally {
+      if (!_isInitialPositionReady) {
+        _isInitialPositionReady = true;
+        if (mounted) {
+          setState(() {});
+        }
+      }
     }
   }
 
@@ -4681,8 +5031,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (_firstUnreadMessageId == null || _hasScrolledToUnread) return;
     _hasScrolledToUnread = true;
 
+    final completer = Completer<void>();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || !_scrollController.hasClients) return;
+      if (!mounted || !_scrollController.hasClients) {
+        if (!completer.isCompleted) completer.complete();
+        return;
+      }
 
       const double topReadingAlignment = 0.82;
       _isProgrammaticJump = true;
@@ -4729,10 +5083,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       } finally {
         _isProgrammaticJump = false;
         if (mounted) {
+          setState(() {});
           _scheduleStickyDateUpdate();
         }
+        if (!completer.isCompleted) completer.complete();
       }
     });
+    return completer.future;
   }
 
   Future<void> _sendMessage({
@@ -4776,6 +5133,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         hideCaption: staged.hideCaption,
       );
       if (fwdRes['success'] == true) {
+        if (mounted) {
+          setState(() => _clearUnreadDividerState());
+        }
         _triggerSilentSync();
       } else if (mounted) {
         GlassToastService().showError(
@@ -6301,6 +6661,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       final latestAlbumItemId =
           album.items.isNotEmpty ? album.items.last.id : message.id;
       albumWidget = VisibleMessageDetector(
+        scopeId: _detectorScopeId,
+        retryToken: _readRetryToken,
+        enabled: _canActivelyRead,
         messageId: latestAlbumItemId,
         onMessageSeen: () {
           for (final ai in album.items) {
@@ -6321,6 +6684,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       if (unreadReactionIds.isNotEmpty) {
         albumWidget = VisibleMessageDetector(
           keyPrefix: 'reaction_visibility_',
+          scopeId: _detectorScopeId,
+          retryToken: _reactionReadRetryToken,
+          enabled: _canActivelyRead,
           messageId: unreadReactionIds.first,
           onMessageSeen: () {
             for (final id in unreadReactionIds) {
@@ -6468,6 +6834,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
       if (!isMe && !message.isRead) {
         systemWidget = VisibleMessageDetector(
+          scopeId: _detectorScopeId,
+          retryToken: _readRetryToken,
+          enabled: _canActivelyRead,
           messageId: message.id,
           onMessageSeen: () => _onMessageVisible(message.id),
           visibilityThreshold: 0.3,
@@ -6605,6 +6974,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     // Wrap incoming unread messages with VisibleMessageDetector
     if (!isMe && !message.isRead) {
       messageWidget = VisibleMessageDetector(
+        scopeId: _detectorScopeId,
+        retryToken: _readRetryToken,
+        enabled: _canActivelyRead,
         messageId: message.id,
         onMessageSeen: () => _onMessageVisible(message.id),
         visibilityThreshold: 0.3,
@@ -6617,6 +6989,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (_unreadReactionMessageIds.contains(message.id)) {
       messageWidget = VisibleMessageDetector(
         keyPrefix: 'reaction_visibility_',
+        scopeId: _detectorScopeId,
+        retryToken: _reactionReadRetryToken,
+        enabled: _canActivelyRead,
         messageId: message.id,
         onMessageSeen: () => _onReactionMessageVisible(message.id),
         visibilityThreshold: 0.3,
@@ -7718,9 +8093,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         _isDetachedHistoryWindow = false;
         _hasMoreNewerMessages = false;
         _detachedLatestBackup = [];
-        _showUnreadDivider = false;
-        _firstUnreadMessageId = null;
-        _firstUnreadFeedIndex = -1;
+        _clearUnreadDividerState();
+        _updateFeedItems();
+      });
+    } else if (_showUnreadDivider && mounted) {
+      setState(() {
+        _clearUnreadDividerState();
         _updateFeedItems();
       });
     }
@@ -7780,9 +8158,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         _isDetachedHistoryWindow = false;
         _hasMoreNewerMessages = false;
         _detachedLatestBackup = [];
-        _showUnreadDivider = false;
-        _firstUnreadMessageId = null;
-        _firstUnreadFeedIndex = -1;
+        _clearUnreadDividerState();
+        _updateFeedItems();
+      });
+    } else if (_showUnreadDivider && mounted) {
+      setState(() {
+        _clearUnreadDividerState();
         _updateFeedItems();
       });
     }
@@ -7884,18 +8265,36 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
   }
 
+  void _resetStateForClearedHistory() {
+    if (!mounted) return;
+    _markReadTimer?.cancel();
+    _pendingMarkRead.clear();
+    _forceFlushReadAfterCurrent = false;
+    _pendingMarkReactionsRead.clear();
+    _markReactionsReadTimer?.cancel();
+    _forceFlushReactionsReadAfterCurrent = false;
+    setState(() {
+      _messages.clear();
+      _isDetachedHistoryWindow = false;
+      _hasMoreNewerMessages = false;
+      _detachedLatestBackup = [];
+      _pinnedMessages.clear();
+      _pinnedMessage = null;
+      _unreadCount = 0;
+      _unreadReactionsCount = 0;
+      _unreadReactionMessageIds.clear();
+      _clearUnreadDividerState();
+      _updateFeedItems();
+    });
+  }
+
   /// Show confirmation dialog for clearing chat history
   void _showClearHistoryDialog() {
     ChatActionsHelper.showClearHistoryDialog(
       context: context,
       chatId: widget.chatId,
       onHistoryCleared: () {
-        if (mounted) {
-          setState(() {
-            _messages.clear();
-            _updateFeedItems();
-          });
-        }
+        _resetStateForClearedHistory();
         _resolvePendingDraftReply(serverLoaded: true);
       },
     );
@@ -8311,10 +8710,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (res['success'] == true && res['message'] is Message) {
       final sent = res['message'] as Message;
       setState(() {
+        _clearUnreadDividerState();
         if (!_messages.any((m) => m.id == sent.id)) {
           _messages.insert(0, sent);
-          _updateFeedItems();
         }
+        _updateFeedItems();
       });
       await AppDatabase().saveMessage(_messageToCompanion(sent));
       _scrollToBottom();
@@ -8502,10 +8902,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (res['success'] == true && res['message'] is Message) {
       final sent = res['message'] as Message;
       setState(() {
+        _clearUnreadDividerState();
         if (!_messages.any((m) => m.id == sent.id)) {
           _messages.insert(0, sent);
-          _updateFeedItems();
         }
+        _updateFeedItems();
       });
       await AppDatabase().saveMessage(_messageToCompanion(sent));
       _scrollToBottom();
@@ -8531,10 +8932,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (res['success'] == true && res['message'] is Message) {
       final sent = res['message'] as Message;
       setState(() {
+        _clearUnreadDividerState();
         if (!_messages.any((m) => m.id == sent.id)) {
           _messages.insert(0, sent);
-          _updateFeedItems();
         }
+        _updateFeedItems();
       });
       await AppDatabase().saveMessage(_messageToCompanion(sent));
       _scrollToBottom();
@@ -8662,9 +9064,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     // Flush any pending mark-as-read and draft before leaving
     _markReadTimer?.cancel();
-    _flushMarkRead();
+    unawaited(_flushMarkRead(force: true));
     _markReactionsReadTimer?.cancel();
-    unawaited(_flushMarkReactionsRead());
+    unawaited(_flushMarkReactionsRead(force: true));
     if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
       ChatInstantCache.instance.putMessages(widget.chatId, _messages);
     }
@@ -9983,10 +10385,22 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (serverMessages.isEmpty || !mounted) return;
 
     final ids = serverMessages.map((m) => m.id).toList();
-    final backup = List<Message>.from(_messages);
+    final idSet = ids.toSet();
+    final serverBackup = List<Message>.from(
+      _messages.where((m) => idSet.contains(m.id)),
+    );
+    final prevFirstUnreadId = _firstUnreadMessageId;
+    final prevShowUnreadDivider = _showUnreadDivider;
+    final removedUnreadReactions = _unreadReactionMessageIds
+        .where(idSet.contains)
+        .toList();
     setState(() {
-      _messages.removeWhere((m) => ids.contains(m.id));
-      _selectedMessageIds.removeAll(ids);
+      _messages.removeWhere((m) => idSet.contains(m.id));
+      _selectedMessageIds.removeAll(idSet);
+      _pendingMarkRead.removeAll(idSet);
+      _pendingMarkReactionsRead.removeAll(idSet);
+      _unreadReactionMessageIds.removeAll(idSet);
+      _advanceFirstUnreadAnchorIfNeeded(idSet);
       _updateFeedItems();
     });
 
@@ -9997,9 +10411,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
     if (apiRes['success'] != true && mounted) {
       setState(() {
-        _messages
-          ..clear()
-          ..addAll(backup);
+        for (final restored in serverBackup) {
+          if (!_messages.any((m) => m.id == restored.id)) {
+            _messages.add(restored);
+          }
+        }
+        _sortMessagesDescending(_messages);
+        _unreadReactionMessageIds.addAll(removedUnreadReactions);
+        if (prevShowUnreadDivider && prevFirstUnreadId != null) {
+          _firstUnreadMessageId = prevFirstUnreadId;
+          _showUnreadDivider = true;
+        }
+        _readRetryToken++;
+        _reactionReadRetryToken++;
         _updateFeedItems();
       });
       GlassToastService().showError(

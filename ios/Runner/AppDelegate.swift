@@ -610,6 +610,16 @@ private final class WebViewPullToRefreshHandler: NSObject {
          let badge = Int(badgeStr), badge >= 0 {
         AppDelegate.setAppBadgeCount(badge)
       }
+      let badgeOnlyRaw = NativeNotifications.string(userInfo["badge_only"])?.lowercased()
+      let badgeOnly = badgeOnlyRaw == "true" || badgeOnlyRaw == "1"
+      if badgeOnly {
+        super.application(
+          application,
+          didReceiveRemoteNotification: userInfo,
+          fetchCompletionHandler: completionHandler
+        )
+        return
+      }
       AppDelegate.removeDeliveredChatNotifications(chatId: chatId) {
         super.application(
           application,

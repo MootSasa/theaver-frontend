@@ -207,6 +207,8 @@ class CommunityChannel {
   final int voiceBitrateKbps;
   final int voiceUserLimit;
   final int unreadCount;
+  final int unreadMentionsCount;
+  final int unreadReactionsCount;
   final List<CallParticipant> activeVoiceParticipants;
 
   const CommunityChannel({
@@ -221,6 +223,8 @@ class CommunityChannel {
     this.voiceBitrateKbps = 64,
     this.voiceUserLimit = 0,
     this.unreadCount = 0,
+    this.unreadMentionsCount = 0,
+    this.unreadReactionsCount = 0,
     this.activeVoiceParticipants = const [],
   });
 
@@ -244,6 +248,8 @@ class CommunityChannel {
     int? voiceBitrateKbps,
     int? voiceUserLimit,
     int? unreadCount,
+    int? unreadMentionsCount,
+    int? unreadReactionsCount,
     List<CallParticipant>? activeVoiceParticipants,
   }) {
     return CommunityChannel(
@@ -258,6 +264,8 @@ class CommunityChannel {
       voiceBitrateKbps: voiceBitrateKbps ?? this.voiceBitrateKbps,
       voiceUserLimit: voiceUserLimit ?? this.voiceUserLimit,
       unreadCount: unreadCount ?? this.unreadCount,
+      unreadMentionsCount: unreadMentionsCount ?? this.unreadMentionsCount,
+      unreadReactionsCount: unreadReactionsCount ?? this.unreadReactionsCount,
       activeVoiceParticipants:
           activeVoiceParticipants ?? this.activeVoiceParticipants,
     );
@@ -294,7 +302,11 @@ class CommunityChannel {
       slowModeSeconds: _parseCommunityInt(json['slow_mode_seconds']),
       voiceBitrateKbps: _parseCommunityInt(json['voice_bitrate_kbps'], 64),
       voiceUserLimit: _parseCommunityInt(json['voice_user_limit']),
-      unreadCount: _parseCommunityInt(json['unread_count']),
+      unreadCount: _parseCommunityInt(json['unread_count']).clamp(0, 1 << 30),
+      unreadMentionsCount:
+          _parseCommunityInt(json['unread_mentions_count']).clamp(0, 1 << 30),
+      unreadReactionsCount:
+          _parseCommunityInt(json['unread_reactions_count']).clamp(0, 1 << 30),
       activeVoiceParticipants: voiceList,
     );
   }
@@ -313,6 +325,8 @@ class CommunityChannel {
         'voice_bitrate_kbps': voiceBitrateKbps,
         'voice_user_limit': voiceUserLimit,
         'unread_count': unreadCount,
+        'unread_mentions_count': unreadMentionsCount,
+        'unread_reactions_count': unreadReactionsCount,
       };
 }
 
@@ -508,8 +522,22 @@ class Community {
     required this.createdAt,
   });
 
-  int get totalUnreadCount =>
-      channels.fold<int>(0, (sum, ch) => sum + ch.unreadCount);
+  int get totalUnreadCount => channels.fold<int>(
+        0,
+        (sum, ch) => sum + (ch.unreadCount > 0 ? ch.unreadCount : 0),
+      );
+
+  int get totalUnreadMentionsCount => channels.fold<int>(
+        0,
+        (sum, ch) =>
+            sum + (ch.unreadMentionsCount > 0 ? ch.unreadMentionsCount : 0),
+      );
+
+  int get totalUnreadReactionsCount => channels.fold<int>(
+        0,
+        (sum, ch) =>
+            sum + (ch.unreadReactionsCount > 0 ? ch.unreadReactionsCount : 0),
+      );
 
   int get activeVoiceCount => channels.fold<int>(
         0,

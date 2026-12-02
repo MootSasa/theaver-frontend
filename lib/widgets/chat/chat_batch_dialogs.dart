@@ -229,7 +229,7 @@ class ChatBatchDialogs {
       await ChatService.clearChatHistory(chatId: chat.id);
       await db.deleteMessagesForChat(chat.id);
       await db.refreshChatLastMessageFromDb(chat.id, allowClear: true);
-      unreadProvider?.setCount(chat.id, 0);
+      unreadProvider?.clear(chat.id);
     }
     await db.batchMarkAsRead(ids);
 
@@ -487,9 +487,14 @@ class ChatBatchDialogs {
     if (chat.unreadCount == -1 && chat.chatType != 'community') {
       unawaited(AppDatabase(uid).updateUnreadCount(chat.id, 0));
       try {
-        context.read<UnreadCountProvider>().setCount(chat.id, 0);
+        context.read<UnreadCountProvider>().clear(chat.id);
       } catch (_) {}
       unawaited(ChatService.unmarkChatUnread(chat.id));
+    } else if (chat.unreadCount == -1 && chat.chatType == 'community') {
+      unawaited(AppDatabase(uid).updateUnreadCount(chat.id, 0));
+      try {
+        context.read<UnreadCountProvider>().clear(chat.id);
+      } catch (_) {}
     }
 
     final account = AccountManager().currentAccount;
@@ -573,11 +578,16 @@ class ChatBatchDialogs {
       unreadProvider = context.read<UnreadCountProvider>();
       unreadProvider.openChat(chat.id);
     } catch (_) {}
-    NotificationService().addActiveChat(chat.id);
+    if (unreadProvider == null) {
+      NotificationService().addActiveChat(chat.id);
+    }
 
     void handleReturn() {
-      unreadProvider?.closeChat(chat.id);
-      NotificationService().removeActiveChat(chat.id);
+      if (unreadProvider != null) {
+        unreadProvider.closeChat(chat.id);
+      } else {
+        NotificationService().removeActiveChat(chat.id);
+      }
       onReturned?.call();
     }
 

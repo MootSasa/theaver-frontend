@@ -324,8 +324,10 @@ class PushDetectorHandler(private val context: Context) {
     private fun cancelChatNotifications(chatId: String, @Suppress("UNUSED_PARAMETER") chatTitle: String? = null) {
         if (chatId.isEmpty()) return
         try {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
             val targetChatId = chatId.trim()
+            // Sync NotificationStore + summary notification badge count cleanly.
+            ChatNotificationRenderer.cancelChat(context, targetChatId)
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager ?: return
             val chatTag = "chat_$targetChatId"
 
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {

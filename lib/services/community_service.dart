@@ -142,6 +142,10 @@ class CommunityService {
     _clearRemovedCommunityState(cleanId, previous: prev);
   }
 
+  /// Preloads persisted communities into memory on app startup so
+  /// [isCommunityChannelId] is ready before early WebSocket events arrive.
+  static Future<void> warmCache() => _ensureDiskCacheLoaded();
+
   /// Increments (or sets) the unread count for a community channel and updates
   /// the aggregate unread badge on the `community_<id>` entry in Drift.
   static void incrementChannelUnread(String chatId, {int? absoluteUnread}) {
@@ -151,17 +155,20 @@ class CommunityService {
       final idx = comm.channels.indexWhere((ch) => ch.id == chatId);
       if (idx != -1) {
         final target = comm.channels[idx];
-        final nextUnread = absoluteUnread ?? (target.unreadCount + 1);
+        final rawNext = absoluteUnread ?? (target.unreadCount + 1);
+        final nextUnread = rawNext < 0 ? 0 : rawNext;
         if (nextUnread == target.unreadCount) return;
         final updatedChannels = List<CommunityChannel>.from(comm.channels);
         updatedChannels[idx] = target.copyWith(unreadCount: nextUnread);
         final updatedComm = comm.copyWith(channels: updatedChannels);
         _cache[entry.key] = updatedComm;
-        UnreadCountProvider.activeInstance?.setCount(
-          'community_${updatedComm.id}',
-          updatedComm.totalUnreadCount,
-          chatType: 'community',
-        );
+        final commKey = 'community_${updatedComm.id}';
+        final provider = UnreadCountProvider.activeInstance;
+        final nextTotal = updatedComm.totalUnreadCount;
+        // Preserve manual -1 marker if aggregate unread is 0.
+        if (nextTotal > 0 || !(provider?.isMarkedUnread(commKey) ?? false)) {
+          provider?.setCount(commKey, nextTotal, chatType: 'community');
+        }
         unreadRevision.value++;
         unawaited(_persistCacheToDisk());
         unawaited(_syncCommunityToDb(updatedComm));
@@ -174,6 +181,80 @@ class CommunityService {
   /// aggregate unread badge on the `community_<id>` entry in Drift.
   static void resetChannelUnread(String chatId) {
     incrementChannelUnread(chatId, absoluteUnread: 0);
+  }
+
+  /// Updates unread mentions and/or reactions badge counters on a cached community channel
+  /// and notifies listeners via [unreadRevision].
+  static void updateChannelBadges(
+    String chatId, {
+    int? unreadMentionsCount,
+    int? unreadReactionsCount,
+  }) {
+    if (chatId.isEmpty || chatId.startsWith('community_')) return;
+    if (unreadMentionsCount == null && unreadReactionsCount == null) return;
+    for (final entry in _cache.entries) {
+      final comm = entry.value;
+      final idx = comm.channels.indexWhere((ch) => ch.id == chatId);
+      if (idx != -1) {
+        final target = comm.channels[idx];
+        final nextMentions = unreadMentionsCount != null
+            ? (unreadMentionsCount < 0 ? 0 : unreadMentionsCount)
+            : target.unreadMentionsCount;
+        final nextReactions = unreadReactionsCount != null
+            ? (unreadReactionsCount < 0 ? 0 : unreadReactionsCount)
+            : target.unreadReactionsCount;
+        if (nextMentions == target.unreadMentionsCount &&
+            nextReactions == target.unreadReactionsCount) {
+          return;
+        }
+        final updatedChannels = List<CommunityChannel>.from(comm.channels);
+        updatedChannels[idx] = target.copyWith(
+          unreadMentionsCount: nextMentions,
+          unreadReactionsCount: nextReactions,
+        );
+        final updatedComm = comm.copyWith(channels: updatedChannels);
+        _cache[entry.key] = updatedComm;
+        unreadRevision.value++;
+        unawaited(_persistCacheToDisk());
+        unawaited(_syncCommunityToDb(updatedComm));
+        return;
+      }
+    }
+  }
+
+  /// Clears unread messages, mentions, and reactions for a community channel in one shot.
+  static void clearChannelAllUnread(String chatId) {
+    if (chatId.isEmpty || chatId.startsWith('community_')) return;
+    for (final entry in _cache.entries) {
+      final comm = entry.value;
+      final idx = comm.channels.indexWhere((ch) => ch.id == chatId);
+      if (idx != -1) {
+        final target = comm.channels[idx];
+        if (target.unreadCount == 0 &&
+            target.unreadMentionsCount == 0 &&
+            target.unreadReactionsCount == 0) {
+          return;
+        }
+        final updatedChannels = List<CommunityChannel>.from(comm.channels);
+        updatedChannels[idx] = target.copyWith(
+          unreadCount: 0,
+          unreadMentionsCount: 0,
+          unreadReactionsCount: 0,
+        );
+        final updatedComm = comm.copyWith(channels: updatedChannels);
+        _cache[entry.key] = updatedComm;
+        final commKey = 'community_${updatedComm.id}';
+        final provider = UnreadCountProvider.activeInstance;
+        final nextTotal = updatedComm.totalUnreadCount;
+        if (nextTotal > 0 || !(provider?.isMarkedUnread(commKey) ?? false)) {
+          provider?.setCount(commKey, nextTotal, chatType: 'community');
+        }
+        unreadRevision.value++;
+        unawaited(_persistCacheToDisk());
+        unawaited(_syncCommunityToDb(updatedComm));
+        return;
+      }
+    }
   }
 
   /// Retrieves a cached [Community] by ID, if available.
@@ -242,6 +323,14 @@ class CommunityService {
               }
             }
           }
+          final loadedChannelIds = <String>{
+            for (final c in _cache.values)
+              for (final ch in c.channels)
+                if (ch.id.isNotEmpty) ch.id,
+          };
+          UnreadCountProvider.activeInstance?.pruneCommunityChannelIds(
+            loadedChannelIds,
+          );
         }
       }
     } catch (e) {
@@ -277,9 +366,19 @@ class CommunityService {
           : (c.description.isNotEmpty
               ? c.description
               : '${c.memberCount} участн. • ${c.channels.length} кан.');
+      final commChatId = 'community_${c.id}';
+      final existingDbChat = await db.getChat(commChatId);
+      final providerMarked =
+          UnreadCountProvider.activeInstance?.isMarkedUnread(commChatId) ??
+              false;
+      final effectiveUnread =
+          c.totalUnreadCount == 0 &&
+                  (existingDbChat?.unreadCount == -1 || providerMarked)
+              ? -1
+              : c.totalUnreadCount;
       await db.saveChats([
         ChatsCompanion(
-          chatId: Value('community_${c.id}'),
+          chatId: Value(commChatId),
           chatType: const Value('community'),
           name: Value(c.name),
           avatarUrl: Value(c.avatarUrl),
@@ -288,7 +387,9 @@ class CommunityService {
           lastMessageTime: Value(c.createdAt.toIso8601String()),
           lastMessageType: const Value('text'),
           updatedAt: Value(c.createdAt.toIso8601String()),
-          unreadCount: Value(c.totalUnreadCount),
+          unreadCount: Value(effectiveUnread),
+          unreadMentionsCount: Value(c.totalUnreadMentionsCount),
+          unreadReactionsCount: Value(c.totalUnreadReactionsCount),
           otherUserId: Value(c.id),
         ),
       ]);
@@ -351,7 +452,15 @@ class CommunityService {
         }
         final activeMembers = _cache.values.where((c) => c.isMember).toList();
         final activeIds = activeMembers.map((c) => 'community_${c.id}').toSet();
+        final allChannelIds = <String>{
+          for (final c in activeMembers)
+            for (final ch in c.channels)
+              if (ch.id.isNotEmpty) ch.id,
+        };
         UnreadCountProvider.activeInstance?.pruneStaleCommunities(activeIds);
+        UnreadCountProvider.activeInstance?.pruneCommunityChannelIds(
+          allChannelIds,
+        );
         for (final c in activeMembers) {
           _syncCommunityUnreadToProvider(c);
         }

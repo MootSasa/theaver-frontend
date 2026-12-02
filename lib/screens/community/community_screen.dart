@@ -69,6 +69,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
     }
     _selectInitialChannel();
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
+    CommunityService.unreadRevision.addListener(_onCommunityUnreadChanged);
     if (widget.autoFetch) {
       _fetchFreshCommunity();
       if (_community.isMember) {
@@ -80,6 +81,22 @@ class _CommunityScreenState extends State<CommunityScreen> {
 
   void _onContactsRevisionChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onCommunityUnreadChanged() {
+    final fresh = CommunityService.getCachedCommunity(_community.id);
+    if (fresh == null || !mounted) return;
+    setState(() {
+      _community = fresh;
+      if (_selectedChannel != null) {
+        final updatedSelected = fresh.channels
+            .where((c) => c.id == _selectedChannel!.id)
+            .firstOrNull;
+        if (updatedSelected != null) {
+          _selectedChannel = updatedSelected;
+        }
+      }
+    });
   }
 
   @override
@@ -105,6 +122,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
   @override
   void dispose() {
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
+    CommunityService.unreadRevision.removeListener(_onCommunityUnreadChanged);
     _wsSub?.cancel();
     super.dispose();
   }
@@ -712,15 +730,10 @@ class _CommunityScreenState extends State<CommunityScreen> {
       await _joinCommunity();
       if (!mounted || !_community.isMember) return;
     }
-    final clearedChannel = channel.copyWith(unreadCount: 0);
-    CommunityService.resetChannelUnread(channel.id);
+    // Do NOT prematurely zero unreadCount on channel tap — let the opened
+    // GroupChatScreen/ChannelScreen progressively mark messages read as viewed.
     setState(() {
-      _selectedChannel = clearedChannel;
-      _community = _community.copyWith(
-        channels: _community.channels
-            .map((c) => c.id == channel.id ? clearedChannel : c)
-            .toList(),
-      );
+      _selectedChannel = channel;
     });
 
     if (isDesktop) {
@@ -1917,12 +1930,39 @@ class _MobileCommunityChatWrapper extends StatefulWidget {
 class _MobileCommunityChatWrapperState
     extends State<_MobileCommunityChatWrapper> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  late Community _community;
   late CommunityChannel _activeChannel;
 
   @override
   void initState() {
     super.initState();
-    _activeChannel = widget.initialChannel;
+    _community = CommunityService.getCachedCommunity(widget.community.id) ??
+        widget.community;
+    _activeChannel = _community.channels
+            .where((c) => c.id == widget.initialChannel.id)
+            .firstOrNull ??
+        widget.initialChannel;
+    CommunityService.unreadRevision.addListener(_onUnreadRevisionChanged);
+  }
+
+  @override
+  void dispose() {
+    CommunityService.unreadRevision.removeListener(_onUnreadRevisionChanged);
+    super.dispose();
+  }
+
+  void _onUnreadRevisionChanged() {
+    final fresh = CommunityService.getCachedCommunity(_community.id);
+    if (fresh == null || !mounted) return;
+    setState(() {
+      _community = fresh;
+      final updatedActive = fresh.channels
+          .where((c) => c.id == _activeChannel.id)
+          .firstOrNull;
+      if (updatedActive != null) {
+        _activeChannel = updatedActive;
+      }
+    });
   }
 
   Widget _buildDrawerChannelTile(
@@ -2000,14 +2040,13 @@ class _MobileCommunityChatWrapperState
                   callId: ch.id,
                   chatId: ch.id,
                   userId: 'local',
-                  title: '${widget.community.name} • ${ch.name}',
+                  title: '${_community.name} • ${ch.name}',
                   isStage: ch.isStage,
                 ),
               ),
             );
           } else {
-            CommunityService.resetChannelUnread(ch.id);
-            setState(() => _activeChannel = ch.copyWith(unreadCount: 0));
+            setState(() => _activeChannel = ch);
           }
         },
       ),
@@ -2017,8 +2056,9 @@ class _MobileCommunityChatWrapperState
   @override
   Widget build(BuildContext context) {
     final palette = context.theav;
-    final knownCatIds = widget.community.categories.map((c) => c.id).toSet();
-    final uncategorized = widget.community.channels
+    final comm = _community;
+    final knownCatIds = comm.categories.map((c) => c.id).toSet();
+    final uncategorized = comm.channels
         .where(
           (c) =>
               c.categoryId == null ||
@@ -2028,8 +2068,8 @@ class _MobileCommunityChatWrapperState
         .toList();
 
     final isReadOnly = (_activeChannel.isAnnouncement &&
-            !widget.community.canManageChannels) ||
-        !widget.community.canSendMessages;
+            !comm.canManageChannels) ||
+        !comm.canSendMessages;
     final readOnlyReason = _activeChannel.isAnnouncement
         ? 'Канал объявлений — только для чтения'
         : 'У вас нет прав на отправку сообщений в этом канале';
@@ -2048,8 +2088,8 @@ class _MobileCommunityChatWrapperState
                 child: Row(
                   children: [
                     CommunityAvatar(
-                      avatarUrl: widget.community.avatarUrl,
-                      name: widget.community.name,
+                      avatarUrl: comm.avatarUrl,
+                      name: comm.name,
                       size: 36,
                     ),
                     const SizedBox(width: 10),
@@ -2058,7 +2098,7 @@ class _MobileCommunityChatWrapperState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            widget.community.name,
+                            comm.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -2068,7 +2108,7 @@ class _MobileCommunityChatWrapperState
                             ),
                           ),
                           Text(
-                            '${widget.community.memberCount} участн.',
+                            '${comm.memberCount} участн.',
                             style: TextStyle(
                               fontSize: 12,
                               color: palette.subtext,
@@ -2077,7 +2117,7 @@ class _MobileCommunityChatWrapperState
                         ],
                       ),
                     ),
-                    if (widget.community.canManageCommunity)
+                    if (comm.canManageCommunity)
                       _SidebarIconChip(
                         icon: const iconoir.Settings(width: 17, height: 17),
                         tooltip: 'Настройки',
@@ -2107,10 +2147,10 @@ class _MobileCommunityChatWrapperState
                                 _buildDrawerChannelTile(context, ch, palette))
                             .toList(),
                       ),
-                    for (final cat in widget.community.categories) ...[
+                    for (final cat in comm.categories) ...[
                       Builder(
                         builder: (context) {
-                          final catChannels = widget.community.channels
+                          final catChannels = comm.channels
                               .where((c) => c.categoryId == cat.id)
                               .toList();
                           if (catChannels.isEmpty) {
@@ -2144,7 +2184,7 @@ class _MobileCommunityChatWrapperState
                 key: ValueKey('mobile_wb_${_activeChannel.id}'),
                 roomId: _activeChannel.id,
                 chatId: _activeChannel.id,
-                title: '${widget.community.name} • ${_activeChannel.name}',
+                title: '${comm.name} • ${_activeChannel.name}',
                 onClose: () => Navigator.of(context).maybePop(),
               ),
             )
@@ -2152,15 +2192,15 @@ class _MobileCommunityChatWrapperState
               key: ValueKey('mobile_comm_${_activeChannel.id}'),
               chatId: _activeChannel.id,
               groupName: '# ${_activeChannel.name}',
-              groupAvatar: widget.community.avatarUrl,
+              groupAvatar: comm.avatarUrl,
               initialIsForum: _activeChannel.isForum,
-              communityName: widget.community.name,
+              communityName: comm.name,
               communityReadOnly: isReadOnly,
               communityReadOnlyReason: readOnlyReason,
               onOpenCommunityChannels: () =>
                   _scaffoldKey.currentState?.openDrawer(),
               onOpenCommunityMembers: widget.onOpenMembers,
-              onOpenCommunitySettings: widget.community.canManageCommunity
+              onOpenCommunitySettings: comm.canManageCommunity
                   ? widget.onOpenSettings
                   : null,
             ),
