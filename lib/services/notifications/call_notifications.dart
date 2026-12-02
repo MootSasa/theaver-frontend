@@ -7,9 +7,9 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../l10n/app_localizations.dart';
 import 'message_notification_presenter.dart';
 import 'notification_channels.dart';
-import 'notification_images.dart';
 
 /// Incoming / missed call system notifications (Android, iOS, macOS).
 /// Shared by the main isolate and the push background isolate.
@@ -54,13 +54,25 @@ class CallNotifications {
     } catch (_) {}
   }
 
-  static String titleFor({required bool isVideo, required bool isGroup}) => isVideo
-      ? (isGroup ? 'Групповой видеозвонок' : 'Входящий видеозвонок')
-      : (isGroup ? 'Групповой звонок' : 'Входящий звонок');
+  static bool get _isEn {
+    final code = AppLocalizations.current?.locale.languageCode;
+    if (code != null && code.isNotEmpty) return code.toLowerCase().startsWith('en');
+    return !kIsWeb && Platform.localeName.toLowerCase().startsWith('en');
+  }
+
+  static String titleFor({required bool isVideo, required bool isGroup}) {
+    if (_isEn) {
+      return isVideo
+          ? (isGroup ? 'Group video call' : 'Incoming video call')
+          : (isGroup ? 'Group call' : 'Incoming call');
+    }
+    return isVideo
+        ? (isGroup ? 'Групповой видеозвонок' : 'Входящий видеозвонок')
+        : (isGroup ? 'Групповой звонок' : 'Входящий звонок');
+  }
 
   /// Shows the incoming call notification: full-screen intent on a locked
-  /// screen, heads-up with "Принять"/"Отклонить" otherwise (also in foreground —
-  /// there is no custom in-app call banner anymore).
+  /// screen, heads-up with "Принять"/"Отклонить" otherwise.
   static Future<void> showIncoming(
     FlutterLocalNotificationsPlugin plugin, {
     required Map<String, dynamic> payload,
@@ -68,6 +80,7 @@ class CallNotifications {
     String? callerAvatar,
     bool isVideo = false,
     bool isGroup = false,
+    bool soundEnabled = true,
   }) async {
     if (_isAndroid) {
       try {
@@ -81,59 +94,16 @@ class CallNotifications {
       return;
     }
 
-    FilePathAndroidBitmap? largeIcon;
-    if (_isAndroid && callerAvatar != null && callerAvatar.isNotEmpty) {
-      final path = await downloadOrGetCachedAvatar(callerAvatar);
-      if (path != null) largeIcon = FilePathAndroidBitmap(path);
-    }
-
+    final isEn = _isEn;
     final title = titleFor(isVideo: isVideo, isGroup: isGroup);
-    final body = '$callerName звонит вам';
+    final body = isEn ? '$callerName is calling you' : '$callerName звонит вам';
 
-    final android = AndroidNotificationDetails(
-      NotificationChannels.incomingCalls,
-      NotificationChannels.label(NotificationChannels.incomingCalls),
-      channelDescription: NotificationChannels.description(NotificationChannels.incomingCalls),
-      importance: Importance.max,
-      priority: Priority.max,
-      icon: '@drawable/ic_notification',
-      color: const Color(0xFF2ECC71),
-      largeIcon: largeIcon,
-      autoCancel: false,
-      ongoing: true,
-      onlyAlertOnce: true,
-      fullScreenIntent: true,
-      category: AndroidNotificationCategory.call,
-      visibility: NotificationVisibility.public,
-      timeoutAfter: 45000,
-      playSound: true,
-      enableVibration: true,
-      vibrationPattern: Int64List.fromList(<int>[0, 500, 400, 500, 400, 500, 400, 500]),
-      actions: const <AndroidNotificationAction>[
-        AndroidNotificationAction(
-          'accept_call',
-          'Принять',
-          showsUserInterface: true,
-          cancelNotification: true,
-          titleColor: Color(0xFF2ECC71),
-        ),
-        AndroidNotificationAction(
-          'decline_call',
-          'Отклонить',
-          showsUserInterface: true,
-          cancelNotification: true,
-          titleColor: Color(0xFFE74C3C),
-        ),
-      ],
-    );
-    // Critical alerts require a special Apple entitlement; time-sensitive does not
-    // (only the "Time Sensitive Notifications" capability).
-    const darwin = DarwinNotificationDetails(
+    final darwin = DarwinNotificationDetails(
       presentAlert: true,
       presentBanner: true,
       presentList: true,
       presentBadge: false,
-      presentSound: true,
+      presentSound: soundEnabled,
       interruptionLevel: InterruptionLevel.timeSensitive,
       categoryIdentifier: MessageNotificationPresenter.darwinCallCategory,
     );
@@ -142,7 +112,7 @@ class CallNotifications {
         incomingCallId,
         title,
         body,
-        NotificationDetails(android: android, iOS: darwin, macOS: darwin),
+        NotificationDetails(iOS: darwin, macOS: darwin),
         payload: jsonEncode(payload),
       );
     } catch (e) {
@@ -159,13 +129,15 @@ class CallNotifications {
     try {
       await plugin.cancel(incomingCallId);
     } catch (_) {}
-    if (_isAndroid) {
+    if (_isAndroid || (!kIsWeb && Platform.isIOS)) {
       try {
         await _nativeNotifications.invokeMethod('cancelCall', {
           'call_id': callId ?? '',
           'chat_id': chatId ?? '',
         });
       } catch (_) {}
+    }
+    if (_isAndroid) {
       try {
         await _native.invokeMethod('cancelCallNotifications', {
           'call_id': callId ?? '',
@@ -182,7 +154,10 @@ class CallNotifications {
     required String callKey,
     bool isVideo = false,
   }) async {
-    final title = isVideo ? 'Пропущенный видеозвонок' : 'Пропущенный звонок';
+    final isEn = _isEn;
+    final title = isEn
+        ? (isVideo ? 'Missed video call' : 'Missed call')
+        : (isVideo ? 'Пропущенный видеозвонок' : 'Пропущенный звонок');
     final android = AndroidNotificationDetails(
       NotificationChannels.missedCalls,
       NotificationChannels.label(NotificationChannels.missedCalls),
@@ -194,13 +169,13 @@ class CallNotifications {
       autoCancel: true,
       onlyAlertOnce: true,
       category: AndroidNotificationCategory.missedCall,
-      actions: const <AndroidNotificationAction>[
+      actions: <AndroidNotificationAction>[
         AndroidNotificationAction(
           'callback_missed_call',
-          'Перезвонить',
+          isEn ? 'Call back' : 'Перезвонить',
           showsUserInterface: true,
           cancelNotification: true,
-          titleColor: Color(0xFF5B7FFF),
+          titleColor: const Color(0xFFD97E1A),
         ),
       ],
     );

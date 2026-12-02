@@ -302,6 +302,8 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
     for (final chat in unreadChats) {
       if (chat.unreadCount > 0) {
         unawaited(ChatService.markMessagesAsRead(chatId: chat.id));
+      } else if (chat.unreadCount == -1) {
+        unawaited(ChatService.unmarkChatUnread(chat.id));
       }
     }
   }
@@ -447,8 +449,13 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
 
     final db = _db();
     final ids = deletable.map((c) => c.id).toList();
+    UnreadCountProvider? unreadProvider;
+    try {
+      unreadProvider = context.read<UnreadCountProvider>();
+    } catch (_) {}
     for (final id in ids) {
       DraftService().cancelPendingPublish(id);
+      unreadProvider?.clear(id);
     }
     await db.batchDeleteChats(ids);
     if (_isSelectMode) _exitSelectMode();

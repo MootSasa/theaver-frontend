@@ -54,47 +54,68 @@ class DesktopTrayService with TrayListener, WindowListener {
   static const MethodChannel _appIconChannel =
       MethodChannel('app.theaver.messenger/app_icon');
 
-  /// Извлекает иконку приложения из assets во временную/системную директорию
-  /// для передачи абсолютного пути в Win32/X11 API trayManager и нативное окно.
+  /// Извлекает иконку приложения из assets в директорию поддержки приложения
+  /// для передачи канонического пути в Win32/GTK/AppKit API и системный трей.
   Future<String> _resolveTrayIconPath([String? iconId]) async {
     try {
       final isWin = Platform.isWindows;
       final variant =
           AppIconVariant.byId(iconId ?? AppIconService.instance.activeIconId);
       final assetKey = isWin ? variant.icoAssetPath : variant.squircleAssetPath;
-      final fileName =
-          isWin ? 'tray_icon_${variant.id}.ico' : 'tray_icon_${variant.id}.png';
+      // v2 suffix invalidates legacy PNG-only .ico caches from earlier builds.
+      final fileName = isWin
+          ? 'app_icon_v2_${variant.id}.ico'
+          : 'app_icon_v2_${variant.id}.png';
 
       final appSupportDir = await getApplicationSupportDirectory();
-      final targetFile = File('${appSupportDir.path}/$fileName');
+      final sep = Platform.pathSeparator;
+      final basePath = appSupportDir.path.endsWith(sep)
+          ? appSupportDir.path.substring(0, appSupportDir.path.length - 1)
+          : appSupportDir.path;
+      final targetFile = File('$basePath$sep$fileName');
 
       if (!await targetFile.exists() || (await targetFile.length()) == 0) {
         final byteData = await rootBundle.load(assetKey);
-        final bytes = byteData.buffer.asUint8List(byteData.offsetInBytes, byteData.lengthInBytes);
+        final bytes = byteData.buffer
+            .asUint8List(byteData.offsetInBytes, byteData.lengthInBytes);
         await targetFile.writeAsBytes(bytes, flush: true);
       }
       return targetFile.path;
     } catch (e) {
       debugPrint('DesktopTrayService: failed to resolve tray icon path: $e');
       if (Platform.isWindows) {
-        return 'windows/runner/resources/app_icon.ico';
+        return r'windows\runner\resources\app_icon.ico';
       }
       return '';
     }
   }
 
-  Future<void> _updateNativeWindowIcon(String iconPath) async {
+  Future<void> _updateNativeWindowIcon(
+    String iconPath, {
+    required String iconId,
+    bool updateShortcuts = true,
+  }) async {
     if (iconPath.isEmpty) return;
+    final bool isDefault = iconId == AppIconVariant.defaultIconId;
     try {
       if (Platform.isWindows) {
         await _appIconChannel.invokeMethod<dynamic>(
           'setWindowIcon',
-          {'icoPath': iconPath},
+          {
+            'icoPath': iconPath,
+            'iconId': iconId,
+            'isDefault': isDefault,
+            'updateShortcuts': updateShortcuts,
+          },
         );
       } else if (Platform.isLinux || Platform.isMacOS) {
         await _appIconChannel.invokeMethod<dynamic>(
           'setWindowIcon',
-          {'pngPath': iconPath},
+          {
+            'pngPath': iconPath,
+            'iconId': iconId,
+            'isDefault': isDefault,
+          },
         );
       }
     } catch (e) {
@@ -102,13 +123,14 @@ class DesktopTrayService with TrayListener, WindowListener {
     }
   }
 
-  /// Обновляет иконку системного трея и окна ОС для выбранного варианта [iconId].
+  /// Обновляет иконку системного трея, окна ОС и ярлыков для [iconId].
   Future<void> updateAppIcon(String iconId) async {
     if (kIsWeb ||
         (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS)) {
       return;
     }
-    final iconPath = await _resolveTrayIconPath(iconId);
+    final variant = AppIconVariant.byId(iconId);
+    final iconPath = await _resolveTrayIconPath(variant.id);
     if (iconPath.isEmpty) return;
     if (_isInitialized) {
       try {
@@ -117,7 +139,11 @@ class DesktopTrayService with TrayListener, WindowListener {
         debugPrint('DesktopTrayService: updateAppIcon tray warning: $e');
       }
     }
-    await _updateNativeWindowIcon(iconPath);
+    await _updateNativeWindowIcon(
+      iconPath,
+      iconId: variant.id,
+      updateShortcuts: true,
+    );
   }
 
   /// Инициализация управления окном и треем
@@ -138,7 +164,17 @@ class DesktopTrayService with TrayListener, WindowListener {
         title: 'Theaver',
       );
 
+      final activeIconId = AppIconService.instance.activeIconId;
+      final iconPath = await _resolveTrayIconPath(activeIconId);
+
       await windowManager.waitUntilReadyToShow(windowOptions, () async {
+        if (iconPath.isNotEmpty) {
+          await _updateNativeWindowIcon(
+            iconPath,
+            iconId: activeIconId,
+            updateShortcuts: true,
+          );
+        }
         await windowManager.show();
         await windowManager.focus();
       });
@@ -150,7 +186,6 @@ class DesktopTrayService with TrayListener, WindowListener {
       // Инициализируем системный трей
       trayManager.addListener(this);
 
-      final iconPath = await _resolveTrayIconPath();
       if (iconPath.isNotEmpty) {
         try {
           await trayManager.setIcon(iconPath);
@@ -158,7 +193,11 @@ class DesktopTrayService with TrayListener, WindowListener {
         } catch (e) {
           debugPrint('DesktopTrayService: setIcon warning: $e');
         }
-        await _updateNativeWindowIcon(iconPath);
+        await _updateNativeWindowIcon(
+          iconPath,
+          iconId: activeIconId,
+          updateShortcuts: false,
+        );
       }
 
       final menu = Menu(
@@ -198,13 +237,26 @@ class DesktopTrayService with TrayListener, WindowListener {
     }
   }
 
-  /// Обновляет счётчик непрочитанных в подсказке системного трея.
+  /// Обновляет счётчик непрочитанных в подсказке системного трея, заголовке
+  /// окна и нативном бейдже панели задач (Windows ITaskbarList3 / Linux Unity LauncherEntry).
   Future<void> updateUnreadBadge(int count) async {
     if (kIsWeb || (!Platform.isWindows && !Platform.isLinux && !Platform.isMacOS)) return;
     if (!_isInitialized || count == _lastBadgeCount) return;
     _lastBadgeCount = count;
     try {
       await trayManager.setToolTip(count > 0 ? 'Theaver ($count)' : 'Theaver');
+      await windowManager.setTitle(count > 0 ? '($count) Theaver' : 'Theaver');
+      if (Platform.isWindows) {
+        await _appIconChannel.invokeMethod<dynamic>(
+          'setTaskbarBadge',
+          {'count': count},
+        );
+      } else if (Platform.isLinux) {
+        await _appIconChannel.invokeMethod<dynamic>(
+          'setLauncherBadge',
+          {'count': count},
+        );
+      }
     } catch (e) {
       debugPrint('DesktopTrayService: updateUnreadBadge warning: $e');
     }
@@ -243,13 +295,12 @@ class DesktopTrayService with TrayListener, WindowListener {
   @override
   void onTrayIconMouseDown() async {
     final isVisible = await windowManager.isVisible();
-    if (isVisible) {
+    final isMinimized = await windowManager.isMinimized();
+    if (isVisible && !isMinimized) {
       NotificationService().onAppPause();
       await windowManager.hide();
     } else {
-      await windowManager.show();
-      await windowManager.focus();
-      NotificationService().onAppResume();
+      await showAndFocusWindow();
     }
   }
 
@@ -262,8 +313,7 @@ class DesktopTrayService with TrayListener, WindowListener {
   void onTrayMenuItemClick(MenuItem menuItem) async {
     switch (menuItem.key) {
       case 'show_window':
-        await windowManager.show();
-        await windowManager.focus();
+        await showAndFocusWindow();
         break;
       case 'quit_app':
         await windowManager.setPreventClose(false);

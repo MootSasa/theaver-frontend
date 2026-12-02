@@ -958,9 +958,10 @@ class GlobalNotificationSettings {
   final bool callVibration;
   final String? callRingtone;
 
-  // Упоминания
+  // Упоминания, ключевые слова и реакции
   final bool mentionsNotifications;
   final bool keywordsNotifications;
+  final bool reactionsNotifications;
 
   // Поведение и бейдж
   final bool badgeEnabled;
@@ -983,6 +984,12 @@ class GlobalNotificationSettings {
 
   // Глобальные ключевые слова для уведомлений
   final List<String> globalKeywords;
+
+  // Режим «Не беспокоить» (тихие часы)
+  final bool dndEnabled;
+  final int dndStartMinute; // минуты от 00:00 (по умолчанию 23:00 = 1380)
+  final int dndEndMinute; // минуты от 00:00 (по умолчанию 08:00 = 480)
+  final int dndTimezoneOffsetMinutes;
 
   GlobalNotificationSettings({
     this.notificationsEnabled = true,
@@ -1007,6 +1014,7 @@ class GlobalNotificationSettings {
     this.callRingtone,
     this.mentionsNotifications = true,
     this.keywordsNotifications = false,
+    this.reactionsNotifications = true,
     this.badgeEnabled = true,
     this.badgeMode = BadgeMode.messages,
     this.popupEnabled = true,
@@ -1017,7 +1025,23 @@ class GlobalNotificationSettings {
     this.repeatNotifications = 0,
     this.keepArchivedUnmuted = false,
     this.globalKeywords = const [],
+    this.dndEnabled = false,
+    this.dndStartMinute = 1380,
+    this.dndEndMinute = 480,
+    this.dndTimezoneOffsetMinutes = 0,
   });
+
+  /// Returns true when [now] (in local time) falls inside the configured Quiet Hours window.
+  bool isWithinDND([DateTime? now]) {
+    if (!dndEnabled) return false;
+    final t = now ?? DateTime.now();
+    final cur = t.hour * 60 + t.minute;
+    final start = ((dndStartMinute % 1440) + 1440) % 1440;
+    final end = ((dndEndMinute % 1440) + 1440) % 1440;
+    if (start == end) return true;
+    if (start < end) return cur >= start && cur < end;
+    return cur >= start || cur < end;
+  }
 
   factory GlobalNotificationSettings.defaults() => GlobalNotificationSettings();
 
@@ -1044,6 +1068,7 @@ class GlobalNotificationSettings {
     'callRingtone': callRingtone,
     'mentionsNotifications': mentionsNotifications,
     'keywordsNotifications': keywordsNotifications,
+    'reactionsNotifications': reactionsNotifications,
     'badgeEnabled': badgeEnabled,
     'badgeMode': badgeMode.index,
     'popupEnabled': popupEnabled,
@@ -1054,6 +1079,10 @@ class GlobalNotificationSettings {
     'repeatNotifications': repeatNotifications,
     'keepArchivedUnmuted': keepArchivedUnmuted,
     'globalKeywords': globalKeywords,
+    'dndEnabled': dndEnabled,
+    'dndStartMinute': dndStartMinute,
+    'dndEndMinute': dndEndMinute,
+    'dndTimezoneOffsetMinutes': dndTimezoneOffsetMinutes,
   };
 
   Map<String, dynamic> toServerJson() => {
@@ -1079,6 +1108,7 @@ class GlobalNotificationSettings {
     'call_ringtone': callRingtone ?? '',
     'mentions_notifications': mentionsNotifications,
     'keywords_notifications': keywordsNotifications,
+    'reactions_notifications': reactionsNotifications,
     'badge_enabled': badgeEnabled,
     'badge_mode': badgeMode == BadgeMode.chats ? 'chats' : 'messages',
     'popup_enabled': popupEnabled,
@@ -1091,6 +1121,10 @@ class GlobalNotificationSettings {
     'repeat_notifications': repeatNotifications,
     'keep_archived_unmuted': keepArchivedUnmuted,
     'global_keywords': globalKeywords,
+    'dnd_enabled': dndEnabled,
+    'dnd_start_minute': dndStartMinute,
+    'dnd_end_minute': dndEndMinute,
+    'dnd_timezone_offset_minutes': dndTimezoneOffsetMinutes,
   };
 
   factory GlobalNotificationSettings.fromJson(Map<String, dynamic> json) {
@@ -1118,6 +1152,7 @@ class GlobalNotificationSettings {
       callRingtone: json['callRingtone'] ?? json['call_ringtone'],
       mentionsNotifications: json['mentionsNotifications'] ?? json['mentions_notifications'] ?? true,
       keywordsNotifications: json['keywordsNotifications'] ?? json['keywords_notifications'] ?? false,
+      reactionsNotifications: json['reactionsNotifications'] ?? json['reactions_notifications'] ?? true,
       badgeEnabled: json['badgeEnabled'] ?? json['badge_enabled'] ?? true,
       badgeMode: _parseBadgeMode(json['badgeMode'] ?? json['badge_mode']),
       popupEnabled: json['popupEnabled'] ?? json['popup_enabled'] ?? true,
@@ -1131,6 +1166,11 @@ class GlobalNotificationSettings {
       globalKeywords: rawKeywords is List
           ? rawKeywords.map((e) => e.toString()).toList()
           : const [],
+      dndEnabled: json['dndEnabled'] ?? json['dnd_enabled'] ?? false,
+      dndStartMinute: (json['dndStartMinute'] ?? json['dnd_start_minute'] ?? 1380) as int,
+      dndEndMinute: (json['dndEndMinute'] ?? json['dnd_end_minute'] ?? 480) as int,
+      dndTimezoneOffsetMinutes:
+          (json['dndTimezoneOffsetMinutes'] ?? json['dnd_timezone_offset_minutes'] ?? 0) as int,
     );
   }
 
@@ -1212,6 +1252,7 @@ class GlobalNotificationSettings {
     String? callRingtone,
     bool? mentionsNotifications,
     bool? keywordsNotifications,
+    bool? reactionsNotifications,
     bool? badgeEnabled,
     BadgeMode? badgeMode,
     bool? popupEnabled,
@@ -1222,6 +1263,10 @@ class GlobalNotificationSettings {
     int? repeatNotifications,
     bool? keepArchivedUnmuted,
     List<String>? globalKeywords,
+    bool? dndEnabled,
+    int? dndStartMinute,
+    int? dndEndMinute,
+    int? dndTimezoneOffsetMinutes,
   }) {
     return GlobalNotificationSettings(
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
@@ -1246,6 +1291,7 @@ class GlobalNotificationSettings {
       callRingtone: callRingtone ?? this.callRingtone,
       mentionsNotifications: mentionsNotifications ?? this.mentionsNotifications,
       keywordsNotifications: keywordsNotifications ?? this.keywordsNotifications,
+      reactionsNotifications: reactionsNotifications ?? this.reactionsNotifications,
       badgeEnabled: badgeEnabled ?? this.badgeEnabled,
       badgeMode: badgeMode ?? this.badgeMode,
       popupEnabled: popupEnabled ?? this.popupEnabled,
@@ -1256,6 +1302,11 @@ class GlobalNotificationSettings {
       repeatNotifications: repeatNotifications ?? this.repeatNotifications,
       keepArchivedUnmuted: keepArchivedUnmuted ?? this.keepArchivedUnmuted,
       globalKeywords: globalKeywords ?? this.globalKeywords,
+      dndEnabled: dndEnabled ?? this.dndEnabled,
+      dndStartMinute: dndStartMinute ?? this.dndStartMinute,
+      dndEndMinute: dndEndMinute ?? this.dndEndMinute,
+      dndTimezoneOffsetMinutes:
+          dndTimezoneOffsetMinutes ?? this.dndTimezoneOffsetMinutes,
     );
   }
 }
@@ -1325,7 +1376,8 @@ class ChatNotificationSettings {
       previewEnabled: json['previewEnabled'] as bool? ?? json['preview_enabled'] as bool?,
       soundEnabled: json['soundEnabled'] ?? json['sound_enabled'],
       soundUri: json['soundUri'] ?? json['sound_uri'],
-      vibration: json['vibration'] != null
+      vibration: (json['vibration'] != null &&
+              json['vibration'].toString().trim().isNotEmpty)
           ? GlobalNotificationSettings._parseVibration(json['vibration'])
           : null,
       mentionsOnly: json['mentionsOnly'] ?? json['mentions_only'] ?? false,

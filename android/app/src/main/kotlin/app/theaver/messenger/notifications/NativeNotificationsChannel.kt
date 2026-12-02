@@ -29,7 +29,13 @@ object NativeNotificationsChannel {
     private var channel: MethodChannel? = null
     private var appContextRef: Context? = null
     private var pendingTapPayload: String? = null
+    private val tapLock = Any()
     private val main = Handler(Looper.getMainLooper())
+
+    fun detach() {
+        channel?.setMethodCallHandler(null)
+        channel = null
+    }
 
     fun register(engine: FlutterEngine, context: Context) {
         val appContext = context.applicationContext
@@ -43,13 +49,22 @@ object NativeNotificationsChannel {
             val store = NotificationStore(appContext)
             when (call.method) {
                 "configure" -> {
-                    call.argument<String>("base_url")?.let { store.baseUrl = it }
-                    call.argument<String>("storage_url")?.let { store.storageUrl = it }
-                    store.authToken = call.argument<String>("token") ?: ""
-                    store.userId = call.argument<String>("user_id") ?: ""
-                    call.argument<String>("locale")?.takeIf { it.isNotBlank() }?.let { store.locale = it }
-                    val build = call.argument<Number>("app_build")?.toInt() ?: 0
-                    if (build > 0) store.appBuild = build
+                    val localeChanged = store.configure(
+                        baseUrl = call.argument<String>("base_url"),
+                        storageUrl = call.argument<String>("storage_url"),
+                        token = call.argument<String>("token") ?: "",
+                        userId = call.argument<String>("user_id") ?: "",
+                        deviceId = call.argument<String>("device_id"),
+                        locale = call.argument<String>("locale"),
+                        appBuild = call.argument<Number>("app_build")?.toInt() ?: 0,
+                        badgeEnabled = call.argument<Boolean>("badge_enabled"),
+                    )
+                    if (localeChanged) {
+                        try {
+                            CallNotificationRenderer.ensureChannels(appContext)
+                            ChatNotificationRenderer.refreshLocalizedChannelNames(appContext)
+                        } catch (_: Throwable) {}
+                    }
                     result.success(null)
                 }
                 "showAppUpdateNotification" -> {
@@ -67,11 +82,17 @@ object NativeNotificationsChannel {
                     store.appInForeground = call.argument<Boolean>("foreground") ?: false
                     store.foregroundNotificationsEnabled = call.argument<Boolean>("foreground_enabled") ?: true
                     store.activeChatIds = (call.argument<List<String>>("active_chat_ids") ?: emptyList()).toSet()
+                    call.argument<Boolean>("badge_enabled")?.let { store.badgeEnabled = it }
                     result.success(null)
                 }
                 "showChatNotification" -> {
                     val args = call.arguments as? Map<*, *>
-                    if (args == null) {
+                    val enabled = try {
+                        androidx.core.app.NotificationManagerCompat.from(appContext).areNotificationsEnabled()
+                    } catch (_: Throwable) {
+                        true
+                    }
+                    if (args == null || !enabled) {
                         result.success(false)
                     } else {
                         val data = HashMap<String, String>()
@@ -128,12 +149,38 @@ object NativeNotificationsChannel {
                     result.success(null)
                 }
                 "getInitialTap" -> {
-                    result.success(pendingTapPayload)
-                    pendingTapPayload = null
+                    val consumed = synchronized(tapLock) {
+                        val p = pendingTapPayload
+                        pendingTapPayload = null
+                        p
+                    }
+                    result.success(consumed)
                 }
                 "openAutoStartSettings" -> result.success(AutoStartSettings.open(appContext))
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    /** Forwards a high-priority push payload to Dart while the engine is alive in foreground. */
+    fun forwardPushToDart(data: Map<String, String>): Boolean {
+        val ch = channel ?: return false
+        main.post {
+            try {
+                ch.invokeMethod("onNativePushEvent", HashMap(data))
+            } catch (_: Throwable) {}
+        }
+        return true
+    }
+
+    /** Notifies Dart when the user swipes away a chat notification so repeat reminders are cancelled. */
+    fun notifyChatDismissed(chatId: String) {
+        val ch = channel ?: return
+        if (chatId.isEmpty()) return
+        main.post {
+            try {
+                ch.invokeMethod("onChatDismissed", mapOf("chat_id" to chatId))
+            } catch (_: Throwable) {}
         }
     }
 
@@ -144,26 +191,38 @@ object NativeNotificationsChannel {
         val ctx = context?.applicationContext ?: appContextRef
         val payload = intent.getStringExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)?.also {
             intent.removeExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)
-        } ?: extractHmsTapPayload(intent) ?: return
+        } ?: extractHmsTapPayload(intent) ?: extractLegacyFcmTapPayload(intent) ?: return
         if (ctx != null) {
             try {
                 val obj = JSONObject(payload)
                 if (obj.optString("type") == "incoming_call" && obj.optString("action") == "accept_call") {
-                    CallNotificationRenderer.cancelCall(ctx, obj.optString("call_id"), obj.optString("chat_id"))
+                    CallNotificationRenderer.cancelCall(
+                        ctx,
+                        obj.optString("call_id"),
+                        obj.optString("chat_id"),
+                        clearLockScreenWakeup = false,
+                    )
                 }
             } catch (_: Throwable) {}
         }
         val ch = channel
-        if (ch == null) {
+        synchronized(tapLock) {
             pendingTapPayload = payload
+        }
+        if (ch == null) {
             return
         }
-        // Keep it for getInitialTap too (cold start: Dart may not be listening yet).
-        pendingTapPayload = payload
         main.post {
+            // If Dart already consumed the launch tap via getInitialTap, skip duplicate delivery.
+            val stillPending = synchronized(tapLock) { pendingTapPayload == payload }
+            if (!stillPending) return@post
             ch.invokeMethod("onNotificationTap", mapOf("payload" to payload), object : MethodChannel.Result {
                 override fun success(result: Any?) {
-                    if (result == true) pendingTapPayload = null
+                    if (result == true) {
+                        synchronized(tapLock) {
+                            if (pendingTapPayload == payload) pendingTapPayload = null
+                        }
+                    }
                 }
                 override fun error(code: String, msg: String?, details: Any?) {}
                 override fun notImplemented() {}
@@ -185,11 +244,62 @@ object NativeNotificationsChannel {
             val obj = JSONObject(candidateRaw)
             val msgType = obj.optString("type")
             val hasChatId = obj.has("chat_id") && !obj.isNull("chat_id") && obj.optString("chat_id").isNotEmpty()
-            val isSupportedType = msgType == "new_message" || msgType == "app_update" || msgType == "incoming_call"
+            val isSupportedType = msgType == "new_message" ||
+                msgType == "reaction" ||
+                msgType == "security_alert" ||
+                msgType == "scheduled_reminder" ||
+                msgType == "join_request" ||
+                msgType == "chat_invite" ||
+                msgType == "contact_added" ||
+                msgType == "channel_live_started" ||
+                msgType == "app_update" ||
+                msgType == "incoming_call"
             if (!hasChatId && !isSupportedType) return null
             intent.removeExtra("data")
             intent.removeExtra("msg_data")
+            intent.removeExtra("msg_id")
+            intent.removeExtra("hms_push_data")
             candidateRaw
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** Fallback for OS-rendered FCM notifications carrying flat string extras (e.g. legacy push_render='os'). */
+    private fun extractLegacyFcmTapPayload(intent: Intent): String? {
+        val extras = intent.extras ?: return null
+        val msgType = extras.getString("type")?.trim().orEmpty()
+        val chatId = extras.getString("chat_id")?.trim().orEmpty()
+        val hasGoogleMsgId = extras.containsKey("google.message_id") || extras.containsKey("gcm.message_id")
+        val isSupportedType = msgType == "new_message" ||
+            msgType == "reaction" ||
+            msgType == "security_alert" ||
+            msgType == "scheduled_reminder" ||
+            msgType == "join_request" ||
+            msgType == "chat_invite" ||
+            msgType == "contact_added" ||
+            msgType == "channel_live_started" ||
+            msgType == "app_update" ||
+            msgType == "incoming_call"
+        if (!hasGoogleMsgId || (!isSupportedType && chatId.isEmpty())) return null
+        return try {
+            val obj = JSONObject()
+            val keysToCopy = listOf(
+                "type", "chat_id", "chat_name", "chat_type", "is_group", "is_channel",
+                "sender_id", "sender_name", "message_id", "id", "call_id", "topic_id",
+                "thread_root_message_id", "action", "latest_version", "latest_build",
+                "download_url", "is_force",
+            )
+            for (k in keysToCopy) {
+                val v = extras.getString(k)
+                if (!v.isNullOrEmpty()) {
+                    obj.put(k, v)
+                    intent.removeExtra(k)
+                }
+            }
+            intent.removeExtra("google.message_id")
+            intent.removeExtra("gcm.message_id")
+            if (obj.length() > 0) obj.toString() else null
         } catch (_: Throwable) {
             null
         }
@@ -214,22 +324,27 @@ object NativeNotificationsChannel {
         }
         main.postDelayed(timeoutRunnable, timeoutMs)
         main.post {
-            ch.invokeMethod("onNotificationTap", mapOf("payload" to payload), object : MethodChannel.Result {
-                override fun success(result: Any?) {
-                    main.removeCallbacks(timeoutRunnable)
-                    if (settled.compareAndSet(false, true)) {
-                        if (result == true) onHandled() else onUnhandled()
+            try {
+                ch.invokeMethod("onNotificationTap", mapOf("payload" to payload), object : MethodChannel.Result {
+                    override fun success(result: Any?) {
+                        main.removeCallbacks(timeoutRunnable)
+                        if (settled.compareAndSet(false, true)) {
+                            if (result == true) onHandled() else onUnhandled()
+                        }
                     }
-                }
-                override fun error(code: String, msg: String?, details: Any?) {
-                    main.removeCallbacks(timeoutRunnable)
-                    if (settled.compareAndSet(false, true)) onUnhandled()
-                }
-                override fun notImplemented() {
-                    main.removeCallbacks(timeoutRunnable)
-                    if (settled.compareAndSet(false, true)) onUnhandled()
-                }
-            })
+                    override fun error(code: String, msg: String?, details: Any?) {
+                        main.removeCallbacks(timeoutRunnable)
+                        if (settled.compareAndSet(false, true)) onUnhandled()
+                    }
+                    override fun notImplemented() {
+                        main.removeCallbacks(timeoutRunnable)
+                        if (settled.compareAndSet(false, true)) onUnhandled()
+                    }
+                })
+            } catch (_: Throwable) {
+                main.removeCallbacks(timeoutRunnable)
+                if (settled.compareAndSet(false, true)) onUnhandled()
+            }
         }
     }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'database/app_database.dart';
 import 'websocket_service.dart';
 import 'chat_service.dart';
+import 'community_service.dart';
 import 'notification_service.dart';
 import 'settings_service.dart';
 
@@ -13,6 +14,13 @@ import 'settings_service.dart';
 ///   2. Initial load from server API (getChats)
 ///   3. Optimistic local updates (increment on new_message, decrement on mark-as-read)
 class UnreadCountProvider extends ChangeNotifier {
+  static UnreadCountProvider? _activeInstance;
+  static UnreadCountProvider? get activeInstance => _activeInstance;
+
+  UnreadCountProvider() {
+    _activeInstance = this;
+  }
+
   final WebSocketService _wsService = WebSocketService();
 
   /// Map of chatId -> unreadCount
@@ -95,12 +103,27 @@ class UnreadCountProvider extends ChangeNotifier {
     return total;
   }
 
-  /// Get number of chats with unread messages for a specific filter
-  int getUnreadChatCountForFilter(bool Function(String chatId, String chatType) matchesFilter) {
+  /// Get unread count for a specific folder/tab filter, optionally honoring
+  /// muted-chat filtering and badge mode (`chats` vs `messages`).
+  int getUnreadChatCountForFilter(
+    bool Function(String chatId, String chatType) matchesFilter, {
+    bool includeMutedChats = true,
+    BadgeMode badgeMode = BadgeMode.chats,
+    bool Function(String chatId, String? chatType)? isMutedResolver,
+  }) {
     int count = 0;
     _counts.forEach((chatId, unreadCount) {
-      // We need chat type info here — the caller should pass it
-      if (unreadCount > 0 || unreadCount == -1) count++;
+      if (unreadCount <= 0 && unreadCount != -1) return;
+      final cType = _chatTypes[chatId] ?? 'private';
+      if (!matchesFilter(chatId, cType)) return;
+      if (!includeMutedChats && (isMutedResolver?.call(chatId, cType) ?? false)) {
+        return;
+      }
+      if (badgeMode == BadgeMode.messages) {
+        count += unreadCount == -1 ? 1 : unreadCount;
+      } else {
+        count += 1;
+      }
     });
     return count;
   }
@@ -146,24 +169,43 @@ class UnreadCountProvider extends ChangeNotifier {
     _wsService.unsubscribe(WebSocketEventType.unreadCountUpdated, _onUnreadCountUpdated);
     _wsService.unsubscribe(WebSocketEventType.newMessage, _onNewMessage);
     _wsService.unsubscribe(WebSocketEventType.chatUnreadMarked, _onChatUnreadMarked);
+    _wsService.unsubscribe(WebSocketEventType.chatDeleted, _onChatDeletedOrCleared);
+    _wsService.unsubscribe(WebSocketEventType.chatHistoryCleared, _onChatDeletedOrCleared);
     // Subscribe to WebSocket events
     _wsSubscription = _wsService.eventStream.listen(_handleWebSocketEvent);
     _wsService.subscribe(WebSocketEventType.unreadCountUpdated, _onUnreadCountUpdated);
     _wsService.subscribe(WebSocketEventType.newMessage, _onNewMessage);
     _wsService.subscribe(WebSocketEventType.chatUnreadMarked, _onChatUnreadMarked);
+    _wsService.subscribe(WebSocketEventType.chatDeleted, _onChatDeletedOrCleared);
+    _wsService.subscribe(WebSocketEventType.chatHistoryCleared, _onChatDeletedOrCleared);
   }
 
   /// Load counts from the server (getChats API returns unread_count per chat)
   void loadFromChats(List<Chat> chats) {
+    // Preserve synthetic community_<id> entries (managed by CommunityService / MainScreen)
+    // so concurrent _loadChats() never wipes community badges or persisted -1 markers.
+    final preservedCounts = <String, int>{};
+    final preservedTypes = <String, String>{};
+    for (final entry in _counts.entries) {
+      if (entry.key.startsWith('community_')) {
+        preservedCounts[entry.key] = entry.value;
+        preservedTypes[entry.key] = _chatTypes[entry.key] ?? 'community';
+      }
+    }
     _counts.clear();
     _chatTypes.clear();
     _knownChatIds.clear();
     _hasLoadedInitialChats = true;
+    _counts.addAll(preservedCounts);
+    _chatTypes.addAll(preservedTypes);
+    _knownChatIds.addAll(preservedCounts.keys);
     for (final chat in chats) {
       _knownChatIds.add(chat.id);
       _chatTypes[chat.id] = chat.chatType;
       if (chat.unreadCount > 0 || chat.unreadCount == -1) {
         _counts[chat.id] = chat.unreadCount;
+      } else {
+        _counts.remove(chat.id);
       }
     }
     _safeNotify();
@@ -181,10 +223,15 @@ class UnreadCountProvider extends ChangeNotifier {
   }
 
   /// Set count for a specific chat (from server response)
-  void setCount(String chatId, int count) {
-    if (chatId.isEmpty) return;
+  void setCount(String chatId, int count, {String? chatType}) {
+    if (chatId.isEmpty || CommunityService.isCommunityChannelId(chatId)) return;
     final safeCount = _normalizeCount(count);
     _knownChatIds.add(chatId);
+    if (chatType != null && chatType.isNotEmpty) {
+      _chatTypes[chatId] = chatType;
+    } else if (chatId.startsWith('community_')) {
+      _chatTypes[chatId] = 'community';
+    }
     if (safeCount == 0) {
       _counts.remove(chatId);
     } else {
@@ -196,8 +243,12 @@ class UnreadCountProvider extends ChangeNotifier {
 
   /// Optimistically increment unread count for a chat (when new message arrives)
   void increment(String chatId) {
-    // Don't increment if user has this chat open in any tile
-    if (chatId.isEmpty || isChatOpen(chatId)) return;
+    // Don't increment if user has this chat open in any tile or for raw community channel IDs
+    if (chatId.isEmpty ||
+        isChatOpen(chatId) ||
+        CommunityService.isCommunityChannelId(chatId)) {
+      return;
+    }
     _knownChatIds.add(chatId);
     final current = _counts[chatId] ?? 0;
     final nextCount = current == -1 ? 1 : current + 1;
@@ -208,7 +259,11 @@ class UnreadCountProvider extends ChangeNotifier {
 
   /// Optimistically decrement unread count for a chat (when messages marked as read)
   void decrement(String chatId, int count) {
-    if (chatId.isEmpty || count <= 0) return;
+    if (chatId.isEmpty ||
+        count <= 0 ||
+        CommunityService.isCommunityChannelId(chatId)) {
+      return;
+    }
     _knownChatIds.add(chatId);
     final current = _counts[chatId] ?? 0;
     if (current == -1) {
@@ -237,11 +292,48 @@ class UnreadCountProvider extends ChangeNotifier {
 
   /// Clear unread count for a chat (optimistically)
   void clear(String chatId) {
-    if (chatId.isEmpty) return;
+    if (chatId.isEmpty || CommunityService.isCommunityChannelId(chatId)) return;
     _knownChatIds.add(chatId);
     _counts.remove(chatId);
     _persistCountToDb(chatId, 0);
     NotificationService().cancelChatNotifications(chatId);
+    _safeNotify();
+  }
+
+  /// Removes a synthetic `community_<id>` entry completely from unread tracking
+  /// without writing back to Drift (used when a community is deleted/left).
+  void removeCommunity(String communityChatId) {
+    if (communityChatId.isEmpty) return;
+    final removedCount = _counts.remove(communityChatId) != null;
+    final removedType = _chatTypes.remove(communityChatId) != null;
+    final removedKnown = _knownChatIds.remove(communityChatId);
+    NotificationService().cancelChatNotifications(communityChatId);
+    if (removedCount || removedType || removedKnown) {
+      _safeNotify();
+    }
+  }
+
+  /// Removes any `community_*` entries not present in [activeCommunityChatIds],
+  /// preventing ghost unread badges when communities are deleted, left, or removed.
+  void pruneStaleCommunities(Set<String> activeCommunityChatIds) {
+    final staleKeys = <String>{
+      ..._counts.keys.where(
+        (k) => k.startsWith('community_') && !activeCommunityChatIds.contains(k),
+      ),
+      ..._chatTypes.keys.where(
+        (k) => k.startsWith('community_') && !activeCommunityChatIds.contains(k),
+      ),
+      ..._knownChatIds.where(
+        (k) => k.startsWith('community_') && !activeCommunityChatIds.contains(k),
+      ),
+    };
+    if (staleKeys.isEmpty) return;
+    for (final key in staleKeys) {
+      _counts.remove(key);
+      _chatTypes.remove(key);
+      _knownChatIds.remove(key);
+      NotificationService().cancelChatNotifications(key);
+    }
     _safeNotify();
   }
 
@@ -253,34 +345,39 @@ class UnreadCountProvider extends ChangeNotifier {
   /// Handle unread_count_updated from server — AUTHORITATIVE source
   void _onUnreadCountUpdated(WebSocketEvent event) {
     final chatId = event.data['chat_id']?.toString();
+    if (chatId == null || chatId.isEmpty) return;
+    // Individual community channel unread counts are aggregated into `community_<id>`
+    // so tracking raw channel IDs here would double-count them in total badges.
+    if (CommunityService.isCommunityChannelId(chatId)) return;
     final rawCount = event.data['unread_count'];
     final unreadCount = _normalizeCount(
       rawCount is num ? rawCount.toInt() : (int.tryParse(rawCount?.toString() ?? '') ?? 0),
     );
 
-    if (chatId != null && chatId.isNotEmpty) {
-      _knownChatIds.add(chatId);
-      if (unreadCount == 0) {
-        _counts.remove(chatId);
-        NotificationService().cancelChatNotifications(chatId);
-      } else {
-        _counts[chatId] = unreadCount;
-      }
-      _persistCountToDb(chatId, unreadCount);
-      _safeNotify();
+    _knownChatIds.add(chatId);
+    if (unreadCount == 0) {
+      _counts.remove(chatId);
+      NotificationService().cancelChatNotifications(chatId);
+    } else {
+      _counts[chatId] = unreadCount;
     }
+    _persistCountToDb(chatId, unreadCount);
+    _safeNotify();
   }
 
   /// Handle new_message — authoritative count is managed by unread_count_updated event
   void _onNewMessage(WebSocketEvent event) {
     final chatId = event.data['chat_id']?.toString();
     if (chatId == null || chatId.isEmpty) return;
+    if (CommunityService.isCommunityChannelId(chatId)) return;
 
     // If payload contains authoritative unread_count, apply it.
     // Do NOT blindly increment here, as the server broadcasts unread_count_updated
     // with the exact count from PostgreSQL on every new message.
     if (event.data.containsKey('unread_count') && event.data['unread_count'] is num) {
       final unreadCount = _normalizeCount((event.data['unread_count'] as num).toInt());
+      // Preserve manual "marked unread" (-1) if a zero count arrives from new_message.
+      if (unreadCount == 0 && _counts[chatId] == -1) return;
       _knownChatIds.add(chatId);
       if (unreadCount == 0) {
         _counts.remove(chatId);
@@ -292,9 +389,26 @@ class UnreadCountProvider extends ChangeNotifier {
     }
   }
 
-  void _onChatUnreadMarked(WebSocketEvent event) {
+  void _onChatDeletedOrCleared(WebSocketEvent event) {
     final chatId = event.data['chat_id']?.toString();
     if (chatId == null || chatId.isEmpty) return;
+    final existed = _counts.remove(chatId) != null;
+    if (event.type == WebSocketEventType.chatDeleted) {
+      _chatTypes.remove(chatId);
+    }
+    NotificationService().cancelChatNotifications(chatId);
+    if (existed) {
+      _safeNotify();
+    }
+  }
+
+  void _onChatUnreadMarked(WebSocketEvent event) {
+    final chatId = event.data['chat_id']?.toString();
+    if (chatId == null ||
+        chatId.isEmpty ||
+        CommunityService.isCommunityChannelId(chatId)) {
+      return;
+    }
     final marked = event.data['is_marked_unread'] == true;
     _knownChatIds.add(chatId);
     final current = _counts[chatId] ?? 0;
@@ -314,7 +428,7 @@ class UnreadCountProvider extends ChangeNotifier {
 
   void _persistCountToDb(String chatId, int count) {
     try {
-      AppDatabase().updateUnreadCount(chatId, count);
+      AppDatabase().updateUnreadCount(chatId, count).catchError((_) {});
     } catch (_) {}
   }
 
@@ -333,11 +447,16 @@ class UnreadCountProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (identical(_activeInstance, this)) {
+      _activeInstance = null;
+    }
     _disposed = true;
     _wsSubscription?.cancel();
     _wsService.unsubscribe(WebSocketEventType.unreadCountUpdated, _onUnreadCountUpdated);
     _wsService.unsubscribe(WebSocketEventType.newMessage, _onNewMessage);
     _wsService.unsubscribe(WebSocketEventType.chatUnreadMarked, _onChatUnreadMarked);
+    _wsService.unsubscribe(WebSocketEventType.chatDeleted, _onChatDeletedOrCleared);
+    _wsService.unsubscribe(WebSocketEventType.chatHistoryCleared, _onChatDeletedOrCleared);
     super.dispose();
   }
 }

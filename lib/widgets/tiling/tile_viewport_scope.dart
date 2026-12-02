@@ -7,6 +7,7 @@ import 'trackpad_swipe_back_indicator.dart';
 class _TileViewportInherited extends InheritedWidget {
   final String tileId;
   final bool isChatTile;
+  final bool isVisible;
   final Size tileSize;
   final EdgeInsets tileViewInsets;
   final bool hasTopNeighbor;
@@ -15,6 +16,7 @@ class _TileViewportInherited extends InheritedWidget {
   const _TileViewportInherited({
     required this.tileId,
     required this.isChatTile,
+    required this.isVisible,
     required this.tileSize,
     required this.tileViewInsets,
     required this.hasTopNeighbor,
@@ -26,6 +28,7 @@ class _TileViewportInherited extends InheritedWidget {
   bool updateShouldNotify(_TileViewportInherited oldWidget) {
     return oldWidget.tileId != tileId ||
         oldWidget.isChatTile != isChatTile ||
+        oldWidget.isVisible != isVisible ||
         oldWidget.tileSize != tileSize ||
         oldWidget.tileViewInsets != tileViewInsets ||
         oldWidget.hasTopNeighbor != hasTopNeighbor ||
@@ -45,6 +48,7 @@ class _TileViewportInherited extends InheritedWidget {
 class TileViewportScope extends StatelessWidget {
   final String tileId;
   final bool isChatTile;
+  final bool isVisible;
   final bool hasTopNeighbor;
   final bool hasBottomNeighbor;
   final double? bottomDistanceFromWindow;
@@ -54,6 +58,7 @@ class TileViewportScope extends StatelessWidget {
     super.key,
     required this.tileId,
     required this.isChatTile,
+    this.isVisible = true,
     this.hasTopNeighbor = false,
     this.hasBottomNeighbor = false,
     this.bottomDistanceFromWindow,
@@ -71,6 +76,13 @@ class TileViewportScope extends StatelessWidget {
             .dependOnInheritedWidgetOfExactType<_TileViewportInherited>()
             ?.isChatTile ??
         false;
+  }
+
+  static bool isTileVisibleOf(BuildContext context) {
+    return context
+            .dependOnInheritedWidgetOfExactType<_TileViewportInherited>()
+            ?.isVisible ??
+        true;
   }
 
   static bool hasTopNeighborOf(BuildContext context) {
@@ -162,6 +174,7 @@ class TileViewportScope extends StatelessWidget {
         return _TileViewportInherited(
           tileId: tileId,
           isChatTile: isChatTile,
+          isVisible: isVisible,
           tileSize: tileSize,
           tileViewInsets: effectiveViewInsets,
           hasTopNeighbor: hasTopNeighbor,

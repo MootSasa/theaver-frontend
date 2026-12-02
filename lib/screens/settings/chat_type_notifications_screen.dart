@@ -254,17 +254,17 @@ class ChatTypeNotificationsScreen extends StatelessWidget {
                           },
                         ),
                       ),
-                      if (category == ChatCategory.groupChats)
-                        AdaptiveSwitchListTile(
-                          title: Text(l10n.translate('notifications_mentions')),
-                          subtitle: Text(l10n.translate('notifications_mentions_desc')),
-                          value: s.mentionsNotifications,
-                          onChanged: (val) {
-                            HapticUtils.selection();
-                            provider.updateGlobalSettings(mentionsNotifications: val);
-                          },
-                        ),
                     ],
+                    if (category == ChatCategory.groupChats)
+                      AdaptiveSwitchListTile(
+                        title: Text(l10n.translate('notifications_mentions')),
+                        subtitle: Text(l10n.translate('notifications_mentions_desc')),
+                        value: s.mentionsNotifications,
+                        onChanged: (val) {
+                          HapticUtils.selection();
+                          provider.updateGlobalSettings(mentionsNotifications: val);
+                        },
+                      ),
                   ],
                 ),
 

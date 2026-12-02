@@ -14,7 +14,9 @@ import 'package:uuid/uuid.dart';
 import '../../config/app_config.dart';
 import '../account_manager.dart';
 import '../contacts_service.dart';
+import '../settings_service.dart';
 import '../update_service.dart';
+import '../websocket_service.dart';
 import 'call_notifications.dart';
 import 'message_notification_presenter.dart';
 import 'notification_channels.dart';
@@ -26,13 +28,14 @@ import 'notification_payload.dart';
 Future<FlutterLocalNotificationsPlugin> initBackgroundNotificationsPlugin() async {
   final plugin = FlutterLocalNotificationsPlugin();
   await plugin.initialize(
-    InitializationSettings(
-      android: const AndroidInitializationSettings('@drawable/ic_notification'),
+    const InitializationSettings(
+      android: AndroidInitializationSettings('@drawable/ic_notification'),
       iOS: DarwinInitializationSettings(
         requestAlertPermission: false,
         requestBadgePermission: false,
         requestSoundPermission: false,
-        notificationCategories: MessageNotificationPresenter.darwinCategories(),
+        // On iOS AppDelegate registers localized categories; passing [] avoids overwriting them.
+        notificationCategories: <DarwinNotificationCategory>[],
       ),
     ),
   );
@@ -79,12 +82,18 @@ void hmsMessagingBackgroundHandler(hms.RemoteMessage message) async {
 Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
   final msgType = data['type']?.toString() ?? '';
 
-  // On Android chat messages, read receipts, and app updates are rendered/cancelled
-  // by the native TheaverFirebaseMessagingService / TheaverHmsMessageService (single renderer
-  // for all notifications); rendering them here would duplicate them.
+  // On Android chat messages, reactions, alerts, read receipts, and app updates are
+  // rendered/cancelled natively by TheaverFirebaseMessagingService / TheaverHmsMessageService.
   if (!kIsWeb &&
       Platform.isAndroid &&
       (msgType == 'new_message' ||
+          msgType == 'reaction' ||
+          msgType == 'channel_live_started' ||
+          msgType == 'scheduled_reminder' ||
+          msgType == 'join_request' ||
+          msgType == 'security_alert' ||
+          msgType == 'chat_invite' ||
+          msgType == 'contact_added' ||
           msgType == 'read_status_updated' ||
           msgType == 'message_deleted' ||
           msgType == 'message_edited' ||
@@ -95,6 +104,11 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
   }
 
   final plugin = await initBackgroundNotificationsPlugin();
+  try {
+    await SettingsService().init();
+  } catch (_) {}
+  final gs = SettingsService().notificationSettings;
+  final isEnBg = Platform.localeName.toLowerCase().startsWith('en');
 
   switch (msgType) {
     case 'call_ended':
@@ -105,12 +119,13 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       );
       return;
     case 'channel_live_started':
+      if (!gs.notificationsEnabled || !gs.channelNotifications) return;
       final liveChatId = payloadString(data, const ['chat_id']);
       if (liveChatId.isEmpty) return;
       final liveTitle = payloadString(
         data,
         const ['chat_title', 'chat_name', 'caller_name'],
-        'Канал',
+        isEnBg ? 'Channel' : 'Канал',
       );
       final liveAvatar =
           payloadString(data, const ['caller_avatar', 'avatar_url']);
@@ -118,11 +133,12 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
         chatId: liveChatId,
         chatName: liveTitle,
         senderName: '',
-        text: 'Прямой эфир начался',
+        text: isEnBg ? 'Live stream started' : 'Прямой эфир начался',
         senderId: payloadString(data, const ['caller_id']),
         avatarUrl: liveAvatar.isNotEmpty ? liveAvatar : null,
         isChannel: true,
         messageType: 'system',
+        notificationType: 'channel_live_started',
       );
       final liveKey = NotificationDedupStore.keyFor(
         kind: 'live',
@@ -134,12 +150,16 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       await MessageNotificationPresenter(plugin).present(liveNotif);
       return;
     case 'incoming_call':
+      if (!gs.notificationsEnabled || !gs.callNotifications) return;
       final callId = data['call_id']?.toString() ?? '';
       if (!await CallNotifications.markCallShown(callId)) return;
       await _initContactsForBackground();
       final callerId = payloadString(data, const ['caller_id']).trim();
-      final rawCallerName =
-          payloadString(data, const ['caller_name', 'chat_name'], 'Входящий звонок');
+      final rawCallerName = payloadString(
+        data,
+        const ['caller_name', 'chat_name'],
+        isEnBg ? 'Incoming call' : 'Входящий звонок',
+      );
       final rawCallerAvatar =
           payloadString(data, const ['caller_avatar', 'avatar_url']);
       final isVideo =
@@ -181,6 +201,7 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
         callerAvatar: resolvedCallerAvatar,
         isVideo: isVideo,
         isGroup: isGroup,
+        soundEnabled: gs.callSound && gs.callRingtone != 'none',
       );
       return;
     case 'read_status_updated':
@@ -233,25 +254,57 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       await NotificationHistoryStore.editMessage(editChatId, editMsgId, editText);
       return;
     case 'new_message':
+    case 'reaction':
+    case 'security_alert':
+    case 'scheduled_reminder':
+    case 'join_request':
+    case 'chat_invite':
+    case 'contact_added':
+      if (msgType != 'security_alert' && !gs.notificationsEnabled) return;
+      if (msgType == 'reaction' && !gs.reactionsNotifications) return;
       // Legacy data-only chat push (no notification block): render it ourselves.
       final rawMsg = ChatMessageNotification.fromPush(data);
       if (rawMsg == null) return;
+      final eff = SettingsService().getEffectiveChatSettings(
+        rawMsg.chatId,
+        chatType: rawMsg.resolvedChatType,
+      );
+      if (msgType != 'security_alert' &&
+          msgType != 'scheduled_reminder' &&
+          eff.isMuted &&
+          !(rawMsg.isMention && gs.mentionsNotifications)) {
+        return;
+      }
       await _initContactsForBackground();
       final m = _applyBackgroundContactOverrides(rawMsg, rawData: data);
       final key = NotificationDedupStore.keyFor(
-          kind: 'msg', chatId: m.chatId, messageId: m.messageId, fallbackText: m.text);
+          kind: msgType == 'reaction' ? 'react' : 'msg',
+          chatId: m.chatId,
+          messageId: m.messageId,
+          fallbackText: m.text);
       if (await NotificationDedupStore().checkAndMark(key)) return;
-      await MessageNotificationPresenter(plugin).present(m);
+      await MessageNotificationPresenter(plugin).present(
+        m,
+        options: MessagePresentationOptions(
+          showPreview: eff.previewEnabled && !payloadBool(data['preview_hidden']),
+          soundEnabled: !m.isSilent && !m.soundDisabled && eff.soundEnabled,
+          vibrationEnabled: !m.isSilent && eff.vibration != VibrationPattern.none,
+        ),
+      );
       return;
     case 'app_update':
       final latestVersion = data['latest_version']?.toString().trim() ?? '';
       final latestBuild = data['latest_build']?.toString().trim() ?? '';
       final dedupKey = 'app_update_${latestBuild.isNotEmpty ? latestBuild : latestVersion}';
       if (await NotificationDedupStore().checkAndMark(dedupKey)) return;
-      final title = latestVersion.isNotEmpty
-          ? 'Доступна версия $latestVersion'
-          : 'Доступно обновление Theaver';
-      final langCode = Platform.localeName.toLowerCase().startsWith('ru') ? 'ru' : 'en';
+      final title = isEnBg
+          ? (latestVersion.isNotEmpty
+              ? 'Version $latestVersion available'
+              : 'Theaver update available')
+          : (latestVersion.isNotEmpty
+              ? 'Доступна версия $latestVersion'
+              : 'Доступно обновление Theaver');
+      final langCode = isEnBg ? 'en' : 'ru';
       final rawNotes = data['release_notes']?.toString().trim() ?? '';
       final cleanNotes = AppUpdateInfo.extractPlainSummary(
         rawNotes,
@@ -260,7 +313,9 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       );
       final body = cleanNotes.isNotEmpty
           ? cleanNotes
-          : 'Нажмите, чтобы загрузить и установить обновление';
+          : (isEnBg
+              ? 'Tap to download and install the update'
+              : 'Нажмите, чтобы загрузить и установить обновление');
       await plugin.show(
         9402,
         title,
@@ -314,6 +369,19 @@ Future<bool> handleMessageNotificationAction(NotificationResponse response) asyn
     return true;
   }
 
+  final topicIdStr = payload['topic_id']?.toString().trim() ?? '';
+  final topicId = int.tryParse(topicIdStr);
+  final threadRootStr = payload['thread_root_message_id']?.toString().trim() ?? '';
+  final threadRootId = int.tryParse(threadRootStr);
+  final queryParams = <String>[
+    if (topicId != null && topicId > 0) 'topic_id=$topicId',
+    if (threadRootId != null && threadRootId > 0) 'thread_root_message_id=$threadRootId',
+  ];
+  final readQuery = queryParams.isNotEmpty ? '?${queryParams.join('&')}' : '';
+  final deviceId = WebSocketService.extractDeviceIdFromJwt(token) ??
+      AccountManager().currentDeviceId ??
+      '';
+
   if (actionId == MessageNotificationPresenter.actionReply) {
     final text = (response.input ?? '').trim();
     if (text.isEmpty) return true;
@@ -324,21 +392,35 @@ Future<bool> handleMessageNotificationAction(NotificationResponse response) asyn
         'content': text,
         'message_type': 'text',
         'local_id': const Uuid().v4(),
+        if (topicId != null && topicId > 0) 'topic_id': topicId,
+        if (threadRootId != null && threadRootId > 0)
+          'thread_root_message_id': threadRootId,
       },
+      deviceId: deviceId,
     );
     if (ok) {
       // Sending a message marks the chat as read on the server as well.
-      await _post('${AppConfig.baseUrl}/api/chats/$chatId/messages/read', token, null);
+      await _post(
+        '${AppConfig.baseUrl}/api/chats/$chatId/messages/read$readQuery',
+        token,
+        null,
+        deviceId: deviceId,
+      );
       await presenter.appendOwnReply(tapPayload: payload, text: text);
-    } else {
-      await presenter.appendOwnReply(tapPayload: payload, text: '⚠️ Не отправлено: $text');
     }
     return true;
   }
 
   // mark_read
-  await _post('${AppConfig.baseUrl}/api/chats/$chatId/messages/read', token, null);
-  await presenter.cancelChat(chatId);
+  final marked = await _post(
+    '${AppConfig.baseUrl}/api/chats/$chatId/messages/read$readQuery',
+    token,
+    null,
+    deviceId: deviceId,
+  );
+  if (marked) {
+    await presenter.cancelChat(chatId);
+  }
   return true;
 }
 
@@ -471,7 +553,12 @@ Future<String?> _authToken() async {
   }
 }
 
-Future<bool> _post(String url, String token, Map<String, dynamic>? body) async {
+Future<bool> _post(
+  String url,
+  String token,
+  Map<String, dynamic>? body, {
+  String deviceId = '',
+}) async {
   try {
     final response = await http
         .post(
@@ -479,6 +566,7 @@ Future<bool> _post(String url, String token, Map<String, dynamic>? body) async {
           headers: <String, String>{
             'Content-Type': 'application/json',
             'Authorization': 'Bearer $token',
+            if (deviceId.isNotEmpty) 'X-Device-ID': deviceId,
           },
           body: body != null ? jsonEncode(body) : null,
         )

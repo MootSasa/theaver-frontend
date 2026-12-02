@@ -30,7 +30,11 @@ class SoundPreviewService {
   }
 
   /// Проигрывает предпрослушивание звука по id. Для `'none'` останавливает текущее воспроизведение.
-  Future<void> preview(String? soundId, {bool isRingtone = false}) async {
+  Future<void> preview(
+    String? soundId, {
+    bool isRingtone = false,
+    bool loop = false,
+  }) async {
     final assetPath = assetForSoundId(soundId, isRingtone: isRingtone);
     if (assetPath == null) {
       await stop();
@@ -40,6 +44,7 @@ class SoundPreviewService {
     try {
       _player ??= AudioPlayer();
       await _player!.stop();
+      await _player!.setLoopMode(loop ? LoopMode.one : LoopMode.off);
       await _player!.setAsset(assetPath);
       await _player!.play();
     } catch (e) {

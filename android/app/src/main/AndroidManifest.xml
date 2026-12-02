@@ -10,9 +10,8 @@
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 <uses-permission android:name="android.permission.VIBRATE"/>
 <uses-permission android:name="android.permission.WAKE_LOCK"/>
-<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING"/>
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
@@ -30,7 +29,6 @@
 <uses-permission android:name="android.permission.CAMERA"/>
 <uses-permission android:name="android.permission.RECORD_AUDIO"/>
 <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-<uses-permission android:name="android.permission.AUDIO_CAPTURE"/>
 <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
 <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
 <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
@@ -410,13 +408,13 @@ android:networkSecurityConfig="@xml/network_security_config">
         <!-- Background Keep-Alive Service for persistent WebSocket connection -->
         <service
             android:name=".KeepAliveService"
-            android:foregroundServiceType="dataSync"
+            android:foregroundServiceType="remoteMessaging"
             android:exported="false" />
 
         <!-- Foreground Service for active voice/video calls and screen sharing (MediaProjection) -->
         <service
             android:name=".CallForegroundService"
-            android:foregroundServiceType="phoneCall|microphone|camera|mediaProjection|dataSync"
+            android:foregroundServiceType="phoneCall|microphone|camera|mediaProjection"
             android:exported="false" />
 
         <!-- Chat notifications are rendered natively (avatar, history, reply/read actions)
@@ -424,6 +422,9 @@ android:networkSecurityConfig="@xml/network_security_config">
              everything that is not a chat message back to the plugins. -->
         <service
             android:name="io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingService"
+            tools:node="remove" />
+        <receiver
+            android:name="io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingReceiver"
             tools:node="remove" />
         <service
             android:name=".notifications.TheaverFirebaseMessagingService"
@@ -465,6 +466,8 @@ android:networkSecurityConfig="@xml/network_security_config">
     <queries>
         <package android:name="com.google.android.gms" />
         <package android:name="com.huawei.hwid" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.hihonor.systemmanager" />
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

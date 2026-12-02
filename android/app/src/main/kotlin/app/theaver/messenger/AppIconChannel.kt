@@ -1,8 +1,11 @@
 package app.theaver.messenger
 
+import android.app.Activity
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -69,6 +72,9 @@ object AppIconChannel {
                             prefs.edit()
                                 .putString(KEY_PENDING_ICON, iconId)
                                 .apply()
+                        }
+                        MainActivity.getCurrentActivity()?.let { activity ->
+                            activity.runOnUiThread { applyTaskDescription(activity, iconId) }
                         }
                         result.success(true)
                     } catch (e: Exception) {
@@ -157,5 +163,43 @@ object AppIconChannel {
         }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getString(KEY_APPLIED_ICON, DEFAULT_ICON_ID) ?: DEFAULT_ICON_ID
+    }
+
+    fun applyCurrentTaskDescription(activity: Activity) {
+        try {
+            val prefs = activity.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val activeId = prefs.getString(KEY_PENDING_ICON, null)
+                ?.takeIf { ALL_ICON_IDS.contains(it) }
+                ?: resolveEnabledIconId(activity.applicationContext)
+            applyTaskDescription(activity, activeId)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to apply initial task description icon", e)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun applyTaskDescription(activity: Activity, iconId: String) {
+        try {
+            val resName = if (iconId == DEFAULT_ICON_ID) {
+                "ic_launcher"
+            } else {
+                "ic_launcher_$iconId"
+            }
+            val resId = activity.resources.getIdentifier(resName, "mipmap", activity.packageName)
+            if (resId == 0) return
+            val td = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ActivityManager.TaskDescription.Builder()
+                    .setLabel("Theaver")
+                    .setIcon(resId)
+                    .build()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ActivityManager.TaskDescription("Theaver", resId)
+            } else {
+                return
+            }
+            activity.setTaskDescription(td)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to update task description icon for $iconId", e)
+        }
     }
 }

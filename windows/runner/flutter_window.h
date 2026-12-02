@@ -38,6 +38,7 @@ class FlutterWindow : public Win32Window {
       app_icon_channel_;
   HICON custom_small_icon_ = nullptr;
   HICON custom_big_icon_ = nullptr;
+  HICON taskbar_badge_icon_ = nullptr;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

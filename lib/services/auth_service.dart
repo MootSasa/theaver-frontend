@@ -425,6 +425,7 @@ class AuthService {
 
       try {
         await NotificationService().cancelAllNotifications();
+        await NotificationService().removeAllCustomChatChannels();
       } catch (_) {}
 
       BrowserVaultAuthGate.instance.invalidateGrant();
@@ -469,10 +470,15 @@ class AuthService {
         debugPrint('Logout: error clearing local storage: $e');
       }
 
-      // 4. Remote network cleanup in background with short timeout so it never blocks UI
+      // 4. Clear native notification auth synchronously before remote cleanup
+      //    so background push/actions never reuse the revoked session token.
+      await NotificationService().clearNativeNotificationsAuth();
       if (token != null) {
         NotificationService()
-            .unregisterPushToken(authToken: token, deviceId: deviceId)
+            .unregisterPushToken(
+              authToken: token,
+              clearNativeAuth: false,
+            )
             .timeout(const Duration(seconds: 2))
             .catchError((e) {
           debugPrint('Logout: error unregistering push token: $e');
@@ -489,8 +495,6 @@ class AuthService {
           debugPrint('Logout: error notifying server: $e');
           return http.Response('', 500);
         });
-      } else {
-        await NotificationService().clearNativeNotificationsAuth();
       }
     } catch (e) {
       debugPrint('Logout error: $e');
@@ -560,6 +564,7 @@ class AuthService {
       try {
         await NotificationService().clearNativeNotificationsAuth();
         await NotificationService().cancelAllNotifications();
+        await NotificationService().removeAllCustomChatChannels();
       } catch (_) {}
 
       // 2. Clear local SQLite database and media cache
@@ -2651,6 +2656,11 @@ class AuthService {
 
   /// Sync current app locale to active backend device session (for localized server emails/pushes).
   static Future<void> syncSessionLocale(String locale) async {
+    unawaited(
+      NotificationService().configureNativeNotifications(
+        localeOverride: locale,
+      ),
+    );
     try {
       final token = await getToken();
       if (token == null || token.isEmpty) return;

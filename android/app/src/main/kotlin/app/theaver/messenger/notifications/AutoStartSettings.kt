@@ -31,6 +31,9 @@ object AutoStartSettings {
                     context.startActivity(intent)
                     return true
                 }
+                // Fallback for OEMs that restrict PackageManager visibility despite <queries>.
+                context.startActivity(intent)
+                return true
             } catch (_: Throwable) {
             }
         }

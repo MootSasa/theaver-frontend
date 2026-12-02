@@ -52,5 +52,7 @@
 -keep class com.huawei.hms.availableupdate.** { *; }
 -dontwarn com.huawei.hms.availableupdate.**
 
-# Firebase Cloud Messaging
+# Firebase Cloud Messaging & Google Play Services availability reflection
 -keep class com.google.firebase.messaging.** { *; }
+-keep class com.google.android.gms.common.GoogleApiAvailability { *; }
+-dontwarn com.google.android.gms.common.GoogleApiAvailability

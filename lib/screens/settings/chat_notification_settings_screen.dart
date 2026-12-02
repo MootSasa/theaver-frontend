@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/community_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/settings_service.dart';
@@ -28,12 +29,16 @@ class ChatNotificationSettingsScreen extends StatefulWidget {
   /// Канал (для выбора глобальной вибрации по умолчанию).
   final bool isChannel;
 
+  /// Системный чат уведомлений безопасности.
+  final bool isSystem;
+
   const ChatNotificationSettingsScreen({
     Key? key,
     required this.chatId,
     required this.chatName,
     this.isGroup = false,
     this.isChannel = false,
+    this.isSystem = false,
   }) : super(key: key);
 
   @override
@@ -87,9 +92,11 @@ class _ChatNotificationSettingsScreenState
       BuildContext context, AppLocalizations l10n, ThemeData theme) {
     return Consumer<NotificationSettingsProvider>(
       builder: (context, provider, _) {
-        final chatType = widget.isChannel
-            ? 'channel'
-            : (widget.isGroup ? 'group' : 'private');
+        final chatType = widget.isSystem
+            ? 'system'
+            : (widget.isChannel
+                ? 'channel'
+                : (widget.isGroup ? 'group' : 'private'));
         final chatSettings = provider.getChatSettings(widget.chatId);
         final effective = provider.getEffectiveSettings(
           widget.chatId,
@@ -103,6 +110,8 @@ class _ChatNotificationSettingsScreenState
         final vibration = chatSettings?.vibration;
         final mentionsOnly = chatSettings?.mentionsOnly ?? false;
         final keywords = chatSettings?.keywords ?? <String>[];
+        final supportsMentions = (widget.isGroup && !widget.isChannel) ||
+            CommunityService.isCommunityChannelId(widget.chatId);
 
         return ListView(
           physics: const ClampingScrollPhysics(),
@@ -178,7 +187,7 @@ class _ChatNotificationSettingsScreenState
               trailing: const Icon(Icons.chevron_right, color: Colors.grey),
               onTap: () => _showVibrationPicker(
                 context,
-                vibration ?? VibrationPattern.default_,
+                vibration,
                 (pattern) => _setVibration(provider, pattern),
                 allowUseGlobal: true,
                 l10n: l10n,
@@ -209,22 +218,24 @@ class _ChatNotificationSettingsScreenState
                 ),
             ],
 
-            // === Только упоминания ===
-            _buildSectionHeader(l10n.translate('chat_notif_mentions_section')),
-            AdaptiveSwitchListTile(
-              secondary: const Icon(Icons.alternate_email,
-                  color: Color(0xFF0088CC)),
-              title: Text(l10n.translate('chat_notif_mentions_only')),
-              subtitle: Text(l10n.translate('chat_notif_mentions_only_desc')),
-              value: mentionsOnly,
-              onChanged: (value) {
-                HapticUtils.selection();
-                _updateChatSetting(
-                  provider,
-                  (existing) => existing.copyWith(mentionsOnly: value),
-                );
-              },
-            ),
+            // === Только упоминания (только для групп и каналов сообществ) ===
+            if (supportsMentions) ...[
+              _buildSectionHeader(l10n.translate('chat_notif_mentions_section')),
+              AdaptiveSwitchListTile(
+                secondary: const Icon(Icons.alternate_email,
+                    color: Color(0xFF0088CC)),
+                title: Text(l10n.translate('chat_notif_mentions_only')),
+                subtitle: Text(l10n.translate('chat_notif_mentions_only_desc')),
+                value: mentionsOnly,
+                onChanged: (value) {
+                  HapticUtils.selection();
+                  _updateChatSetting(
+                    provider,
+                    (existing) => existing.copyWith(mentionsOnly: value),
+                  );
+                },
+              ),
+            ],
 
             // === Ключевые слова ===
             _buildSectionHeader(l10n.translate('chat_notif_keywords_section')),
@@ -244,6 +255,18 @@ class _ChatNotificationSettingsScreenState
                 }
               },
             ),
+            if (keywords.isNotEmpty &&
+                !provider.globalSettings.keywordsNotifications)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text(
+                  l10n.translate('chat_notif_keywords_independent_hint'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             if (keywords.isNotEmpty) ...[
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -747,7 +770,7 @@ class _ChatNotificationSettingsScreenState
 
   void _showVibrationPicker(
     BuildContext context,
-    VibrationPattern current,
+    VibrationPattern? current,
     ValueChanged<VibrationPattern?> onChanged, {
     bool allowUseGlobal = false,
     required AppLocalizations l10n,
@@ -766,6 +789,9 @@ class _ChatNotificationSettingsScreenState
               if (allowUseGlobal)
                 ListTile(
                   title: Text(l10n.translate('chat_notif_use_global')),
+                  trailing: current == null
+                      ? const Icon(Icons.check, color: Color(0xFF0088CC))
+                      : null,
                   onTap: () {
                     HapticUtils.selection();
                     // null означает «использовать глобальное»
@@ -795,7 +821,8 @@ class _ChatNotificationSettingsScreenState
       NotificationSettingsProvider provider, List<String> keywords) {
     final text = _keywordController.text.trim();
     if (text.isEmpty) return;
-    if (keywords.contains(text)) {
+    final lower = text.toLowerCase();
+    if (keywords.any((k) => k.trim().toLowerCase() == lower)) {
       _keywordController.clear();
       return;
     }

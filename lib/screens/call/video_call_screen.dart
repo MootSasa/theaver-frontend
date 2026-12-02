@@ -26,6 +26,7 @@ class VideoCallScreen extends StatefulWidget {
   final String? peerUserId;
   final String? peerName;
   final String? peerAvatarUrl;
+  final bool autoEnableVideo;
 
   const VideoCallScreen({
     super.key,
@@ -35,6 +36,7 @@ class VideoCallScreen extends StatefulWidget {
     this.peerUserId,
     this.peerName,
     this.peerAvatarUrl,
+    this.autoEnableVideo = true,
   });
 
   @override
@@ -117,7 +119,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
           callType: 'video',
           isVideo: true,
         );
-      } else if (!provider.isVideoOn && !provider.isTogglingVideo) {
+      } else if (widget.autoEnableVideo &&
+          !provider.isVideoOn &&
+          !provider.isTogglingVideo) {
         provider.toggleVideo();
       }
     });

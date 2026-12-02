@@ -71,6 +71,7 @@ import '../../services/notification_settings_provider.dart';
 import '../../services/screen_protection_service.dart';
 import '../../widgets/chat/forward_chat_picker_sheet.dart';
 import '../../widgets/chat/groups_channels_parity_widgets.dart';
+import 'settings/invite_links_screen.dart';
 import '../../widgets/chat/pinned_message_banner.dart';
 import '../settings/profile_screen.dart';
 import 'settings/channel_stats_screen.dart';
@@ -416,6 +417,9 @@ class _ChannelScreenState extends State<ChannelScreen>
         chat.participants.any((p) =>
             p.id == _currentUserId && (p.role == 'owner' || p.role == 'admin'));
     _isAdmin = _isMember && isAdminRole;
+    if (_isAdmin) {
+      unawaited(_loadPendingJoinRequestsCount());
+    }
     _canPostInChannel = _isMember && chat.canPostInChannel;
     _canEditMessages = isOwner ||
         (_isAdmin && (chat.myAdminPermissions?.canEditMessages ?? false));
@@ -817,7 +821,6 @@ class _ChannelScreenState extends State<ChannelScreen>
         onBuildPlaylist: (id) => _buildPlaylistFrom(id),
       ),
     );
-    NotificationService().addActiveChat(widget.channelId);
 
     _scrollController.addListener(() {
       if (!_scrollController.hasClients || _messages.isEmpty) return;
@@ -903,18 +906,63 @@ class _ChannelScreenState extends State<ChannelScreen>
       }
     });
 
-    // Notify provider that this chat is open (so unread count is not incremented)
+    // Notify provider that this chat is open (only when tile is visible)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       try {
         _unreadCountProvider = context.read<UnreadCountProvider>();
-        _unreadCountProvider?.openChat(widget.channelId);
       } catch (_) {}
-      NotificationService().cancelChatNotifications(widget.channelId, chatTitle: widget.channelName);
+      _isTileVisible = TileViewportScope.isTileVisibleOf(context);
+      _setChatActiveInNotifications(_isTileVisible);
+      if (_isTileVisible) {
+        NotificationService().cancelChatNotifications(widget.channelId, chatTitle: widget.channelName);
+      }
       if (_isDesktopPlatform && (_canPostInChannel || _isAdmin) && _isMyTileActive()) {
         _inputFocusNode.requestFocus();
       }
     });
+  }
+
+  bool _isTileVisible = true;
+  bool _isRegisteredAsActive = false;
+  int _pendingJoinRequestsCount = 0;
+
+  void _setChatActiveInNotifications(bool active) {
+    if (active == _isRegisteredAsActive) return;
+    _isRegisteredAsActive = active;
+    if (active) {
+      if (_unreadCountProvider != null) {
+        _unreadCountProvider!.openChat(widget.channelId);
+      } else {
+        NotificationService().addActiveChat(widget.channelId);
+      }
+    } else {
+      if (_unreadCountProvider != null) {
+        _unreadCountProvider!.closeChat(widget.channelId);
+      } else {
+        NotificationService().removeActiveChat(widget.channelId);
+      }
+    }
+  }
+
+  Future<void> _loadPendingJoinRequestsCount() async {
+    if (!_isAdmin) return;
+    try {
+      final list = await ChatService.getJoinRequests(widget.channelId);
+      if (mounted && list.length != _pendingJoinRequestsCount) {
+        setState(() => _pendingJoinRequestsCount = list.length);
+      }
+    } catch (_) {}
+  }
+
+  void _onJoinRequestsUpdated(WebSocketEvent event) {
+    if (!mounted || !_isAdmin) return;
+    final raw = event.data['pending_join_requests_count'];
+    if (raw is num) {
+      setState(() => _pendingJoinRequestsCount = math.max(0, raw.toInt()));
+    } else {
+      unawaited(_loadPendingJoinRequestsCount());
+    }
   }
 
   bool _isMyTileActive() {
@@ -1384,6 +1432,20 @@ class _ChannelScreenState extends State<ChannelScreen>
     try {
       _unreadCountProvider = context.read<UnreadCountProvider>();
     } catch (_) {}
+    final visible = TileViewportScope.isTileVisibleOf(context);
+    if (visible != _isTileVisible) {
+      _isTileVisible = visible;
+      _setChatActiveInNotifications(visible);
+      if (visible) {
+        NotificationService().cancelChatNotifications(
+          widget.channelId,
+          chatTitle: widget.channelName,
+        );
+        if (_unreadCount > 0) {
+          unawaited(_markMessagesAsRead());
+        }
+      }
+    }
     final tileId = TileViewportScope.maybeTileIdOf(context);
     if (tileId != _registeredTileId) {
       if (_registeredTileId != null) {
@@ -1443,8 +1505,21 @@ class _ChannelScreenState extends State<ChannelScreen>
       onMessageViewsUpdated: (e) => _handleMessageViewsUpdatedData(e.data),
       onPostCommentsUpdated: (e) => _handlePostCommentsUpdatedData(e.data),
       onChatSettingsUpdated: (e) => _handleChatSettingsUpdatedData(e.data),
+      onJoinRequestsUpdated: _onJoinRequestsUpdated,
       onMemberUpdated: _onMemberUpdated,
       onChatDeleted: _onChatDeleted,
+      onChatHistoryCleared: (_) {
+        if (!mounted) return;
+        setState(() {
+          _messages.clear();
+          _pinnedMessages.clear();
+          _pinnedMessage = null;
+          _unreadCount = 0;
+          _showUnreadDivider = false;
+          _firstUnreadMessageId = null;
+          _updateFeedItems();
+        });
+      },
       onReconnect: _triggerSilentSync,
     );
 
@@ -2452,7 +2527,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   Future<void> _markMessagesAsRead() async {
-    if (!_isMember) return;
+    if (!_isMember || !_isTileVisible) return;
     final result = await ChatService.markMessagesAsRead(
       chatId: widget.channelId,
       chatTitle: widget.channelName,
@@ -4747,9 +4822,8 @@ class _ChannelScreenState extends State<ChannelScreen>
 
     // Clear the open chat indicator in the provider
     try {
-      _unreadCountProvider?.closeChat(widget.channelId);
+      _setChatActiveInNotifications(false);
     } catch (_) {}
-    NotificationService().removeActiveChat(widget.channelId);
 
     super.dispose();
   }
@@ -5186,6 +5260,23 @@ class _ChannelScreenState extends State<ChannelScreen>
                       currentUserId: _currentUserId ?? '',
                       isChannel: true,
                     ),
+                    if (_isAdmin && _pendingJoinRequestsCount > 0)
+                      JoinRequestsTopBanner(
+                        pendingCount: _pendingJoinRequestsCount,
+                        onTap: () async {
+                          await Navigator.of(context).push(
+                            SwipeBackPageRoute(
+                              builder: (_) => InviteLinksScreen(
+                                chatId: widget.channelId,
+                                chatType: 'channel',
+                              ),
+                            ),
+                          );
+                          if (mounted) {
+                            unawaited(_loadPendingJoinRequestsCount());
+                          }
+                        },
+                      ),
                     PinnedMessageBanner(
                       message: _pinnedMessage,
                       totalPinnedCount: math.max(1, _pinnedMessages.length),

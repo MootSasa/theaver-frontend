@@ -28,8 +28,10 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.webviewflutter.WebViewFlutterAndroidExternalApi
+import app.theaver.messenger.notifications.CallNotificationRenderer
 import app.theaver.messenger.notifications.ChatNotificationRenderer
 import app.theaver.messenger.notifications.NativeNotificationsChannel
+import app.theaver.messenger.notifications.NotificationStore
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.Collections
@@ -55,6 +57,12 @@ class MainActivity : FlutterFragmentActivity() {
     private var cachedFlutterSurfaceViewRef: WeakReference<SurfaceView>? = null
     private var targetRefreshRateHz: Float = 0f
     private var targetDisplayModeId: Int = 0
+    @Volatile
+    private var pendingScreenShareCaptureArmedAtMs: Long = 0L
+
+    fun armScreenShareCapture() {
+        pendingScreenShareCaptureArmedAtMs = android.os.SystemClock.elapsedRealtime()
+    }
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
@@ -67,6 +75,7 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         currentActivityRef = WeakReference(this)
+        AppIconChannel.applyCurrentTaskDescription(this)
         applyLockScreenFlagsIfNeeded(intent)
         NativeNotificationsChannel.handleIntent(intent, applicationContext)
         applyHighRefreshRate()
@@ -119,9 +128,17 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (!CallForegroundService.isRunning && !CallNotificationRenderer.hasActiveRingingCall()) {
+            enableCallLockScreenWakeup(false)
+        }
         if (!isChangingConfigurations && pendingSoundResult == null) {
             AppIconChannel.applyPendingIfNeeded(applicationContext)
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        NativeNotificationsChannel.detach()
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
@@ -478,8 +495,13 @@ class MainActivity : FlutterFragmentActivity() {
         if (BrowserOtpChannel.handleActivityResult(requestCode, resultCode, data)) {
             return
         }
-        if (resultCode == Activity.RESULT_OK && data != null) {
-            CallForegroundService.promoteToMediaProjection(applicationContext)
+        val armedAt = pendingScreenShareCaptureArmedAtMs
+        if (armedAt > 0L) {
+            pendingScreenShareCaptureArmedAtMs = 0L
+            val withinTtl = (android.os.SystemClock.elapsedRealtime() - armedAt) <= 30_000L
+            if (withinTtl && resultCode == Activity.RESULT_OK && data != null && CallForegroundService.isRunning) {
+                CallForegroundService.promoteToMediaProjection(applicationContext)
+            }
         }
         super.onActivityResult(requestCode, resultCode, data)
     }
@@ -496,13 +518,14 @@ class MainActivity : FlutterFragmentActivity() {
     fun pickNotificationSound(currentUri: String?, result: MethodChannel.Result) {
         pendingSoundResult?.success(mapOf("cancelled" to true))
         pendingSoundResult = result
+        val isEn = NotificationStore(this).locale.startsWith("en", ignoreCase = true)
         try {
             val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
                 putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
                 putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                 putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
                 putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, Settings.System.DEFAULT_NOTIFICATION_URI)
-                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Звук уведомлений")
+                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, if (isEn) "Notification sound" else "Звук уведомлений")
                 val existing: Uri? = when {
                     currentUri == null -> Settings.System.DEFAULT_NOTIFICATION_URI
                     currentUri.isEmpty() -> null
@@ -524,6 +547,7 @@ class MainActivity : FlutterFragmentActivity() {
             result.success(mapOf("cancelled" to true))
             return
         }
+        val isEn = NotificationStore(this).locale.startsWith("en", ignoreCase = true)
         val picked: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
         } else {
@@ -531,16 +555,16 @@ class MainActivity : FlutterFragmentActivity() {
             data.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
         }
         when {
-            picked == null -> result.success(mapOf("cancelled" to false, "uri" to "", "title" to "Без звука"))
+            picked == null -> result.success(mapOf("cancelled" to false, "uri" to "", "title" to if (isEn) "Silent" else "Без звука"))
             picked == Settings.System.DEFAULT_NOTIFICATION_URI ->
-                result.success(mapOf("cancelled" to false, "uri" to null, "title" to "По умолчанию"))
+                result.success(mapOf("cancelled" to false, "uri" to null, "title" to if (isEn) "Default" else "По умолчанию"))
             else -> {
                 val title = try {
                     RingtoneManager.getRingtone(this, picked)?.getTitle(this)
                 } catch (_: Exception) {
                     null
                 }
-                result.success(mapOf("cancelled" to false, "uri" to picked.toString(), "title" to (title ?: "Мелодия")))
+                result.success(mapOf("cancelled" to false, "uri" to picked.toString(), "title" to (title ?: if (isEn) "Ringtone" else "Мелодия")))
             }
         }
     }

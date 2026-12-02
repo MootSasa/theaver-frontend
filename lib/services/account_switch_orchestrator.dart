@@ -118,16 +118,15 @@ class AccountSwitchOrchestrator {
 
       final prevUserId = _accountManager.currentAccount?.userId;
       final prevToken = _accountManager.currentAccount?.token;
-      final prevDeviceId = _accountManager.currentDeviceId;
 
       await NotificationService().cancelAllNotifications();
+      await NotificationService().removeAllCustomChatChannels();
       if (prevToken != null &&
           prevToken.isNotEmpty &&
           !SettingsService().notificationSettings.accountNotifications) {
         unawaited(
           NotificationService().unregisterPushToken(
             authToken: prevToken,
-            deviceId: prevDeviceId,
             clearNativeAuth: false,
           ),
         );
@@ -140,6 +139,7 @@ class AccountSwitchOrchestrator {
           .snapshotAndClearForOutgoingAccount(prevUserId);
 
       await _accountManager.setCurrentAccount(account.userId);
+      await NotificationService().configureNativeNotifications();
       AppDatabase.setActiveUser(account.userId);
       await DraftService().switchAccount(account.userId);
       await ContactsService.switchAccount(account.userId);
@@ -192,6 +192,14 @@ class AccountSwitchOrchestrator {
   ) async {
     final isCurrent = account.userId == _accountManager.currentAccount?.userId;
     if (!isCurrent) {
+      if (account.token.isNotEmpty) {
+        unawaited(
+          NotificationService().unregisterPushToken(
+            authToken: account.token,
+            clearNativeAuth: false,
+          ),
+        );
+      }
       await _accountManager.removeAccount(account.userId);
       await BrowserVaultService.instance.wipeAccountVault(account.userId);
       await BrowserSiteSettingsService.instance.wipeAccount(account.userId);

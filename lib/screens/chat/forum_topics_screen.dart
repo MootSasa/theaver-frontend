@@ -14,6 +14,7 @@ import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/settings/settings_floating_header.dart';
+import '../../widgets/tiling/tile_viewport_scope.dart';
 import 'group_chat_screen.dart';
 
 /// Result returned when [ForumTopicsScreen] is opened from [GroupChatScreen]
@@ -83,6 +84,7 @@ class _ForumTopicsScreenState extends State<ForumTopicsScreen> {
   bool _showSearch = false;
   Timer? _debounce;
   ChatSubscription? _sub;
+  bool _isTileVisible = true;
 
   bool get _isAdmin => widget.myRole == 'owner' || widget.myRole == 'admin';
 
@@ -109,6 +111,24 @@ class _ForumTopicsScreenState extends State<ForumTopicsScreen> {
     _searchController.addListener(_onSearchChanged);
     _bindRealtime();
     unawaited(_loadTopics());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TileViewportScope.isTileVisibleOf(context);
+    if (visible != _isTileVisible) {
+      _isTileVisible = visible;
+      if (visible) {
+        if (_sub == null) {
+          _bindRealtime();
+        }
+        unawaited(_loadTopics(silent: true));
+      } else {
+        _sub?.cancel();
+        _sub = null;
+      }
+    }
   }
 
   @override

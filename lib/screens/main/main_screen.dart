@@ -125,6 +125,7 @@ class _MainScreenState extends State<MainScreen>
   final ScrollController _chatsScrollController = ScrollController();
   static const ValueKey<String> _pageViewKey = ValueKey<String>('main_page_view');
   bool? _lastGlassEnabled;
+  int? _lastReportedBadgeCount;
 
   // Search functionality
   final TextEditingController _searchController = TextEditingController();
@@ -139,8 +140,75 @@ class _MainScreenState extends State<MainScreen>
   List<Chat> _chats = [];
   List<Chat> _archivedChats = [];
   List<Community> _communities = [];
+  bool _communitiesLoaded = false;
   final Set<String> _markedUnreadCommunityIds = <String>{};
   bool _isLoadingChats = true;
+
+  String get _markedUnreadCommunitiesPrefsKey =>
+      'marked_unread_communities_${_currentUserId ?? 'default'}';
+
+  Future<void> _loadMarkedUnreadCommunities() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_markedUnreadCommunitiesPrefsKey) ??
+          const <String>[];
+      if (!mounted) return;
+      setState(() {
+        _markedUnreadCommunityIds
+          ..clear()
+          ..addAll(saved);
+      });
+      _syncMarkedUnreadCommunitiesToProvider();
+    } catch (_) {}
+  }
+
+  Future<void> _saveMarkedUnreadCommunities() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        _markedUnreadCommunitiesPrefsKey,
+        _markedUnreadCommunityIds.toList(),
+      );
+    } catch (_) {}
+  }
+
+  void _onCommunityUnreadChanged() {
+    if (!mounted) return;
+    final cached = CommunityService.getCachedCommunitiesList();
+    setState(() {
+      _communities = cached;
+      _communitiesLoaded = true;
+    });
+    _syncMarkedUnreadCommunitiesToProvider();
+  }
+
+  void _syncMarkedUnreadCommunitiesToProvider() {
+    UnreadCountProvider? unreadProvider;
+    try {
+      unreadProvider = context.read<UnreadCountProvider>();
+    } catch (_) {
+      unreadProvider = UnreadCountProvider.activeInstance;
+    }
+    if (unreadProvider == null) return;
+    if (_communitiesLoaded) {
+      final activeIds = _communities.map((c) => 'community_${c.id}').toSet();
+      unreadProvider.pruneStaleCommunities(activeIds);
+      final staleMarked = _markedUnreadCommunityIds
+          .where((id) => !activeIds.contains(id))
+          .toList();
+      if (staleMarked.isNotEmpty) {
+        _markedUnreadCommunityIds.removeAll(staleMarked);
+        unawaited(_saveMarkedUnreadCommunities());
+      }
+    }
+    for (final comm in _communities) {
+      final syntheticId = 'community_${comm.id}';
+      final effective = comm.totalUnreadCount > 0
+          ? comm.totalUnreadCount
+          : (_markedUnreadCommunityIds.contains(syntheticId) ? -1 : 0);
+      unreadProvider.setCount(syntheticId, effective, chatType: 'community');
+    }
+  }
   StreamSubscription<List<DbChat>>? _chatsStreamSubscription;
   StreamSubscription<List<DbChat>>? _archivedChatsStreamSubscription;
   String? _currentUserId;
@@ -171,8 +239,10 @@ class _MainScreenState extends State<MainScreen>
     if (!mounted) return;
     setState(() {
       _communities = list.where((c) => c.isMember).toList();
+      _communitiesLoaded = true;
       _chats.removeWhere((c) => CommunityService.isCommunityChannelId(c.id));
     });
+    _syncMarkedUnreadCommunitiesToProvider();
   }
 
   Chat _communityToChat(Community c) {
@@ -399,6 +469,7 @@ class _MainScreenState extends State<MainScreen>
     _searchController.addListener(_onSearchChanged);
     DraftService().draftsNotifier.addListener(_onDraftsChanged);
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
+    CommunityService.unreadRevision.addListener(_onCommunityUnreadChanged);
     _accountManager.addListener(_onAccountChanged);
     _folderService.addListener(_onServiceUpdate);
     ChatSwipeService().addListener(_onServiceUpdate);
@@ -487,6 +558,7 @@ class _MainScreenState extends State<MainScreen>
 
     // 3. Загрузка чатов и сообществ (фоновый запрос к серверу)
     _loadChats();
+    unawaited(_loadMarkedUnreadCommunities());
     _loadCommunities();
 
     // 3. WebSocket (параллельно, не блокирует UI)
@@ -943,6 +1015,13 @@ class _MainScreenState extends State<MainScreen>
         : int.tryParse(rawInboxHwm?.toString() ?? '');
 
     if (chatId != null && mounted) {
+      if (CommunityService.isCommunityChannelId(chatId)) {
+        CommunityService.incrementChannelUnread(
+          chatId,
+          absoluteUnread: unreadCount,
+        );
+        return;
+      }
       try {
         context.read<UnreadCountProvider>().setCount(chatId, unreadCount);
       } catch (_) {}
@@ -1165,6 +1244,7 @@ class _MainScreenState extends State<MainScreen>
       if (!_isWsConnected) {
         _wsService.tryReconnect();
         _loadChats();
+        _loadCommunities();
       }
       if (_lastUpdateCheckAt == null ||
           DateTime.now().difference(_lastUpdateCheckAt!) > const Duration(hours: 1)) {
@@ -1215,6 +1295,7 @@ class _MainScreenState extends State<MainScreen>
           try {
             context.read<UnreadCountProvider>().loadFromChats(serverChats);
           } catch (_) {}
+          _syncMarkedUnreadCommunitiesToProvider();
 
           // Удалить из локальной БД устаревшие чаты (например, каналы сообществ),
           // которых больше нет в списке чатов сервера
@@ -1405,6 +1486,7 @@ class _MainScreenState extends State<MainScreen>
     WidgetsBinding.instance.removeObserver(this);
     DraftService().draftsNotifier.removeListener(_onDraftsChanged);
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
+    CommunityService.unreadRevision.removeListener(_onCommunityUnreadChanged);
     _accountManager.removeListener(_onAccountChanged);
     _folderService.removeListener(_onServiceUpdate);
     ChatSwipeService().removeListener(_onServiceUpdate);
@@ -1506,6 +1588,7 @@ class _MainScreenState extends State<MainScreen>
       _activeFilter = 0;
       _chats = [];
       _communities = [];
+      _communitiesLoaded = false;
       _markedUnreadCommunityIds.clear();
       _isLoadingChats = true;
     });
@@ -1517,6 +1600,7 @@ class _MainScreenState extends State<MainScreen>
     _wsService.disconnect();
     _initWebSocket();
     _loadChats();
+    unawaited(_loadMarkedUnreadCommunities());
     _loadCommunities();
     try {
       SyncService().syncFromServer();
@@ -2350,18 +2434,34 @@ class _MainScreenState extends State<MainScreen>
     );
   }
 
-  /// Calculate number of chats with unread messages for a specific filter index
+  /// Calculate unread badge count for a specific folder filter index,
+  /// honoring global badgeMode (chats vs messages) and includeMutedChats.
   int _getUnreadCountForFilter(int filterIndex) {
     final folders = _folderService.folders;
-    if (filterIndex >= 0 && filterIndex < folders.length) {
-      final folder = folders[filterIndex];
-      return _chatsWithCommunities
-          .where((chat) =>
-              folder.matchesChat(chat) &&
-              (chat.unreadCount > 0 || chat.unreadCount == -1))
-          .length;
+    if (filterIndex < 0 || filterIndex >= folders.length) return 0;
+    final folder = folders[filterIndex];
+    NotificationSettingsProvider? notifProvider;
+    try {
+      notifProvider = context.read<NotificationSettingsProvider>();
+    } catch (_) {
+      notifProvider = NotificationSettingsProvider.instance;
     }
-    return 0;
+    final gs = notifProvider.globalSettings;
+    int total = 0;
+    for (final chat in _chatsWithCommunities) {
+      if (!folder.matchesChat(chat)) continue;
+      if (chat.unreadCount <= 0 && chat.unreadCount != -1) continue;
+      if (!gs.includeMutedChats &&
+          notifProvider.isChatMuted(chat.id, chatType: chat.chatType)) {
+        continue;
+      }
+      if (gs.badgeMode == BadgeMode.messages) {
+        total += chat.unreadCount == -1 ? 1 : chat.unreadCount;
+      } else {
+        total += 1;
+      }
+    }
+    return total;
   }
 
   void _openArchivedChatsScreen() {
@@ -2412,6 +2512,8 @@ class _MainScreenState extends State<MainScreen>
     for (final chat in unread) {
       if (chat.unreadCount > 0) {
         unawaited(ChatService.markMessagesAsRead(chatId: chat.id));
+      } else if (chat.unreadCount == -1) {
+        unawaited(ChatService.unmarkChatUnread(chat.id));
       }
     }
   }
@@ -3256,10 +3358,18 @@ class _MainScreenState extends State<MainScreen>
             }
           });
         }
+        unawaited(_saveMarkedUnreadCommunities());
+        try {
+          context.read<UnreadCountProvider>().setCount(chat.id, 0);
+        } catch (_) {}
       } else if (mounted) {
         setState(() {
           _markedUnreadCommunityIds.add(chat.id);
         });
+        unawaited(_saveMarkedUnreadCommunities());
+        try {
+          context.read<UnreadCountProvider>().setCount(chat.id, -1);
+        } catch (_) {}
       }
       return;
     }
@@ -3608,9 +3718,14 @@ class _MainScreenState extends State<MainScreen>
       final ids = nonCommunityChats.map((c) => c.id).toList();
 
       // Оптимистичное удаление из SQLite — стрим мгновенно обновит UI
+      UnreadCountProvider? unreadProvider;
+      try {
+        unreadProvider = context.read<UnreadCountProvider>();
+      } catch (_) {}
       if (ids.isNotEmpty) {
         for (final id in ids) {
           DraftService().cancelPendingPublish(id);
+          unreadProvider?.clear(id);
         }
         await db.batchDeleteChats(ids);
       }
@@ -3618,12 +3733,14 @@ class _MainScreenState extends State<MainScreen>
         final removedCommIds = <String>{};
         for (final commChat in communityChats) {
           _markedUnreadCommunityIds.remove(commChat.id);
+          unreadProvider?.clear(commChat.id);
           final commId = commChat.otherUserId ??
               (commChat.id.startsWith('community_')
                   ? commChat.id.substring('community_'.length)
                   : commChat.id);
           removedCommIds.add(commId);
         }
+        unawaited(_saveMarkedUnreadCommunities());
         setState(() {
           _communities.removeWhere((c) => removedCommIds.contains(c.id));
         });
@@ -3668,7 +3785,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _openChat(Chat chat, {bool inAdjacentTile = false}) {
-    if (chat.unreadCount == -1) {
+    if (chat.unreadCount == -1 && chat.chatType != 'community') {
       final db = AppDatabase(_currentUserId);
       db.updateUnreadCount(chat.id, 0);
       try {
@@ -3697,8 +3814,21 @@ class _MainScreenState extends State<MainScreen>
             : chat.avatarUrl);
 
     if (chat.chatType == 'community') {
-      if (_markedUnreadCommunityIds.remove(chat.id) && mounted) {
-        setState(() {});
+      if (_markedUnreadCommunityIds.remove(chat.id)) {
+        unawaited(_saveMarkedUnreadCommunities());
+        try {
+          final rawCommId0 = chat.otherUserId ??
+              (chat.id.startsWith('community_')
+                  ? chat.id.substring('community_'.length)
+                  : chat.id);
+          final idx0 = _communities.indexWhere((c) => c.id == rawCommId0);
+          final remainingUnread =
+              idx0 != -1 ? _communities[idx0].totalUnreadCount : 0;
+          context.read<UnreadCountProvider>().setCount(chat.id, remainingUnread);
+        } catch (_) {}
+        if (mounted) {
+          setState(() {});
+        }
       }
       final rawCommId = chat.otherUserId ??
           (chat.id.startsWith('community_')
@@ -3762,13 +3892,11 @@ class _MainScreenState extends State<MainScreen>
     try {
       context.read<UnreadCountProvider>().openChat(chat.id);
     } catch (_) {}
-    NotificationService().addActiveChat(chat.id);
 
     final VoidCallback onReturn = () {
       try {
         context.read<UnreadCountProvider>().closeChat(chat.id);
       } catch (_) {}
-      NotificationService().removeActiveChat(chat.id);
       if (mounted) _refreshChatLastMessage(chat.id);
     };
 
@@ -3946,7 +4074,14 @@ class _MainScreenState extends State<MainScreen>
               isMutedResolver: (chatId, chatType) =>
                   notifProvider.isChatMuted(chatId, chatType: chatType),
             );
-            NotificationService().updateUnreadCount(totalUnread);
+            if (_lastReportedBadgeCount != totalUnread) {
+              _lastReportedBadgeCount = totalUnread;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) {
+                  NotificationService().updateUnreadCount(totalUnread);
+                }
+              });
+            }
             final primaryColor = Theme.of(context).colorScheme.primary;
 
             if (_lastGlassEnabled != glassProvider.enabled) {

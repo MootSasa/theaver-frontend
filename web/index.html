@@ -37,7 +37,7 @@
       padding: 0;
       width: 100%;
       height: 100%;
-      background-color: #0F172A;
+      background-color: #07070A;
       overflow: hidden;
     }
     #theaver-loader {
@@ -47,31 +47,32 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      background-color: #0F172A;
+      background-color: #07070A;
       z-index: 999999;
       transition: opacity 0.25s ease-out;
     }
     #theaver-loader .logo {
-      width: 72px;
-      height: 72px;
-      border-radius: 18px;
-      background: linear-gradient(135deg, #0088CC, #00A8E8);
+      width: 78px;
+      height: 78px;
+      border-radius: 20px;
+      overflow: hidden;
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 8px 24px rgba(0, 136, 204, 0.35);
-      margin-bottom: 20px;
+      box-shadow: 0 12px 32px rgba(140, 29, 64, 0.42);
+      margin-bottom: 22px;
     }
-    #theaver-loader .logo svg {
-      width: 38px;
-      height: 38px;
-      fill: #FFFFFF;
+    #theaver-loader .logo img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
     #theaver-loader .spinner {
       width: 24px;
       height: 24px;
-      border: 2.5px solid rgba(0, 136, 204, 0.25);
-      border-top-color: #0088CC;
+      border: 2.5px solid rgba(242, 166, 90, 0.24);
+      border-top-color: #F2A65A;
       border-radius: 50%;
       animation: theaver-spin 0.8s linear infinite;
     }
@@ -125,9 +126,7 @@
 <body>
   <div id="theaver-loader">
     <div class="logo">
-      <svg viewBox="0 0 24 24">
-        <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/>
-      </svg>
+      <img src="icons/Icon-192.png" alt="Theaver" />
     </div>
     <div class="spinner"></div>
   </div>

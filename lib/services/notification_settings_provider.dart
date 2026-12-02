@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'account_manager.dart';
 import 'settings_service.dart';
 import 'notification_service.dart';
 import 'auth_service.dart';
@@ -31,6 +32,8 @@ class NotificationSettingsProvider extends ChangeNotifier {
   List<ChatNotificationException> _exceptions = [];
   bool _backgroundConnection = false;
   bool _isInitialized = false;
+  int _exceptionsSeq = 0;
+  StreamSubscription<WebSocketEvent>? _wsSub;
 
   GlobalNotificationSettings get globalSettings => _globalSettings;
   Map<String, ChatNotificationSettings> get chatSettings => _chatSettings;
@@ -70,10 +73,29 @@ class NotificationSettingsProvider extends ChangeNotifier {
       debugPrint('NotificationSettingsProvider: NotificationService init error: $e');
     }
 
+    _wsSub?.cancel();
+    _wsSub = WebSocketService().eventStream.listen((event) {
+      if (event.type == WebSocketEventType.notificationSettingsUpdated) {
+        final scope = event.data['scope']?.toString() ?? 'all';
+        if (scope == 'global' || scope == 'all') {
+          unawaited(loadSettingsFromServer());
+        }
+        if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
+          unawaited(loadExceptionsFromServer());
+        }
+      }
+    });
+
     _isInitialized = true;
     // Фоновая синхронизация с сервером
     loadSettingsFromServer();
     loadExceptionsFromServer();
+  }
+
+  @override
+  void dispose() {
+    _wsSub?.cancel();
+    super.dispose();
   }
 
   /// Обновить глобальные настройки и исключения чатов с сервера.
@@ -86,6 +108,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Перезагрузить настройки при смене аккаунта
   Future<void> reloadForUser() async {
+    _exceptionsSeq++;
     _globalSettings = _settingsService.notificationSettings;
     _chatSettings = Map<String, ChatNotificationSettings>.from(
       _settingsService.allChatNotificationSettings,
@@ -119,6 +142,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
         _globalSettings = serverSettings;
         await _settingsService.saveNotificationSettings(serverSettings);
         notifyListeners();
+        NotificationService().syncClientState();
       }
     } catch (e) {
       debugPrint('NotificationSettingsProvider: loadSettingsFromServer error: $e');
@@ -127,6 +151,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Загрузить список исключений чатов с сервера
   Future<void> loadExceptionsFromServer() async {
+    final reqSeq = ++_exceptionsSeq;
     try {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return;
@@ -135,6 +160,9 @@ class NotificationSettingsProvider extends ChangeNotifier {
         '${AppConfig.baseUrl}/api/settings/notifications/exceptions',
         options: Options(headers: await _authHeaders()),
       );
+
+      // Ignore stale responses if a newer local save/remove occurred while in flight.
+      if (reqSeq != _exceptionsSeq) return;
 
       if (res.statusCode == 200 && res.data is List) {
         final list = (res.data as List)
@@ -161,9 +189,20 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Сохранить глобальные настройки уведомлений
   Future<void> saveGlobalSettings(GlobalNotificationSettings settings) async {
+    final prev = _globalSettings;
     _globalSettings = settings;
     await _settingsService.saveNotificationSettings(settings);
     notifyListeners();
+
+    if (prev.foregroundNotifications != settings.foregroundNotifications ||
+        prev.badgeEnabled != settings.badgeEnabled) {
+      NotificationService().syncClientState();
+    }
+    if (prev.accountNotifications && !settings.accountNotifications) {
+      unawaited(_unregisterNonActiveAccountTokens());
+    } else if (!prev.accountNotifications && settings.accountNotifications) {
+      unawaited(_registerNonActiveAccountTokens());
+    }
 
     try {
       final token = await AuthService.getToken();
@@ -176,6 +215,35 @@ class NotificationSettingsProvider extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('NotificationSettingsProvider: saveGlobalSettings remote error: $e');
+    }
+  }
+
+  Future<void> _registerNonActiveAccountTokens() async {
+    try {
+      final manager = AccountManager();
+      final currentId = manager.currentAccount?.userId;
+      for (final acct in manager.accounts) {
+        if (acct.userId == currentId || acct.token.isEmpty) continue;
+        await NotificationService().registerCurrentTokenForAccount(acct.token);
+      }
+    } catch (e) {
+      debugPrint('NotificationSettingsProvider: _registerNonActiveAccountTokens error: $e');
+    }
+  }
+
+  Future<void> _unregisterNonActiveAccountTokens() async {
+    try {
+      final manager = AccountManager();
+      final currentId = manager.currentAccount?.userId;
+      for (final acct in manager.accounts) {
+        if (acct.userId == currentId || acct.token.isEmpty) continue;
+        await NotificationService().unregisterPushToken(
+          authToken: acct.token,
+          clearNativeAuth: false,
+        );
+      }
+    } catch (e) {
+      debugPrint('NotificationSettingsProvider: _unregisterNonActiveAccountTokens error: $e');
     }
   }
 
@@ -203,6 +271,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
     String? callRingtone,
     bool? mentionsNotifications,
     bool? keywordsNotifications,
+    bool? reactionsNotifications,
     bool? badgeEnabled,
     BadgeMode? badgeMode,
     bool? popupEnabled,
@@ -213,7 +282,15 @@ class NotificationSettingsProvider extends ChangeNotifier {
     int? repeatNotifications,
     bool? keepArchivedUnmuted,
     List<String>? globalKeywords,
+    bool? dndEnabled,
+    int? dndStartMinute,
+    int? dndEndMinute,
+    int? dndTimezoneOffsetMinutes,
   }) async {
+    final effectiveTzOffset = dndTimezoneOffsetMinutes ??
+        ((dndEnabled != null || dndStartMinute != null || dndEndMinute != null)
+            ? DateTime.now().timeZoneOffset.inMinutes
+            : null);
     final updated = _globalSettings.copyWith(
       notificationsEnabled: notificationsEnabled,
       privateChatNotifications: privateChatNotifications,
@@ -237,6 +314,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
       callRingtone: callRingtone,
       mentionsNotifications: mentionsNotifications,
       keywordsNotifications: keywordsNotifications,
+      reactionsNotifications: reactionsNotifications,
       badgeEnabled: badgeEnabled,
       badgeMode: badgeMode,
       popupEnabled: popupEnabled,
@@ -247,6 +325,10 @@ class NotificationSettingsProvider extends ChangeNotifier {
       repeatNotifications: repeatNotifications,
       keepArchivedUnmuted: keepArchivedUnmuted,
       globalKeywords: globalKeywords,
+      dndEnabled: dndEnabled,
+      dndStartMinute: dndStartMinute,
+      dndEndMinute: dndEndMinute,
+      dndTimezoneOffsetMinutes: effectiveTzOffset,
     );
     await saveGlobalSettings(updated);
   }
@@ -280,6 +362,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
       await removeChatSettings(chatId);
       return;
     }
+    _exceptionsSeq++;
     _chatSettings[chatId] = settings;
     await _settingsService.saveChatNotificationSettings(chatId, settings);
     notifyListeners();
@@ -292,7 +375,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
           data: settings.toServerJson(),
           options: Options(headers: await _authHeaders()),
         );
-        loadExceptionsFromServer();
+        unawaited(loadExceptionsFromServer());
       }
     } catch (e) {
       debugPrint('NotificationSettingsProvider: saveChatSettings remote error: $e');
@@ -329,6 +412,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Удалить per-chat настройки (вернуть к глобальным)
   Future<void> removeChatSettings(String chatId) async {
+    _exceptionsSeq++;
     _chatSettings.remove(chatId);
     _exceptions.removeWhere((ex) => ex.settings.chatId == chatId);
     await _settingsService.removeChatNotificationSettings(chatId);
@@ -357,6 +441,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Сбросить все настройки уведомлений к дефолтным (глобальные и per-chat)
   Future<void> resetAllSettings() async {
+    _exceptionsSeq++;
     _globalSettings = GlobalNotificationSettings.defaults();
     _chatSettings = {};
     _exceptions = [];
@@ -364,6 +449,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
     await _settingsService.saveNotificationSettings(_globalSettings);
     await _settingsService.resetAllChatNotificationSettings();
     unawaited(NotificationService().removeAllCustomChatChannels());
+    NotificationService().syncClientState();
     notifyListeners();
 
     try {
@@ -386,6 +472,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Сбросить все per-chat настройки
   Future<void> resetAllChatSettings() async {
+    _exceptionsSeq++;
     _chatSettings = {};
     _exceptions = [];
     await _settingsService.resetAllChatNotificationSettings();
@@ -405,6 +492,49 @@ class NotificationSettingsProvider extends ChangeNotifier {
     }
   }
 
+  static final RegExp _unicodeWordChar = RegExp(r'[\p{L}\p{N}_]', unicode: true);
+
+  static bool _isWordCharStr(String ch) => _unicodeWordChar.hasMatch(ch);
+
+  /// Word-boundary keyword match (matching backend `keywordMatchesMessage`, full Unicode).
+  static bool matchesKeyword(String text, String keyword) {
+    final lowerText = text.trim().toLowerCase();
+    final kw = keyword.trim().toLowerCase();
+    if (lowerText.isEmpty || kw.isEmpty) return false;
+    final kwRunes = kw.runes.toList();
+    final kwStartsWord = _isWordCharStr(String.fromCharCode(kwRunes.first));
+    final kwEndsWord = _isWordCharStr(String.fromCharCode(kwRunes.last));
+    var start = 0;
+    while (start <= lowerText.length - kw.length) {
+      final idx = lowerText.indexOf(kw, start);
+      if (idx < 0) return false;
+      final end = idx + kw.length;
+      final leftOk = !kwStartsWord ||
+          idx == 0 ||
+          !_isWordCharStr(lowerText.substring(0, idx).characters.last);
+      final rightOk = !kwEndsWord ||
+          end >= lowerText.length ||
+          !_isWordCharStr(lowerText.substring(end).characters.first);
+      if (leftOk && rightOk) return true;
+      start = idx + 1;
+    }
+    return false;
+  }
+
+  /// Проверить, нужно ли показывать уведомление о реакции в этом чате
+  bool shouldShowReactionNotification(
+    String chatId, {
+    String? chatType,
+  }) {
+    if (!_globalSettings.notificationsEnabled ||
+        !_globalSettings.reactionsNotifications ||
+        _globalSettings.isWithinDND()) {
+      return false;
+    }
+    final effective = getEffectiveSettings(chatId, chatType: chatType);
+    return !effective.isMuted;
+  }
+
   /// Проверить, нужно ли показывать уведомление для чата
   bool shouldShowNotification(
     String chatId, {
@@ -415,13 +545,15 @@ class NotificationSettingsProvider extends ChangeNotifier {
     if (!_globalSettings.notificationsEnabled) return false;
 
     final effective = getEffectiveSettings(chatId, chatType: chatType);
-    final textLower = (messageText ?? '').trim().toLowerCase();
-    final hasKeywordMatch = _globalSettings.keywordsNotifications &&
-        textLower.isNotEmpty &&
-        effective.keywords.any((kw) {
-          final clean = kw.trim().toLowerCase();
-          return clean.isNotEmpty && textLower.contains(clean);
-        });
+    final rawText = (messageText ?? '').trim();
+    // Per-chat keywords always work even when global keywordsNotifications is off;
+    // global keywords are included in `effective.keywords` only when global toggle is on.
+    final hasKeywordMatch = rawText.isNotEmpty &&
+        effective.keywords.any((kw) => matchesKeyword(rawText, kw));
+
+    if (_globalSettings.isWithinDND() && !hasKeywordMatch) {
+      return false;
+    }
 
     if (effective.isMuted && !hasKeywordMatch) {
       final rawChat = _chatSettings[chatId] ??

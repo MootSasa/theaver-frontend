@@ -19,6 +19,7 @@ import '../../utils/image_utils.dart';
 import '../../widgets/community/community_channel_icon.dart';
 import '../../widgets/community/community_members_panel.dart';
 import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/tiling/tile_viewport_scope.dart';
 import '../../widgets/whiteboard/interactive_whiteboard.dart';
 import '../call/group_call_screen.dart';
 import '../chat/group_chat_screen.dart';
@@ -57,6 +58,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
   bool _joining = false;
   bool _showMembersPane = true;
   StreamSubscription<WebSocketEvent>? _wsSub;
+  bool _isTileVisible = true;
 
   @override
   void initState() {
@@ -78,6 +80,26 @@ class _CommunityScreenState extends State<CommunityScreen> {
 
   void _onContactsRevisionChanged() {
     if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TileViewportScope.isTileVisibleOf(context);
+    if (visible != _isTileVisible) {
+      _isTileVisible = visible;
+      if (!widget.autoFetch) return;
+      if (visible) {
+        if (_wsSub == null) {
+          _wsSub = WebSocketService().eventStream.listen(_onWsMessage);
+        } else if (_wsSub!.isPaused) {
+          _wsSub!.resume();
+        }
+        _fetchFreshCommunity();
+      } else {
+        _wsSub?.pause();
+      }
+    }
   }
 
   @override

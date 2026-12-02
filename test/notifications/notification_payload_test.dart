@@ -151,5 +151,44 @@ void main() {
       expect(silentMsg.isSilent, isTrue);
       expect(silentMsg.soundDisabled, isTrue);
     });
+
+    test('fromPush handles reaction notifications and strips spoiler/view-once mediaUrl', () {
+      final reaction = ChatMessageNotification.fromPush(<String, dynamic>{
+        'type': 'reaction',
+        'chat_id': '77',
+        'sender_name': 'Мария',
+        'message_text': 'Отреагировала ❤️ на сообщение',
+        'chat_type': 'private',
+      })!;
+      expect(reaction.isReaction, isTrue);
+      expect(reaction.notificationType, 'reaction');
+
+      final viewOnce = ChatMessageNotification.fromWebSocket(<String, dynamic>{
+        'chat_id': '88',
+        'chat_type': 'private',
+        'message': <String, dynamic>{
+          'id': 500,
+          'sender_id': 2,
+          'sender_name': 'Иван',
+          'message_type': 'image',
+          'file_url': 'https://cdn.example/secret.jpg',
+          'is_view_once': true,
+        },
+      })!;
+      expect(viewOnce.mediaUrl, isNull);
+
+      final dice = ChatMessageNotification.fromWebSocket(<String, dynamic>{
+        'chat_id': '89',
+        'chat_type': 'group',
+        'message': <String, dynamic>{
+          'id': 501,
+          'sender_id': 2,
+          'sender_name': 'Иван',
+          'message_type': 'dice',
+          'content': '',
+        },
+      })!;
+      expect(dice.text, contains('🎲'));
+    });
   });
 }

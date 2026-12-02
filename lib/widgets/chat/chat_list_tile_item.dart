@@ -99,6 +99,12 @@ class ChatListTileItem extends StatelessWidget {
     final isCommunity = chat.chatType == 'community';
     final isChannel = chat.chatType == 'channel';
     final isGroup = chat.chatType == 'group';
+    final hasUnreadMentions = chat.unreadMentionsCount > 0 &&
+        (isGroup ||
+            chat.chatType == 'supergroup' ||
+            isCommunity ||
+            chat.isCommunityChannel);
+    final hasUnreadReactions = chat.unreadReactionsCount > 0;
 
     PeerCustomization? cachedCust;
     if (isPrivateChat &&
@@ -338,68 +344,39 @@ class ChatListTileItem extends StatelessWidget {
             ],
           ),
         const SizedBox(height: 4),
-        if (hasUnread ||
-            chat.unreadMentionsCount > 0 ||
-            chat.unreadReactionsCount > 0)
+        if (hasUnread || hasUnreadMentions || hasUnreadReactions)
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (chat.unreadMentionsCount > 0) ...[
-                Container(
+              if (hasUnreadMentions) ...[
+                SizedBox(
+                  key: const ValueKey('chat_unread_mentions_icon'),
                   height: 18,
-                  constraints: const BoxConstraints(minWidth: 18),
-                  padding: const EdgeInsets.symmetric(horizontal: 5),
-                  decoration: BoxDecoration(
-                    color: primaryColor,
-                    borderRadius: BorderRadius.circular(9),
-                  ),
                   child: Center(
                     widthFactor: 1.0,
-                    heightFactor: 1.0,
-                    child: Text(
-                      chat.unreadMentionsCount > 99
-                          ? '@ 99+'
-                          : '@',
-                      style: TextStyle(
-                        color: theme.colorScheme.onPrimary,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        height: 1.0,
-                      ),
+                    child: iconoir.AtSign(
+                      width: 16,
+                      height: 16,
+                      color: primaryColor,
                     ),
                   ),
                 ),
-                if (chat.unreadReactionsCount > 0 || hasUnread)
-                  const SizedBox(width: 4),
+                if (hasUnreadReactions || hasUnread) const SizedBox(width: 5),
               ],
-              if (chat.unreadReactionsCount > 0) ...[
-                Container(
+              if (hasUnreadReactions) ...[
+                SizedBox(
+                  key: const ValueKey('chat_unread_reactions_icon'),
                   height: 18,
-                  constraints: const BoxConstraints(minWidth: 18),
-                  padding: const EdgeInsets.symmetric(horizontal: 5),
-                  decoration: BoxDecoration(
-                    color: primaryColor.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(9),
-                    border: Border.all(
-                      color: primaryColor.withValues(alpha: 0.45),
-                      width: 0.8,
-                    ),
-                  ),
                   child: Center(
                     widthFactor: 1.0,
-                    heightFactor: 1.0,
-                    child: Text(
-                      '♡',
-                      style: TextStyle(
-                        color: primaryColor,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.bold,
-                        height: 1.0,
-                      ),
+                    child: iconoir.Heart(
+                      width: 16,
+                      height: 16,
+                      color: primaryColor,
                     ),
                   ),
                 ),
-                if (hasUnread) const SizedBox(width: 4),
+                if (hasUnread) const SizedBox(width: 5),
               ],
               if (hasUnread)
                 Container(

@@ -4,11 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:theaver/services/chat_service.dart';
 import 'package:theaver/services/database/app_database.dart';
 import 'package:theaver/services/groups_channels_parity_service.dart';
 import 'package:theaver/services/screen_protection_service.dart';
 import 'package:theaver/services/websocket_service.dart';
+import 'package:theaver/widgets/chat/chat_list_tile_item.dart';
 import 'package:theaver/widgets/chat/groups_channels_parity_widgets.dart';
 
 void main() {
@@ -673,6 +675,86 @@ void main() {
       await tester.tap(find.byType(SendAsPeerSelectorPill));
       await tester.pump();
       expect(tapped, 1);
+    });
+
+    testWidgets('ChatListTileItem renders unified borderless iconoir AtSign & Heart and hides @ in DMs', (tester) async {
+      final groupChat = Chat(
+        id: '101',
+        chatType: 'group',
+        name: 'Team',
+        updatedAt: '2026-12-02T00:00:00Z',
+        unreadCount: 3,
+        unreadMentionsCount: 2,
+        unreadReactionsCount: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatListTileItem(
+              chat: groupChat,
+              isSelectMode: false,
+              isSelected: false,
+              isMuted: false,
+              onTap: () {},
+              onLongPress: () {},
+              onSwipeAction: (_) async {},
+            ),
+          ),
+        ),
+      );
+
+      final mentionIconBox = find.byKey(const ValueKey('chat_unread_mentions_icon'));
+      final reactionIconBox = find.byKey(const ValueKey('chat_unread_reactions_icon'));
+      expect(mentionIconBox, findsOneWidget);
+      expect(reactionIconBox, findsOneWidget);
+      expect(
+        find.descendant(of: mentionIconBox, matching: find.byType(iconoir.AtSign)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: reactionIconBox, matching: find.byType(iconoir.Heart)),
+        findsOneWidget,
+      );
+      // Neither @ nor heart badge should have a filled/bordered Container wrapper.
+      expect(
+        find.descendant(of: mentionIconBox, matching: find.byType(DecoratedBox)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: reactionIconBox, matching: find.byType(DecoratedBox)),
+        findsNothing,
+      );
+
+      final privateChat = Chat(
+        id: '102',
+        chatType: 'private',
+        name: 'Alice',
+        updatedAt: '2026-12-02T00:00:00Z',
+        unreadCount: 1,
+        unreadMentionsCount: 4,
+        unreadReactionsCount: 2,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatListTileItem(
+              chat: privateChat,
+              isSelectMode: false,
+              isSelected: false,
+              isMuted: false,
+              onTap: () {},
+              onLongPress: () {},
+              onSwipeAction: (_) async {},
+            ),
+          ),
+        ),
+      );
+
+      // Private DMs show reaction heart icon, never the @ mention icon.
+      expect(find.byKey(const ValueKey('chat_unread_mentions_icon')), findsNothing);
+      expect(find.byKey(const ValueKey('chat_unread_reactions_icon')), findsOneWidget);
     });
   });
 }

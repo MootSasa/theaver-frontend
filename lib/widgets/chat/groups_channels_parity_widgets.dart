@@ -1308,6 +1308,79 @@ class _UnreadJumpFab extends StatelessWidget {
   }
 }
 
+/// Compact admin banner shown below the header when a group/channel has pending join requests.
+class JoinRequestsTopBanner extends StatelessWidget {
+  final int pendingCount;
+  final VoidCallback onTap;
+
+  const JoinRequestsTopBanner({
+    super.key,
+    required this.pendingCount,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (pendingCount <= 0) return const SizedBox.shrink();
+    final palette = context.theav;
+    final isEn =
+        (AppLocalizations.of(context)?.locale.languageCode ?? 'ru')
+            .toLowerCase()
+            .startsWith('en');
+    final label = isEn
+        ? (pendingCount == 1
+            ? '1 join request'
+            : '$pendingCount join requests')
+        : 'Заявки на вступление: $pendingCount';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      child: TheavFloatingSurface(
+        borderRadius: 14,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () {
+              HapticUtils.selection();
+              onTap();
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.person_add_alt_1_rounded,
+                    size: 18,
+                    color: palette.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: palette.onSurface,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: palette.subtext,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Compact horizontal topic switcher strip inside a Forum topic screen.
 class ForumTopicChipStrip extends StatelessWidget {
   final List<ForumTopic> topics;

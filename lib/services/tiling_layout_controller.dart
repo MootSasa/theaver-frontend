@@ -478,7 +478,18 @@ class TilingLayoutController extends ChangeNotifier {
     return _chatTiles.first;
   }
 
+  bool get isSinglePaneChatCurrentlyHidden =>
+      _windowSize.width < kTwoColumnBreakpoint &&
+      _chatTiles.length <= 1 &&
+      !_singlePaneShowingChat;
+
+  List<String> get visibleChatIds {
+    if (isSinglePaneChatCurrentlyHidden) return const <String>[];
+    return _chatTiles.map((t) => t.chatId).where((id) => id.isNotEmpty).toList();
+  }
+
   bool isChatOpenInAnyTile(String chatId) {
+    if (isSinglePaneChatCurrentlyHidden) return false;
     return _chatTiles.any((t) => t.chatId == chatId);
   }
 

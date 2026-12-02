@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
@@ -482,11 +484,12 @@ class ChatBatchDialogs {
     VoidCallback? onReturned,
   }) {
     final uid = currentUserId ?? AccountManager().currentAccount?.userId;
-    if (chat.unreadCount == -1) {
-      AppDatabase(uid).updateUnreadCount(chat.id, 0);
+    if (chat.unreadCount == -1 && chat.chatType != 'community') {
+      unawaited(AppDatabase(uid).updateUnreadCount(chat.id, 0));
       try {
         context.read<UnreadCountProvider>().setCount(chat.id, 0);
       } catch (_) {}
+      unawaited(ChatService.unmarkChatUnread(chat.id));
     }
 
     final account = AccountManager().currentAccount;

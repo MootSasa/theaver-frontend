@@ -341,6 +341,7 @@ class CallStateProvider extends ChangeNotifier {
 
   CallSession? _activeCall;
   CallSession? _incomingCall;
+  CallSession? _pendingOpenCallScreenSession;
   String? _currentUserId;
   StreamSubscription<WebSocketEvent>? _wsSubscription;
 
@@ -506,6 +507,7 @@ class CallStateProvider extends ChangeNotifier {
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
     _currentUserId = await AuthService.getUserId();
     NotificationService().registerCallActionHandler(_handleNotificationCallAction);
+    NotificationService().registerMainScreenReadyCallback(_flushPendingCallScreen);
     _wsSubscription = WebSocketService().eventStream.listen((event) {
       if (event.type == WebSocketEventType.emojiInteraction &&
           event.data['action']?.toString() == '__webrtc_call__') {
@@ -695,9 +697,33 @@ class CallStateProvider extends ChangeNotifier {
     );
   }
 
+  void _flushPendingCallScreen() {
+    final pending = _pendingOpenCallScreenSession;
+    if (pending == null) return;
+    _pendingOpenCallScreenSession = null;
+    if (_activeCall?.id == pending.id) {
+      _openCallScreenForSession(pending);
+    }
+  }
+
+  /// Opens the full call screen for the currently active call (used by
+  /// IncomingCallOverlay, ActiveCallTopBanner, and CallPipOverlay).
+  void openActiveCallScreen() {
+    final call = _activeCall;
+    if (call == null) return;
+    _openCallScreenForSession(call);
+  }
+
   void _openCallScreenForSession(CallSession call) {
+    if (!NotificationService().isMainScreenReady) {
+      _pendingOpenCallScreenSession = call;
+      return;
+    }
     final nav = DeepLinkService().navigatorKey.currentState;
-    if (nav == null) return;
+    if (nav == null) {
+      _pendingOpenCallScreenSession = call;
+      return;
+    }
     final resolvedCall = _resolveCallSession(call);
     _isMinimized = false;
     notifyListeners();
@@ -725,6 +751,9 @@ class CallStateProvider extends ChangeNotifier {
     final peerAvatarUrl = ContactsService.shouldResolveUserIdentity(peerUserId)
         ? ContactsService.resolvePeerAvatarUrl(peerUserId, rawAvatar)
         : rawAvatar;
+    final amCaller = _currentUserId != null &&
+        _currentUserId!.isNotEmpty &&
+        resolvedCall.initiatorId == _currentUserId;
 
     if (resolvedCall.isVideo || _isVideoOn) {
       nav.push(
@@ -732,10 +761,11 @@ class CallStateProvider extends ChangeNotifier {
           builder: (_) => VideoCallScreen(
             callId: resolvedCall.id,
             chatId: resolvedCall.chatId,
-            isCaller: false,
+            isCaller: amCaller,
             peerUserId: peerUserId,
             peerName: resolvedCall.title,
             peerAvatarUrl: peerAvatarUrl,
+            autoEnableVideo: _isVideoOn,
           ),
         ),
       );
@@ -745,7 +775,7 @@ class CallStateProvider extends ChangeNotifier {
           builder: (_) => VoiceCallScreen(
             callId: resolvedCall.id,
             chatId: resolvedCall.chatId,
-            isCaller: false,
+            isCaller: amCaller,
             peerUserId: peerUserId,
             peerName: resolvedCall.title,
             peerAvatarUrl: peerAvatarUrl,
@@ -1356,6 +1386,7 @@ class CallStateProvider extends ChangeNotifier {
     final now = DateTime.now();
     var session = incoming.copyWith(
       status: 'active',
+      isVideo: useVideo,
       startedAt: now,
       participants: initialParticipants,
       title: incoming.title,
@@ -1384,6 +1415,7 @@ class CallStateProvider extends ChangeNotifier {
         ];
         session = accepted.copyWith(
           status: 'active',
+          isVideo: useVideo,
           startedAt: now,
           participants: mergedParticipants,
           title: accepted.title.isNotEmpty ? accepted.title : incoming.title,
@@ -2610,8 +2642,10 @@ class CallStateProvider extends ChangeNotifier {
           isVideo: _isVideoOn,
           isScreenShare: false,
         );
-        // 2. Request Android MediaProjection consent; MainActivity.onActivityResult
-        // synchronously promotes CallForegroundService to FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION.
+        // 2. Arm MainActivity MediaProjection flag and request Android capture consent;
+        // MainActivity.onActivityResult synchronously promotes CallForegroundService
+        // to FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION only for this armed request.
+        await NotificationService().prepareScreenShare();
         final hasPermission = await Helper.requestCapturePermission();
         if (!hasPermission) {
           return false;

@@ -10,13 +10,19 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.graphics.drawable.IconCompat
+import app.theaver.messenger.CallForegroundService
 import app.theaver.messenger.MainActivity
 import app.theaver.messenger.R
 import org.json.JSONObject
@@ -35,6 +41,7 @@ object CallNotificationRenderer {
 
     private const val TAG = "CallNotifRenderer"
     const val CHANNEL_INCOMING_CALLS = "incoming_calls_v3"
+    const val CHANNEL_INCOMING_CALLS_NOVIB = "incoming_calls_novib_v3"
     const val CHANNEL_INCOMING_CALLS_SILENT = "incoming_calls_silent_v3"
     const val CHANNEL_INCOMING_CALLS_SILENT_NOVIB = "incoming_calls_silent_novib_v3"
     const val CALL_NOTIFICATION_ID = 77703
@@ -43,8 +50,15 @@ object CallNotificationRenderer {
     private const val CALL_TIMEOUT_MS = 45_000L
     private const val ACCENT_GREEN = 0xFF2ECC71.toInt()
     private val VIBRATION_PATTERN = longArrayOf(0, 500, 400, 500, 400, 500, 400, 500)
+    private val ALLOWED_RAW_RINGTONES = setOf("ringtone_classic", "crystal", "aurora", "pulse", "bamboo", "chime")
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var activeRingingCallUntilMs: Long = 0L
+    private var timeoutCleanupRunnable: Runnable? = null
+
+    fun hasActiveRingingCall(): Boolean = System.currentTimeMillis() < activeRingingCallUntilMs
 
     fun tagFor(callKey: String) = "call_$callKey"
 
@@ -52,9 +66,65 @@ object CallNotificationRenderer {
         executor.execute { show(context, data, fromPush = false) }
     }
 
+    private fun resolveRingtoneUri(context: Context, soundKey: String): Uri {
+        val normalized = soundKey.trim().lowercase()
+        if (normalized in ALLOWED_RAW_RINGTONES) {
+            return Uri.parse("android.resource://${context.packageName}/raw/$normalized")
+        }
+        return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+    }
+
+    private fun resolveCallChannel(
+        context: Context,
+        store: NotificationStore,
+        soundKey: String,
+        soundOff: Boolean,
+        vibOff: Boolean,
+    ): String {
+        ensureChannels(context)
+        if (soundOff && vibOff) return CHANNEL_INCOMING_CALLS_SILENT_NOVIB
+        if (soundOff) return CHANNEL_INCOMING_CALLS_SILENT
+        val normalized = soundKey.trim().lowercase()
+        if (normalized in ALLOWED_RAW_RINGTONES && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm != null) {
+                val id = if (vibOff) {
+                    "incoming_calls_ring_${normalized}_novib_v3"
+                } else {
+                    "incoming_calls_ring_${normalized}_v3"
+                }
+                val isEn = store.locale.startsWith("en", ignoreCase = true)
+                val label = if (isEn) {
+                    if (vibOff) "Incoming calls ($normalized, no vibration)" else "Incoming calls ($normalized)"
+                } else {
+                    if (vibOff) "Входящие звонки ($normalized, без вибрации)" else "Входящие звонки ($normalized)"
+                }
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val ch = NotificationChannel(id, label, NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = if (isEn) {
+                        "Full-screen incoming call notifications"
+                    } else {
+                        "Полноэкранные уведомления о входящих звонках"
+                    }
+                    setSound(resolveRingtoneUri(context, normalized), audioAttrs)
+                    enableVibration(!vibOff)
+                    if (!vibOff) vibrationPattern = VIBRATION_PATTERN
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                nm.createNotificationChannel(ch)
+                return id
+            }
+        }
+        return if (vibOff) CHANNEL_INCOMING_CALLS_NOVIB else CHANNEL_INCOMING_CALLS
+    }
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val isEn = NotificationStore(context).locale.startsWith("en", ignoreCase = true)
 
         // Delete legacy channels that did not configure TYPE_RINGTONE properly.
         try { nm.deleteNotificationChannel("calls") } catch (_: Throwable) {}
@@ -66,64 +136,95 @@ object CallNotificationRenderer {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
-        if (nm.getNotificationChannel(CHANNEL_INCOMING_CALLS) == null) {
-            val ch = NotificationChannel(
+        nm.createNotificationChannel(
+            NotificationChannel(
                 CHANNEL_INCOMING_CALLS,
-                "Входящие звонки",
-                NotificationManager.IMPORTANCE_MAX,
+                if (isEn) "Incoming calls" else "Входящие звонки",
+                NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Полноэкранные уведомления о входящих звонках"
+                description = if (isEn) {
+                    "Full-screen incoming call notifications"
+                } else {
+                    "Полноэкранные уведомления о входящих звонках"
+                }
                 setSound(ringtoneUri, audioAttrs)
                 enableVibration(true)
                 vibrationPattern = VIBRATION_PATTERN
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            nm.createNotificationChannel(ch)
-        }
+        )
 
-        if (nm.getNotificationChannel(CHANNEL_INCOMING_CALLS_SILENT) == null) {
-            val ch = NotificationChannel(
-                CHANNEL_INCOMING_CALLS_SILENT,
-                "Входящие звонки (без мелодии)",
-                NotificationManager.IMPORTANCE_MAX,
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_INCOMING_CALLS_NOVIB,
+                if (isEn) "Incoming calls (no vibration)" else "Входящие звонки (без вибрации)",
+                NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Уведомления о входящих звонках без звука мелодии"
+                description = if (isEn) {
+                    "Incoming call notifications with ringtone only"
+                } else {
+                    "Уведомления о входящих звонках без вибрации"
+                }
+                setSound(ringtoneUri, audioAttrs)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+        )
+
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_INCOMING_CALLS_SILENT,
+                if (isEn) "Incoming calls (silent)" else "Входящие звонки (без мелодии)",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = if (isEn) {
+                    "Incoming call notifications without ringtone"
+                } else {
+                    "Уведомления о входящих звонках без звука мелодии"
+                }
                 setSound(null, null)
                 enableVibration(true)
                 vibrationPattern = VIBRATION_PATTERN
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            nm.createNotificationChannel(ch)
-        }
+        )
 
-        if (nm.getNotificationChannel(CHANNEL_INCOMING_CALLS_SILENT_NOVIB) == null) {
-            val ch = NotificationChannel(
+        nm.createNotificationChannel(
+            NotificationChannel(
                 CHANNEL_INCOMING_CALLS_SILENT_NOVIB,
-                "Входящие звонки (без звука и вибрации)",
-                NotificationManager.IMPORTANCE_MAX,
+                if (isEn) "Incoming calls (muted)" else "Входящие звонки (без звука и вибрации)",
+                NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Беззвучные уведомления о входящих звонках"
+                description = if (isEn) {
+                    "Silent incoming call notifications"
+                } else {
+                    "Беззвучные уведомления о входящих звонках"
+                }
                 setSound(null, null)
                 enableVibration(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            nm.createNotificationChannel(ch)
-        }
+        )
     }
 
     @SuppressLint("MissingPermission")
     fun show(context: Context, data: Map<String, String>, fromPush: Boolean) {
         val appContext = context.applicationContext
+        val store = NotificationStore(appContext)
+        if (fromPush && (store.authToken.isEmpty() || store.userId.isEmpty())) {
+            return
+        }
+
         val callId = data["call_id"].orEmpty().trim()
         val chatId = data["chat_id"].orEmpty().trim()
         val callKey = callId.ifEmpty { chatId }
 
-        val store = NotificationStore(appContext)
         if (callKey.isNotEmpty() && store.checkAndMarkCallShown(callKey)) {
             return
         }
 
-        val localeEn = data["locale"]?.startsWith("en", ignoreCase = true) == true
+        val loc = data["locale"]?.trim()?.takeIf { it.isNotEmpty() } ?: store.locale
+        val localeEn = loc.startsWith("en", ignoreCase = true)
         val callerName = sequenceOf(
             data["caller_name"],
             data["chat_name"],
@@ -167,37 +268,28 @@ object CallNotificationRenderer {
             avatarUrl,
             callerName,
             avatarSeed,
+            deadlineMs = SystemClock.elapsedRealtime() + 3_000L,
         )
 
         wakeScreenBriefly(appContext)
+        scheduleRingTimeoutCleanup()
 
-        val soundOff = data["sound"].equals("none", ignoreCase = true)
-        val vibOff = data["vibration"] == "false"
-        val channelId = when {
-            soundOff && vibOff -> CHANNEL_INCOMING_CALLS_SILENT_NOVIB
-            soundOff -> CHANNEL_INCOMING_CALLS_SILENT
-            else -> CHANNEL_INCOMING_CALLS
-        }
-        ensureChannels(appContext)
+        val soundKey = data["sound"].orEmpty().trim()
+        val soundOff = soundKey.equals("none", ignoreCase = true) || data["call_sound"] == "false"
+        val vibOff = data["vibration"] == "false" || data["vibration"].equals("none", ignoreCase = true)
+        val channelId = resolveCallChannel(appContext, store, soundKey, soundOff, vibOff)
 
+        val openPayload = buildCallPayloadJson(data, callerName, isVideo, isGroup, "open_call")
         val openPendingIntent = buildActivityPendingIntent(
             appContext,
             callKey,
-            data,
-            callerName,
-            isVideo,
-            isGroup,
-            action = "open_call",
+            openPayload,
             salt = "open",
         )
         val acceptPendingIntent = buildActivityPendingIntent(
             appContext,
             callKey,
-            data,
-            callerName,
-            isVideo,
-            isGroup,
-            action = "accept_call",
+            buildCallPayloadJson(data, callerName, isVideo, isGroup, "accept_call"),
             salt = "accept",
         )
         val declinePendingIntent = buildDeclineBroadcastPendingIntent(
@@ -219,6 +311,12 @@ object CallNotificationRenderer {
 
         val tag = tagFor(callKey)
         val nm = NotificationManagerCompat.from(appContext)
+        val notifExtras = Bundle().apply {
+            if (callId.isNotEmpty()) putString(EXTRA_CALL_ID, callId)
+            if (chatId.isNotEmpty()) putString(ChatNotificationRenderer.EXTRA_CHAT_ID, chatId)
+            putString(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD, openPayload)
+        }
+        val shouldRepeatAlert = channelId != CHANNEL_INCOMING_CALLS_SILENT_NOVIB
 
         val primaryNotification: Notification? = try {
             val builder = NotificationCompat.Builder(appContext, channelId)
@@ -235,6 +333,7 @@ object CallNotificationRenderer {
                 .setTimeoutAfter(CALL_TIMEOUT_MS)
                 .setContentIntent(openPendingIntent)
                 .setFullScreenIntent(openPendingIntent, true)
+                .addExtras(notifExtras)
                 .setStyle(
                     NotificationCompat.CallStyle.forIncomingCall(
                         callerPerson,
@@ -242,9 +341,9 @@ object CallNotificationRenderer {
                         acceptPendingIntent,
                     ).setIsVideo(isVideo)
                 )
-            applyLegacyAudioFlags(builder, channelId, vibOff)
+            applyLegacyAudioFlags(appContext, builder, channelId, soundKey, vibOff)
             builder.build().also { notif ->
-                if (channelId == CHANNEL_INCOMING_CALLS) {
+                if (shouldRepeatAlert) {
                     notif.flags = notif.flags or Notification.FLAG_INSISTENT
                 }
             }
@@ -268,6 +367,7 @@ object CallNotificationRenderer {
                 .setTimeoutAfter(CALL_TIMEOUT_MS)
                 .setContentIntent(openPendingIntent)
                 .setFullScreenIntent(openPendingIntent, true)
+                .addExtras(notifExtras)
                 .addAction(
                     R.drawable.ic_notification,
                     if (localeEn) "Accept" else "Принять",
@@ -278,9 +378,9 @@ object CallNotificationRenderer {
                     if (localeEn) "Decline" else "Отклонить",
                     declinePendingIntent,
                 )
-            applyLegacyAudioFlags(builder, channelId, vibOff)
+            applyLegacyAudioFlags(appContext, builder, channelId, soundKey, vibOff)
             builder.build().also { notif ->
-                if (channelId == CHANNEL_INCOMING_CALLS) {
+                if (shouldRepeatAlert) {
                     notif.flags = notif.flags or Notification.FLAG_INSISTENT
                 }
             }
@@ -295,11 +395,37 @@ object CallNotificationRenderer {
         }
     }
 
-    fun cancelCall(context: Context, callId: String, chatId: String) {
+    private fun scheduleRingTimeoutCleanup() {
+        activeRingingCallUntilMs = System.currentTimeMillis() + CALL_TIMEOUT_MS
+        mainHandler.post {
+            timeoutCleanupRunnable?.let { mainHandler.removeCallbacks(it) }
+            val r = Runnable {
+                activeRingingCallUntilMs = 0L
+                if (!CallForegroundService.isRunning) {
+                    MainActivity.getCurrentActivity()?.enableCallLockScreenWakeup(false)
+                }
+            }
+            timeoutCleanupRunnable = r
+            mainHandler.postDelayed(r, CALL_TIMEOUT_MS + 500L)
+        }
+    }
+
+    fun cancelCall(
+        context: Context,
+        callId: String,
+        chatId: String,
+        clearLockScreenWakeup: Boolean = true,
+    ) {
         val appContext = context.applicationContext
         val store = NotificationStore(appContext)
         val targetCallId = callId.trim()
         val targetChatId = chatId.trim()
+
+        activeRingingCallUntilMs = 0L
+        mainHandler.post {
+            timeoutCleanupRunnable?.let { mainHandler.removeCallbacks(it) }
+            timeoutCleanupRunnable = null
+        }
 
         if (targetCallId.isNotEmpty()) store.clearCallShown(targetCallId)
         if (targetChatId.isNotEmpty()) store.clearCallShown(targetChatId)
@@ -308,7 +434,9 @@ object CallNotificationRenderer {
         try {
             val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             if (nm != null) {
-                nm.cancel(CALL_NOTIFICATION_ID)
+                if (targetCallId.isEmpty() && targetChatId.isEmpty()) {
+                    nm.cancel(CALL_NOTIFICATION_ID)
+                }
                 if (targetCallId.isNotEmpty()) {
                     nm.cancel(tagFor(targetCallId), CALL_NOTIFICATION_ID)
                     nm.cancel(targetCallId.hashCode())
@@ -331,16 +459,26 @@ object CallNotificationRenderer {
                             continue
                         }
                         val rawTag = sbn.tag
+                        val extraCallId = notif.extras?.getString(EXTRA_CALL_ID).orEmpty()
+                        val extraChatId = notif.extras?.getString(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()
                         val tapPayload = notif.extras?.getString(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)
                             ?: notif.extras?.getString("payload")
                             ?: ""
                         val shouldCancel = when {
                             targetCallId.isEmpty() && targetChatId.isEmpty() -> true
-                            targetCallId.isNotEmpty() &&
-                                (rawTag == tagFor(targetCallId) || rawTag?.contains(targetCallId) == true || tapPayload.contains(targetCallId)) -> true
-                            targetChatId.isNotEmpty() &&
-                                (rawTag == tagFor(targetChatId) || rawTag == "call_chat_$targetChatId" || tapPayload.contains("\"chat_id\":\"$targetChatId\"")) -> true
-                            else -> true
+                            targetCallId.isNotEmpty() && (
+                                extraCallId == targetCallId ||
+                                    rawTag == tagFor(targetCallId) ||
+                                    rawTag?.contains(targetCallId) == true ||
+                                    tapPayload.contains("\"call_id\":\"$targetCallId\"")
+                                ) -> true
+                            targetChatId.isNotEmpty() && (
+                                extraChatId == targetChatId ||
+                                    rawTag == tagFor(targetChatId) ||
+                                    rawTag == "call_chat_$targetChatId" ||
+                                    tapPayload.contains("\"chat_id\":\"$targetChatId\"")
+                                ) -> true
+                            else -> false
                         }
                         if (shouldCancel) {
                             if (rawTag != null) nm.cancel(rawTag, id) else nm.cancel(id)
@@ -350,7 +488,9 @@ object CallNotificationRenderer {
             }
         } catch (_: Throwable) {}
 
-        MainActivity.getCurrentActivity()?.enableCallLockScreenWakeup(false)
+        if (clearLockScreenWakeup && !CallForegroundService.isRunning) {
+            MainActivity.getCurrentActivity()?.enableCallLockScreenWakeup(false)
+        }
     }
 
     private fun wakeScreenBriefly(context: Context) {
@@ -371,21 +511,27 @@ object CallNotificationRenderer {
     }
 
     private fun applyLegacyAudioFlags(
+        context: Context,
         builder: NotificationCompat.Builder,
         channelId: String,
+        soundKey: String,
         vibOff: Boolean,
     ) {
         when (channelId) {
-            CHANNEL_INCOMING_CALLS -> {
-                builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
-                builder.setVibrate(VIBRATION_PATTERN)
-            }
             CHANNEL_INCOMING_CALLS_SILENT -> {
                 builder.setSound(null)
                 if (vibOff) builder.setVibrate(longArrayOf(0L)) else builder.setVibrate(VIBRATION_PATTERN)
             }
-            else -> {
+            CHANNEL_INCOMING_CALLS_SILENT_NOVIB -> {
                 builder.setSilent(true)
+            }
+            CHANNEL_INCOMING_CALLS_NOVIB -> {
+                builder.setSound(resolveRingtoneUri(context, soundKey))
+                builder.setVibrate(longArrayOf(0L))
+            }
+            else -> {
+                builder.setSound(resolveRingtoneUri(context, soundKey))
+                if (vibOff) builder.setVibrate(longArrayOf(0L)) else builder.setVibrate(VIBRATION_PATTERN)
             }
         }
     }
@@ -408,11 +554,7 @@ object CallNotificationRenderer {
     private fun buildActivityPendingIntent(
         context: Context,
         callKey: String,
-        data: Map<String, String>,
-        callerName: String,
-        isVideo: Boolean,
-        isGroup: Boolean,
-        action: String,
+        payloadJson: String,
         salt: String,
     ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -420,10 +562,7 @@ object CallNotificationRenderer {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("is_incoming_call", true)
-            putExtra(
-                ChatNotificationRenderer.EXTRA_TAP_PAYLOAD,
-                buildCallPayloadJson(data, callerName, isVideo, isGroup, action),
-            )
+            putExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD, payloadJson)
         }
         val reqCode = ("$callKey:$salt").hashCode()
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

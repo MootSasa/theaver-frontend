@@ -139,5 +139,126 @@ void main() {
         isTrue,
       );
     });
+
+    test('ChatNotificationSettings.fromJson treats empty vibration string as null (default-only)', () {
+      final parsed = ChatNotificationSettings.fromJson({
+        'chat_id': 'c200',
+        'mute_state': 'default',
+        'vibration': '',
+      });
+      expect(parsed.vibration, isNull);
+      expect(parsed.isDefaultOnly, isTrue);
+    });
+
+    test('GlobalNotificationSettings reactionsNotifications round-trips JSON and controls reaction alerts', () async {
+      final parsedDefault = GlobalNotificationSettings.fromJson({});
+      expect(parsedDefault.reactionsNotifications, isTrue);
+
+      final parsedOff = GlobalNotificationSettings.fromJson({
+        'reactions_notifications': false,
+      });
+      expect(parsedOff.reactionsNotifications, isFalse);
+      expect(parsedOff.toServerJson()['reactions_notifications'], isFalse);
+
+      final service = SettingsService();
+      await service.init();
+      await service.reloadForUser('reactions_test_user');
+      await service.saveNotificationSettings(
+        GlobalNotificationSettings(
+          notificationsEnabled: true,
+          privateChatNotifications: true,
+          reactionsNotifications: true,
+        ),
+      );
+      final provider = NotificationSettingsProvider();
+      expect(
+        provider.shouldShowReactionNotification('dm-1', chatType: 'private'),
+        isTrue,
+      );
+
+      await provider.saveChatSettings(
+        'dm-muted',
+        const ChatNotificationSettings(
+          chatId: 'dm-muted',
+          muteState: MuteState.muted,
+        ),
+      );
+      expect(
+        provider.shouldShowReactionNotification('dm-muted', chatType: 'private'),
+        isFalse,
+      );
+
+      await service.saveNotificationSettings(
+        GlobalNotificationSettings(
+          notificationsEnabled: true,
+          privateChatNotifications: true,
+          reactionsNotifications: false,
+        ),
+      );
+      final providerOff = NotificationSettingsProvider();
+      expect(
+        providerOff.shouldShowReactionNotification('dm-1', chatType: 'private'),
+        isFalse,
+      );
+    });
+
+    test('matchesKeyword enforces Unicode word boundaries and per-chat keywords work when global toggle is off', () async {
+      expect(
+        NotificationSettingsProvider.matchesKeyword('привет бот!', 'бот'),
+        isTrue,
+      );
+      expect(
+        NotificationSettingsProvider.matchesKeyword('работа кипит', 'бот'),
+        isFalse,
+      );
+      expect(
+        NotificationSettingsProvider.matchesKeyword('education matters', 'cat'),
+        isFalse,
+      );
+      expect(
+        NotificationSettingsProvider.matchesKeyword('my cat sleeps', 'cat'),
+        isTrue,
+      );
+
+      final service = SettingsService();
+      await service.init();
+      await service.reloadForUser('per_chat_kw_user');
+      await service.saveNotificationSettings(
+        GlobalNotificationSettings(
+          notificationsEnabled: true,
+          groupChatNotifications: false,
+          keywordsNotifications: false,
+          globalKeywords: ['globalword'],
+        ),
+      );
+      final provider = NotificationSettingsProvider();
+      await provider.saveChatSettings(
+        'grp-kw',
+        const ChatNotificationSettings(
+          chatId: 'grp-kw',
+          muteState: MuteState.muted,
+          keywords: ['релиз'],
+        ),
+      );
+
+      // Global keyword ignored while global toggle is off
+      expect(
+        provider.shouldShowNotification(
+          'grp-kw',
+          chatType: 'group',
+          messageText: 'globalword happened',
+        ),
+        isFalse,
+      );
+      // Per-chat keyword still triggers even when global toggle is off
+      expect(
+        provider.shouldShowNotification(
+          'grp-kw',
+          chatType: 'group',
+          messageText: 'Завтра релиз!',
+        ),
+        isTrue,
+      );
+    });
   });
 }

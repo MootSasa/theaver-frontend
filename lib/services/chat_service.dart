@@ -15,6 +15,7 @@ import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'draft_service.dart';
 import 'notification_service.dart';
+import 'unread_count_provider.dart';
 import 'websocket_service.dart';
 import '../utils/date_time_utils.dart';
 import '../models/chat_draft.dart';
@@ -2361,6 +2362,7 @@ class MessageEntity {
   final String? customEmojiId; // For 'custom_emoji' entities
   final String? documentUrl; // Resolved file URL for 'custom_emoji'
   final String? format; // 'webp', 'animated_webp', 'tgs', 'lottie'
+  final String? userId; // For 'text_mention' entities
 
   const MessageEntity({
     required this.type,
@@ -2372,6 +2374,7 @@ class MessageEntity {
     this.customEmojiId,
     this.documentUrl,
     this.format,
+    this.userId,
   });
 
   factory MessageEntity.fromJson(Map<String, dynamic> json) {
@@ -2385,6 +2388,7 @@ class MessageEntity {
       customEmojiId: json['custom_emoji_id']?.toString() ?? json['customEmojiId']?.toString(),
       documentUrl: json['document_url']?.toString() ?? json['documentUrl']?.toString() ?? json['file_url']?.toString(),
       format: json['format']?.toString(),
+      userId: json['user_id']?.toString() ?? json['userId']?.toString(),
     );
   }
 
@@ -2398,6 +2402,7 @@ class MessageEntity {
         if (customEmojiId != null) 'custom_emoji_id': customEmojiId,
         if (documentUrl != null) 'document_url': documentUrl,
         if (format != null) 'format': format,
+        if (userId != null) 'user_id': userId,
       };
 
   MessageEntity copyWith({
@@ -5271,6 +5276,7 @@ class ChatService {
   static Future<Map<String, dynamic>> markMessagesAsRead({
     required String chatId,
     String? chatTitle,
+    int? topicId,
   }) async {
     try {
       final token = await AuthService.getToken();
@@ -5278,8 +5284,9 @@ class ChatService {
         return {'success': false, 'message': 'Not authenticated'};
       }
 
+      final query = (topicId != null && topicId > 0) ? '?topic_id=$topicId' : '';
       final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/messages/read'),
+        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/messages/read$query'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
@@ -5779,6 +5786,7 @@ class ChatService {
   static Future<Map<String, dynamic>> markMessagesReadUpTo({
     required String chatId,
     required String messageId,
+    int? topicId,
   }) async {
     try {
       final token = await AuthService.getToken();
@@ -5793,6 +5801,7 @@ class ChatService {
             {
               'chat_id': chatId,
               'max_id': messageId,
+              if (topicId != null && topicId > 0) 'topic_id': topicId,
             },
           );
           return {
@@ -5821,7 +5830,10 @@ class ChatService {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
         },
-        body: jsonEncode({'message_id': messageId}),
+        body: jsonEncode({
+          'message_id': messageId,
+          if (topicId != null && topicId > 0) 'topic_id': topicId,
+        }),
       );
 
       final data = jsonDecode(response.body);
@@ -5854,6 +5866,7 @@ class ChatService {
   /// [chatId] - The ID of the chat
   static Future<Map<String, dynamic>> getUnreadInfo({
     required String chatId,
+    int? topicId,
   }) async {
     try {
       final token = await AuthService.getToken();
@@ -5861,8 +5874,9 @@ class ChatService {
         return {'success': false, 'message': 'Not authenticated'};
       }
 
+      final query = (topicId != null && topicId > 0) ? '?topic_id=$topicId' : '';
       final response = await http.get(
-        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/unread-info'),
+        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/unread-info$query'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
@@ -6929,6 +6943,12 @@ class ChatService {
           if (action == 'removed' || action == 'banned') {
             await targetDb.deleteChat(chatId);
             await targetDb.deleteMessagesForChat(chatId);
+            if (CommunityService.isCommunityChannelId(chatId)) {
+              CommunityService.resetChannelUnread(chatId);
+            } else {
+              UnreadCountProvider.activeInstance?.clear(chatId);
+            }
+            unawaited(NotificationService().cancelChatNotifications(chatId));
           } else if (event.data.containsKey('role')) {
             final newRole = _nonEmptyString(event.data['role']);
             if (newRole != null) {

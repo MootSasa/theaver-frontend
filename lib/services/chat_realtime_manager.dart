@@ -7,14 +7,17 @@ import 'package:uuid/uuid.dart';
 import '../models/community_models.dart';
 import '../models/profile_customization.dart';
 import '../utils/date_time_utils.dart';
+import 'auth_service.dart';
 import 'chat_instant_cache.dart';
 import 'chat_service.dart';
 import 'community_service.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
+import 'notification_service.dart';
 import 'peer_customization_cache.dart';
 import 'profile_instant_cache.dart';
 import 'sync_service.dart';
+import 'unread_count_provider.dart';
 import 'websocket_service.dart';
 
 /// Subscription handle for a specific chat.
@@ -40,6 +43,7 @@ class ChatSubscription {
   final void Function(WebSocketEvent event)? onChatSettingsUpdated;
   final void Function(WebSocketEvent event)? onMemberUpdated;
   final void Function(WebSocketEvent event)? onChatDeleted;
+  final void Function(WebSocketEvent event)? onChatHistoryCleared;
   final void Function(WebSocketEvent event)? onScheduledMessagesUpdated;
   final void Function(WebSocketEvent event)? onJoinRequestsUpdated;
   final void Function(WebSocketEvent event)? onMessageBurned;
@@ -72,6 +76,7 @@ class ChatSubscription {
     this.onChatSettingsUpdated,
     this.onMemberUpdated,
     this.onChatDeleted,
+    this.onChatHistoryCleared,
     this.onScheduledMessagesUpdated,
     this.onJoinRequestsUpdated,
     this.onMessageBurned,
@@ -140,6 +145,7 @@ class ChatRealtimeManager {
     void Function(WebSocketEvent event)? onChatSettingsUpdated,
     void Function(WebSocketEvent event)? onMemberUpdated,
     void Function(WebSocketEvent event)? onChatDeleted,
+    void Function(WebSocketEvent event)? onChatHistoryCleared,
     void Function(WebSocketEvent event)? onScheduledMessagesUpdated,
     void Function(WebSocketEvent event)? onJoinRequestsUpdated,
     void Function(WebSocketEvent event)? onMessageBurned,
@@ -176,6 +182,7 @@ class ChatRealtimeManager {
       onChatSettingsUpdated: onChatSettingsUpdated,
       onMemberUpdated: onMemberUpdated,
       onChatDeleted: onChatDeleted,
+      onChatHistoryCleared: onChatHistoryCleared,
       onScheduledMessagesUpdated: onScheduledMessagesUpdated,
       onJoinRequestsUpdated: onJoinRequestsUpdated,
       onMessageBurned: onMessageBurned,
@@ -471,6 +478,43 @@ class ChatRealtimeManager {
         _dispatchForChat(
           (event.data['chat_id'] ?? event.data['id'])?.toString(),
           (s) => s.onChatDeleted?.call(event),
+        );
+        break;
+
+      case WebSocketEventType.chatHistoryCleared:
+        final clearedChatId =
+            (event.data['chat_id'] ?? event.data['id'])?.toString();
+        if (clearedChatId != null && clearedChatId.isNotEmpty) {
+          try {
+            await AppDatabase().deleteMessagesForChat(clearedChatId);
+            await AppDatabase().updateChatPinnedMessageId(
+              clearedChatId,
+              null,
+              pinnedMessageIds: const [],
+              updatePinnedMessageIds: true,
+            );
+            await AppDatabase().updateUnreadCount(clearedChatId, 0);
+            await AppDatabase().updateChatUnreadBadges(
+              clearedChatId,
+              unreadMentionsCount: 0,
+              unreadReactionsCount: 0,
+            );
+            await AppDatabase().refreshChatLastMessageFromDb(
+              clearedChatId,
+              allowClear: true,
+            );
+          } catch (_) {}
+          if (CommunityService.isCommunityChannelId(clearedChatId)) {
+            CommunityService.resetChannelUnread(clearedChatId);
+          } else {
+            UnreadCountProvider.activeInstance?.setCount(clearedChatId, 0);
+          }
+          ChatInstantCache.instance.clearChat(clearedChatId);
+          unawaited(NotificationService().cancelChatNotifications(clearedChatId));
+        }
+        _dispatchForChat(
+          clearedChatId,
+          (s) => s.onChatHistoryCleared?.call(event),
         );
         break;
 
@@ -869,9 +913,15 @@ class ChatRealtimeManager {
         if (existing != null) {
           await AppDatabase().deleteChat(chatId);
         }
-        final hasActiveSub =
-            (_subscriptions[chatId]?.isNotEmpty ?? false);
-        if (!hasActiveSub) {
+        final isChatVisible = NotificationService().isChatActive(chatId);
+        final senderId = messageData['sender_id']?.toString() ?? '';
+        final currentUserId = await AuthService.getUserId();
+        final isOwnMsg = messageData['is_own'] == true ||
+            messageData['is_own'] == 1 ||
+            (currentUserId != null &&
+                currentUserId.isNotEmpty &&
+                senderId == currentUserId);
+        if (!isChatVisible && !isOwnMsg && messageType != 'system') {
           CommunityService.incrementChannelUnread(chatId);
         }
       } else if (existing == null && !isThreadComment) {
