@@ -119,4 +119,27 @@ void main() {
       expect(BlurConfig.revision.value, initial + 2);
     });
   });
+
+  group('BlurPassSpec mirrorSplitFraction', () {
+    test('participates in value equality and hashCode', () {
+      const BlurPassSpec a = BlurPassSpec(
+        mode: BlurMaskMode.bottom,
+        maxSigma: 22.0,
+        mirrorSplitFraction: 0.78,
+      );
+      const BlurPassSpec b = BlurPassSpec(
+        mode: BlurMaskMode.bottom,
+        maxSigma: 22.0,
+        mirrorSplitFraction: 0.78,
+      );
+      const BlurPassSpec c = BlurPassSpec(
+        mode: BlurMaskMode.bottom,
+        maxSigma: 22.0,
+        mirrorSplitFraction: 0.0,
+      );
+      expect(a, equals(b));
+      expect(a.hashCode, equals(b.hashCode));
+      expect(a, isNot(equals(c)));
+    });
+  });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
@@ -7,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/name_color_preset.dart';
 import '../../services/account_manager.dart';
+import '../../services/avatar_color_extractor.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/name_color_sync_service.dart';
 import '../../services/profile_theme_provider.dart';
@@ -33,6 +36,7 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
   late ReplyStripStyle _tempStripStyle;
   int _selectedTab = 0; // 0 = Профиль, 1 = Имя
   final AccountManager _accountManager = AccountManager();
+  AvatarVisualMetrics? _avatarMetrics;
 
   @override
   void initState() {
@@ -41,6 +45,26 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
     _tempPreset = themeProvider.currentPreset ?? ProfileColorPresets.blue;
     _tempNameColorPreset = themeProvider.currentNameColorPreset;
     _tempStripStyle = themeProvider.currentStripStyle;
+    _loadAvatarMetrics();
+  }
+
+  void _loadAvatarMetrics() {
+    final url = _getUserAvatarUrl();
+    if (url == null || url.isEmpty) return;
+    final cached = AvatarColorExtractor.getCachedSync(url);
+    if (cached != null) {
+      _avatarMetrics = cached;
+      return;
+    }
+    final provider = avatarImageProvider(url, maxDecodeDimension: 32);
+    if (provider == null) return;
+    unawaited(
+      AvatarColorExtractor.extract(provider, cacheKey: url).then((metrics) {
+        if (mounted && metrics != null) {
+          setState(() => _avatarMetrics = metrics);
+        }
+      }),
+    );
   }
 
   String _getUserDisplayName() {
@@ -500,23 +524,33 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final statusBarHeight = MediaQuery.of(context).padding.top;
     final displayName = _getUserDisplayName();
     final avatarUrl = _getUserAvatarUrl();
+    final displayPreset = _tempPreset.resolveForDisplay(
+      metrics: _avatarMetrics,
+      isDark: isDark,
+      fallbackBackground: Theme.of(context).scaffoldBackgroundColor,
+    );
+    final isLightPreviewSurface =
+        displayPreset.backgroundColor.computeLuminance() > 0.55;
+    final previewForeground =
+        isLightPreviewSurface ? const Color(0xFF1C1C1E) : Colors.white;
 
     // Верхний цвет фона предпросмотра профиля
     BoxDecoration topBackgroundDecoration;
-    if (_tempPreset.isGradient) {
+    if (displayPreset.isGradient && displayPreset.gradientColors != null) {
       topBackgroundDecoration = BoxDecoration(
         gradient: LinearGradient(
-          colors: _tempPreset.gradientColors!,
+          colors: displayPreset.gradientColors!,
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
         ),
       );
     } else {
       topBackgroundDecoration = BoxDecoration(
-        color: _tempPreset.backgroundColor,
+        color: displayPreset.backgroundColor,
       );
     }
 
@@ -530,7 +564,7 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
         final segmentedControl = ProfileSegmentedControl(
           enabled: glassEnabled,
           isLite: isLite,
-          customPreset: _tempPreset,
+          customPreset: displayPreset,
           selectedIndex: _selectedTab,
           onTabChanged: (index) {
             HapticUtils.selection();
@@ -547,10 +581,10 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
           children: [
             SettingsFloatingCircleButton(
               onTap: _applyAndSave,
-              icon: const iconoir.NavArrowLeft(
+              icon: iconoir.NavArrowLeft(
                 width: 22,
                 height: 22,
-                color: Colors.white,
+                color: previewForeground,
               ),
             ),
             Expanded(
@@ -590,21 +624,23 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: _tempPreset.ringColor,
+                      color: displayPreset.ringColor,
                       width: 3.0,
                     ),
                   ),
                   padding: const EdgeInsets.all(3),
                   child: CircleAvatar(
-                    backgroundColor: Colors.white24,
+                    backgroundColor: isLightPreviewSurface
+                        ? Colors.black12
+                        : Colors.white24,
                     backgroundImage: avatarProvider,
                     child: avatarProvider == null
                         ? Text(
                             displayName.isNotEmpty ? displayName[0].toUpperCase() : 'С',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 36,
                               fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                              color: previewForeground,
                             ),
                           )
                         : null,
@@ -613,10 +649,10 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
                 const SizedBox(height: 12),
                 Text(
                   displayName,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
-                    color: Colors.white,
+                    color: previewForeground,
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -625,7 +661,7 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w500,
-                    color: _tempPreset.statusColor,
+                    color: displayPreset.statusColor,
                   ),
                   child: Text(l10n.translate('profile_online')),
                 ),
@@ -671,6 +707,12 @@ class _ProfileColorScreenState extends State<ProfileColorScreen> {
                   });
                 },
                 onPickCustomColor: _showCustomColorDialog,
+                photoPreviewSolid: isDark
+                    ? _avatarMetrics?.solidDark
+                    : _avatarMetrics?.solidLight,
+                photoPreviewGradient: isDark
+                    ? _avatarMetrics?.gradientDark
+                    : _avatarMetrics?.gradientLight,
               ),
               const SizedBox(height: 24),
               Padding(

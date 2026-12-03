@@ -23,6 +23,7 @@ import '../../l10n/app_localizations.dart';
 import '../../models/avatar_editor_models.dart';
 import '../../services/account_manager.dart';
 import '../../services/auth_service.dart';
+import '../../services/avatar_color_extractor.dart';
 import '../../services/avatar_sync_service.dart';
 import '../../services/bot_service.dart';
 import '../../services/chat_actions_helper.dart';
@@ -252,6 +253,8 @@ class ProfileScreenState extends State<ProfileScreen>
   /// Ключи и измерения для единственного экземпляра капсулы разделов (`ProfileSectionPill`)
   final GlobalKey _profileStackKey = GlobalKey();
   final GlobalKey _expandableAvatarKey = GlobalKey();
+  final GlobalKey _avatarDecorationKey =
+      GlobalKey(debugLabel: 'profile_avatar_decoration');
   final GlobalKey _sectionPillSlotKey = GlobalKey();
   final GlobalKey<ProfileSectionPillState> _sectionPillKey =
       GlobalKey<ProfileSectionPillState>();
@@ -316,6 +319,8 @@ class ProfileScreenState extends State<ProfileScreen>
   /// подводя экран ровно к плашке с информацией о пользователе (`LiquidGlassInfoPanel`).
   static const double _headerCollapseSnapExtent = 248.0;
   double _dragStartScrollOffset = 0.0;
+  double _recentDragVelocityY = 0.0;
+  int _lastDragUpdateMicros = 0;
 
   /// Фирменные кривые Theaver (`EASE_OUT_QUINT`, `EASE_BOTH`) и мягкие вязкие кривые доводки шапки без стартового рывка
   static const Curve _kTheavEaseOutQuint = Cubic(0.23, 1.0, 0.32, 1.0);
@@ -334,6 +339,9 @@ class ProfileScreenState extends State<ProfileScreen>
 
   /// Яркость верхней части фото аватарки (0.0 = тёмное фото, 1.0 = светлое фото)
   double _topLuminance = 0.5;
+
+  /// Извлечённые цветовые метрики активной аватарки (яркость верха/низа + тёмная/светлая палитры)
+  AvatarVisualMetrics? _avatarMetrics;
 
   late AnimationController _expandController;
   late AnimationController _overExpandController;
@@ -545,7 +553,7 @@ class ProfileScreenState extends State<ProfileScreen>
         if (snap.bio != null) _bio = snap.bio;
         if (snap.birthday != null) _birthday = snap.birthday;
         if (snap.avatarUrls.isNotEmpty) {
-          _avatarUrls = List<String>.from(snap.avatarUrls);
+          _avatarUrls = deduplicateAvatarUrls(snap.avatarUrls);
         }
         if (snap.avatarUrl != null && snap.avatarUrl!.isNotEmpty) {
           _avatarUrl = preferAvatarUrlWithCrop(
@@ -553,7 +561,7 @@ class ProfileScreenState extends State<ProfileScreen>
             <String?>[
               acc?.avatarUrl,
               acc?.localAvatarPath,
-              ...snap.avatarUrls,
+              ..._avatarUrls,
             ],
           );
         }
@@ -566,9 +574,7 @@ class ProfileScreenState extends State<ProfileScreen>
           final u = snap.avatarUrls[i].trim();
           final id = snap.avatarIds[i];
           if (u.isNotEmpty && id > 0) {
-            _avatarIdByUrl[u] = id;
-            final valid = getValidAvatarUrl(u);
-            if (valid != null) _avatarIdByUrl[valid] = id;
+            _recordAvatarId(u, id);
           }
         }
         _musicTitle = snap.musicTitle;
@@ -682,7 +688,7 @@ class ProfileScreenState extends State<ProfileScreen>
                 .toList();
             for (final a in instantChat.avatars) {
               if (a.avatarUrl.trim().isNotEmpty && a.id > 0) {
-                _avatarIdByUrl[a.avatarUrl.trim()] = a.id;
+                _recordAvatarId(a.avatarUrl.trim(), a.id);
               }
             }
             _avatarUrl = instantChat.avatarUrl ??
@@ -733,12 +739,18 @@ class ProfileScreenState extends State<ProfileScreen>
       _voiceMessages = shared.voiceMessages;
     }
 
-    // Мгновенно подставляем кэшированную яркость аватарки
+    // Мгновенно подставляем кэшированные яркость и палитру аватарки
     final primaryAvatar =
         _avatarUrls.isNotEmpty ? _avatarUrls.first : _avatarUrl;
-    final cachedLum = cache.getAvatarLuminanceSync(primaryAvatar);
-    if (cachedLum != null) {
-      _topLuminance = cachedLum;
+    final cachedMetrics = cache.getAvatarMetricsSync(primaryAvatar);
+    if (cachedMetrics != null) {
+      _avatarMetrics = cachedMetrics;
+      _topLuminance = cachedMetrics.topLuminance;
+    } else {
+      final cachedLum = cache.getAvatarLuminanceSync(primaryAvatar);
+      if (cachedLum != null) {
+        _topLuminance = cachedLum;
+      }
     }
   }
 
@@ -968,6 +980,40 @@ class ProfileScreenState extends State<ProfileScreen>
     } catch (_) {}
   }
 
+  void _recordAvatarId(String? url, int? id) {
+    if (url == null || url.isEmpty || id == null || id <= 0) return;
+    _avatarIdByUrl[url] = id;
+    final valid = getValidAvatarUrl(url);
+    if (valid != null && valid.isNotEmpty) {
+      _avatarIdByUrl[valid] = id;
+    }
+    final canonical = canonicalAvatarKey(url);
+    if (canonical != null && canonical.isNotEmpty) {
+      _avatarIdByUrl[canonical] = id;
+    }
+    if (_isSelf) {
+      AvatarSyncService().recordAvatarId(url, id);
+    }
+  }
+
+  int? _lookupAvatarId(String? url) {
+    if (url == null || url.isEmpty) return null;
+    final canonical = canonicalAvatarKey(url);
+    return (canonical != null ? _avatarIdByUrl[canonical] : null) ??
+        _avatarIdByUrl[url] ??
+        _avatarIdByUrl[getValidAvatarUrl(url) ?? ''] ??
+        (_isSelf ? AvatarSyncService().resolveAvatarId(url) : null);
+  }
+
+  void _forgetAvatarId(String? url) {
+    if (url == null || url.isEmpty) return;
+    _avatarIdByUrl.remove(url);
+    final valid = getValidAvatarUrl(url);
+    if (valid != null) _avatarIdByUrl.remove(valid);
+    final canonical = canonicalAvatarKey(url);
+    if (canonical != null) _avatarIdByUrl.remove(canonical);
+  }
+
   void _onAvatarSyncChanged() async {
     if (!mounted) return;
     final account = _accountManager.currentAccount;
@@ -976,32 +1022,29 @@ class ProfileScreenState extends State<ProfileScreen>
           await AvatarSyncService().getLocalAvatarUrls(account.userId);
       if (!mounted) return;
       setState(() {
-        final currentAccAvatar = account.avatarUrl;
-        if (currentAccAvatar != null && currentAccAvatar.isNotEmpty) {
-          _avatarUrl = currentAccAvatar;
-        }
-        final combined = <String>[];
-        for (final local in localHistory) {
-          if (local.isNotEmpty && !combined.contains(local)) {
-            combined.add(local);
+        final combined = AvatarSyncService().mergeWithLocalHistory(
+          localHistory: localHistory,
+          existingUrls: _avatarUrls,
+          accountAvatarUrl: account.avatarUrl,
+        );
+        _avatarUrls = combined;
+        for (final u in combined) {
+          final id = AvatarSyncService().resolveAvatarId(u);
+          if (id != null && id > 0) {
+            _recordAvatarId(u, id);
           }
         }
-        for (final old in _avatarUrls) {
-          if (old.isNotEmpty && !combined.contains(old)) combined.add(old);
+        if (_avatarUrls.isNotEmpty) {
+          _avatarUrl = preferAvatarUrlWithCrop(_avatarUrls.first, combined);
+          _currentAvatarIndex =
+              _currentAvatarIndex.clamp(0, _avatarUrls.length - 1);
+        } else {
+          _avatarUrl = null;
+          _currentAvatarIndex = 0;
         }
-        if (_avatarUrl != null &&
-            _avatarUrl!.isNotEmpty &&
-            !combined.contains(_avatarUrl!)) {
-          combined.add(_avatarUrl!);
-        }
-        _avatarUrls = combined;
-        if (_avatarUrls.isNotEmpty &&
-            (_avatarUrl == null || _avatarUrl!.isEmpty)) {
-          _avatarUrl = _avatarUrls.first;
-        }
-        _avatarUrl = preferAvatarUrlWithCrop(_avatarUrl, combined);
       });
       _saveSelfSnapshotToInstantCache();
+      unawaited(_updateTopLuminance());
       widget.onUpdate?.call();
     }
   }
@@ -1038,14 +1081,17 @@ class ProfileScreenState extends State<ProfileScreen>
           await AvatarSyncService().getLocalAvatarUrls(account.userId);
       if (localHistory.isNotEmpty && mounted) {
         setState(() {
-          _avatarUrl = localHistory.first;
-          final combined = <String>[
-            ...localHistory,
-            for (final old in _avatarUrls)
-              if (!localHistory.contains(old)) old,
-          ];
+          final combined = AvatarSyncService().mergeWithLocalHistory(
+            localHistory: localHistory,
+            existingUrls: _avatarUrls,
+            accountAvatarUrl: account.avatarUrl,
+          );
           _avatarUrls = combined;
+          if (combined.isNotEmpty) {
+            _avatarUrl = preferAvatarUrlWithCrop(combined.first, combined);
+          }
         });
+        unawaited(_updateTopLuminance());
       }
 
       AvatarSyncService().syncPendingAvatar(account.userId);
@@ -1055,9 +1101,41 @@ class ProfileScreenState extends State<ProfileScreen>
       final result = await AuthService.getCurrentUser();
       if (result['success'] == true && result['user'] != null && mounted) {
         final user = result['user'] as Map<String, dynamic>;
-        final localHistory = account != null
-            ? await AvatarSyncService().getLocalAvatarUrls(account.userId)
-            : <String>[];
+        final serverUrls = <String>[];
+        final serverIds = <int>[];
+        final serverIdsByUrl = <String, int>{};
+
+        if (user['avatars'] is List) {
+          final avatarsList = user['avatars'] as List<dynamic>;
+          for (final a in avatarsList) {
+            if (a is! Map) continue;
+            final url = (a['avatar_url'] ?? '').toString().trim();
+            final rawId = a['id'];
+            final id = rawId is int
+                ? rawId
+                : (rawId is num ? rawId.toInt() : int.tryParse('$rawId') ?? 0);
+            if (url.isNotEmpty) {
+              serverUrls.add(url);
+              serverIds.add(id);
+              if (id > 0) {
+                serverIdsByUrl[url] = id;
+                _recordAvatarId(url, id);
+              }
+            }
+          }
+        }
+        final rawPrimaryServer = (user['avatar_url'] ?? '').toString().trim();
+        if (serverUrls.isEmpty && rawPrimaryServer.isNotEmpty) {
+          serverUrls.add(rawPrimaryServer);
+        }
+
+        final List<String> reconciled = account != null
+            ? await AvatarSyncService().reconcileWithServerAvatars(
+                account.userId,
+                serverUrls,
+                serverIdsByUrl: serverIdsByUrl,
+              )
+            : deduplicateAvatarUrls(serverUrls);
 
         if (!mounted) return;
         setState(() {
@@ -1072,62 +1150,15 @@ class ProfileScreenState extends State<ProfileScreen>
             _birthday = DateTime.tryParse(user['birthday'].toString());
           }
 
-          if (localHistory.isNotEmpty) {
-            _avatarUrl = localHistory.first;
+          _avatarIds = serverIds;
+          _avatarUrls = reconciled;
+          if (_avatarUrls.isNotEmpty) {
+            _avatarUrl = preferAvatarUrlWithCrop(_avatarUrls.first, reconciled);
+            _currentAvatarIndex =
+                _currentAvatarIndex.clamp(0, _avatarUrls.length - 1);
           } else {
-            _avatarUrl = user['avatar_url'] ?? _avatarUrl;
-          }
-
-          if (user['avatars'] != null) {
-            final avatarsList = user['avatars'] as List<dynamic>;
-            final serverUrls = <String>[];
-            final serverIds = <int>[];
-            for (final a in avatarsList) {
-              if (a is! Map) continue;
-              final url = (a['avatar_url'] ?? '').toString().trim();
-              final rawId = a['id'];
-              final id = rawId is int
-                  ? rawId
-                  : (rawId is num ? rawId.toInt() : int.tryParse('$rawId') ?? 0);
-              if (url.isNotEmpty) {
-                serverUrls.add(url);
-                serverIds.add(id);
-                if (id > 0) {
-                  _avatarIdByUrl[url] = id;
-                  final valid = getValidAvatarUrl(url);
-                  if (valid != null) _avatarIdByUrl[valid] = id;
-                }
-              }
-            }
-            _avatarIds = serverIds;
-
-            final combined = <String>[];
-            for (final l in localHistory) {
-              if (l.isNotEmpty && !combined.contains(l)) combined.add(l);
-            }
-            for (final s in serverUrls) {
-              if (s.isNotEmpty && !combined.contains(s)) combined.add(s);
-            }
-            if (_avatarUrl != null &&
-                _avatarUrl!.isNotEmpty &&
-                !combined.contains(_avatarUrl!)) {
-              combined.add(_avatarUrl!);
-            }
-            _avatarUrls = combined;
-            if (_avatarUrls.isNotEmpty &&
-                (_avatarUrl == null || _avatarUrl!.isEmpty)) {
-              _avatarUrl = _avatarUrls.first;
-            }
-            _avatarUrl = preferAvatarUrlWithCrop(_avatarUrl, combined);
-          } else if (_avatarUrl != null && _avatarUrl!.isNotEmpty) {
-            final combined = <String>[];
-            for (final l in localHistory) {
-              if (l.isNotEmpty && !combined.contains(l)) combined.add(l);
-            }
-            if (!combined.contains(_avatarUrl!)) combined.add(_avatarUrl!);
-            _avatarUrls = combined;
-            _avatarIds = [];
-            _avatarUrl = preferAvatarUrlWithCrop(_avatarUrl, combined);
+            _avatarUrl = null;
+            _currentAvatarIndex = 0;
           }
         });
         _saveSelfSnapshotToInstantCache();
@@ -1161,10 +1192,17 @@ class ProfileScreenState extends State<ProfileScreen>
     }
     _isOnline = widget.initialIsOnline ?? false;
     _lastSeen = widget.initialLastSeen;
-    final cachedLum =
-        ProfileInstantCache.instance.getAvatarLuminanceSync(_avatarUrl);
-    if (cachedLum != null) {
-      _topLuminance = cachedLum;
+    final cachedMetrics =
+        ProfileInstantCache.instance.getAvatarMetricsSync(_avatarUrl);
+    if (cachedMetrics != null) {
+      _avatarMetrics = cachedMetrics;
+      _topLuminance = cachedMetrics.topLuminance;
+    } else {
+      final cachedLum =
+          ProfileInstantCache.instance.getAvatarLuminanceSync(_avatarUrl);
+      if (cachedLum != null) {
+        _topLuminance = cachedLum;
+      }
     }
   }
 
@@ -1597,15 +1635,17 @@ class ProfileScreenState extends State<ProfileScreen>
             for (final a in details.avatars) {
               final url = a.avatarUrl.trim();
               if (url.isNotEmpty && a.id > 0) {
-                _avatarIdByUrl[url] = a.id;
-                final valid = getValidAvatarUrl(url);
-                if (valid != null) _avatarIdByUrl[valid] = a.id;
+                _recordAvatarId(url, a.id);
               }
             }
             final srvAvatar = details.avatarUrl?.trim();
             if (srvAvatar != null && srvAvatar.isNotEmpty) {
+              final srvKey = canonicalAvatarKey(srvAvatar);
+              final alreadyListed = _avatarUrls.any(
+                (u) => canonicalAvatarKey(u) == srvKey,
+              );
               _avatarUrl = srvAvatar;
-              if (!_avatarUrls.contains(srvAvatar)) {
+              if (!alreadyListed) {
                 _avatarUrls.insert(0, srvAvatar);
                 _avatarIds.insert(0, 0);
               }
@@ -1710,9 +1750,7 @@ class ProfileScreenState extends State<ProfileScreen>
               _avatarIds = parsedAvatars.map((a) => a.id).toList();
               for (final a in parsedAvatars) {
                 if (a.id > 0) {
-                  _avatarIdByUrl[a.avatarUrl.trim()] = a.id;
-                  final valid = getValidAvatarUrl(a.avatarUrl.trim());
-                  if (valid != null) _avatarIdByUrl[valid] = a.id;
+                  _recordAvatarId(a.avatarUrl.trim(), a.id);
                 }
               }
             }
@@ -1720,9 +1758,13 @@ class ProfileScreenState extends State<ProfileScreen>
           final srvAvatar = settingsData['avatar_url']?.toString().trim();
           if (srvAvatar != null && srvAvatar.isNotEmpty) {
             _avatarUrl = srvAvatar;
+            final srvKey = canonicalAvatarKey(srvAvatar);
+            final alreadyListed = _avatarUrls.any(
+              (u) => canonicalAvatarKey(u) == srvKey,
+            );
             if (_avatarUrls.isEmpty) {
               _avatarUrls = [srvAvatar];
-            } else if (!_avatarUrls.contains(srvAvatar)) {
+            } else if (!alreadyListed) {
               _avatarUrls.insert(0, srvAvatar);
               if (_avatarIds.isNotEmpty) _avatarIds.insert(0, 0);
             }
@@ -2018,8 +2060,87 @@ class ProfileScreenState extends State<ProfileScreen>
   }
 
   // ============================================================
-  // Расчёт яркости верхней части аватарки
+  // Расчёт яркости и адаптивной палитры активной аватарки
   // ============================================================
+
+  String? _activeAvatarCacheKey() {
+    if (_avatarFile != null) return _avatarFile!.path;
+    if (_avatarUrls.isNotEmpty) {
+      final index = _currentAvatarIndex.clamp(0, _avatarUrls.length - 1);
+      return _avatarUrls[index];
+    }
+    if (_avatarUrl != null && _avatarUrl!.isNotEmpty) return _avatarUrl;
+    return null;
+  }
+
+  /// Обновляет `_currentAvatarIndex` и синхронно подтягивает кэшированные
+  /// метрики/палитру активной аватарки (вызывается внутри `setState`).
+  /// Возвращает `true`, если нужно дополнительно обновить метрики через
+  /// `_updateTopLuminance()`.
+  bool _applyAvatarIndexInState(int index) {
+    final int clamped =
+        _avatarUrls.isEmpty ? 0 : index.clamp(0, _avatarUrls.length - 1);
+    final bool indexChanged = _currentAvatarIndex != clamped;
+    _currentAvatarIndex = clamped;
+    final String? activeKey = _activeAvatarCacheKey();
+    final AvatarVisualMetrics? cachedNext =
+        AvatarColorExtractor.getCachedSync(activeKey);
+    final bool metricsChanged = cachedNext != null &&
+        (_avatarMetrics != cachedNext ||
+            (_topLuminance - cachedNext.topLuminance).abs() > 0.001);
+    if (cachedNext != null) {
+      _avatarMetrics = cachedNext;
+      _topLuminance = cachedNext.topLuminance;
+    }
+    return indexChanged ||
+        metricsChanged ||
+        (activeKey != null && cachedNext == null);
+  }
+
+  void _setCurrentAvatarIndex(int index) {
+    final int clamped =
+        _avatarUrls.isEmpty ? 0 : index.clamp(0, _avatarUrls.length - 1);
+    final String? nextKey = _avatarFile != null
+        ? _avatarFile!.path
+        : (_avatarUrls.isNotEmpty
+            ? _avatarUrls[clamped]
+            : (_avatarUrl != null && _avatarUrl!.isNotEmpty
+                ? _avatarUrl
+                : null));
+    final AvatarVisualMetrics? cachedNext =
+        AvatarColorExtractor.getCachedSync(nextKey);
+    final bool indexChanged = _currentAvatarIndex != clamped;
+    final bool metricsChanged = cachedNext != null &&
+        (_avatarMetrics != cachedNext ||
+            (_topLuminance - cachedNext.topLuminance).abs() > 0.001);
+    if (!indexChanged && !metricsChanged) {
+      if (nextKey != null && cachedNext == null) {
+        unawaited(_updateTopLuminance());
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _applyAvatarIndexInState(clamped);
+      });
+    } else {
+      _applyAvatarIndexInState(clamped);
+    }
+    unawaited(_updateTopLuminance());
+  }
+
+  void _prefetchCarouselAvatarMetrics() {
+    if (_avatarUrls.length <= 1) return;
+    for (final url in _avatarUrls) {
+      if (url.isEmpty || AvatarColorExtractor.getCachedSync(url) != null) {
+        continue;
+      }
+      final provider = avatarImageProvider(url, maxDecodeDimension: 32);
+      if (provider != null) {
+        unawaited(AvatarColorExtractor.extract(provider, cacheKey: url));
+      }
+    }
+  }
 
   Future<void> _updateTopLuminance() async {
     String? avatarKey;
@@ -2030,82 +2151,49 @@ class ProfileScreenState extends State<ProfileScreen>
     } else if (_avatarUrls.isNotEmpty) {
       final index = _currentAvatarIndex.clamp(0, _avatarUrls.length - 1);
       avatarKey = _avatarUrls[index];
-      provider = avatarImageProvider(avatarKey);
+      provider = avatarImageProvider(avatarKey, maxDecodeDimension: 32);
     } else if (_avatarUrl != null && _avatarUrl!.isNotEmpty) {
       avatarKey = _avatarUrl;
-      provider = avatarImageProvider(avatarKey);
+      provider = avatarImageProvider(avatarKey, maxDecodeDimension: 32);
     }
 
     if (provider == null) {
-      if (mounted) {
-        setState(() => _topLuminance = 0.5);
+      if (mounted && (_topLuminance != 0.5 || _avatarMetrics != null)) {
+        setState(() {
+          _topLuminance = 0.5;
+          _avatarMetrics = null;
+        });
       }
       return;
     }
 
-    final cachedLum = ProfileInstantCache.instance.getAvatarLuminanceSync(avatarKey);
-    if (cachedLum != null) {
-      if (mounted && (_topLuminance - cachedLum).abs() > 0.001) {
-        setState(() => _topLuminance = cachedLum);
+    final cachedMetrics = AvatarColorExtractor.getCachedSync(avatarKey);
+    if (cachedMetrics != null) {
+      if (mounted &&
+          (_avatarMetrics != cachedMetrics ||
+              (_topLuminance - cachedMetrics.topLuminance).abs() > 0.001)) {
+        setState(() {
+          _avatarMetrics = cachedMetrics;
+          _topLuminance = cachedMetrics.topLuminance;
+        });
       }
+      _prefetchCarouselAvatarMetrics();
       return;
     }
 
-    try {
-      // Масштабируем до 32x32 (4 КБ вместо 4–16 МБ) перед readback image.toByteData,
-      // чтобы не блокировать GPU/Raster поток во время работы с профилем.
-      final ImageProvider thumbProvider =
-          ResizeImage(provider, width: 32, height: 32);
-      final ImageStream stream =
-          thumbProvider.resolve(const ImageConfiguration());
-      final Completer<ui.Image> completer = Completer<ui.Image>();
-      late ImageStreamListener listener;
-      listener = ImageStreamListener((ImageInfo info, bool _) {
-        if (!completer.isCompleted) completer.complete(info.image);
-        stream.removeListener(listener);
-      }, onError: (dynamic error, _) {
-        if (!completer.isCompleted) completer.completeError(error);
-        stream.removeListener(listener);
+    final metrics =
+        await AvatarColorExtractor.extract(provider, cacheKey: avatarKey);
+    if (!mounted || metrics == null) return;
+    if (_activeAvatarCacheKey() != avatarKey) return;
+
+    if (_avatarMetrics != metrics ||
+        (_topLuminance - metrics.topLuminance).abs() > 0.005) {
+      setState(() {
+        _avatarMetrics = metrics;
+        _topLuminance = metrics.topLuminance;
       });
-      stream.addListener(listener);
-
-      final ui.Image image = await completer.future;
-      final ByteData? byteData =
-          await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (byteData == null) return;
-
-      final width = image.width;
-      final height = image.height;
-      final sampleHeight = (height * 0.20).clamp(1, height).toInt();
-      double totalLuminance = 0;
-      int countTop = 0;
-
-      for (int y = 0; y < sampleHeight; y += 1) {
-        for (int x = 0; x < width; x += 2) {
-          final offset = (y * width + x) * 4;
-          if (offset + 2 < byteData.lengthInBytes) {
-            final r = byteData.getUint8(offset);
-            final g = byteData.getUint8(offset + 1);
-            final b = byteData.getUint8(offset + 2);
-            final lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
-            totalLuminance += lum;
-            countTop++;
-          }
-        }
-      }
-
-      if (countTop > 0) {
-        final computed = totalLuminance / countTop;
-        if (avatarKey != null) {
-          ProfileInstantCache.instance.setAvatarLuminance(avatarKey, computed);
-        }
-        if (mounted && (_topLuminance - computed).abs() > 0.005) {
-          setState(() {
-            _topLuminance = computed;
-          });
-        }
-      }
-    } catch (_) {}
+    }
+    _prefetchCarouselAvatarMetrics();
   }
 
   // ============================================================
@@ -4219,10 +4307,14 @@ class ProfileScreenState extends State<ProfileScreen>
   }) {
     final l10n = context.l10n;
     final palette = context.theav;
+    final mat = ProfileMaterialStyle.of(context);
+    final bool useTonal = hasColoredTheme && mat.hasTonalBackdrop;
     final bool themeIsDark = Theme.of(context).brightness == Brightness.dark;
-    final accentColor = hasColoredTheme ? Colors.white : palette.primary;
-    final selectedChipColor = palette.primary;
-    final selectedChipTextColor = palette.onPrimary;
+    final accentColor = useTonal
+        ? mat.primary
+        : (hasColoredTheme ? Colors.white : palette.primary);
+    final selectedChipColor = useTonal ? mat.primary : palette.primary;
+    final selectedChipTextColor = useTonal ? mat.onPrimary : palette.onPrimary;
     final textColor = hasColoredTheme ? Colors.white : palette.onSurface;
     final subColor = hasColoredTheme
         ? Colors.white.withValues(alpha: 0.70)
@@ -4230,12 +4322,14 @@ class ProfileScreenState extends State<ProfileScreen>
     final dividerColor = hasColoredTheme
         ? Colors.white.withValues(alpha: 0.14)
         : palette.divider;
-    final unselectedChipBg = hasColoredTheme
-        ? Colors.white.withValues(alpha: 0.12)
-        : Color.alphaBlend(
-            palette.primary.withValues(alpha: themeIsDark ? 0.10 : 0.07),
-            palette.surface,
-          );
+    final unselectedChipBg = useTonal
+        ? mat.buttonFill
+        : (hasColoredTheme
+            ? Colors.white.withValues(alpha: 0.12)
+            : Color.alphaBlend(
+                palette.primary.withValues(alpha: themeIsDark ? 0.10 : 0.07),
+                palette.surface,
+              ));
     final baseList = _resolvedParticipantsForList;
     final list = _hasActiveMemberFilter ? _filteredParticipants : baseList;
     final bool isHiddenForViewer =
@@ -4290,54 +4384,128 @@ class ProfileScreenState extends State<ProfileScreen>
         if (isHiddenForViewer)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-            child: TheavInsetGroup(
-              margin: EdgeInsets.zero,
-              children: [
-                TheavListRow(
-                  leading: iconoir.EyeClosed(
-                    width: 20,
-                    height: 20,
-                    color: subColor,
+            child: useTonal
+                ? Container(
+                    decoration: BoxDecoration(
+                      color: mat.panelFill,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: mat.borderColor, width: 0.5),
+                    ),
+                    child: ListTile(
+                      leading: iconoir.EyeClosed(
+                        width: 20,
+                        height: 20,
+                        color: subColor,
+                      ),
+                      title: Text(
+                        'Список участников скрыт администраторами',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w500,
+                          color: textColor,
+                        ),
+                      ),
+                      subtitle: _memberCount > 0
+                          ? Text(
+                              'В чате $_memberCount участников',
+                              style: TextStyle(fontSize: 12.5, color: subColor),
+                            )
+                          : null,
+                    ),
+                  )
+                : TheavInsetGroup(
+                    margin: EdgeInsets.zero,
+                    children: [
+                      TheavListRow(
+                        leading: iconoir.EyeClosed(
+                          width: 20,
+                          height: 20,
+                          color: subColor,
+                        ),
+                        title: 'Список участников скрыт администраторами',
+                        subtitle: _memberCount > 0
+                            ? 'В чате $_memberCount участников'
+                            : null,
+                      ),
+                    ],
                   ),
-                  title: 'Список участников скрыт администраторами',
-                  subtitle: _memberCount > 0
-                      ? 'В чате $_memberCount участников'
-                      : null,
-                ),
-              ],
-            ),
           )
         else ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-            child: TheavInsetGroup(
-              margin: EdgeInsets.zero,
-              children: [
-                TheavInlineTextField(
-                  controller: _memberSearchController,
-                  placeholder: 'Поиск участников...',
-                  prefix: iconoir.Search(
-                    width: 18,
-                    height: 18,
-                    color: subColor,
-                  ),
-                  suffix: _memberSearchController.text.isNotEmpty
-                      ? GestureDetector(
-                          onTap: () {
-                            _memberSearchController.clear();
-                            _fetchMembersPage(reset: true);
-                          },
-                          child: iconoir.Xmark(
-                            width: 16,
-                            height: 16,
+            child: useTonal
+                ? Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: mat.panelFill,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: mat.borderColor, width: 0.5),
+                    ),
+                    child: TextField(
+                      controller: _memberSearchController,
+                      onChanged: _onMemberSearchChanged,
+                      style: TextStyle(fontSize: 15, color: textColor),
+                      cursorColor: accentColor,
+                      decoration: InputDecoration(
+                        border: InputBorder.none,
+                        hintText: 'Поиск участников...',
+                        hintStyle: TextStyle(fontSize: 15, color: subColor),
+                        prefixIcon: Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: iconoir.Search(
+                            width: 18,
+                            height: 18,
                             color: subColor,
                           ),
-                        )
-                      : null,
-                  onChanged: _onMemberSearchChanged,
-                ),
-              ],
-            ),
+                        ),
+                        prefixIconConstraints:
+                            const BoxConstraints(minWidth: 26, minHeight: 26),
+                        suffixIcon: _memberSearchController.text.isNotEmpty
+                            ? GestureDetector(
+                                onTap: () {
+                                  _memberSearchController.clear();
+                                  _fetchMembersPage(reset: true);
+                                },
+                                child: iconoir.Xmark(
+                                  width: 16,
+                                  height: 16,
+                                  color: subColor,
+                                ),
+                              )
+                            : null,
+                        suffixIconConstraints:
+                            const BoxConstraints(minWidth: 24, minHeight: 24),
+                      ),
+                    ),
+                  )
+                : TheavInsetGroup(
+                    margin: EdgeInsets.zero,
+                    children: [
+                      TheavInlineTextField(
+                        controller: _memberSearchController,
+                        placeholder: 'Поиск участников...',
+                        prefix: iconoir.Search(
+                          width: 18,
+                          height: 18,
+                          color: subColor,
+                        ),
+                        suffix: _memberSearchController.text.isNotEmpty
+                            ? GestureDetector(
+                                onTap: () {
+                                  _memberSearchController.clear();
+                                  _fetchMembersPage(reset: true);
+                                },
+                                child: iconoir.Xmark(
+                                  width: 16,
+                                  height: 16,
+                                  color: subColor,
+                                ),
+                              )
+                            : null,
+                        onChanged: _onMemberSearchChanged,
+                      ),
+                    ],
+                  ),
           ),
           SizedBox(
             height: 40,
@@ -5065,10 +5233,11 @@ class ProfileScreenState extends State<ProfileScreen>
         .animateTo(
       target,
       duration: Duration(milliseconds: durationMs),
-      curve: _kTheavEaseBoth,
+      curve: willExpand ? _kTheavEaseBoth : _kTheavEaseOutQuint,
     )
         .then((_) {
       if (mounted && !_expandController.isAnimating) {
+        bool refreshPalette = false;
         setState(() {
           _expandFactor = target;
           _expandController.value = target;
@@ -5079,9 +5248,12 @@ class ProfileScreenState extends State<ProfileScreen>
           } else if (target == 0.0) {
             _collapseSlideUp = 0.0;
             _collapseMorphStartSlideUp = 0.0;
-            _currentAvatarIndex = 0;
+            refreshPalette = _applyAvatarIndexInState(0);
           }
         });
+        if (refreshPalette) {
+          unawaited(_updateTopLuminance());
+        }
       }
     });
   }
@@ -5089,7 +5261,8 @@ class ProfileScreenState extends State<ProfileScreen>
   /// Двухфазное сворачивание Theaver (`ProfileActivity.java:8848-8905`):
   /// после того как полноширинное фото ушло вверх на `_collapseSlideUp` (`expandProgress < 0.33`),
   /// фиксирует текущую высоту подрезанного фото `_collapseMorphStartSlideUp` и плавно сворачивает
-  /// прямоугольник в круг `110dp` кривой `EASE_BOTH` за `~250ms` без малейшего скачка размеров.
+  /// прямоугольник в круг `110dp` с немедленным импульсом (`_kTheavEaseOutQuint`) без стартовой
+  /// паузы и без скачка координат.
   void _triggerAutoCollapse({double velocity = 0.0}) {
     HapticUtils.selection();
     _isAvatarExpanded = false;
@@ -5106,27 +5279,31 @@ class ProfileScreenState extends State<ProfileScreen>
     }
 
     final durationFactor =
-        (velocity.abs() / 1100.0).clamp(1.0, 1.80);
+        (velocity.abs() / 1000.0).clamp(1.0, 1.85);
     final durationMs =
-        ((255.0 * _expandController.value) / durationFactor)
-            .clamp(150.0, 275.0)
+        ((220.0 * _expandController.value) / durationFactor)
+            .clamp(135.0, 240.0)
             .round();
 
     _expandController
         .animateTo(
       0.0,
       duration: Duration(milliseconds: durationMs),
-      curve: _kTheavEaseBoth,
+      curve: _kTheavEaseOutQuint,
     )
         .then((_) {
       if (mounted && !_expandController.isAnimating && !_isAvatarExpanded) {
+        bool refreshPalette = false;
         setState(() {
           _expandFactor = 0.0;
           _expandController.value = 0.0;
           _pullPreviewProgress = 0.0;
           _collapseMorphStartSlideUp = 0.0;
-          _currentAvatarIndex = 0;
+          refreshPalette = _applyAvatarIndexInState(0);
         });
+        if (refreshPalette) {
+          unawaited(_updateTopLuminance());
+        }
       }
     });
   }
@@ -5336,11 +5513,15 @@ class ProfileScreenState extends State<ProfileScreen>
           setState(() {
             _avatarFile = null;
             _avatarUrl = uploadedUrl;
-            _avatarUrls.remove(uploadedUrl);
+            final uploadedKey = canonicalAvatarKey(uploadedUrl);
+            _avatarUrls.removeWhere(
+              (u) => canonicalAvatarKey(u) == uploadedKey,
+            );
             if (uploadedUrl.isNotEmpty) {
               _avatarUrls.insert(0, uploadedUrl);
               if (uploadedId != null && uploadedId > 0) {
-                _avatarIdByUrl[uploadedUrl] = uploadedId;
+                _recordAvatarId(uploadedUrl, uploadedId);
+                _avatarIds.remove(uploadedId);
                 _avatarIds.insert(0, uploadedId);
               }
             }
@@ -5384,11 +5565,23 @@ class ProfileScreenState extends State<ProfileScreen>
         avatarCrop: pick.miniCrop?.toCompactParam(),
       );
       if (!mounted) return;
+      final syncedInfo = AvatarSyncService().resolveSyncedInfo(permanentPath);
+      final effectiveEntry = syncedInfo?.remoteUrl ?? permanentPath;
+      final effectiveKey = canonicalAvatarKey(effectiveEntry);
+      final permanentKey = canonicalAvatarKey(permanentPath);
       setState(() {
         _avatarFile = null;
-        _avatarUrl = permanentPath;
-        _avatarUrls.remove(permanentPath);
-        _avatarUrls.insert(0, permanentPath);
+        _avatarUrl = effectiveEntry;
+        _avatarUrls.removeWhere((u) {
+          final k = canonicalAvatarKey(u);
+          return k == effectiveKey || k == permanentKey;
+        });
+        _avatarUrls.insert(0, effectiveEntry);
+        if (syncedInfo?.avatarId != null && syncedInfo!.avatarId! > 0) {
+          _recordAvatarId(effectiveEntry, syncedInfo.avatarId);
+          _avatarIds.remove(syncedInfo.avatarId);
+          _avatarIds.insert(0, syncedInfo.avatarId!);
+        }
         _currentAvatarIndex = 0;
       });
       _saveSelfSnapshotToInstantCache();
@@ -5448,21 +5641,20 @@ class ProfileScreenState extends State<ProfileScreen>
       final safeIdx =
           _avatarUrls.isNotEmpty ? index.clamp(0, _avatarUrls.length - 1) : -1;
       final targetAvatar = safeIdx >= 0 ? _avatarUrls[safeIdx] : _avatarUrl;
-      final cleanTargetAvatar =
-          targetAvatar != null ? (stripAvatarCropFragment(targetAvatar) ?? targetAvatar) : null;
-      final isLocalAvatar = cleanTargetAvatar != null &&
-          !kIsWeb &&
-          (cleanTargetAvatar.startsWith('/') ||
-              cleanTargetAvatar.startsWith('file:') ||
-              File(cleanTargetAvatar).existsSync());
+      final syncedInfo = AvatarSyncService().resolveSyncedInfo(targetAvatar);
+      final isPureLocalAvatar =
+          syncedInfo == null && isLocalAvatarPath(targetAvatar);
 
-      if (isLocalAvatar && account != null && targetAvatar != null) {
-        await AvatarSyncService().removeAvatar(account.userId, targetAvatar);
+      if (isPureLocalAvatar && account != null && targetAvatar != null) {
+        await AvatarSyncService().removeAvatar(
+          account.userId,
+          targetAvatar,
+          notify: false,
+        );
         if (!mounted) return;
+        final targetKey = canonicalAvatarKey(targetAvatar);
         setState(() {
-          if (safeIdx >= 0 && safeIdx < _avatarUrls.length) {
-            _avatarUrls.removeAt(safeIdx);
-          }
+          _avatarUrls.removeWhere((u) => canonicalAvatarKey(u) == targetKey);
           _avatarUrl = _avatarUrls.isNotEmpty ? _avatarUrls.first : null;
           _avatarFile = null;
           _currentAvatarIndex = _avatarUrls.isEmpty
@@ -5482,36 +5674,80 @@ class ProfileScreenState extends State<ProfileScreen>
         return;
       }
 
-      int? avatarIdToDelete;
-      if (targetAvatar != null && targetAvatar.isNotEmpty) {
-        avatarIdToDelete = _avatarIdByUrl[targetAvatar] ??
-            _avatarIdByUrl[getValidAvatarUrl(targetAvatar) ?? ''];
-      }
-      if (avatarIdToDelete == null &&
-          safeIdx >= 0 &&
-          safeIdx < _avatarIds.length &&
-          _avatarIds[safeIdx] > 0) {
-        avatarIdToDelete = _avatarIds[safeIdx];
-      }
+      final remoteTarget = syncedInfo?.remoteUrl ?? targetAvatar;
+      int? avatarIdToDelete =
+          syncedInfo?.avatarId ?? _lookupAvatarId(remoteTarget);
 
-      final result = await AuthService.deleteAvatar(avatarId: avatarIdToDelete);
+      // If avatar ID wasn't loaded yet (e.g. opened from cache before network
+      // profile sync finished), fetch fresh server metadata to avoid deleting
+      // the wrong index or hitting the legacy clear-only fallback.
+      if (avatarIdToDelete == null &&
+          remoteTarget != null &&
+          remoteTarget.isNotEmpty) {
+        final refreshRes = await AuthService.getCurrentUser();
+        if (refreshRes['success'] == true && refreshRes['user'] is Map) {
+          final user = Map<String, dynamic>.from(refreshRes['user'] as Map);
+          final serverAvatars = user['avatars'];
+          if (serverAvatars is List) {
+            for (final a in serverAvatars) {
+              if (a is! Map) continue;
+              final u = (a['avatar_url'] ?? '').toString().trim();
+              final rawId = a['id'];
+              final id = rawId is int
+                  ? rawId
+                  : (rawId is num ? rawId.toInt() : int.tryParse('$rawId'));
+              _recordAvatarId(u, id);
+            }
+          }
+          avatarIdToDelete = _lookupAvatarId(remoteTarget);
+        }
+      }
       if (!mounted) return;
 
-      if (result['success'] == true) {
-        if (account != null && targetAvatar != null && targetAvatar.isNotEmpty) {
-          await AvatarSyncService().removeAvatar(account.userId, targetAvatar);
+      final targetKey = canonicalAvatarKey(targetAvatar);
+      final remoteKey = canonicalAvatarKey(remoteTarget);
+      final remainingAfter = _avatarUrls.where((u) {
+        final k = canonicalAvatarKey(u);
+        return k != targetKey && k != remoteKey;
+      }).toList();
+      final nextPrimary = remainingAfter.isNotEmpty ? remainingAfter.first : '';
+
+      final result = await AuthService.deleteAvatar(
+        avatarId: avatarIdToDelete,
+        nextAvatarUrl: nextPrimary,
+      );
+      if (!mounted) return;
+
+      if (result['success'] == true || result['status_code'] == 404) {
+        if (account != null) {
+          if (targetAvatar != null && targetAvatar.isNotEmpty) {
+            await AvatarSyncService().removeAvatar(
+              account.userId,
+              targetAvatar,
+              notify: false,
+            );
+          }
+          if (remoteTarget != null &&
+              remoteTarget.isNotEmpty &&
+              remoteTarget != targetAvatar) {
+            await AvatarSyncService().removeAvatar(
+              account.userId,
+              remoteTarget,
+              notify: false,
+            );
+          }
         }
         if (!mounted) return;
         setState(() {
-          if (targetAvatar != null) _avatarIdByUrl.remove(targetAvatar);
+          _forgetAvatarId(targetAvatar);
+          _forgetAvatarId(remoteTarget);
           if (avatarIdToDelete != null) {
             _avatarIds.remove(avatarIdToDelete);
-          } else if (safeIdx >= 0 && safeIdx < _avatarIds.length) {
-            _avatarIds.removeAt(safeIdx);
           }
-          if (safeIdx >= 0 && safeIdx < _avatarUrls.length) {
-            _avatarUrls.removeAt(safeIdx);
-          }
+          _avatarUrls.removeWhere((u) {
+            final k = canonicalAvatarKey(u);
+            return k == targetKey || k == remoteKey;
+          });
           _avatarUrl = _avatarUrls.isNotEmpty ? _avatarUrls.first : null;
           _avatarFile = null;
           _currentAvatarIndex = _avatarUrls.isEmpty
@@ -5628,7 +5864,7 @@ class ProfileScreenState extends State<ProfileScreen>
                 .toList();
             for (final a in returnedAvatars) {
               if (a.avatarUrl.trim().isNotEmpty && a.id > 0) {
-                _avatarIdByUrl[a.avatarUrl.trim()] = a.id;
+                _recordAvatarId(a.avatarUrl.trim(), a.id);
               }
             }
             _avatarUrl = returnedUrl.isNotEmpty
@@ -5636,10 +5872,13 @@ class ProfileScreenState extends State<ProfileScreen>
                 : (_avatarUrls.isNotEmpty ? _avatarUrls.first : null);
           } else if (returnedUrl.isNotEmpty) {
             _avatarUrl = returnedUrl;
-            _avatarUrls.remove(returnedUrl);
+            final returnedKey = canonicalAvatarKey(returnedUrl);
+            _avatarUrls.removeWhere(
+              (u) => canonicalAvatarKey(u) == returnedKey,
+            );
             _avatarUrls.insert(0, returnedUrl);
             if (returnedId != null && returnedId > 0) {
-              _avatarIdByUrl[returnedUrl] = returnedId;
+              _recordAvatarId(returnedUrl, returnedId);
               _avatarIds.remove(returnedId);
               _avatarIds.insert(0, returnedId);
             } else if (_avatarIds.isNotEmpty) {
@@ -5730,12 +5969,12 @@ class ProfileScreenState extends State<ProfileScreen>
       final safeIdx =
           _avatarUrls.isNotEmpty ? index.clamp(0, _avatarUrls.length - 1) : -1;
       final targetUrl = safeIdx >= 0 ? _avatarUrls[safeIdx] : _avatarUrl;
-      int? avatarId;
-      if (safeIdx >= 0 && safeIdx < _avatarIds.length && _avatarIds[safeIdx] > 0) {
+      int? avatarId = _lookupAvatarId(targetUrl);
+      if (avatarId == null &&
+          safeIdx >= 0 &&
+          safeIdx < _avatarIds.length &&
+          _avatarIds[safeIdx] > 0) {
         avatarId = _avatarIds[safeIdx];
-      } else if (targetUrl != null && targetUrl.isNotEmpty) {
-        avatarId = _avatarIdByUrl[targetUrl] ??
-            _avatarIdByUrl[getValidAvatarUrl(targetUrl) ?? ''];
       }
 
       final res = await ChatService.deleteChatAvatar(cid, avatarId: avatarId);
@@ -5743,17 +5982,28 @@ class ProfileScreenState extends State<ProfileScreen>
 
       if (res['success'] == true) {
         final serverNextUrl = res['avatar_url']?.toString().trim();
+        final targetKey = canonicalAvatarKey(targetUrl);
         setState(() {
-          if (targetUrl != null) _avatarIdByUrl.remove(targetUrl);
-          if (safeIdx >= 0 && safeIdx < _avatarUrls.length) {
+          _forgetAvatarId(targetUrl);
+          if (targetKey != null) {
+            _avatarUrls.removeWhere(
+              (u) => canonicalAvatarKey(u) == targetKey,
+            );
+          } else if (safeIdx >= 0 && safeIdx < _avatarUrls.length) {
             _avatarUrls.removeAt(safeIdx);
           }
-          if (safeIdx >= 0 && safeIdx < _avatarIds.length) {
+          if (avatarId != null) {
+            _avatarIds.remove(avatarId);
+          } else if (safeIdx >= 0 && safeIdx < _avatarIds.length) {
             _avatarIds.removeAt(safeIdx);
           }
           if (serverNextUrl != null && serverNextUrl.isNotEmpty) {
             _avatarUrl = serverNextUrl;
-            if (!_avatarUrls.contains(serverNextUrl)) {
+            final nextKey = canonicalAvatarKey(serverNextUrl);
+            final hasNext = _avatarUrls.any(
+              (u) => canonicalAvatarKey(u) == nextKey,
+            );
+            if (!hasNext) {
               _avatarUrls.insert(0, serverNextUrl);
             }
           } else {
@@ -6150,6 +6400,7 @@ class ProfileScreenState extends State<ProfileScreen>
         unawaited(_loadUserProfile());
       }
       _saveSelfSnapshotToInstantCache();
+      unawaited(_updateTopLuminance());
       widget.onUpdate?.call();
 
       if (result['synced'] == false) {
@@ -6519,6 +6770,9 @@ class ProfileScreenState extends State<ProfileScreen>
     _dragStartScrollOffset = currentScroll;
     _gestureStartedAtTop = currentScroll <= 2.0 && !_isAvatarExpanded;
     _overscrollGuardDrag = 0.0;
+    _recentDragVelocityY = 0.0;
+    _lastDragUpdateMicros =
+        details.sourceTimeStamp?.inMicroseconds ?? 0;
 
     if (_pullPreviewController.isAnimating) {
       _pullPreviewController.stop();
@@ -6548,6 +6802,20 @@ class ProfileScreenState extends State<ProfileScreen>
     if (_ignoreDragForMenuDismiss || _isAnyMenuOpen) return;
     final dy = details.delta.dy;
     if (dy == 0.0) return;
+
+    final int nowMicros = details.sourceTimeStamp?.inMicroseconds ?? 0;
+    if (nowMicros > 0 && _lastDragUpdateMicros > 0) {
+      final int dtMicros = nowMicros - _lastDragUpdateMicros;
+      if (dtMicros >= 1000 && dtMicros <= 200000) {
+        final double instVel = (dy / (dtMicros / 1e6)).clamp(-6000.0, 6000.0);
+        _recentDragVelocityY = _recentDragVelocityY == 0.0
+            ? instVel
+            : (_recentDragVelocityY * 0.45 + instVel * 0.55);
+      }
+    }
+    if (nowMicros > 0) {
+      _lastDragUpdateMicros = nowMicros;
+    }
 
     final screenWidth = TileViewportScope.widthOf(context);
     final screenHeight = TileViewportScope.heightOf(context);
@@ -6687,7 +6955,9 @@ class ProfileScreenState extends State<ProfileScreen>
       if (_collapseSlideUp >= collapseTrigger) {
         final overflowUp = _collapseSlideUp - collapseTrigger;
         _collapseSlideUp = collapseTrigger;
-        _triggerAutoCollapse(velocity: -900.0);
+        _triggerAutoCollapse(
+          velocity: math.min(-900.0, _recentDragVelocityY),
+        );
         if (overflowUp > 0.01 && _scrollController.hasClients) {
           final maxScroll = _scrollController.position.maxScrollExtent;
           _scrollController.jumpTo(overflowUp.clamp(0.0, maxScroll));
@@ -6971,20 +7241,22 @@ class ProfileScreenState extends State<ProfileScreen>
                   : null)),
       onBeforeCloseSyncIndex: (index) {
         if (mounted && _currentAvatarIndex != index) {
-          setState(() {
-            _currentAvatarIndex = index;
-          });
+          _setCurrentAvatarIndex(index);
         }
       },
     );
 
     if (mounted) {
+      bool refreshPalette = false;
       setState(() {
         _isAvatarViewerOpen = false;
         if (_expandFactor < 0.5) {
-          _currentAvatarIndex = 0;
+          refreshPalette = _applyAvatarIndexInState(0);
         }
       });
+      if (refreshPalette) {
+        unawaited(_updateTopLuminance());
+      }
     }
   }
 
@@ -7013,9 +7285,24 @@ class ProfileScreenState extends State<ProfileScreen>
         : (_isUser && widget.userId != null && widget.userId!.isNotEmpty
             ? custCache.getSync(widget.userId!)
             : null);
-    final activePreset = _getActiveColorPreset(profileTheme);
-
+    final bool hasRealPhoto =
+        _avatarUrls.isNotEmpty || _avatarFile != null;
+    final ProfileColorPreset? rawPreset = _getActiveColorPreset(profileTheme);
+    // Для групп, каналов и профилей без явного пресета используем «В цвет фото»
+    // по умолчанию, если у профиля есть аватарка.
+    final ProfileColorPreset? effectiveRawPreset = rawPreset ??
+        (hasRealPhoto ? ProfileColorPresets.autoPhoto : null);
     final palette = context.theav;
+    final ProfileColorPreset? activePreset =
+        (effectiveRawPreset != null &&
+                (!effectiveRawPreset.isPhotoAdaptive || hasRealPhoto))
+            ? effectiveRawPreset.resolveForDisplay(
+                metrics: _avatarMetrics,
+                isDark: isDark,
+                fallbackBackground: palette.background,
+              )
+            : null;
+
     Color backgroundColor = palette.background;
     if (activePreset != null) {
       if (activePreset.isGradient && activePreset.gradientColors != null) {
@@ -7025,10 +7312,19 @@ class ProfileScreenState extends State<ProfileScreen>
       }
     }
 
+    // Все цветные пресеты (включая «В цвет фото» в светлой и тёмной теме)
+    // формируют насыщенную подложку с чётким белым текстом и светлыми иконками.
     final bool hasColoredTheme = activePreset != null;
     final bool effectiveIsDark = isDark || hasColoredTheme;
     final onSurfaceColor =
         hasColoredTheme ? Colors.white : palette.onSurface;
+
+    final List<Color> backdropGradientColors = (activePreset != null &&
+            activePreset.isGradient &&
+            activePreset.gradientColors != null &&
+            activePreset.gradientColors!.length >= 2)
+        ? activePreset.gradientColors!
+        : <Color>[backgroundColor, backgroundColor];
 
     final screenWidth = TileViewportScope.widthOf(context);
     final screenHeight = TileViewportScope.heightOf(context);
@@ -7067,8 +7363,8 @@ class ProfileScreenState extends State<ProfileScreen>
     // В развёрнутом режиме (_isAvatarExpanded == true) активный сдвиг вверх равен _collapseSlideUp;
     // в момент пересечения порога сворачивания (_isAvatarExpanded == false) стартовая высота прямоугольника
     // фиксируется через _collapseMorphStartSlideUp, обеспечивая 0.0px скачка между Фазой 1 (уход вверх) и Фазой 2 (сжатие в круг).
-    // В профиле аватарка при раскрытии всегда образует квадрат 1:1 (`screenWidth x screenWidth`),
-    // а полное исходное соотношение сторон раскрывается только в полноэкранном `AvatarGalleryViewer`.
+    // Само фото остаётся честным квадратом 1:1 (`screenWidth x screenWidth`), а ниже его кромки
+    // шейдер theav_blur бесшовно продолжает зеркальную размытую «юбку» под ник, статус и кнопки.
     final double fullExpandedBaseHeight = screenWidth;
     final activeExpandedSlideUp =
         _isAvatarExpanded ? _collapseSlideUp : _collapseMorphStartSlideUp;
@@ -7094,11 +7390,33 @@ class ProfileScreenState extends State<ProfileScreen>
     final currentWidth = baseAvatarWidth + extraOverPullSize;
     final currentHeight = baseAvatarHeight + extraOverPullSize;
 
-    final collapsedLeft = collapsedAnchorCenter.dx - currentWidth * 0.5;
-    final collapsedTop = collapsedAnchorCenter.dy - baseAvatarHeight * 0.5;
+    final double collapseTrigger =
+        _collapseTriggerDistanceFor(screenWidth, topOffset);
+    final double expandedSlideFactor =
+        (1.0 - (activeExpandedSlideUp / math.max(1.0, collapseTrigger)))
+            .clamp(0.0, 1.0);
+    final double targetMirrorSkirt = hasRealPhoto
+        ? ((screenWidth * 0.30).clamp(110.0, 136.0) * expandedSlideFactor)
+        : 0.0;
+    final double activeMirrorSkirt =
+        ExpandableAvatar.calculateActiveMirrorSkirt(
+      targetMirrorSkirt,
+      m,
+      hasRealPhoto: hasRealPhoto,
+    );
+    final double avatarTotalHeight = currentHeight + activeMirrorSkirt;
 
-    final avatarLeft = ui.lerpDouble(collapsedLeft, -extraOverPullSize * 0.5, m)!;
-    final avatarTopY = ui.lerpDouble(collapsedTop, 0.0, m)!;
+    // Линейная интерполяция центра аватарки от целевого центра круга/метабола (`m = 0`)
+    // к центру раскрытого/подрезанного фото (`m = 1`): исключает квадратичный уход вверх
+    // (`-m*(1-m)*(H-d)/2` до -70dp) и резкий прыжок вниз при быстром сворачивании.
+    final double expandedCenterX = screenWidth * 0.5;
+    final double expandedCenterY = expandedTargetHeight * 0.5;
+    final double avatarCenterX =
+        ui.lerpDouble(collapsedAnchorCenter.dx, expandedCenterX, m)!;
+    final double avatarCenterY =
+        ui.lerpDouble(collapsedAnchorCenter.dy, expandedCenterY, m)!;
+    final double avatarLeft = avatarCenterX - currentWidth * 0.5;
+    final double avatarTopY = avatarCenterY - baseAvatarHeight * 0.5;
 
     final blurProgress = ((m - 0.15) / 0.85).clamp(0.0, 1.0);
     final blurFactor = Curves.easeOutCubic.transform(blurProgress);
@@ -7111,21 +7429,53 @@ class ProfileScreenState extends State<ProfileScreen>
           expandFactor: m,
         ) +
         previewDownShift;
+
+    // В раскрытом виде (m = 1.0) ник, статус и ряд круглых кнопок ложатся поверх
+    // нижней размытой зеркальной юбки фото, а юбка полностью растворяется
+    // прямо над карточкой информации (как в референсе).
+    final double maxSafeOverlap = math.min(
+      166.0,
+      math.max(
+        0.0,
+        (expandedTargetHeight + targetMirrorSkirt) - (topOffset + 120.0),
+      ),
+    );
+    final double expandedSpacerHeight = math.max(
+      topOffset + 80.0,
+      expandedTargetHeight +
+          extraOverPullSize +
+          targetMirrorSkirt -
+          (hasRealPhoto ? maxSafeOverlap * expandedSlideFactor : 0.0),
+    );
     final topSpacerHeight = math.max(
       0.0,
       ui.lerpDouble(
         collapsedSpacerHeight,
-        expandedTargetHeight + extraOverPullSize,
+        expandedSpacerHeight,
         m,
       )!,
     );
 
+    final double bottomLum = _avatarMetrics?.bottomLuminance ?? 0.5;
+    // Без «молочной» заливки цветом фона поверх размытого фото: чистое мягкое
+    // альфа-растворение; за читаемость ника и статуса отвечает мягкий тёмный
+    // градиент-скрайм поверх размытой зоны (`textReadabilityScrimOpacity`).
+    const Color heroTransitionTintColor = Colors.black;
+    const double heroTintOpacity = 0.0;
+    final double textReadabilityScrimOpacity = hasRealPhoto
+        ? (0.30 + bottomLum * 0.28).clamp(0.30, 0.52)
+        : 0.0;
+
     final bool useExpandedAvatarLayer =
         m > 0.004 || _pullPreviewProgress > 0.002;
 
-    final buttonsCollapseProgress = m > 0.0
-        ? 0.0
-        : (scrollOffset / _headerCollapseSnapExtent).clamp(0.0, 1.0);
+    // Плавный вес скролл-эффектов (`0` при раскрытой аватарке, `1` при свёрнутом круге):
+    // исключает резкий однокадровый скачок кнопок, заголовка и шапки в момент `m -> 0`
+    // во время быстрого сворачивания с одновременной прокруткой вверх.
+    final double collapsedScrollBlend = (1.0 - m).clamp(0.0, 1.0);
+    final buttonsCollapseProgress =
+        ((scrollOffset / _headerCollapseSnapExtent).clamp(0.0, 1.0)) *
+            collapsedScrollBlend;
 
     if (!_isLoading) {
       _updateSlotMeasurement(
@@ -7147,9 +7497,9 @@ class ProfileScreenState extends State<ProfileScreen>
     // карточка информации плавно ускоряется вверх и полностью уходит за верхнюю границу экрана (y < 0),
     // а для строки состояния включается ProgressiveEdgeBlur (затемнение + размытие).
     final double distanceToTopBar = currentSlotY - headerTopY;
-    final double pillApproachProgress = _expandFactor > 0.0
-        ? 0.0
-        : (1.0 - (distanceToTopBar / 150.0)).clamp(0.0, 1.0);
+    final double pillApproachProgress =
+        ((1.0 - (distanceToTopBar / 150.0)).clamp(0.0, 1.0)) *
+            collapsedScrollBlend;
     final double infoCardExitOffset =
         -Curves.easeInQuad.transform(pillApproachProgress) *
             (statusBarHeight + 115.0);
@@ -7160,7 +7510,10 @@ class ProfileScreenState extends State<ProfileScreen>
       statusBarDimProgress,
     ).clamp(0.0, 1.0);
 
-    final isPhotoTopLight = _topLuminance > 0.55;
+    final isPhotoTopLight = _topLuminance > 0.62;
+    final bool isHeaderOverExpandedPhoto = m > 0.38 && hasRealPhoto;
+    final bool headerIsDark =
+        isHeaderOverExpandedPhoto ? !isPhotoTopLight : effectiveIsDark;
     final resolvedBannerUrl =
         AppConfig.resolveMediaUrl(activeCustomization?.profileBannerUrl);
     final double bannerOpacity = ((1.0 - (_expandFactor * 3.0)) *
@@ -7168,7 +7521,7 @@ class ProfileScreenState extends State<ProfileScreen>
                 (scrollOffset /
                     ProfileAvatarMetaballGeometry.defaultCollapseExtent)))
         .clamp(0.0, 1.0);
-    final targetIconBrightness = _expandFactor > 0.38
+    final targetIconBrightness = isHeaderOverExpandedPhoto
         ? (isPhotoTopLight ? Brightness.dark : Brightness.light)
         : (effectiveIsDark ? Brightness.light : Brightness.dark);
 
@@ -7180,21 +7533,24 @@ class ProfileScreenState extends State<ProfileScreen>
           : Brightness.dark,
     );
 
-    // Единый цвет иконок для всех кнопок интерфейса (<, •••, быстрые действия, капсула разделов)
-    final headerIconColor = isGlass
-        ? (effectiveIsDark
-            ? Colors.white.withValues(alpha: 0.92)
-            : palette.onSurface)
+    // Цвет иконок верхней шапки (< и •••): адаптируется к реальной яркости
+    // верхней полосы фото при раскрытии, чтобы иконки не сливались на тёмном верху.
+    final headerIconColor = headerIsDark
+        ? Colors.white.withValues(alpha: 0.94)
         : palette.onSurface;
 
     final sections = _buildSections(l10n);
     final int safeSectionIdx =
         _selectedSectionIndex.clamp(0, math.max<int>(0, sections.length - 1));
 
-    final double avatarHideProgress = _expandFactor > 0.0
-        ? 0.0
-        : (scrollOffset / ProfileAvatarMetaballGeometry.defaultCollapseExtent)
-            .clamp(0.0, 1.0);
+    final double avatarHideProgress =
+        ((scrollOffset / ProfileAvatarMetaballGeometry.defaultCollapseExtent)
+                .clamp(0.0, 1.0)) *
+            collapsedScrollBlend;
+    final double expandedFadeRgb =
+        ui.lerpDouble(metaballTargetGeom.avatarRgbScale, 1.0, m)!;
+    final double expandedFadeAlpha =
+        ui.lerpDouble(metaballTargetGeom.avatarAlpha, 1.0, m)!;
     final String? effectiveChatAvatarHeroTag = (_expandFactor >= 0.85 ||
             _isAvatarViewerOpen ||
             avatarHideProgress > 0.55)
@@ -7209,7 +7565,11 @@ class ProfileScreenState extends State<ProfileScreen>
           _closeAllMenus();
         }
       },
-      child: AnnotatedRegion<SystemUiOverlayStyle>(
+      child: ProfileMaterialBackdropScope(
+        backdropColor: activePreset?.sampleColorAt(0.55),
+        accentColor: activePreset?.ringColor,
+        child: Builder(
+          builder: (context) => AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlayStyle,
         child: Scaffold(
           backgroundColor: backgroundColor,
@@ -7227,42 +7587,38 @@ class ProfileScreenState extends State<ProfileScreen>
                     child: LiquidGlassBatch(
                       enabled: isGlass &&
                           LiquidGlassBatch.backdropIdOf(context) == null,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onVerticalDragStart: _handleVerticalDragStart,
-                        onVerticalDragUpdate: _handleVerticalDragUpdate,
-                        onVerticalDragEnd: _handleVerticalDragEnd,
-                        child: Stack(
+                      child: BlurBatch(
+                        enabled: !isGlass,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onVerticalDragStart: _handleVerticalDragStart,
+                          onVerticalDragUpdate: _handleVerticalDragUpdate,
+                          onVerticalDragEnd: _handleVerticalDragEnd,
+                          child: Stack(
                     key: _profileStackKey,
                     children: [
-                      // 1. Основной адаптивный фон экрана
+                      // 1–2. Адаптивный фон / градиент экрана с плавным перетеканием при смене фото
                       Positioned.fill(
-                        child: ColoredBox(
-                          color: backgroundColor,
-                        ),
-                      ),
-
-                      // 2. Фиксированный градиент фона (не смещается при скролле экрана профиля)
-                      if (activePreset != null &&
-                          activePreset.isGradient &&
-                          activePreset.gradientColors != null)
-                        Positioned.fill(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                colors: activePreset.gradientColors!,
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                              ),
+                        key: const ValueKey<String>('profile_backdrop'),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 360),
+                          curve: Curves.easeOutCubic,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: backdropGradientColors,
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
                             ),
                           ),
                         ),
+                      ),
 
                       // 2.5. Баннер профиля поверх градиента с плавным растворением вниз
                       if (resolvedBannerUrl != null &&
                           resolvedBannerUrl.isNotEmpty &&
                           bannerOpacity > 0.01)
                         Positioned(
+                          key: const ValueKey<String>('profile_banner'),
                           top: 0,
                           left: 0,
                           right: 0,
@@ -7287,10 +7643,101 @@ class ProfileScreenState extends State<ProfileScreen>
                           ),
                         ),
 
-                      // 3. Контент профиля (управляется единым вертикальным жестом)
+                      // 3. Раскрывающаяся/сжимающаяся аватарка (расположена ПОД скролл-контентом,
+                      // чтобы в раскрытом виде ник, статус и ряд круглых кнопок ложились поверх
+                      // размытой зеркальной юбки фото, а кнопки Liquid Glass преломляли её край).
+                      if (useExpandedAvatarLayer)
+                        Positioned(
+                          key: const ValueKey<String>('profile_expanded_avatar'),
+                          top: avatarTopY,
+                          left: avatarLeft,
+                          width: currentWidth,
+                          height: avatarTotalHeight,
+                          child: RepaintBoundary(
+                            child: TweenAnimationBuilder<Color?>(
+                              tween: ColorTween(end: heroTransitionTintColor),
+                              duration: const Duration(milliseconds: 360),
+                              curve: Curves.easeOutCubic,
+                              builder: (context, animatedTint, _) {
+                                Widget avatarNode = ExpandableAvatar(
+                                  key: _expandableAvatarKey,
+                                  pageController: _avatarPageController,
+                                  initialPage: _currentAvatarIndex,
+                                  avatarUrls: _avatarUrls,
+                                  avatarFile: _avatarFile,
+                                  expandFactor: _expandFactor,
+                                  pullPreviewProgress: _pullPreviewProgress,
+                                  collapsedDiameterOverride:
+                                      metaballTargetGeom.avatarDiameter,
+                                  expandedHeightOverride: expandedTargetHeight,
+                                  overExpandProgress: _overExpandProgress,
+                                  bottomCollapseOverlap: bottomCollapseOverlap,
+                                  mirrorSkirtHeight: targetMirrorSkirt,
+                                  bottomDissolveTintColor:
+                                      animatedTint ?? heroTransitionTintColor,
+                                  bottomDissolveTintOpacity: heroTintOpacity,
+                                  textReadabilityScrimOpacity:
+                                      textReadabilityScrimOpacity,
+                                  tintColor: backgroundColor,
+                                  backgroundColor: (_isSystem &&
+                                          _avatarUrls.isEmpty &&
+                                          _avatarFile == null)
+                                      ? Theme.of(context).colorScheme.primary
+                                      : backgroundColor,
+                                  displayName: _getDisplayName(),
+                                  fallbackBuilder: _isSystem
+                                      ? (ctx, size) => iconoir.ShieldCheck(
+                                            color: Colors.white,
+                                            width: size * 0.95,
+                                            height: size * 0.95,
+                                          )
+                                      : null,
+                                  decoration:
+                                      activeCustomization?.avatarDecoration,
+                                  decorationKey: _avatarDecorationKey,
+                                  decorationPhaseKey: 'profile_dec_$_heroKey',
+                                  showDecoration: scrollOffset <= 2.0,
+                                  enableBottomEdgeBlur:
+                                      BlurUtils.shouldBlurMaterialHud(context),
+                                  chatAvatarHeroTag: effectiveChatAvatarHeroTag,
+                                  onTap: _openFullAvatarViewer,
+                                  onVerticalDragStart: _handleVerticalDragStart,
+                                  onVerticalDragUpdate:
+                                      _handleVerticalDragUpdate,
+                                  onVerticalDragEnd: _handleVerticalDragEnd,
+                                  onPageChanged: _setCurrentAvatarIndex,
+                                );
+                                if (expandedFadeRgb < 0.999 ||
+                                    expandedFadeAlpha < 0.999) {
+                                  final c = expandedFadeRgb.clamp(0.0, 1.0);
+                                  final a = expandedFadeAlpha.clamp(0.0, 1.0);
+                                  avatarNode = ColorFiltered(
+                                    colorFilter: ColorFilter.matrix(<double>[
+                                      c, 0.0, 0.0, 0.0, 0.0,
+                                      0.0, c, 0.0, 0.0, 0.0,
+                                      0.0, 0.0, c, 0.0, 0.0,
+                                      0.0, 0.0, 0.0, a, 0.0,
+                                    ]),
+                                    child: avatarNode,
+                                  );
+                                }
+                                return avatarNode;
+                              },
+                            ),
+                          ),
+                        ),
+
+                      // 4. Контент профиля (управляется единым вертикальным жестом;
+                      // deferToChild пропускает тапы и горизонтальные свайпы PageView
+                      // через верхний IgnorePointer-спейсер прямо к раскрытой аватарке).
+                      // Стабильный ключ обязателен: при переключении условных слоёв выше
+                      // (баннер, useExpandedAvatarLayer) SingleChildScrollView не должен
+                      // пересоздаваться и сбрасывать текущую позицию/анимацию скролла!
                       SingleChildScrollView(
+                        key: const ValueKey<String>('profile_scroll_view'),
                         controller: _scrollController,
                         physics: const NeverScrollableScrollPhysics(),
+                        hitTestBehavior: HitTestBehavior.deferToChild,
                         child: Column(
                           children: [
                             // Верхний спейсер под аватарку
@@ -7304,12 +7751,14 @@ class ProfileScreenState extends State<ProfileScreen>
                             // Имя и статус
                             Padding(
                               padding: const EdgeInsets.only(
-                                  top: 12, left: 20, right: 20),
+                                  top: 8, left: 20, right: 20),
                               child: Opacity(
-                                opacity: _expandFactor > 0.0
-                                    ? 1.0
-                                    : (1.0 - ((scrollOffset - 15.0) / 115.0))
-                                        .clamp(0.0, 1.0),
+                                opacity: ui.lerpDouble(
+                                  (1.0 - ((scrollOffset - 15.0) / 115.0))
+                                      .clamp(0.0, 1.0),
+                                  1.0,
+                                  m,
+                                )!,
                                 child: Column(
                                   children: [
                                     Row(
@@ -7328,10 +7777,39 @@ class ProfileScreenState extends State<ProfileScreen>
                                                 _getDisplayName(),
                                                 textAlign: TextAlign.center,
                                                 style: TextStyle(
-                                                  fontSize: 23,
+                                                  fontSize: 26,
                                                   fontWeight: FontWeight.w700,
                                                   color: onSurfaceColor,
-                                                  letterSpacing: -0.3,
+                                                  letterSpacing: -0.4,
+                                                  shadows: (m > 0.05 &&
+                                                          hasRealPhoto)
+                                                      ? <Shadow>[
+                                                          Shadow(
+                                                            color: Colors.black
+                                                                .withValues(
+                                                              alpha: 0.45 * m,
+                                                            ),
+                                                            blurRadius: 6.0,
+                                                            offset:
+                                                                const Offset(
+                                                              0,
+                                                              1,
+                                                            ),
+                                                          ),
+                                                          Shadow(
+                                                            color: Colors.black
+                                                                .withValues(
+                                                              alpha: 0.38 * m,
+                                                            ),
+                                                            blurRadius: 18.0,
+                                                            offset:
+                                                                const Offset(
+                                                              0,
+                                                              3,
+                                                            ),
+                                                          ),
+                                                        ]
+                                                      : null,
                                                 ),
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
@@ -7346,7 +7824,7 @@ class ProfileScreenState extends State<ProfileScreen>
                                           EmojiStatusBadge(
                                             status: activeCustomization!
                                                 .activeEmojiStatus,
-                                            size: 20,
+                                            size: 22,
                                             animate: true,
                                             fallbackColor: onSurfaceColor,
                                           ),
@@ -7363,7 +7841,7 @@ class ProfileScreenState extends State<ProfileScreen>
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 3),
+                                    const SizedBox(height: 2),
                                     Hero(
                                       tag: 'profile_status_$_heroKey',
                                       flightShuttleBuilder:
@@ -7381,7 +7859,33 @@ class ProfileScreenState extends State<ProfileScreen>
                                               activePreset,
                                               palette.primary
                                                   .withValues(alpha: 0.85),
+                                            ).withValues(
+                                              alpha: (m > 0.05 && hasRealPhoto)
+                                                  ? 0.92
+                                                  : 1.0,
                                             ),
+                                            shadows: (m > 0.05 && hasRealPhoto)
+                                                ? <Shadow>[
+                                                    Shadow(
+                                                      color: Colors.black
+                                                          .withValues(
+                                                        alpha: 0.45 * m,
+                                                      ),
+                                                      blurRadius: 6.0,
+                                                      offset:
+                                                          const Offset(0, 1),
+                                                    ),
+                                                    Shadow(
+                                                      color: Colors.black
+                                                          .withValues(
+                                                        alpha: 0.30 * m,
+                                                      ),
+                                                      blurRadius: 14.0,
+                                                      offset:
+                                                          const Offset(0, 2),
+                                                    ),
+                                                  ]
+                                                : null,
                                           ),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
@@ -7393,7 +7897,7 @@ class ProfileScreenState extends State<ProfileScreen>
                               ),
                             ),
 
-                            const SizedBox(height: 16),
+                            const SizedBox(height: 10),
 
                             // Контент под шапкой: кнопки действий, музыка, инфо-панель, слот под капсулу и вкладки
                             Padding(
@@ -7586,6 +8090,200 @@ class ProfileScreenState extends State<ProfileScreen>
                                                                 w.url ==
                                                                 primaryUrl,
                                                           );
+                                                  final mat = isGlass
+                                                      ? null
+                                                      : ProfileMaterialStyle.of(
+                                                          context,
+                                                        );
+                                                  if (hasColoredTheme || isGlass) {
+                                                    final textColor =
+                                                        mat?.foreground ??
+                                                            Colors.white;
+                                                    final subColor =
+                                                        mat?.subtext ??
+                                                            Colors.white
+                                                                .withValues(
+                                                              alpha: 0.68,
+                                                            );
+                                                    final accentColor =
+                                                        mat?.primary ??
+                                                            (effectiveIsDark
+                                                                ? const Color(
+                                                                    0xFF64B5F6,
+                                                                  )
+                                                                : palette
+                                                                    .primary);
+                                                    final dividerColor =
+                                                        mat?.borderColor ??
+                                                            Colors.white
+                                                                .withValues(
+                                                              alpha: 0.12,
+                                                            );
+                                                    final rows = <Widget>[
+                                                      if (!hasPrimaryDuplicate)
+                                                        ListTile(
+                                                          contentPadding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 16,
+                                                          ),
+                                                          leading:
+                                                              iconoir.AppWindow(
+                                                            width: 20,
+                                                            height: 20,
+                                                            color: accentColor,
+                                                          ),
+                                                          title: Text(
+                                                            info.menuButton
+                                                                        .isWebApp &&
+                                                                    info
+                                                                        .menuButton
+                                                                        .text
+                                                                        .isNotEmpty
+                                                                ? info
+                                                                    .menuButton
+                                                                    .text
+                                                                : 'Открыть приложение',
+                                                            style: TextStyle(
+                                                              fontSize: 15,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w500,
+                                                              color: textColor,
+                                                            ),
+                                                          ),
+                                                          subtitle: Text(
+                                                            primaryUrl,
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 12.5,
+                                                              color: subColor,
+                                                            ),
+                                                          ),
+                                                          trailing: iconoir
+                                                              .NavArrowRight(
+                                                            width: 18,
+                                                            height: 18,
+                                                            color: subColor,
+                                                          ),
+                                                          onTap: () =>
+                                                              _openBotAppFromProfile(
+                                                            url: primaryUrl,
+                                                            mode: info.menuButton
+                                                                    .isWebApp
+                                                                ? 'menu'
+                                                                : 'main',
+                                                          ),
+                                                        ),
+                                                      for (final app
+                                                          in info.webApps)
+                                                        ListTile(
+                                                          contentPadding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 16,
+                                                          ),
+                                                          leading:
+                                                              iconoir.AppWindow(
+                                                            width: 20,
+                                                            height: 20,
+                                                            color: accentColor,
+                                                          ),
+                                                          title: Text(
+                                                            app.title.isNotEmpty
+                                                                ? app.title
+                                                                : app.shortName,
+                                                            style: TextStyle(
+                                                              fontSize: 15,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w500,
+                                                              color: textColor,
+                                                            ),
+                                                          ),
+                                                          subtitle: Text(
+                                                            app.description
+                                                                    .isNotEmpty
+                                                                ? app
+                                                                    .description
+                                                                : '@${_usernameController.text}/${app.shortName}',
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
+                                                            style: TextStyle(
+                                                              fontSize: 12.5,
+                                                              color: subColor,
+                                                            ),
+                                                          ),
+                                                          trailing: iconoir
+                                                              .NavArrowRight(
+                                                            width: 18,
+                                                            height: 18,
+                                                            color: subColor,
+                                                          ),
+                                                          onTap: () =>
+                                                              _openBotAppFromProfile(
+                                                            appShortName:
+                                                                app.shortName,
+                                                            url: app.url,
+                                                            mode: 'app',
+                                                          ),
+                                                        ),
+                                                    ];
+                                                    return _wrapQuickSettingsCardSurface(
+                                                      context,
+                                                      isGlass: isGlass,
+                                                      isLite: isLite,
+                                                      effectiveDark:
+                                                          effectiveIsDark,
+                                                      child: Column(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .start,
+                                                        children: [
+                                                          Padding(
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .fromLTRB(
+                                                              16,
+                                                              12,
+                                                              16,
+                                                              4,
+                                                            ),
+                                                            child: Text(
+                                                              'Мини-приложения',
+                                                              style: TextStyle(
+                                                                fontSize: 12.5,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                                color: subColor,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          for (int i = 0;
+                                                              i < rows.length;
+                                                              i++) ...[
+                                                            rows[i],
+                                                            if (i <
+                                                                rows.length - 1)
+                                                              Divider(
+                                                                height: 1,
+                                                                indent: 54,
+                                                                color:
+                                                                    dividerColor,
+                                                              ),
+                                                          ],
+                                                        ],
+                                                      ),
+                                                    );
+                                                  }
                                                   return TheavInsetGroup(
                                                     header: 'Мини-приложения',
                                                     margin: EdgeInsets.zero,
@@ -7814,67 +8512,16 @@ class ProfileScreenState extends State<ProfileScreen>
                         ),
                       ),
 
-                      // 4. Раскрывающаяся/сжимающаяся аватарка (активна при морфинге квадрат <-> круг и при эластичном потягивании вниз)
-                      if (useExpandedAvatarLayer)
-                        Positioned(
-                          top: avatarTopY,
-                          left: avatarLeft,
-                          width: currentWidth,
-                          height: currentHeight,
-                          child: ExpandableAvatar(
-                            key: _expandableAvatarKey,
-                            pageController: _avatarPageController,
-                            initialPage: _currentAvatarIndex,
-                            avatarUrls: _avatarUrls,
-                            avatarFile: _avatarFile,
-                            expandFactor: _expandFactor,
-                            pullPreviewProgress: _pullPreviewProgress,
-                            collapsedDiameterOverride:
-                                metaballTargetGeom.avatarDiameter,
-                            expandedHeightOverride: expandedTargetHeight,
-                            overExpandProgress: _overExpandProgress,
-                            bottomCollapseOverlap: bottomCollapseOverlap,
-                            tintColor: backgroundColor,
-                            backgroundColor: (_isSystem &&
-                                    _avatarUrls.isEmpty &&
-                                    _avatarFile == null)
-                                ? Theme.of(context).colorScheme.primary
-                                : backgroundColor,
-                            displayName: _getDisplayName(),
-                            fallbackBuilder: _isSystem
-                                ? (ctx, size) => iconoir.ShieldCheck(
-                                      color: Colors.white,
-                                      width: size * 0.95,
-                                      height: size * 0.95,
-                                    )
-                                : null,
-                            decoration: activeCustomization?.avatarDecoration,
-                            showDecoration: scrollOffset <= 2.0,
-                            enableBottomEdgeBlur:
-                                BlurUtils.shouldBlurMaterialHud(context),
-                            chatAvatarHeroTag: effectiveChatAvatarHeroTag,
-                            onTap: _openFullAvatarViewer,
-                            onVerticalDragStart: _handleVerticalDragStart,
-                            onVerticalDragUpdate: _handleVerticalDragUpdate,
-                            onVerticalDragEnd: _handleVerticalDragEnd,
-                            onPageChanged: (index) {
-                              setState(() {
-                                _currentAvatarIndex = index;
-                              });
-                              _updateTopLuminance();
-                            },
-                          ),
-                        ),
-
                       // 5. Верхний progressive edge blur + затемнение для строки состояния (`theav_blur`):
                       // фиксированная высота ClipRect + анимация через uniform `progress` (без перевыделения текстур),
                       // уважает isGlass и PowerSavingProvider.
                       if (statusBarHeight > 0 && statusBarEdgeProgress > 0.005)
                         Positioned(
+                          key: const ValueKey<String>('profile_status_bar_blur'),
                           top: 0,
                           left: 0,
                           right: 0,
-                          height: statusBarHeight + 12.0,
+                          height: statusBarHeight,
                           child: Builder(
                             builder: (BuildContext context) {
                               final double providerBlur =
@@ -7903,7 +8550,10 @@ class ProfileScreenState extends State<ProfileScreen>
                       // (расположена над статус-барным edge-blur и ниже капсул Liquid Glass "<", ProfileSectionPill и "•••")
                       if (!useExpandedAvatarLayer)
                         ProfileAvatarMetaballLayer(
+                          key: const ValueKey<String>('profile_metaball_avatar'),
                           avatarKey: _expandableAvatarKey,
+                          decorationKey: _avatarDecorationKey,
+                          decorationPhaseKey: 'profile_dec_$_heroKey',
                           viewportKey: _profileStackKey,
                           scrollOffset: scrollOffset,
                           screenWidth: screenWidth,
@@ -7933,12 +8583,7 @@ class ProfileScreenState extends State<ProfileScreen>
                           onVerticalDragStart: _handleVerticalDragStart,
                           onVerticalDragUpdate: _handleVerticalDragUpdate,
                           onVerticalDragEnd: _handleVerticalDragEnd,
-                          onPageChanged: (index) {
-                            setState(() {
-                              _currentAvatarIndex = index;
-                            });
-                            _updateTopLuminance();
-                          },
+                          onPageChanged: _setCurrentAvatarIndex,
                         ),
 
                       // 6.5. Полноэкранный барьер закрытия открытого меню ("•••" или "Стена / Медиа / ..."):
@@ -7946,6 +8591,7 @@ class ProfileScreenState extends State<ProfileScreen>
                       // и не позволяет сработать никаким элементам под ним.
                       if (_isAnyMenuOpen)
                         Positioned.fill(
+                          key: const ValueKey<String>('profile_menu_barrier'),
                           child: GestureDetector(
                             behavior: HitTestBehavior.opaque,
                             onTap: _closeAllMenus,
@@ -7955,75 +8601,80 @@ class ProfileScreenState extends State<ProfileScreen>
                           ),
                         ),
 
-                      // 7–8. Общий chrome-батч Liquid Glass для верхней шапки и капсулы разделов:
-                      // кнопка "<", `ProfileSectionPill` и кнопка "•••" делят один backdrop readback
-                      // вместо 3 раздельных (открытое выпадающее меню само выходит через exclude).
+                      // 7–8. Общий chrome-батч Liquid Glass / Material blur для верхней шапки
+                      // и капсулы разделов: кнопка "<", `ProfileSectionPill` и кнопка "•••"
+                      // делят один backdrop readback в покое, а при открытии любого меню
+                      // отключают батчинг без пересоздания поддерева LiquidGlassMorph.
                       Positioned.fill(
+                        key: const ValueKey<String>('profile_chrome_overlay'),
                         child: LiquidGlassBatch(
-                          enabled: isGlass,
-                          child: Stack(
-                            clipBehavior: Clip.none,
-                            children: [
-                              // 7. ЕДИНАЯ кнопка выбора разделов ("Стена / Медиа / ..."),
-                              // которая едет вместе со скроллом и останавливается на уровне верхнего бара (headerTopY)
-                              ValueListenableBuilder<int>(
-                                valueListenable: _slotMeasureNotifier,
-                                builder: (context, _, pillChild) {
-                                  final liveSlotY = _hasSlotMeasurement
-                                      ? (_measuredSlotStackY -
-                                          (scrollOffset -
-                                              _measuredAtScrollOffset) +
-                                          (topSpacerHeight -
-                                              _measuredAtTopSpacerHeight))
-                                      : (topSpacerHeight +
-                                          290.0 -
-                                          scrollOffset);
-                                  return Positioned(
-                                    top: math.max(minPillTopY, liveSlotY),
-                                    left: 68,
-                                    right: 68,
-                                    child: pillChild!,
-                                  );
-                                },
-                                child: IgnorePointer(
-                                  ignoring: _isHeaderMenuOpen,
-                                  child: Center(
-                                    child: ProfileSectionPill(
-                                      key: _sectionPillKey,
-                                      sections: sections,
-                                      selectedIndex: safeSectionIdx,
-                                      onSectionSelected: _selectSection,
-                                      glassEnabled: isGlass,
-                                      isLite: isLite,
-                                      hasColoredTheme: hasColoredTheme,
-                                      onOpenChanged: (isOpen) {
-                                        if (_isSectionMenuOpen != isOpen) {
-                                          setState(() {
-                                            _isSectionMenuOpen = isOpen;
-                                          });
-                                        }
-                                      },
+                          enabled: isGlass && !_isAnyMenuOpen,
+                          child: BlurBatch(
+                            enabled: !isGlass && !_isAnyMenuOpen,
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                // 7. ЕДИНАЯ кнопка выбора разделов ("Стена / Медиа / ..."),
+                                // которая едет вместе со скроллом и останавливается на уровне верхнего бара (headerTopY)
+                                ValueListenableBuilder<int>(
+                                  valueListenable: _slotMeasureNotifier,
+                                  builder: (context, _, pillChild) {
+                                    final liveSlotY = _hasSlotMeasurement
+                                        ? (_measuredSlotStackY -
+                                            (scrollOffset -
+                                                _measuredAtScrollOffset) +
+                                            (topSpacerHeight -
+                                                _measuredAtTopSpacerHeight))
+                                        : (topSpacerHeight +
+                                            290.0 -
+                                            scrollOffset);
+                                    return Positioned(
+                                      top: math.max(minPillTopY, liveSlotY),
+                                      left: 68,
+                                      right: 68,
+                                      child: pillChild!,
+                                    );
+                                  },
+                                  child: IgnorePointer(
+                                    ignoring: _isHeaderMenuOpen,
+                                    child: Center(
+                                      child: ProfileSectionPill(
+                                        key: _sectionPillKey,
+                                        sections: sections,
+                                        selectedIndex: safeSectionIdx,
+                                        onSectionSelected: _selectSection,
+                                        glassEnabled: isGlass,
+                                        isLite: isLite,
+                                        hasColoredTheme: hasColoredTheme,
+                                        onOpenChanged: (isOpen) {
+                                          if (_isSectionMenuOpen != isOpen) {
+                                            setState(() {
+                                              _isSectionMenuOpen = isOpen;
+                                            });
+                                          }
+                                        },
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
 
-                              // 8. Верхняя шапка профиля (Назад | Морфинг-меню •••) на одном уровне headerTopY
-                              Positioned(
-                                top: headerTopY,
-                                left: 0,
-                                right: 0,
-                                child: _buildProfileHeader(
-                                  context,
-                                  l10n,
-                                  effectiveIsDark,
-                                  onSurfaceColor,
-                                  iconColor: headerIconColor,
-                                  glassEnabled: isGlass,
-                                  isLite: isLite,
+                                // 8. Верхняя шапка профиля (Назад | Морфинг-меню •••) на одном уровне headerTopY
+                                Positioned(
+                                  top: headerTopY,
+                                  left: 0,
+                                  right: 0,
+                                  child: _buildProfileHeader(
+                                    context,
+                                    l10n,
+                                    headerIsDark,
+                                    onSurfaceColor,
+                                    iconColor: headerIconColor,
+                                    glassEnabled: isGlass,
+                                    isLite: isLite,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -8031,6 +8682,9 @@ class ProfileScreenState extends State<ProfileScreen>
                       // 9. Индикатор загрузки
                       if (_isProcessing)
                         Positioned.fill(
+                          key: const ValueKey<String>(
+                            'profile_processing_overlay',
+                          ),
                           child: Container(
                             color: Colors.black.withValues(alpha: 0.3),
                             child: Center(
@@ -8045,6 +8699,9 @@ class ProfileScreenState extends State<ProfileScreen>
               ),
             ),
           ),
+        ),
+      ),
+      ),
         ),
       ),
     );
@@ -8744,9 +9401,21 @@ class _RoundHeaderButton extends StatelessWidget {
       return GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
-        child: LiquidGlassLens(
-          style: glassStyle,
-          child: buttonChild,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: LiquidGlassLens(
+            style: glassStyle,
+            touch: const LiquidGlassTouch.flexing(
+              LiquidGlassFlex(
+                stretch: 6,
+                squeeze: 0.65,
+                lean: 0.30,
+                grip: 0.50,
+              ),
+            ),
+            child: buttonChild,
+          ),
         ),
       );
     }
@@ -9065,37 +9734,40 @@ class _MorphingHeaderMenuButtonState extends State<_MorphingHeaderMenuButton>
           cornerRadius: _ctrlSize / 2,
         ),
       );
-      final bool hasEnclosingBatch =
-          LiquidGlassBatch.backdropIdOf(context) != null;
-      final Widget morphSurface = LiquidGlassMorph(
-        key: const ValueKey<String>('profile_header_menu_morph'),
-        alignment: Alignment.topRight,
-        motion: LiquidGlassMorphMotion.fluid,
-        smoothness: 28,
-        style: glassStyle,
-        child: _isOpen
-            ? _TopMorphMenu(
-                key: const ValueKey<String>('profile_menu'),
-                width: _menuWidth,
-                isDark: widget.isDark,
-                items: widget.items,
-                onItemTap: _handleAction,
-              )
-            : _ThreeDotsGlyph(
-                key: const ValueKey<String>('profile_glyph'),
-                size: _ctrlSize,
-                color: widget.iconColor,
-                onTap: _toggleMenu,
-              ),
-      );
       final Widget morphChild = SizedBox(
         width: _menuWidth,
         height: openHeight,
-        child: _isOpen
-            ? LiquidGlassBatch.exclude(child: morphSurface)
-            : (hasEnclosingBatch
-                ? morphSurface
-                : LiquidGlassBatch(child: morphSurface)),
+        child: LiquidGlassMorph(
+          key: const ValueKey<String>('profile_header_menu_morph'),
+          alignment: Alignment.topRight,
+          motion: LiquidGlassMorphMotion.fluid,
+          smoothness: 28,
+          style: glassStyle,
+          touch: !_isOpen
+              ? const LiquidGlassTouch.flexing(
+                  LiquidGlassFlex(
+                    stretch: 5,
+                    squeeze: 0.70,
+                    lean: 0.25,
+                    grip: 0.45,
+                  ),
+                )
+              : null,
+          child: _isOpen
+              ? _TopMorphMenu(
+                  key: const ValueKey<String>('profile_menu'),
+                  width: _menuWidth,
+                  isDark: widget.isDark,
+                  items: widget.items,
+                  onItemTap: _handleAction,
+                )
+              : _ThreeDotsGlyph(
+                  key: const ValueKey<String>('profile_glyph'),
+                  size: _ctrlSize,
+                  color: widget.iconColor,
+                  onTap: _toggleMenu,
+                ),
+        ),
       );
 
       if (widget.onOpenChanged != null) {

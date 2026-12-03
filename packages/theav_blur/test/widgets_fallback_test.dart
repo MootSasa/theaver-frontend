@@ -281,4 +281,87 @@ void main() {
       expect(find.text('Focus'), findsOneWidget);
     });
   });
+
+  group('WidgetEdgeBlur mirrorExtension & tint fallback', () {
+    testWidgets('preserves smooth tint + alpha dissolve fallback when blur disabled', (
+      WidgetTester tester,
+    ) async {
+      BlurConfig.enabled = false;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: SizedBox(
+            width: 393,
+            height: 497,
+            child: WidgetEdgeBlur(
+              edge: BlurEdge.bottom,
+              blurExtent: 210.0,
+              dissolveExtent: 146.0,
+              mirrorExtension: 104.0,
+              sigma: 22.0,
+              blurCurve: Curves.easeInOutCubic,
+              dissolveCurve: Curves.easeInOutSine,
+              tintColor: Color(0x80121A20),
+              child: ColoredBox(color: Colors.blue),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byType(TheavWidgetBlurBox), findsNothing);
+      expect(find.byType(ShaderMask), findsOneWidget);
+      expect(find.byType(DecoratedBox), findsAtLeastNWidgets(1));
+    });
+  });
+
+  group('FrostedBlurSurface Impeller native downsampled batch fast path', () {
+    testWidgets('uses native uniform blur and shares BlurBatch backdropId across siblings', (
+      WidgetTester tester,
+    ) async {
+      BlurShaders.debugBackdropShaderSupportOverride = true;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: BlurBatch(
+              child: Row(
+                children: <Widget>[
+                  SizedBox(
+                    width: 60,
+                    height: 60,
+                    child: FrostedBlurSurface(
+                      sigma: 14.0,
+                      tintColor: Color(0xCC202025),
+                      child: SizedBox.expand(),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 120,
+                    height: 60,
+                    child: FrostedBlurSurface(
+                      sigma: 14.0,
+                      tintColor: Color(0xCC202025),
+                      child: SizedBox.expand(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final List<RenderTheavBackdropBlur> boxes = tester
+          .renderObjectList<RenderTheavBackdropBlur>(
+            find.byType(TheavBackdropBlurBox),
+          )
+          .toList();
+      expect(boxes.length, 2);
+      expect(boxes[0].debugUsesNativeUniformBlur, isTrue);
+      expect(boxes[1].debugUsesNativeUniformBlur, isTrue);
+      expect(boxes[0].backdropId, isNotNull);
+      expect(boxes[0].backdropId, equals(boxes[1].backdropId));
+    });
+  });
 }

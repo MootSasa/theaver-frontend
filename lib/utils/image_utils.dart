@@ -118,6 +118,85 @@ class AvatarCropSpec {
 /// underlying full-resolution file or network object.
 String? stripAvatarCropFragment(String? url) => AvatarCropSpec.split(url).cleanUrl;
 
+/// Returns `true` when [url] refers to a local device file rather than a
+/// remote HTTP/HTTPS URL, data URI, or relative backend path (`/api/...`,
+/// `/avatars/...`, `/uploads/...`, `/media/...`).
+bool isLocalAvatarPath(String? url) {
+  if (kIsWeb || url == null) return false;
+  final String clean = (stripAvatarCropFragment(url) ?? url).trim();
+  if (clean.isEmpty) return false;
+  if (clean.startsWith('http://') ||
+      clean.startsWith('https://') ||
+      clean.startsWith('data:') ||
+      clean.startsWith('blob:') ||
+      clean.startsWith('/api/') ||
+      clean.startsWith('api/') ||
+      clean.startsWith('/avatars/') ||
+      clean.startsWith('avatars/') ||
+      clean.startsWith('/uploads/') ||
+      clean.startsWith('/media/')) {
+    return false;
+  }
+  if (clean.startsWith('file://')) return true;
+  if (AppConfig.isLocalFilePath(clean)) return true;
+  return _localFileExistsCached(clean);
+}
+
+/// Returns a canonical, stable identity key for comparing avatar URLs and local
+/// file paths across rotating `?mt=` HMAC tickets, relative vs. absolute server
+/// paths, and optional `#acrop=...` fragments.
+String? canonicalAvatarKey(String? url) {
+  if (url == null) return null;
+  final String trimmed = url.trim();
+  if (trimmed.isEmpty) return null;
+  if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return trimmed;
+  }
+  final String clean = (stripAvatarCropFragment(trimmed) ?? trimmed).trim();
+  if (clean.isEmpty) return null;
+
+  if (!kIsWeb && clean.startsWith('file://')) {
+    try {
+      return Uri.parse(clean).toFilePath();
+    } catch (_) {
+      return clean;
+    }
+  }
+  if (isLocalAvatarPath(clean)) {
+    return clean;
+  }
+
+  final String resolved = AppConfig.resolveMediaUrl(clean) ?? clean;
+  return AppConfig.cacheKeyForUrl(resolved) ?? resolved;
+}
+
+/// Deduplicates [urls] in order by [canonicalAvatarKey], keeping the first
+/// occurrence while preserving any `#acrop=...` fragment present on a duplicate.
+List<String> deduplicateAvatarUrls(Iterable<String> urls) {
+  final List<String> result = <String>[];
+  final Map<String, int> indexByKey = <String, int>{};
+
+  for (final String raw in urls) {
+    final String trimmed = raw.trim();
+    if (trimmed.isEmpty) continue;
+    final String key = canonicalAvatarKey(trimmed) ?? trimmed;
+    final int? existingIdx = indexByKey[key];
+    if (existingIdx == null) {
+      indexByKey[key] = result.length;
+      result.add(trimmed);
+    } else {
+      final String current = result[existingIdx];
+      if (AvatarCropSpec.split(current).crop == null) {
+        final AvatarCropSpec? dupCrop = AvatarCropSpec.split(trimmed).crop;
+        if (dupCrop != null) {
+          result[existingIdx] = dupCrop.attachToUrl(current);
+        }
+      }
+    }
+  }
+  return result;
+}
+
 /// Upgrades [primary] to include an `#acrop=...` fragment from [candidates]
 /// when both reference the same underlying full photo and [primary] lost its
 /// fragment in a non-fragmented cache/API field.
@@ -138,7 +217,7 @@ String? preferAvatarUrlWithCrop(
   }
 
   final String rawCleanPrimary = primarySplit.cleanUrl!;
-  final String? resolvedCleanPrimary = getValidAvatarUrl(rawCleanPrimary);
+  final String? canonicalPrimary = canonicalAvatarKey(rawCleanPrimary);
 
   for (final String? candidate in candidates) {
     if (candidate == null) continue;
@@ -151,11 +230,11 @@ String? preferAvatarUrlWithCrop(
     if (candCrop == null || rawCleanCand == null || rawCleanCand.isEmpty) {
       continue;
     }
-    final String? resolvedCleanCand = getValidAvatarUrl(rawCleanCand);
+    final String? canonicalCand = canonicalAvatarKey(rawCleanCand);
     final bool matches = rawCleanCand == rawCleanPrimary ||
-        (resolvedCleanPrimary != null &&
-            resolvedCleanCand != null &&
-            resolvedCleanCand == resolvedCleanPrimary);
+        (canonicalPrimary != null &&
+            canonicalCand != null &&
+            canonicalCand == canonicalPrimary);
     if (matches) {
       return candCrop.attachToUrl(rawCleanPrimary);
     }

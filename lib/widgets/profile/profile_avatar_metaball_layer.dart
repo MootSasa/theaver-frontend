@@ -286,6 +286,8 @@ class ProfileAvatarMetaballGeometry {
 /// contracting custom [AvatarDecorationFrame] rings into the droplet core.
 class ProfileAvatarMetaballLayer extends StatefulWidget {
   final GlobalKey? avatarKey;
+  final GlobalKey? decorationKey;
+  final String? decorationPhaseKey;
   final GlobalKey? viewportKey;
   final double scrollOffset;
   final double screenWidth;
@@ -310,6 +312,8 @@ class ProfileAvatarMetaballLayer extends StatefulWidget {
   const ProfileAvatarMetaballLayer({
     super.key,
     this.avatarKey,
+    this.decorationKey,
+    this.decorationPhaseKey,
     this.viewportKey,
     required this.scrollOffset,
     required this.screenWidth,
@@ -405,6 +409,8 @@ class _ProfileAvatarMetaballLayerState
               PowerSavingProvider.instance.allowBlur && !disableAnimations;
 
           final effectiveAvatarKey = widget.avatarKey ?? _internalAvatarKey;
+          final effectiveDecorationKey =
+              widget.decorationKey ?? _decorationCompanionKey;
           final dec = widget.decoration;
           final hasActiveDecoration = dec != null && dec.id != 'none';
 
@@ -455,7 +461,8 @@ class _ProfileAvatarMetaballLayerState
                     height: outerFrameD,
                     child: IgnorePointer(
                       child: AvatarDecorationFrame(
-                        key: _decorationCompanionKey,
+                        key: effectiveDecorationKey,
+                        phaseKey: widget.decorationPhaseKey,
                         decoration: dec,
                         avatarDiameter: baseD,
                         opacity: 1.0,
@@ -509,7 +516,8 @@ class _ProfileAvatarMetaballLayerState
                         scale: geom.avatarScale * geom.frameContractFactor,
                         alignment: Alignment.center,
                         child: AvatarDecorationFrame(
-                          key: _decorationCompanionKey,
+                          key: effectiveDecorationKey,
+                          phaseKey: widget.decorationPhaseKey,
                           decoration: dec,
                           avatarDiameter: baseD,
                           opacity: geom.frameOpacity,
@@ -625,7 +633,8 @@ class _ProfileAvatarMetaballLayerState
                     scale: geom.avatarScale * geom.frameContractFactor,
                     alignment: Alignment.center,
                     child: AvatarDecorationFrame(
-                      key: _decorationCompanionKey,
+                      key: effectiveDecorationKey,
+                      phaseKey: widget.decorationPhaseKey,
                       decoration: dec,
                       avatarDiameter: baseD,
                       opacity: geom.frameOpacity,

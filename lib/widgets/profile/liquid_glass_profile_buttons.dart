@@ -132,7 +132,7 @@ class LiquidGlassProfileButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     final progress = collapseProgress.clamp(0.0, 1.0);
     if (progress >= 0.999) {
-      return const SizedBox(height: 58.0);
+      return const SizedBox(height: 60.0);
     }
 
     final theme = Theme.of(context);
@@ -141,7 +141,7 @@ class LiquidGlassProfileButtons extends StatelessWidget {
     final buttons = _resolveButtons();
     final count = buttons.length;
     if (count == 0) {
-      return const SizedBox(height: 58.0);
+      return const SizedBox(height: 60.0);
     }
 
     // Меняем прозрачность ТОЛЬКО у значков внутри кнопок; сами кнопки всегда имеют непрозрачность 1.0
@@ -191,13 +191,13 @@ class LiquidGlassProfileButtons extends StatelessWidget {
               : MediaQuery.of(context).size.width - 32.0;
           final double spacing = availWidth < 280.0
               ? 6.0
-              : (availWidth < 292.0 || count >= 5 ? 10.0 : 14.0);
+              : (availWidth < 292.0 || count >= 5 ? 9.0 : 11.0);
           final double rawSize =
               (availWidth - (count - 1) * spacing) / count;
           final double minBtnSize = availWidth < 292.0 ? 36.0 : 44.0;
           final double btnSize = math.max(
             math.min(minBtnSize, math.max(24.0, rawSize)),
-            math.min(58.0, rawSize),
+            math.min(60.0, rawSize),
           );
           final baseCurrentSize = btnSize * flightScale;
           final int primaryIndex = count ~/ 2;
@@ -266,7 +266,7 @@ class LiquidGlassProfileButtons extends StatelessWidget {
               isDarkOverride: isDark,
               isLiteOverride: isLite,
               color:
-                  isDark ? const Color(0x33202025) : const Color(0x66FFFFFF),
+                  isDark ? const Color(0x5A161A20) : const Color(0x66FFFFFF),
               refractionIndex: 1.15,
               refractionWidth: 22.0,
               shape: LiquidGlassShape.roundedRectangle(
@@ -283,7 +283,7 @@ class LiquidGlassProfileButtons extends StatelessWidget {
 
           return SizedBox(
             width: availWidth,
-            height: 58.0,
+            height: 60.0,
             child: Transform.translate(
               offset: Offset(0, extraDy),
               child: OverflowBox(
@@ -349,7 +349,7 @@ class _RoundActionButton extends StatelessWidget {
         context: context,
         isDarkOverride: isDark,
         isLiteOverride: isLite,
-        color: isDark ? const Color(0x33202025) : const Color(0x66FFFFFF),
+        color: isDark ? const Color(0x5A161A20) : const Color(0x66FFFFFF),
         refractionIndex: 1.15,
         refractionWidth: 22.0,
         shape: LiquidGlassShape.roundedRectangle(
@@ -376,9 +376,23 @@ class _RoundActionButton extends StatelessWidget {
       return GestureDetector(
         onTap: item.onTap,
         behavior: HitTestBehavior.opaque,
-        child: LiquidGlassLens(
-          style: glassStyle,
-          child: buttonChild,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: LiquidGlassLens(
+            style: glassStyle,
+            touch: iconOpacity > 0.5
+                ? const LiquidGlassTouch.flexing(
+                    LiquidGlassFlex(
+                      stretch: 6,
+                      squeeze: 0.68,
+                      lean: 0.32,
+                      grip: 0.55,
+                    ),
+                  )
+                : null,
+            child: buttonChild,
+          ),
         ),
       );
     }

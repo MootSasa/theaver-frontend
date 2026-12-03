@@ -204,6 +204,7 @@ class RenderTheavBackdropBlur extends RenderProxyBox
   int _paintRevision = 0;
   bool _uniformsDirty = true;
   ui.ImageFilter? _cachedFilter;
+  double? _lastNativeSigma;
   Matrix4? _lastTransform;
   Size? _lastSize;
   Size? _lastSurfaceSize;
@@ -212,6 +213,15 @@ class RenderTheavBackdropBlur extends RenderProxyBox
 
   /// Exposed for widget tests to assert zero backdrop layers when inactive.
   bool get debugHasActiveBackdropLayer => _backdropLayerHandle.layer != null;
+
+  /// Exposed for unit/widget tests to verify uniform surfaces use the native
+  /// hardware-downsampled blur fast path instead of full-res GLSL passes.
+  bool get debugUsesNativeUniformBlur => _isUniformNativeBlur;
+
+  bool get _isUniformNativeBlur =>
+      _spec.mode == BlurMaskMode.uniform &&
+      _spec.tintColor.a * _spec.tintProgress <= 0.001 &&
+      (_spec.saturation - 1.0).abs() < 0.001;
 
   bool get _hasVisibleEffect {
     final double p = _spec.progress.clamp(0.0, 1.0);
@@ -226,6 +236,7 @@ class RenderTheavBackdropBlur extends RenderProxyBox
     _paintRevision++;
     _uniformsDirty = true;
     _cachedFilter = null;
+    _lastNativeSigma = null;
     markNeedsCompositingBitsUpdate();
     markNeedsPaint();
   }
@@ -315,6 +326,29 @@ class RenderTheavBackdropBlur extends RenderProxyBox
   ui.ImageFilter? _resolveBackdropFilterAtComposite() {
     if (!_hasVisibleEffect || size.isEmpty || !BlurShaders.supportsBackdropShader) {
       return null;
+    }
+
+    // Fast path for uniform frosted surfaces (FrostedBlurSurface):
+    // Impeller's native ui.ImageFilter.blur runs a hardware-downsampled
+    // Gaussian pass (~50x fewer texture fetches than full-res GLSL), needs
+    // zero per-scroll uniform repacking, and still participates in shared
+    // BlurBatch / LiquidGlassBatch backdropId readbacks.
+    if (_isUniformNativeBlur) {
+      final double effSigma = _spec.effectiveSigma;
+      if (effSigma < 0.05) return null;
+      if (!_uniformsDirty &&
+          _cachedFilter != null &&
+          _lastNativeSigma == effSigma) {
+        return _cachedFilter;
+      }
+      _uniformsDirty = false;
+      _lastNativeSigma = effSigma;
+      _lastTwoPass = false;
+      return _cachedFilter = ui.ImageFilter.blur(
+        sigmaX: effSigma,
+        sigmaY: effSigma,
+        tileMode: ui.TileMode.clamp,
+      );
     }
 
     final RenderObject? subpassAncestor = findBlurFilterSubpassAncestor(this);

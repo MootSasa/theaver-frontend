@@ -9,6 +9,7 @@ import '../utils/image_utils.dart';
 import '../widgets/profile/profile_content_tabs.dart';
 import 'account_manager.dart';
 import 'auth_service.dart';
+import 'avatar_color_extractor.dart';
 import 'avatar_sync_service.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
@@ -276,6 +277,7 @@ class ProfileInstantCache {
   final Map<String, CachedSharedContentSnapshot> _sharedContentSnapshots = {};
   final Map<String, ProfileColorPreset> _colorPresets = {};
   final Map<String, double> _avatarLuminanceCache = {};
+  final Map<String, AvatarVisualMetrics> _avatarMetricsCache = {};
   final Set<String> _blockedUserIds = {};
 
   SharedPreferences? _prefs;
@@ -446,12 +448,24 @@ class ProfileInstantCache {
 
   double? getAvatarLuminanceSync(String? urlOrPath) {
     if (urlOrPath == null || urlOrPath.isEmpty) return null;
-    return _avatarLuminanceCache[urlOrPath];
+    return _avatarMetricsCache[urlOrPath]?.topLuminance ??
+        _avatarLuminanceCache[urlOrPath];
   }
 
   void setAvatarLuminance(String urlOrPath, double luminance) {
     if (urlOrPath.isEmpty) return;
     _avatarLuminanceCache[urlOrPath] = luminance;
+  }
+
+  AvatarVisualMetrics? getAvatarMetricsSync(String? urlOrPath) {
+    if (urlOrPath == null || urlOrPath.isEmpty) return null;
+    return _avatarMetricsCache[urlOrPath];
+  }
+
+  void setAvatarMetrics(String urlOrPath, AvatarVisualMetrics metrics) {
+    if (urlOrPath.isEmpty) return;
+    _avatarMetricsCache[urlOrPath] = metrics;
+    _avatarLuminanceCache[urlOrPath] = metrics.topLuminance;
   }
 
   // ============================================================
@@ -711,44 +725,52 @@ class ProfileInstantCache {
 
     // 2. Загружаем профиль с сервера
     try {
-      final localHistory = await AvatarSyncService().getLocalAvatarUrls(uid);
       final result = await AuthService.getCurrentUser();
       if (result['success'] == true && result['user'] is Map) {
         final user = Map<String, dynamic>.from(result['user'] as Map);
         final serverUrls = <String>[];
         final serverIds = <int>[];
+        final serverIdsByUrl = <String, int>{};
         if (user['avatars'] is List) {
           for (final a in (user['avatars'] as List)) {
             if (a is Map) {
-              final rawU = a['avatar_url']?.toString() ?? '';
+              final rawU = a['avatar_url']?.toString().trim() ?? '';
               final u = rawU.isNotEmpty
                   ? (getValidAvatarUrl(rawU) ?? rawU)
                   : '';
-              if (u.isNotEmpty) serverUrls.add(u);
               final idVal = a['id'];
-              if (idVal is num) serverIds.add(idVal.toInt());
+              final id = idVal is int
+                  ? idVal
+                  : (idVal is num ? idVal.toInt() : int.tryParse('$idVal') ?? 0);
+              if (u.isNotEmpty) {
+                serverUrls.add(u);
+                serverIds.add(id);
+                if (id > 0) {
+                  serverIdsByUrl[u] = id;
+                }
+              }
             }
           }
         }
-        final combined = <String>[];
-        for (final l in localHistory) {
-          if (l.isNotEmpty && !combined.contains(l)) combined.add(l);
-        }
-        for (final s in serverUrls) {
-          if (s.isNotEmpty && !combined.contains(s)) combined.add(s);
-        }
-        final rawSrvAvatar = user['avatar_url']?.toString();
+        final rawSrvAvatar = user['avatar_url']?.toString().trim();
         final normalizedSrvAvatar = (rawSrvAvatar != null && rawSrvAvatar.isNotEmpty)
             ? (getValidAvatarUrl(rawSrvAvatar) ?? rawSrvAvatar)
-            : acc.avatarUrl;
-        final primaryAvatar = localHistory.isNotEmpty
-            ? localHistory.first
-            : normalizedSrvAvatar;
-        if (primaryAvatar != null &&
-            primaryAvatar.isNotEmpty &&
-            !combined.contains(primaryAvatar)) {
-          combined.insert(0, primaryAvatar);
+            : null;
+        if (serverUrls.isEmpty &&
+            normalizedSrvAvatar != null &&
+            normalizedSrvAvatar.isNotEmpty) {
+          serverUrls.add(normalizedSrvAvatar);
         }
+
+        final combined = await AvatarSyncService().reconcileWithServerAvatars(
+          uid,
+          serverUrls,
+          serverIdsByUrl: serverIdsByUrl,
+        );
+        final primaryAvatar = preferAvatarUrlWithCrop(
+          combined.isNotEmpty ? combined.first : (normalizedSrvAvatar ?? acc.avatarUrl),
+          combined,
+        );
 
         final prefs = _prefs ?? await SharedPreferences.getInstance();
         final musicTitle = prefs.getString('${uid}_profile_music_title');

@@ -707,6 +707,10 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
       final f = File(item.localFilePath!);
       if (f.existsSync()) return FileImage(f);
     }
+    if (item.kind == TheavMediaKind.avatar) {
+      final avatarProv = avatarFullImageProvider(item.url);
+      if (avatarProv != null) return avatarProv;
+    }
     final resolved = item.resolvedUrl;
     final cachedFile = MediaCacheManager.instance.getCachedFileSync(resolved);
     if (cachedFile != null) {
@@ -730,10 +734,6 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
         !resolved.startsWith('/media/')) {
       final f = File(resolved);
       if (f.existsSync()) return FileImage(f);
-    }
-    if (item.kind == TheavMediaKind.avatar) {
-      final avatarProv = avatarFullImageProvider(item.url);
-      if (avatarProv != null) return avatarProv;
     }
     final cleanUrl = stripAvatarCropFragment(
           AppConfig.resolveMediaUrl(resolved) ?? resolved,
@@ -789,11 +789,10 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
     }
 
     final provider = _resolveStaticImageProvider(item);
-    final Widget image = Image(
-      image: provider,
-      fit: BoxFit.contain,
-      filterQuality: FilterQuality.medium,
-      gaplessPlayback: true,
+    return _FittedStaticMediaHero(
+      item: item,
+      provider: provider,
+      enableHero: enableHero,
       loadingBuilder: (context, child, progress) {
         if (progress == null) return child;
         final double? fraction = progress.expectedTotalBytes != null &&
@@ -839,13 +838,6 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
           height: 60,
         ),
       ),
-    );
-
-    final Widget centered = Center(child: image);
-    if (!enableHero || item.heroTag.isEmpty) return centered;
-    return Hero(
-      tag: item.heroTag,
-      child: centered,
     );
   }
 
@@ -970,44 +962,221 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
               ),
             ),
 
-            // Clean matte HUD (no blur, no glass shaders)
+            // Clean matte HUD (no blur, no glass shaders) fading smoothly in lockstep with route transition
             Positioned.fill(
-              child: TheavMediaHud(
-                items: _items,
-                currentIndex: _currentIndex,
-                currentItem: currentItem,
-                hudVisible: _hudVisible,
-                isZoomed: _isZoomed,
-                isSaving: _isSaving,
-                titleOverride: widget.config.titleOverride,
-                primaryTopAction: widget.config.primaryTopAction,
-                videoBridge: currentItem.kind == TheavMediaKind.video
-                    ? _bridgeForIndex(_currentIndex)
-                    : null,
-                bottomAccessory: widget.config.bottomAccessoryBuilder
-                    ?.call(context, currentItem, _currentIndex),
-                hasJumpToMessage: widget.config.onJumpToMessage != null &&
-                    currentItem.messageId != null &&
-                    currentItem.messageId!.isNotEmpty,
-                onClose: () => _syncCloseIndexAndPop(),
-                onSave: _saveCurrentItem,
-                onEnterPip: currentItem.kind == TheavMediaKind.video
-                    ? () => unawaited(_enterPipForCurrentVideo())
-                    : null,
-                onOpenMoreMenu: _openMoreMenu,
-                onPrevPage: _currentIndex > 0
-                    ? () => _goToPage(_currentIndex - 1)
-                    : null,
-                onNextPage: _currentIndex < _items.length - 1
-                    ? () => _goToPage(_currentIndex + 1)
-                    : null,
-                onSelectFilmstripIndex: _goToPage,
+              child: Builder(
+                builder: (context) {
+                  final Widget hud = TheavMediaHud(
+                    items: _items,
+                    currentIndex: _currentIndex,
+                    currentItem: currentItem,
+                    hudVisible: _hudVisible,
+                    isZoomed: _isZoomed,
+                    isSaving: _isSaving,
+                    titleOverride: widget.config.titleOverride,
+                    primaryTopAction: widget.config.primaryTopAction,
+                    videoBridge: currentItem.kind == TheavMediaKind.video
+                        ? _bridgeForIndex(_currentIndex)
+                        : null,
+                    bottomAccessory: widget.config.bottomAccessoryBuilder
+                        ?.call(context, currentItem, _currentIndex),
+                    hasJumpToMessage: widget.config.onJumpToMessage != null &&
+                        currentItem.messageId != null &&
+                        currentItem.messageId!.isNotEmpty,
+                    onClose: () => _syncCloseIndexAndPop(),
+                    onSave: _saveCurrentItem,
+                    onEnterPip: currentItem.kind == TheavMediaKind.video
+                        ? () => unawaited(_enterPipForCurrentVideo())
+                        : null,
+                    onOpenMoreMenu: _openMoreMenu,
+                    onPrevPage: _currentIndex > 0
+                        ? () => _goToPage(_currentIndex - 1)
+                        : null,
+                    onNextPage: _currentIndex < _items.length - 1
+                        ? () => _goToPage(_currentIndex + 1)
+                        : null,
+                    onSelectFilmstripIndex: _goToPage,
+                  );
+                  if (routeAnim == null) return hud;
+                  return FadeTransition(
+                    opacity: routeAnim,
+                    child: hud,
+                  );
+                },
               ),
             ),
           ],
         ),
       ),
       ),
+    );
+  }
+}
+
+/// Sizes a static [Image] to its exact `BoxFit.contain` destination box inside
+/// the viewer stage and places [Hero] tightly around that fitted rect (rather
+/// than the full-screen stage).
+///
+/// Resolving the [ImageProvider] in [didChangeDependencies] reads cached image
+/// dimensions synchronously before frame 0, so the Hero shuttle morphs directly
+/// from the source `1:1` avatar/thumbnail to the exact destination aspect ratio
+/// with zero post-flight snap or flash.
+class _FittedStaticMediaHero extends StatefulWidget {
+  final TheavMediaItem item;
+  final ImageProvider provider;
+  final bool enableHero;
+  final ImageLoadingBuilder loadingBuilder;
+  final ImageErrorWidgetBuilder errorBuilder;
+
+  const _FittedStaticMediaHero({
+    required this.item,
+    required this.provider,
+    required this.enableHero,
+    required this.loadingBuilder,
+    required this.errorBuilder,
+  });
+
+  @override
+  State<_FittedStaticMediaHero> createState() => _FittedStaticMediaHeroState();
+}
+
+class _FittedStaticMediaHeroState extends State<_FittedStaticMediaHero> {
+  ImageStream? _imageStream;
+  ImageStreamListener? _streamListener;
+  double? _decodedAspectRatio;
+
+  double? get _fallbackAspectRatio {
+    final int w = widget.item.width ?? 0;
+    final int h = widget.item.height ?? 0;
+    if (w > 0 && h > 0) {
+      return w / h;
+    }
+    final AvatarCropSpec? crop = AvatarCropSpec.split(widget.item.url).crop;
+    if (crop != null &&
+        crop.imageAspectRatio.isFinite &&
+        crop.imageAspectRatio > 0.01) {
+      return crop.imageAspectRatio;
+    }
+    if (widget.item.kind == TheavMediaKind.avatar) {
+      return 1.0;
+    }
+    return null;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resolveAspectStream();
+  }
+
+  @override
+  void didUpdateWidget(covariant _FittedStaticMediaHero oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.provider != widget.provider) {
+      _decodedAspectRatio = null;
+      _resolveAspectStream();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detachStream();
+    super.dispose();
+  }
+
+  void _detachStream() {
+    if (_imageStream != null && _streamListener != null) {
+      _imageStream!.removeListener(_streamListener!);
+    }
+    _imageStream = null;
+    _streamListener = null;
+  }
+
+  void _resolveAspectStream() {
+    final ImageStream nextStream = widget.provider.resolve(
+      createLocalImageConfiguration(context),
+    );
+    if (nextStream.key == _imageStream?.key) return;
+    _detachStream();
+    _imageStream = nextStream;
+    _streamListener = ImageStreamListener(
+      _onImageInfo,
+      onError: (_, __) {},
+    );
+    nextStream.addListener(_streamListener!);
+  }
+
+  void _onImageInfo(ImageInfo info, bool synchronousCall) {
+    final int w = info.image.width;
+    final int h = info.image.height;
+    info.dispose();
+    if (w <= 0 || h <= 0) return;
+    final double aspect = w / h;
+    if (synchronousCall) {
+      _decodedAspectRatio = aspect;
+      return;
+    }
+    if (mounted &&
+        (_decodedAspectRatio == null ||
+            (_decodedAspectRatio! - aspect).abs() > 0.001)) {
+      setState(() {
+        _decodedAspectRatio = aspect;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double? aspect = _decodedAspectRatio ?? _fallbackAspectRatio;
+        final Size stageSize = constraints.biggest;
+        Size? fittedSize;
+        if (aspect != null &&
+            aspect.isFinite &&
+            aspect > 0.01 &&
+            stageSize.width.isFinite &&
+            stageSize.height.isFinite &&
+            stageSize.width > 0 &&
+            stageSize.height > 0) {
+          fittedSize = applyBoxFit(
+            BoxFit.contain,
+            Size(aspect, 1.0),
+            stageSize,
+          ).destination;
+        }
+
+        final Widget image = Image(
+          image: widget.provider,
+          width: fittedSize?.width,
+          height: fittedSize?.height,
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.medium,
+          gaplessPlayback: true,
+          loadingBuilder: widget.loadingBuilder,
+          errorBuilder: widget.errorBuilder,
+        );
+
+        if (!widget.enableHero || widget.item.heroTag.isEmpty) {
+          return Center(child: image);
+        }
+
+        final Widget heroChild = fittedSize != null
+            ? SizedBox(
+                width: fittedSize.width,
+                height: fittedSize.height,
+                child: image,
+              )
+            : image;
+
+        return Center(
+          child: Hero(
+            tag: widget.item.heroTag,
+            createRectTween: (begin, end) => RectTween(begin: begin, end: end),
+            child: heroChild,
+          ),
+        );
+      },
     );
   }
 }

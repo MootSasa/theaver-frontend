@@ -197,16 +197,19 @@ class ProfileSectionPageContent extends StatelessWidget {
     final palette = context.theav;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     if (hasColoredTheme) {
+      final mat = ProfileMaterialStyle.of(context);
+      final bool useTonal = !glassEnabled && mat.hasTonalBackdrop;
       return (
         palette: palette,
         textColor: Colors.white,
         subColor: Colors.white.withValues(alpha: 0.70),
-        accentColor: Colors.white,
-        onAccentColor: palette.onPrimary,
+        accentColor: useTonal ? mat.primary : Colors.white,
+        onAccentColor: useTonal ? mat.onPrimary : palette.onPrimary,
         dividerColor: Colors.white.withValues(alpha: 0.14),
-        thumbPlaceholder:
-            isDark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA),
-        isDark: isDark,
+        thumbPlaceholder: useTonal
+            ? mat.panelFill.withValues(alpha: 1.0)
+            : (isDark ? const Color(0xFF2C2C2E) : const Color(0xFFE5E5EA)),
+        isDark: isDark || useTonal,
       );
     }
     return (
@@ -1648,6 +1651,7 @@ class ProfileSectionPageContent extends StatelessWidget {
     List<_ProfileContextMenuAction> actions,
   ) {
     if (actions.isEmpty) return;
+    final mat = ProfileMaterialStyle.of(context, listen: false);
     const double menuWidth = 248.0;
     const double itemHeight = 42.0;
     final double menuHeight = actions.length * itemHeight + 12.0;
@@ -1659,7 +1663,6 @@ class ProfileSectionPageContent extends StatelessWidget {
       barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 150),
       pageBuilder: (dialogCtx, animation, secondaryAnimation) {
-        final mat = ProfileMaterialStyle.of(dialogCtx);
         final screenSize = MediaQuery.of(dialogCtx).size;
         final double left = globalPosition.dx.clamp(
           12.0,

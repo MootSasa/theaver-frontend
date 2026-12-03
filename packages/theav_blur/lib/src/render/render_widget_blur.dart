@@ -218,7 +218,23 @@ class RenderTheavWidgetBlur extends RenderProxyBox {
     layer
       ..imageFilter = filter
       ..offset = offset;
-    context.pushLayer(layer, super.paint, Offset.zero);
+    context.pushLayer(layer, _paintFilteredChild, Offset.zero);
+  }
+
+  void _paintFilteredChild(PaintingContext context, Offset offset) {
+    if (_spec.mirrorSplitFraction > 0.001 && !size.isEmpty) {
+      // Impeller sizes ImageFilterLayer subpass textures (`u_size`) strictly to
+      // the DisplayList bounds of painted child primitives, not RenderBox.size.
+      // When mirror extension leaves the skirt unpainted in the child subtree,
+      // draw a 1-alpha-bit full-bounds anchor so `u_size` covers the entire
+      // box including the mirrored skirt; the shader overwrites every skirt
+      // pixel via `mirrorSampleUv` without ever sampling the anchor.
+      context.canvas.drawRect(
+        offset & size,
+        Paint()..color = const Color(0x01000000),
+      );
+    }
+    super.paint(context, offset);
   }
 
   @override
