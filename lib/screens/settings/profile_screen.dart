@@ -252,7 +252,8 @@ class ProfileScreenState extends State<ProfileScreen>
 
   /// Ключи и измерения для единственного экземпляра капсулы разделов (`ProfileSectionPill`)
   final GlobalKey _profileStackKey = GlobalKey();
-  final GlobalKey _expandableAvatarKey = GlobalKey();
+  final GlobalKey<ExpandableAvatarState> _expandableAvatarKey =
+      GlobalKey<ExpandableAvatarState>();
   final GlobalKey _avatarDecorationKey =
       GlobalKey(debugLabel: 'profile_avatar_decoration');
   final GlobalKey _sectionPillSlotKey = GlobalKey();
@@ -356,6 +357,9 @@ class ProfileScreenState extends State<ProfileScreen>
   final FocusNode _keyboardFocusNode = FocusNode();
   Timer? _wheelSnapTimer;
   double _lastWheelDy = 0.0;
+  double _panZoomCumDx = 0.0;
+  double _panZoomCumDy = 0.0;
+  int _panZoomAxisLock = 0; // 0 = undecided, 1 = horizontal, 2 = vertical
 
   bool get _canManageGroupAdminSettings =>
       (_isGroup || _isChannel) && (_myRole == 'owner' || _myRole == 'admin');
@@ -5219,6 +5223,7 @@ class ProfileScreenState extends State<ProfileScreen>
     if (willExpand) {
       _collapseSlideUp = 0.0;
       _collapseMorphStartSlideUp = 0.0;
+      _ensureKeyboardFocus();
     } else {
       _pullPreviewProgress = 0.0;
     }
@@ -6544,6 +6549,28 @@ class ProfileScreenState extends State<ProfileScreen>
     _scrollByMouseDelta(dy);
   }
 
+  void _ensureKeyboardFocus({bool allowStealFromOtherTile = false}) {
+    if (!mounted) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary?.context?.widget is EditableText) {
+      final bool isInsideThisProfile =
+          primary != null && primary.ancestors.contains(_keyboardFocusNode);
+      if (isInsideThisProfile || !allowStealFromOtherTile) {
+        return;
+      }
+    }
+    if (!_keyboardFocusNode.hasFocus) {
+      _keyboardFocusNode.requestFocus();
+    }
+  }
+
+  void _handlePointerPanZoomStart(PointerPanZoomStartEvent event) {
+    _panZoomCumDx = 0.0;
+    _panZoomCumDy = 0.0;
+    _panZoomAxisLock = 0;
+  }
+
   void _handlePointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
     if (_isAnyMenuOpen) {
       _closeAllMenus();
@@ -6551,12 +6578,38 @@ class ProfileScreenState extends State<ProfileScreen>
     }
     final dx = -event.panDelta.dx;
     final dy = -event.panDelta.dy;
-    if (dx.abs() > dy.abs() * 1.3 && dx.abs() > 1.0) {
+
+    if (_panZoomAxisLock == 1) {
+      // Горизонтальный жест двумя пальцами (перелистывание фото или свайп «Назад»):
+      // не перехватываем вертикальный скролл и не сворачиваем аватарку.
       return;
     }
+
+    if (_panZoomAxisLock == 0) {
+      _panZoomCumDx += dx;
+      _panZoomCumDy += dy;
+      if (_panZoomCumDx.abs() > 6.0 &&
+          _panZoomCumDx.abs() > _panZoomCumDy.abs()) {
+        _panZoomAxisLock = 1;
+        return;
+      }
+      if (_panZoomCumDy.abs() > 6.0 &&
+          _panZoomCumDy.abs() >= _panZoomCumDx.abs()) {
+        _panZoomAxisLock = 2;
+      } else if (dx.abs() > dy.abs() * 1.2 && dx.abs() > 0.5) {
+        return;
+      }
+    }
+
     if (dy != 0.0) {
       _scrollByMouseDelta(dy);
     }
+  }
+
+  void _handlePointerPanZoomEnd(PointerPanZoomEndEvent event) {
+    _panZoomCumDx = 0.0;
+    _panZoomCumDy = 0.0;
+    _panZoomAxisLock = 0;
   }
 
   void _scheduleWheelSnap() {
@@ -6728,27 +6781,31 @@ class ProfileScreenState extends State<ProfileScreen>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
     if (ModalRoute.of(context)?.isCurrent != true) {
       return KeyEventResult.ignored;
     }
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    if (primaryFocus?.context?.widget is EditableText) {
+      return KeyEventResult.ignored;
+    }
 
-    final sections = _buildSections(context.l10n);
-    final safeIdx =
-        _selectedSectionIndex.clamp(0, math.max<int>(0, sections.length - 1));
-
-    if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-      if (safeIdx > 0) {
-        HapticUtils.selection();
-        _selectSection(safeIdx - 1);
+    if (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+        event.logicalKey == LogicalKeyboardKey.arrowRight) {
+      // Стрелки влево/вправо на экране профиля переключают фото профиля,
+      // а не разделы («Стена / Медиа / ...»).
+      if (_avatarUrls.length > 1 &&
+          (_isAvatarExpanded || _expandFactor >= 0.85)) {
+        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+          _expandableAvatarKey.currentState?.previousPhoto();
+        } else {
+          _expandableAvatarKey.currentState?.nextPhoto();
+        }
         return KeyEventResult.handled;
       }
-    } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-      if (safeIdx < sections.length - 1) {
-        HapticUtils.selection();
-        _selectSection(safeIdx + 1);
-        return KeyEventResult.handled;
-      }
+      return KeyEventResult.ignored;
     }
 
     return KeyEventResult.ignored;
@@ -7582,8 +7639,12 @@ class ProfileScreenState extends State<ProfileScreen>
                   onKeyEvent: _handleKeyEvent,
                   child: Listener(
                     behavior: HitTestBehavior.translucent,
+                    onPointerDown: (_) =>
+                        _ensureKeyboardFocus(allowStealFromOtherTile: true),
                     onPointerSignal: _handlePointerSignal,
+                    onPointerPanZoomStart: _handlePointerPanZoomStart,
                     onPointerPanZoomUpdate: _handlePointerPanZoomUpdate,
+                    onPointerPanZoomEnd: _handlePointerPanZoomEnd,
                     child: LiquidGlassBatch(
                       enabled: isGlass &&
                           LiquidGlassBatch.backdropIdOf(context) == null,
@@ -7733,11 +7794,19 @@ class ProfileScreenState extends State<ProfileScreen>
                       // Стабильный ключ обязателен: при переключении условных слоёв выше
                       // (баннер, useExpandedAvatarLayer) SingleChildScrollView не должен
                       // пересоздаваться и сбрасывать текущую позицию/анимацию скролла!
-                      SingleChildScrollView(
+                      // ScrollConfiguration(scrollbars: false) обязателен на ПК/Web:
+                      // иначе MaterialScrollBehavior оборачивает SingleChildScrollView в RawScrollbar
+                      // с непрозрачным MouseRegion, перехватывающим все клики, драги и свайпы по фото.
+                      // Стабильный ключ обязателен именно на прямом ребёнке Stack, чтобы при
+                      // скрытии useExpandedAvatarLayer скролл не пересоздавался и не сбрасывался в 0.
+                      ScrollConfiguration(
                         key: const ValueKey<String>('profile_scroll_view'),
-                        controller: _scrollController,
-                        physics: const NeverScrollableScrollPhysics(),
-                        hitTestBehavior: HitTestBehavior.deferToChild,
+                        behavior: ScrollConfiguration.of(context)
+                            .copyWith(scrollbars: false),
+                        child: SingleChildScrollView(
+                          controller: _scrollController,
+                          physics: const NeverScrollableScrollPhysics(),
+                          hitTestBehavior: HitTestBehavior.deferToChild,
                         child: Column(
                           children: [
                             // Верхний спейсер под аватарку
@@ -8519,6 +8588,7 @@ class ProfileScreenState extends State<ProfileScreen>
                               ),
                             ),
                           ],
+                        ),
                         ),
                       ),
 

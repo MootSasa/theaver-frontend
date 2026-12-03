@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:theav_blur/theav_blur.dart';
 import '../../models/profile_customization.dart';
@@ -218,12 +221,15 @@ class ExpandableAvatar extends StatefulWidget {
   }
 
   @override
-  State<ExpandableAvatar> createState() => _ExpandableAvatarState();
+  State<ExpandableAvatar> createState() => ExpandableAvatarState();
 }
 
-class _ExpandableAvatarState extends State<ExpandableAvatar> {
+class ExpandableAvatarState extends State<ExpandableAvatar> {
   static const int _kInfiniteLoopMultiplier = 10000;
   static const int _kInfiniteCenterBase = 5000;
+  static const double _kHorizontalWheelFlipThreshold = 32.0;
+  static const Duration _kHorizontalWheelCooldown = Duration(milliseconds: 240);
+  static const Duration _kHorizontalWheelResetDelay = Duration(milliseconds: 260);
 
   final GlobalKey _pageViewKey = GlobalKey();
   late PageController _loopPageController;
@@ -233,6 +239,18 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
 
   /// Текущая виртуальная страница в бесконечном PageView
   int _currentVirtualPage = 0;
+
+  /// Целевая виртуальная страница во время программной анимации переключения
+  /// (позволяет не терять быстрые повторные нажатия по краю фото или стрелкам).
+  int _targetVirtualPage = 0;
+  bool _isProgrammaticFlipping = false;
+
+  /// Аккумулятор горизонтальной прокрутки (колёсико, Shift+колёсико, трекпад Web/WSLg).
+  double _horizontalScrollAccum = 0.0;
+  bool _horizontalWheelCooldownActive = false;
+  Timer? _horizontalWheelCooldownTimer;
+  Timer? _horizontalScrollResetTimer;
+  PointerEvent? _lastHandledPointerSignal;
 
   /// Количество аватарок при последней перестройке (для синхронизации виртуальной страницы)
   int _lastAvatarCount = 0;
@@ -281,6 +299,7 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
     _currentVirtualPage = _lastAvatarCount > 1
         ? _kInfiniteCenterBase * _lastAvatarCount + _currentPage
         : 0;
+    _targetVirtualPage = _currentVirtualPage;
     _loopPageController = PageController(initialPage: _currentVirtualPage);
   }
 
@@ -302,6 +321,8 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
       if (_currentPage != 0 && count > 1) {
         _currentPage = 0;
         _currentVirtualPage = _virtualPageForRealIndex(0, count);
+        _targetVirtualPage = _currentVirtualPage;
+        _isProgrammaticFlipping = false;
         if (_loopPageController.hasClients) {
           _loopPageController.animateToPage(
             _currentVirtualPage,
@@ -320,6 +341,8 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
       }
       _currentVirtualPage =
           count > 1 ? _kInfiniteCenterBase * count + _currentPage : 0;
+      _targetVirtualPage = _currentVirtualPage;
+      _isProgrammaticFlipping = false;
       if (_loopPageController.hasClients && count > 1) {
         _loopPageController.jumpToPage(_currentVirtualPage);
       } else {
@@ -334,6 +357,8 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
         _currentPage = targetReal;
         if (count > 1) {
           _currentVirtualPage = _virtualPageForRealIndex(targetReal, count);
+          _targetVirtualPage = _currentVirtualPage;
+          _isProgrammaticFlipping = false;
           if (_loopPageController.hasClients) {
             final bool isCoveredByFullscreenViewer =
                 ModalRoute.of(context)?.isCurrent == false;
@@ -358,52 +383,149 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
 
   @override
   void dispose() {
+    _horizontalScrollResetTimer?.cancel();
+    _horizontalWheelCooldownTimer?.cancel();
     _loopPageController.dispose();
     super.dispose();
   }
 
-  void _prevPhoto() {
+  /// Переключает карусель аватарок на предыдущее фото (циклически).
+  void previousPhoto() => _prevPhoto();
+
+  /// Переключает карусель аватарок на следующее фото (циклически).
+  void nextPhoto() => _nextPhoto();
+
+  void _stepPhoto(int delta, {int? baseVirtualOverride}) {
     final count = widget.avatarUrls.length;
     if (count <= 1) return;
     if (_loopPageController.hasClients) {
-      final currentVirtual =
-          _loopPageController.page?.round() ?? _currentVirtualPage;
-      _loopPageController.animateToPage(
-        currentVirtual - 1,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-      );
+      final baseVirtual = baseVirtualOverride ??
+          (_isProgrammaticFlipping
+              ? _targetVirtualPage
+              : (_loopPageController.page?.round() ?? _currentVirtualPage));
+      final targetVirtual = baseVirtual + delta;
+      _targetVirtualPage = targetVirtual;
+      _isProgrammaticFlipping = true;
+      _loopPageController
+          .animateToPage(
+            targetVirtual,
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+          )
+          .whenComplete(() {
+        if (mounted && _targetVirtualPage == targetVirtual) {
+          _isProgrammaticFlipping = false;
+        }
+      });
     } else {
-      final targetPage = _currentPage > 0 ? _currentPage - 1 : count - 1;
+      final targetPage = ((_currentPage + delta) % count + count) % count;
       setState(() {
         _currentPage = targetPage;
         _currentVirtualPage = _virtualPageForRealIndex(targetPage, count);
+        _targetVirtualPage = _currentVirtualPage;
       });
       widget.onPageChanged?.call(targetPage);
     }
     HapticUtils.selection();
   }
 
-  void _nextPhoto() {
-    final count = widget.avatarUrls.length;
-    if (count <= 1) return;
-    if (_loopPageController.hasClients) {
-      final currentVirtual =
-          _loopPageController.page?.round() ?? _currentVirtualPage;
-      _loopPageController.animateToPage(
-        currentVirtual + 1,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
+  void _prevPhoto({int? baseVirtualOverride}) =>
+      _stepPhoto(-1, baseVirtualOverride: baseVirtualOverride);
+
+  void _nextPhoto({int? baseVirtualOverride}) =>
+      _stepPhoto(1, baseVirtualOverride: baseVirtualOverride);
+
+  void _handleAvatarPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    if (widget.avatarUrls.length <= 1 || widget.expandFactor < 0.85) return;
+
+    final PointerEvent originalEvent = event.original ?? event;
+    if (identical(_lastHandledPointerSignal, originalEvent)) return;
+
+    final isShiftPressed = HardwareKeyboard.instance.isShiftPressed;
+    final dx = isShiftPressed && event.scrollDelta.dx == 0.0
+        ? event.scrollDelta.dy
+        : event.scrollDelta.dx;
+    final dy = isShiftPressed && event.scrollDelta.dx == 0.0
+        ? 0.0
+        : event.scrollDelta.dy;
+
+    if (dx.abs() <= dy.abs() || dx.abs() <= 0.5) return;
+
+    _lastHandledPointerSignal = originalEvent;
+
+    // Фиксируем базовую виртуальную страницу ДО возможного pointerScroll внутри PageView
+    // (во время доводки пружины Scrollable включает IgnorePointer на Viewport и сам
+    // регистрируется в pointerSignalResolver раньше внешнего Listener).
+    final int? baseVirtualBeforeScroll = _loopPageController.hasClients
+        ? (_isProgrammaticFlipping
+            ? _targetVirtualPage
+            : (_loopPageController.page?.round() ?? _currentVirtualPage))
+        : null;
+
+    bool resolvedByUs = false;
+    // Перехватываем горизонтальный PointerScrollEvent раньше PageView/Scrollable,
+    // чтобы PageScrollPhysics не оставляла страницу «полупрокрученной» на мелких тиках.
+    GestureBinding.instance.pointerSignalResolver.register(
+      event,
+      (PointerSignalEvent resolved) {
+        resolvedByUs = true;
+        resolved.respond(allowPlatformDefault: false);
+        _consumeHorizontalWheelDelta(
+          dx,
+          baseVirtualOverride: baseVirtualBeforeScroll,
+        );
+      },
+    );
+
+    // Если PageView ещё докручивал инерцию (Scrollable.IgnorePointer == true) и сам успел
+    // занять pointerSignalResolver, перехватываем сразу после resolve в том же кадре.
+    scheduleMicrotask(() {
+      if (resolvedByUs || !mounted) return;
+      _consumeHorizontalWheelDelta(
+        dx,
+        baseVirtualOverride: baseVirtualBeforeScroll,
       );
-    } else {
-      final targetPage = _currentPage < count - 1 ? _currentPage + 1 : 0;
-      setState(() {
-        _currentPage = targetPage;
-        _currentVirtualPage = _virtualPageForRealIndex(targetPage, count);
-      });
-      widget.onPageChanged?.call(targetPage);
+    });
+  }
+
+  void _consumeHorizontalWheelDelta(
+    double dx, {
+    int? baseVirtualOverride,
+  }) {
+    if (!mounted || widget.avatarUrls.length <= 1) return;
+    if (_horizontalWheelCooldownActive) {
+      return;
     }
-    HapticUtils.selection();
+
+    if ((_horizontalScrollAccum > 0 && dx < 0) ||
+        (_horizontalScrollAccum < 0 && dx > 0)) {
+      _horizontalScrollAccum = 0.0;
+    }
+    _horizontalScrollAccum += dx;
+
+    _horizontalScrollResetTimer?.cancel();
+    _horizontalScrollResetTimer = Timer(_kHorizontalWheelResetDelay, () {
+      _horizontalScrollAccum = 0.0;
+    });
+
+    if (_horizontalScrollAccum >= _kHorizontalWheelFlipThreshold) {
+      _horizontalScrollAccum = 0.0;
+      _startHorizontalWheelCooldown();
+      _nextPhoto(baseVirtualOverride: baseVirtualOverride);
+    } else if (_horizontalScrollAccum <= -_kHorizontalWheelFlipThreshold) {
+      _horizontalScrollAccum = 0.0;
+      _startHorizontalWheelCooldown();
+      _prevPhoto(baseVirtualOverride: baseVirtualOverride);
+    }
+  }
+
+  void _startHorizontalWheelCooldown() {
+    _horizontalWheelCooldownActive = true;
+    _horizontalWheelCooldownTimer?.cancel();
+    _horizontalWheelCooldownTimer = Timer(_kHorizontalWheelCooldown, () {
+      _horizontalWheelCooldownActive = false;
+    });
   }
 
   @override
@@ -760,13 +882,21 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
       }
     }
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: isFullyExpanded && widget.avatarUrls.length > 1 ? null : widget.onTap,
-      onVerticalDragStart: widget.onVerticalDragStart,
-      onVerticalDragUpdate: widget.onVerticalDragUpdate,
-      onVerticalDragEnd: widget.onVerticalDragEnd,
-      child: finalChild,
+    final bool blocksSwipeBack = isFullyExpanded && widget.avatarUrls.length > 1;
+    return SwipeBackBlocker(
+      enabled: blocksSwipeBack,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerSignal: _handleAvatarPointerSignal,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: blocksSwipeBack ? null : widget.onTap,
+          onVerticalDragStart: widget.onVerticalDragStart,
+          onVerticalDragUpdate: widget.onVerticalDragUpdate,
+          onVerticalDragEnd: widget.onVerticalDragEnd,
+          child: finalChild,
+        ),
+      ),
     );
   }
 
@@ -860,60 +990,83 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
     _ensureLoopControllerSynced();
     final count = widget.avatarUrls.length;
     return SwipeBackBlocker(
-      child: PageView.builder(
-        key: _pageViewKey,
-        controller: _loopPageController,
-        physics: const BouncingScrollPhysics(),
-        itemCount: count * _kInfiniteLoopMultiplier,
-        onPageChanged: (virtualIndex) {
-        if (count == 0) return;
-        _currentVirtualPage = virtualIndex;
-        final realIndex = ((virtualIndex % count) + count) % count;
-        if (_currentPage != realIndex) {
-          setState(() {
-            _currentPage = realIndex;
-          });
-          widget.onPageChanged?.call(realIndex);
-        }
-      },
-      itemBuilder: (context, virtualIndex) {
-        if (count == 0) return const SizedBox.shrink();
-        final realIndex = ((virtualIndex % count) + count) % count;
-        final url = widget.avatarUrls[realIndex];
-        final currentVirtual = _loopPageController.hasClients
-            ? (_loopPageController.page?.round() ??
-                _virtualPageForRealIndex(_currentPage, count))
-            : _virtualPageForRealIndex(_currentPage, count);
-        final isActiveVirtualPage = virtualIndex == currentVirtual;
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (details) {
-            final dx = details.localPosition.dx;
-            final w = width;
-            if (count > 1) {
-              if (dx < w * 0.30) {
-                _prevPhoto();
-              } else if (dx > w * 0.70) {
-                _nextPhoto();
-              } else {
-                widget.onTap?.call();
-              }
-            } else {
-              widget.onTap?.call();
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(
+          scrollbars: false,
+          dragDevices: const <PointerDeviceKind>{
+            PointerDeviceKind.touch,
+            PointerDeviceKind.mouse,
+            PointerDeviceKind.trackpad,
+            PointerDeviceKind.stylus,
+            PointerDeviceKind.invertedStylus,
+            PointerDeviceKind.unknown,
+          },
+        ),
+        child: PageView.builder(
+          key: _pageViewKey,
+          controller: _loopPageController,
+          physics: const BouncingScrollPhysics(),
+          itemCount: count * _kInfiniteLoopMultiplier,
+          onPageChanged: (virtualIndex) {
+            if (count == 0) return;
+            _currentVirtualPage = virtualIndex;
+            if (!_isProgrammaticFlipping) {
+              _targetVirtualPage = virtualIndex;
+            }
+            final realIndex = ((virtualIndex % count) + count) % count;
+            if (_currentPage != realIndex) {
+              setState(() {
+                _currentPage = realIndex;
+              });
+              widget.onPageChanged?.call(realIndex);
             }
           },
-          child: _buildAvatarImage(
-            url,
-            width,
-            height,
-            bgColor,
-            iconSize,
-            isDark,
-            imgAlignment,
-            enableHero && isActiveVirtualPage,
-          ),
-        );
-        },
+          itemBuilder: (context, virtualIndex) {
+            if (count == 0) return const SizedBox.shrink();
+            final realIndex = ((virtualIndex % count) + count) % count;
+            final url = widget.avatarUrls[realIndex];
+            final currentVirtual = _loopPageController.hasClients
+                ? (_loopPageController.page?.round() ??
+                    _virtualPageForRealIndex(_currentPage, count))
+                : _virtualPageForRealIndex(_currentPage, count);
+            final isActiveVirtualPage = virtualIndex == currentVirtual;
+            return Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerSignal: _handleAvatarPointerSignal,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapUp: (details) {
+                    final dx = details.localPosition.dx;
+                    final w = width;
+                    if (count > 1) {
+                      if (dx < w * 0.30) {
+                        _prevPhoto();
+                      } else if (dx > w * 0.70) {
+                        _nextPhoto();
+                      } else {
+                        widget.onTap?.call();
+                      }
+                    } else {
+                      widget.onTap?.call();
+                    }
+                  },
+                  child: _buildAvatarImage(
+                    url,
+                    width,
+                    height,
+                    bgColor,
+                    iconSize,
+                    isDark,
+                    imgAlignment,
+                    enableHero && isActiveVirtualPage,
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }
