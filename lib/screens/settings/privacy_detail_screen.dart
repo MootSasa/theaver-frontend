@@ -250,6 +250,8 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
     final motionDuration =
         PrivacyPastelPalette.motionDuration(context, milliseconds: 260);
 
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 4;
+
     return SettingsFloatingScaffold(
       title: widget.title,
       body: Consumer<PrivacySettingsProvider>(
@@ -270,7 +272,7 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
 
           return ListView(
             padding: EdgeInsets.only(
-              top: SettingsFloatingHeader.topClearanceOf(context) + 8,
+              top: topClearance,
               bottom: 32,
             ),
             children: [

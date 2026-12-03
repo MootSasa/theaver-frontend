@@ -237,6 +237,8 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
     final l10n = context.l10n;
     final palette = context.theav;
 
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 10;
+
     return SettingsFloatingScaffold(
       title: l10n.translate('security_2fa'),
       body: Consumer<PrivacySettingsProvider>(
@@ -246,7 +248,7 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
           if (!tfa.enabled) {
             return ListView(
               padding: EdgeInsets.only(
-                top: SettingsFloatingHeader.topClearanceOf(context) + 28,
+                top: topClearance + 16,
                 left: 20,
                 right: 20,
                 bottom: 32,
@@ -306,7 +308,7 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
 
           return ListView(
             padding: EdgeInsets.only(
-              top: SettingsFloatingHeader.topClearanceOf(context) + 12,
+              top: topClearance,
               bottom: 32,
             ),
             children: [

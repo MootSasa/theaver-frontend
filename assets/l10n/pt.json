@@ -2267,7 +2267,7 @@
   "privacy_phone_discovery_title": "Quem pode me encontrar pelo número",
   "privacy_picker_add_count": "Add ({count})",
   "privacy_picker_select_users": "Select people",
-  "privacy_pill_2fa": "Cloud password",
+  "privacy_pill_2fa": "2FA",
   "privacy_pill_email": "Email",
   "privacy_pill_passcode": "Passcode",
   "privacy_preview_as_others_see": "How others see it",
@@ -2335,5 +2335,9 @@
   "security_autolock_1min": "In 1 minute",
   "security_autolock_5min": "In 5 minutes",
   "security_autolock_immediately": "Immediately",
-  "settings_bots_mini_apps": "Bots & Mini Apps"
+  "settings_bots_mini_apps": "Bots & Mini Apps",
+  "privacy_blocked_short": "Bloqueados",
+  "privacy_passcode_short": "Senha local",
+  "privacy_2fa_short": "Senha 2FA",
+  "privacy_account_email": "E-mail da conta"
 }

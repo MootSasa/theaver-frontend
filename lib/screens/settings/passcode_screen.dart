@@ -238,22 +238,22 @@ class _PasscodeScreenState extends State<PasscodeScreen> {
     final duration =
         PrivacyPastelPalette.motionDuration(context, milliseconds: 220);
 
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 12;
+
     return SettingsFloatingScaffold(
       title: _screenTitle(l10n),
       body: LayoutBuilder(
         builder: (context, constraints) {
           return SingleChildScrollView(
             padding: EdgeInsets.only(
-              top: SettingsFloatingHeader.topClearanceOf(context) + 16,
+              top: topClearance,
               left: 24,
               right: 24,
               bottom: 32,
             ),
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                minHeight: (constraints.maxHeight -
-                        SettingsFloatingHeader.topClearanceOf(context) -
-                        48)
+                minHeight: (constraints.maxHeight - topClearance - 32)
                     .clamp(0.0, double.infinity),
               ),
               child: Column(

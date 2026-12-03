@@ -73,6 +73,8 @@ class AutoDeleteMessagesScreen extends StatelessWidget {
     final l10n = context.l10n;
     final palette = context.theav;
 
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 10;
+
     return SettingsFloatingScaffold(
       title: l10n.translate('privacy_auto_delete_title'),
       body: Consumer<PrivacySettingsProvider>(
@@ -81,7 +83,7 @@ class AutoDeleteMessagesScreen extends StatelessWidget {
 
           return ListView(
             padding: EdgeInsets.only(
-              top: SettingsFloatingHeader.topClearanceOf(context) + 12,
+              top: topClearance,
               bottom: 32,
             ),
             children: [

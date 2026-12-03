@@ -49,26 +49,26 @@ class PrivacyPastelPalette {
 
     final Color base = switch (tone) {
       PrivacyTone.lavender =>
-        isDark ? const Color(0xFFB4B6FF) : const Color(0xFF5D62C9),
+        isDark ? const Color(0xFFC2C4FF) : const Color(0xFF5A5FD0),
       PrivacyTone.peach =>
-        isDark ? const Color(0xFFF6C29B) : const Color(0xFFC8783C),
+        isDark ? const Color(0xFFFFC89E) : const Color(0xFFD07532),
       PrivacyTone.mint =>
-        isDark ? const Color(0xFF8FD9B6) : const Color(0xFF2D8A62),
+        isDark ? const Color(0xFF8CE6BC) : const Color(0xFF268F62),
       PrivacyTone.sky =>
-        isDark ? const Color(0xFF93CCF8) : const Color(0xFF3A7CB8),
+        isDark ? const Color(0xFF96D2FF) : const Color(0xFF2F7CC2),
       PrivacyTone.rose =>
-        isDark ? const Color(0xFFF3A1AD) : const Color(0xFFC55061),
+        isDark ? const Color(0xFFFFA3B1) : const Color(0xFFCC4B5E),
       PrivacyTone.lilac =>
-        isDark ? const Color(0xFFD2AEEB) : const Color(0xFF8457AD),
+        isDark ? const Color(0xFFDCB6FA) : const Color(0xFF8653B5),
       PrivacyTone.sage =>
-        isDark ? const Color(0xFFA7D3B9) : const Color(0xFF478262),
+        isDark ? const Color(0xFFAADEC0) : const Color(0xFF3E8A5E),
       PrivacyTone.primary => palette.primary,
     };
 
     return PrivacyPastelPalette(
       foreground: base,
-      surface: base.withValues(alpha: isDark ? 0.17 : 0.12),
-      softFill: base.withValues(alpha: isDark ? 0.10 : 0.075),
+      surface: base.withValues(alpha: isDark ? 0.20 : 0.13),
+      softFill: base.withValues(alpha: isDark ? 0.12 : 0.08),
     );
   }
 
@@ -116,12 +116,15 @@ class PrivacyIconBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(size * 0.3),
       ),
       alignment: Alignment.center,
-      child: IconTheme(
-        data: IconThemeData(color: resolved.foreground, size: iconSize),
-        child: SizedBox(
-          width: iconSize,
-          height: iconSize,
-          child: Center(child: icon),
+      child: ColorFiltered(
+        colorFilter: ColorFilter.mode(resolved.foreground, BlendMode.srcIn),
+        child: IconTheme(
+          data: IconThemeData(color: resolved.foreground, size: iconSize),
+          child: SizedBox(
+            width: iconSize,
+            height: iconSize,
+            child: Center(child: icon),
+          ),
         ),
       ),
     );

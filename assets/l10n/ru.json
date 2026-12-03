@@ -2279,7 +2279,7 @@
   "privacy_phone_discovery_title": "Кто может найти меня по номеру",
   "privacy_picker_add_count": "Добавить ({count})",
   "privacy_picker_select_users": "Выберите пользователей",
-  "privacy_pill_2fa": "Облачный пароль",
+  "privacy_pill_2fa": "2FA",
   "privacy_pill_email": "Почта",
   "privacy_pill_passcode": "Код-пароль",
   "privacy_preview_as_others_see": "Как видят другие",
@@ -2347,5 +2347,9 @@
   "security_autolock_1min": "Через 1 минуту",
   "security_autolock_5min": "Через 5 минут",
   "security_autolock_immediately": "Сразу",
-  "settings_bots_mini_apps": "Боты и мини-приложения"
+  "settings_bots_mini_apps": "Боты и мини-приложения",
+  "privacy_blocked_short": "Чёрный список",
+  "privacy_passcode_short": "Код-пароль",
+  "privacy_2fa_short": "Облачный пароль",
+  "privacy_account_email": "Почта аккаунта"
 }

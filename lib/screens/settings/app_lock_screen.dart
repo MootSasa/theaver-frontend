@@ -109,17 +109,25 @@ class _AppLockScreenState extends State<AppLockScreen> {
     final l10n = context.l10n;
     final palette = context.theav;
 
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 10;
+
     return SettingsFloatingScaffold(
       title: l10n.translate('security_app_lock'),
       body: Consumer<AppLockService>(
         builder: (context, appLock, _) {
           if (!appLock.hasPin) {
-            return _buildSetupIntro(context, l10n, palette, appLock);
+            return _buildSetupIntro(
+              context,
+              l10n,
+              palette,
+              appLock,
+              topClearance,
+            );
           }
 
           return ListView(
             padding: EdgeInsets.only(
-              top: SettingsFloatingHeader.topClearanceOf(context) + 12,
+              top: topClearance,
               bottom: 32,
             ),
             children: [
@@ -250,10 +258,11 @@ class _AppLockScreenState extends State<AppLockScreen> {
     AppLocalizations l10n,
     TheavPalette palette,
     AppLockService appLock,
+    double topClearance,
   ) {
     return ListView(
       padding: EdgeInsets.only(
-        top: SettingsFloatingHeader.topClearanceOf(context) + 28,
+        top: topClearance + 16,
         left: 20,
         right: 20,
         bottom: 32,

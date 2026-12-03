@@ -2267,7 +2267,7 @@
   "privacy_phone_discovery_title": "谁可以通过手机号找到我",
   "privacy_picker_add_count": "Add ({count})",
   "privacy_picker_select_users": "Select people",
-  "privacy_pill_2fa": "Cloud password",
+  "privacy_pill_2fa": "2FA",
   "privacy_pill_email": "Email",
   "privacy_pill_passcode": "Passcode",
   "privacy_preview_as_others_see": "How others see it",
@@ -2335,5 +2335,9 @@
   "security_autolock_1min": "In 1 minute",
   "security_autolock_5min": "In 5 minutes",
   "security_autolock_immediately": "Immediately",
-  "settings_bots_mini_apps": "Bots & Mini Apps"
+  "settings_bots_mini_apps": "Bots & Mini Apps",
+  "privacy_blocked_short": "黑名单",
+  "privacy_passcode_short": "应用锁",
+  "privacy_2fa_short": "两步验证密码",
+  "privacy_account_email": "账号邮箱"
 }

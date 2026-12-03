@@ -178,28 +178,34 @@ class PrivacyProtectionHeader extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            // Compact interactive 3-pill strip: tap any measure directly.
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            // Single balanced row of 3 interactive measure pills (zero orphan wrapping).
+            Row(
               children: [
-                _MeasurePill(
-                  label: l10n.translate('privacy_pill_2fa'),
-                  active: twoFactorEnabled,
-                  tone: PrivacyTone.peach,
-                  onTap: onSetupTwoFactor,
+                Expanded(
+                  child: _MeasurePill(
+                    label: l10n.translate('privacy_pill_2fa'),
+                    active: twoFactorEnabled,
+                    tone: PrivacyTone.peach,
+                    onTap: onSetupTwoFactor,
+                  ),
                 ),
-                _MeasurePill(
-                  label: l10n.translate('privacy_pill_email'),
-                  active: emailVerified,
-                  tone: PrivacyTone.mint,
-                  onTap: onSetupEmail,
+                const SizedBox(width: 7),
+                Expanded(
+                  child: _MeasurePill(
+                    label: l10n.translate('privacy_pill_email'),
+                    active: emailVerified,
+                    tone: PrivacyTone.mint,
+                    onTap: onSetupEmail,
+                  ),
                 ),
-                _MeasurePill(
-                  label: l10n.translate('privacy_pill_passcode'),
-                  active: passcodeEnabled,
-                  tone: PrivacyTone.lavender,
-                  onTap: onSetupPasscode,
+                const SizedBox(width: 7),
+                Expanded(
+                  child: _MeasurePill(
+                    label: l10n.translate('privacy_pill_passcode'),
+                    active: passcodeEnabled,
+                    tone: PrivacyTone.lavender,
+                    onTap: onSetupPasscode,
+                  ),
                 ),
               ],
             ),
@@ -292,9 +298,10 @@ class _MeasurePill extends StatelessWidget {
           onTap();
         },
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.max,
             children: [
               if (active)
                 iconoir.Check(width: 13, height: 13, color: fg)
@@ -304,16 +311,20 @@ class _MeasurePill extends StatelessWidget {
                   height: 6,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: resolved.foreground.withValues(alpha: 0.72),
+                    color: resolved.foreground.withValues(alpha: 0.85),
                   ),
                 ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  color: fg,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 12.2,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ],

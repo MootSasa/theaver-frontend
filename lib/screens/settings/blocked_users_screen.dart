@@ -138,6 +138,8 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
     final palette = context.theav;
     final headerFg = SettingsFloatingHeader.foregroundColorOf(context);
 
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 4;
+
     return SettingsFloatingScaffold(
       title: l10n.translate('security_blocked_users'),
       actions: [
@@ -158,7 +160,7 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
             return Center(
               child: Padding(
                 padding: EdgeInsets.only(
-                  top: SettingsFloatingHeader.topClearanceOf(context),
+                  top: topClearance,
                   left: 28,
                   right: 28,
                   bottom: 32,
@@ -220,7 +222,7 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
 
           return ListView(
             padding: EdgeInsets.only(
-              top: SettingsFloatingHeader.topClearanceOf(context) + 8,
+              top: topClearance,
               bottom: 32,
             ),
             children: [

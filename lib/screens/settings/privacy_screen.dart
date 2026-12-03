@@ -194,6 +194,8 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
     final email = (acc?.email?.isNotEmpty == true ? acc!.email! : cachedEmail);
     final emailVerified = acc?.emailVerified ?? false;
 
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 4;
+
     return SettingsFloatingScaffold(
       title: l10n.translate('privacy_and_security_title'),
       body: Consumer2<PrivacySettingsProvider, AppLockService>(
@@ -219,7 +221,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
 
           return ListView(
             padding: EdgeInsets.only(
-              top: SettingsFloatingHeader.topClearanceOf(context) + 8,
+              top: topClearance,
               bottom: 36,
             ),
             children: [
@@ -241,7 +243,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       icon: iconoir.Prohibition(),
                       tone: PrivacyTone.rose,
                     ),
-                    title: l10n.translate('security_blocked_users'),
+                    title: l10n.translate('privacy_blocked_short'),
                     valueText: blockedValue,
                     showChevron: true,
                     onTap: () => _push(const BlockedUsersScreen()),
@@ -261,7 +263,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       icon: iconoir.Lock(),
                       tone: PrivacyTone.lavender,
                     ),
-                    title: l10n.translate('security_app_lock'),
+                    title: l10n.translate('privacy_passcode_short'),
                     valueText: appLock.hasPin
                         ? l10n.translate('privacy_on')
                         : l10n.translate('privacy_off'),
@@ -273,7 +275,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       icon: iconoir.Key(),
                       tone: PrivacyTone.peach,
                     ),
-                    title: l10n.translate('security_2fa'),
+                    title: l10n.translate('privacy_2fa_short'),
                     valueText: tfa.enabled
                         ? l10n.translate('privacy_on')
                         : l10n.translate('privacy_off'),
@@ -287,7 +289,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                           ? PrivacyTone.mint
                           : PrivacyTone.peach,
                     ),
-                    title: l10n.translate('email_current_section'),
+                    title: l10n.translate('privacy_account_email'),
                     valueText: emailValue,
                     showChevron: true,
                     onTap: () => _push(const ChangeEmailScreen()),
