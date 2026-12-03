@@ -1,7 +1,9 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
@@ -21,6 +23,7 @@ import 'package:theaver/widgets/profile/color_palette_picker.dart';
 import 'package:theaver/widgets/profile/expandable_avatar.dart';
 import 'package:theaver/widgets/profile/liquid_glass_profile_buttons.dart';
 import 'package:theaver/widgets/profile/profile_section_pill.dart';
+import 'package:theaver/widgets/tiling/trackpad_swipe_back_indicator.dart';
 
 class _TestL10n extends AppLocalizations {
   _TestL10n(super.locale);
@@ -783,6 +786,348 @@ void main() {
           tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
           blueMetrics.solidDark,
         );
+      },
+    );
+
+    testWidgets(
+      'Desktop: edge clicks, mouse drag, horizontal/Shift scroll, and arrow keys flip expanded profile photos without switching sections or triggering trackpad back',
+      variant: const TargetPlatformVariant(<TargetPlatform>{
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+        TargetPlatform.macOS,
+      }),
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(393, 852);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        await SettingsService().init();
+        DisplayCutoutService.instance.debugOverrideSpec = DisplayCutoutSpec.none;
+        final glassProvider = LiquidGlassProvider();
+        await glassProvider.setMode(GlassMode.disabled);
+
+        const avatar0Url = 'https://example.com/desktop_avatar_0.jpg';
+        const avatar1Url = 'https://example.com/desktop_avatar_1.jpg';
+        const avatar2Url = 'https://example.com/desktop_avatar_2.jpg';
+
+        const blueMetrics = AvatarVisualMetrics(
+          topLuminance: 0.28,
+          bottomLuminance: 0.28,
+          solidDark: Color(0xFF142840),
+          gradientDark: <Color>[Color(0xFF1E3A5C), Color(0xFF0E1D30)],
+          solidLight: Color(0xFF234266),
+          gradientLight: <Color>[Color(0xFF2D5380), Color(0xFF1A3350)],
+        );
+        const crimsonMetrics = AvatarVisualMetrics(
+          topLuminance: 0.25,
+          bottomLuminance: 0.25,
+          solidDark: Color(0xFF471821),
+          gradientDark: <Color>[Color(0xFF62232F), Color(0xFF331118)],
+          solidLight: Color(0xFF6B2835),
+          gradientLight: <Color>[Color(0xFF823443), Color(0xFF521E28)],
+        );
+        const emeraldMetrics = AvatarVisualMetrics(
+          topLuminance: 0.26,
+          bottomLuminance: 0.26,
+          solidDark: Color(0xFF123828),
+          gradientDark: <Color>[Color(0xFF1A523B), Color(0xFF0B241A)],
+          solidLight: Color(0xFF1D5940),
+          gradientLight: <Color>[Color(0xFF267353), Color(0xFF143E2D)],
+        );
+
+        ProfileInstantCache.instance.setAvatarMetrics(avatar0Url, blueMetrics);
+        ProfileInstantCache.instance.setAvatarMetrics(avatar1Url, crimsonMetrics);
+        ProfileInstantCache.instance.setAvatarMetrics(avatar2Url, emeraldMetrics);
+        ProfileInstantCache.instance.putUserSnapshot(
+          const CachedUserProfileSnapshot(
+            userId: 'desktop_carousel_peer',
+            name: 'Helena',
+            avatarUrl: avatar0Url,
+            avatarUrls: <String>[avatar0Url, avatar1Url, avatar2Url],
+            isOnline: true,
+            colorPresetId: ProfileColorPresets.autoPhotoId,
+          ),
+        );
+
+        int backTriggeredCount = 0;
+
+        await tester.pumpWidget(
+          _wrapProfileApp(
+            brightness: Brightness.dark,
+            glassProvider: glassProvider,
+            child: TrackpadBackGestureWrapper(
+              onTriggerBack: () => backTriggeredCount++,
+              child: const ProfileScreen(
+                userId: 'desktop_carousel_peer',
+                initialName: 'Helena',
+                initialAvatarUrl: avatar0Url,
+                initialIsOnline: true,
+                heroTag: 'desktop_carousel_peer',
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Expand avatar to full width (non-fullscreen hero) by pulling down.
+        await tester.dragFrom(const Offset(196, 260), const Offset(0, 260));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.byType(PageView), findsOneWidget);
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          blueMetrics.solidDark,
+        );
+
+        final int initialSectionIndex = tester
+            .widget<ProfileSectionPill>(find.byType(ProfileSectionPill))
+            .selectedIndex;
+
+        // 1. Mouse click on right edge (dx > 70%) -> flips photo 0 -> 1.
+        final mouseTapRight =
+            await tester.startGesture(const Offset(350, 200), kind: PointerDeviceKind.mouse);
+        await mouseTapRight.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          crimsonMetrics.solidDark,
+        );
+
+        // 2. Mouse click on left edge (dx < 30%) -> flips photo 1 -> 0.
+        final mouseTapLeft =
+            await tester.startGesture(const Offset(40, 200), kind: PointerDeviceKind.mouse);
+        await mouseTapLeft.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          blueMetrics.solidDark,
+        );
+
+        // 3. Horizontal mouse drag left across expanded photo -> flips photo 0 -> 1.
+        final mouseDrag = await tester.startGesture(
+          const Offset(320, 200),
+          kind: PointerDeviceKind.mouse,
+        );
+        for (int i = 0; i < 7; i++) {
+          await mouseDrag.moveBy(const Offset(-40, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await mouseDrag.up();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          crimsonMetrics.solidDark,
+        );
+
+        // 4. Horizontal scroll event (wheel / Web/WSLg trackpad) over photo -> flips photo 1 -> 2.
+        const Offset photoCenter = Offset(196, 200);
+        await tester.sendEventToBinding(
+          const PointerScrollEvent(
+            position: photoCenter,
+            scrollDelta: Offset(60, 0),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          emeraldMetrics.solidDark,
+        );
+
+        // 4b. Shift + vertical mouse wheel over photo -> flips photo 2 -> 1 -> 2 without collapsing avatar.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendEventToBinding(
+          const PointerScrollEvent(
+            position: photoCenter,
+            scrollDelta: Offset(0, -60),
+          ),
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          crimsonMetrics.solidDark,
+        );
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendEventToBinding(
+          const PointerScrollEvent(
+            position: photoCenter,
+            scrollDelta: Offset(0, 60),
+          ),
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          emeraldMetrics.solidDark,
+        );
+
+        // 5. Keyboard ArrowLeft & ArrowRight flip photos, NOT profile sections!
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          crimsonMetrics.solidDark,
+        );
+        expect(
+          tester
+              .widget<ProfileSectionPill>(find.byType(ProfileSectionPill))
+              .selectedIndex,
+          initialSectionIndex,
+        );
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          emeraldMetrics.solidDark,
+        );
+        expect(
+          tester
+              .widget<ProfileSectionPill>(find.byType(ProfileSectionPill))
+              .selectedIndex,
+          initialSectionIndex,
+        );
+
+        // 6. Native trackpad two-finger PanZoom swipe RIGHT over expanded photo:
+        // MUST NOT trigger TrackpadBackGestureWrapper, and MUST flip photo 2 -> 1!
+        const int panPointerPhoto = 77;
+        await tester.sendEventToBinding(
+          const PointerPanZoomStartEvent(
+            pointer: panPointerPhoto,
+            device: panPointerPhoto,
+            position: photoCenter,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        Offset panTotal = Offset.zero;
+        for (int i = 0; i < 8; i++) {
+          const step = Offset(34, 0);
+          panTotal += step;
+          await tester.sendEventToBinding(
+            PointerPanZoomUpdateEvent(
+              pointer: panPointerPhoto,
+              device: panPointerPhoto,
+              position: photoCenter,
+              pan: panTotal,
+              panDelta: step,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.sendEventToBinding(
+          const PointerPanZoomEndEvent(
+            pointer: panPointerPhoto,
+            device: panPointerPhoto,
+            position: photoCenter,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(backTriggeredCount, 0);
+        expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+          crimsonMetrics.solidDark,
+        );
+
+        // 7. Native trackpad two-finger PanZoom swipe RIGHT over the lower blurred
+        // mirror skirt of the expanded avatar MUST ALSO NOT trigger back navigation!
+        const Offset mirrorSkirtPoint = Offset(196, 420);
+        const int panPointerSkirt = 78;
+        await tester.sendEventToBinding(
+          const PointerPanZoomStartEvent(
+            pointer: panPointerSkirt,
+            device: panPointerSkirt,
+            position: mirrorSkirtPoint,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        Offset skirtPanTotal = Offset.zero;
+        for (int i = 0; i < 5; i++) {
+          const step = Offset(28, 0);
+          skirtPanTotal += step;
+          await tester.sendEventToBinding(
+            PointerPanZoomUpdateEvent(
+              pointer: panPointerSkirt,
+              device: panPointerSkirt,
+              position: mirrorSkirtPoint,
+              pan: skirtPanTotal,
+              panDelta: step,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.sendEventToBinding(
+          const PointerPanZoomEndEvent(
+            pointer: panPointerSkirt,
+            device: panPointerSkirt,
+            position: mirrorSkirtPoint,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(backTriggeredCount, 0);
+
+        // 8. Native trackpad two-finger PanZoom swipe RIGHT BELOW the expanded avatar
+        // MUST still trigger TrackpadBackGestureWrapper cleanly!
+        const Offset belowAvatar = Offset(196, 700);
+        const int panPointerBelow = 79;
+        await tester.sendEventToBinding(
+          const PointerPanZoomStartEvent(
+            pointer: panPointerBelow,
+            device: panPointerBelow,
+            position: belowAvatar,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        Offset belowPanTotal = Offset.zero;
+        for (int i = 0; i < 5; i++) {
+          const step = Offset(28, 0);
+          belowPanTotal += step;
+          await tester.sendEventToBinding(
+            PointerPanZoomUpdateEvent(
+              pointer: panPointerBelow,
+              device: panPointerBelow,
+              position: belowAvatar,
+              pan: belowPanTotal,
+              panDelta: step,
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.sendEventToBinding(
+          const PointerPanZoomEndEvent(
+            pointer: panPointerBelow,
+            device: panPointerBelow,
+            position: belowAvatar,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(backTriggeredCount, 1);
       },
     );
   });
