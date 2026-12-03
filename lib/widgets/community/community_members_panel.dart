@@ -4,6 +4,7 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../models/community_models.dart';
 import '../../screens/settings/profile_screen.dart';
 import '../../services/contacts_service.dart';
+import '../../services/presence_store.dart';
 import '../../utils/swipe_back_route.dart';
 import '../common/peer_badges_widget.dart';
 import '../design_system/theav_design_system.dart';
@@ -69,15 +70,21 @@ class _CommunityMembersPaneState extends State<CommunityMembersPane> {
   void initState() {
     super.initState();
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
+    PresenceStore.instance.addListener(_onPresenceChanged);
   }
 
   void _onContactsRevisionChanged() {
     if (mounted) setState(() {});
   }
 
+  void _onPresenceChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
+    PresenceStore.instance.removeListener(_onPresenceChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -115,6 +122,8 @@ class _CommunityMembersPaneState extends State<CommunityMembersPane> {
           initialName: name,
           initialAvatarUrl: avatarUrl,
           initialIsOnline: m.isOnline,
+          initialLastSeen: m.lastSeen,
+          initialLastSeenStatus: m.lastSeenStatus,
         ),
       ),
     );
@@ -136,8 +145,37 @@ class _CommunityMembersPaneState extends State<CommunityMembersPane> {
                 m.nickname.toLowerCase().contains(qLower) ||
                 m.username.toLowerCase().contains(qLower);
           }).toList();
+    final liveFiltered = filtered.map((m) {
+      final live = PresenceStore.instance.get(m.userId);
+      final effectiveOnline = PresenceStore.instance.isEffectivelyOnline(
+        m.userId,
+        fallback: m.isOnline,
+      );
+      final nextLastSeen = live?.lastSeenUtc ?? m.lastSeen;
+      final nextStatus = live?.lastSeenStatus ?? m.lastSeenStatus;
+      if (effectiveOnline == m.isOnline &&
+          nextLastSeen == m.lastSeen &&
+          nextStatus == m.lastSeenStatus) {
+        return m;
+      }
+      return CommunityMember(
+        userId: m.userId,
+        username: m.username,
+        displayName: m.displayName,
+        nickname: m.nickname,
+        originalDisplayName: m.originalDisplayName,
+        avatarUrl: m.avatarUrl,
+        isOnline: effectiveOnline,
+        lastSeen: nextLastSeen,
+        lastSeenStatus: nextStatus,
+        isBot: m.isBot,
+        isVerified: m.isVerified,
+        roleIds: m.roleIds,
+        peerCustomization: m.peerCustomization,
+      );
+    }).toList();
     final sections = groupMembersByHoistedRoles(
-      filtered,
+      liveFiltered,
       widget.community.roles,
     );
 
@@ -249,6 +287,7 @@ class _CommunityMembersPaneState extends State<CommunityMembersPane> {
                                 name: name,
                                 radius: 18,
                                 isOnline: m.isOnline,
+                                watchPresence: !m.isBot,
                                 decorationOverride: cust?.avatarDecoration,
                                 showDecoration: true,
                                 animateDecoration: false,

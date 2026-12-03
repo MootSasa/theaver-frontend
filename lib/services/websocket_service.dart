@@ -241,15 +241,17 @@ class WebSocketService {
 
   WebSocketChannel? _channel;
   bool _isConnected = false;
-  final ValueNotifier<bool> isConnectedNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<bool> isConnectedNotifier = ValueNotifier<bool>(false);
   bool _isConnecting = false;
   Timer? _reconnectTimer;
   Timer? _pingTimer;
+  Timer? _pongTimeoutTimer;
   Timer? _onlineRefreshTimer;
   int _reconnectAttempts = 0;
   static const int _maxReconnectAttempts = 100; // Практически без лимита
   static const Duration _reconnectDelay = Duration(seconds: 3);
   static const Duration _pingInterval = Duration(seconds: 30);
+  static const Duration _pongTimeout = Duration(seconds: 15);
   static const Duration _onlineRefreshInterval = Duration(hours: 12);
   StreamSubscription? _streamSubscription;
   bool _isSessionTerminated = false;
@@ -322,6 +324,8 @@ class WebSocketService {
       _reconnectTimer = null;
       _pingTimer?.cancel();
       _pingTimer = null;
+      _pongTimeoutTimer?.cancel();
+      _pongTimeoutTimer = null;
       _onlineRefreshTimer?.cancel();
       _onlineRefreshTimer = null;
       _isConnecting = false;
@@ -346,6 +350,7 @@ class WebSocketService {
   List<String> _activeChatIds = const <String>[];
   String _appState = 'foreground';
   bool _pushAvailable = false;
+  bool _isIdle = false;
 
   static String? extractDeviceIdFromJwt(String? jwt) {
     if (jwt == null || jwt.isEmpty) return null;
@@ -537,6 +542,8 @@ class WebSocketService {
     _failAllPendingRpcs('WebSocket disconnected');
     _pingTimer?.cancel();
     _pingTimer = null;
+    _pongTimeoutTimer?.cancel();
+    _pongTimeoutTimer = null;
     _onlineRefreshTimer?.cancel();
     _onlineRefreshTimer = null;
     _reconnectTimer?.cancel();
@@ -598,6 +605,9 @@ class WebSocketService {
 
   /// Handle incoming message
   void _handleMessage(dynamic message) {
+    // Any inbound frame confirms the socket is alive; reset the pong watchdog.
+    _pongTimeoutTimer?.cancel();
+    _pongTimeoutTimer = null;
     try {
       final json = jsonDecode(message as String) as Map<String, dynamic>;
       final rawType = json['type'] as String?;
@@ -740,14 +750,34 @@ class WebSocketService {
     AuthService.refreshToken();
   }
 
-  /// Send ping message
+  /// Send ping message and arm a 15-second pong watchdog to detect half-open TCP sockets.
   void sendPing() {
     if (!_isConnected || _channel == null) return;
     
     try {
       sendMessage('ping', {});
+      _pongTimeoutTimer ??= Timer(_pongTimeout, _handlePongTimeout);
     } catch (e) {
       debugPrint('WebSocket: Error sending ping: $e');
+    }
+  }
+
+  void _handlePongTimeout() {
+    _pongTimeoutTimer = null;
+    if (!_isConnected || _forcedConnectedForTesting != null) return;
+    debugPrint('WebSocket: Pong watchdog timed out after ${_pongTimeout.inSeconds}s — forcing reconnect');
+    _pingTimer?.cancel();
+    _pingTimer = null;
+    _streamSubscription?.cancel();
+    _streamSubscription = null;
+    try {
+      _channel?.sink.close(1000);
+    } catch (_) {}
+    _channel = null;
+    _setConnected(false);
+    _failAllPendingRpcs('WebSocket pong timeout');
+    if (!_isSessionTerminated) {
+      _scheduleReconnect();
     }
   }
 
@@ -874,6 +904,7 @@ class WebSocketService {
     String? activeChatId,
     List<String>? activeChatIds,
     required bool pushAvailable,
+    bool? isIdle,
   }) {
     _appState = isForeground ? 'foreground' : 'background';
     _activeChatId =
@@ -886,12 +917,27 @@ class WebSocketService {
       _activeChatIds = const <String>[];
     }
     _pushAvailable = pushAvailable;
+    if (isIdle != null) {
+      _isIdle = isIdle;
+    } else if (isForeground) {
+      _isIdle = false;
+    }
     _sendClientStateNow();
+  }
+
+  /// Updates desktop/web AFK idle state without disrupting foreground push handling.
+  void setIdleState(bool isIdle) {
+    if (_isIdle == isIdle) return;
+    _isIdle = isIdle;
+    if (_isConnected) {
+      _sendClientStateNow();
+    }
   }
 
   void _sendClientStateNow() {
     sendMessage('client_state', {
       'app_state': _appState,
+      'is_idle': _isIdle,
       'chat_id': _activeChatId ?? '',
       'active_chat_ids': _appState == 'foreground' ? _activeChatIds : const <String>[],
       'push_available': _pushAvailable,

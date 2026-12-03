@@ -41,6 +41,7 @@ import '../../services/chat_realtime_manager.dart';
 import '../../services/emoji_interaction_manager.dart';
 import '../../services/notification_service.dart';
 import '../../services/peer_customization_cache.dart';
+import '../../services/presence_store.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../models/name_color_preset.dart';
@@ -3464,17 +3465,21 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   }
 
   void _onUserStatusUpdate(WebSocketEvent event) {
-    final userId = event.data['user_id']?.toString();
-    final isOnline = event.data['is_online'] == true;
-    if (userId == null) return;
+    final updated = PresenceStore.instance.applyWebSocketStatus(event.data);
+    if (updated == null) return;
 
     if (mounted) {
-      setState(() {
-        final idx = _participants.indexWhere((p) => p.id == userId);
-        if (idx != -1) {
-          _participants[idx] = _participants[idx].copyWith(isOnline: isOnline);
-        }
-      });
+      final idx = _participants.indexWhere((p) => p.id == updated.userId);
+      if (idx != -1) {
+        setState(() {
+          _participants[idx] = _participants[idx].copyWith(
+            isOnline: updated.isOnline,
+            lastSeen: updated.lastSeenUtc,
+            clearLastSeen: updated.lastSeenUtc == null,
+            lastSeenStatus: updated.lastSeenStatus,
+          );
+        });
+      }
     }
   }
 
@@ -7187,7 +7192,18 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final bool isKeyboardVisible = bottomInset > 0;
 
-    final int onlineCount = _participants.where((p) => p.isOnline).length;
+    final int onlineCount = WebSocketService().isConnectedNotifier.value
+        ? _participants
+            .where(
+              (p) =>
+                  !p.isBot &&
+                  PresenceStore.instance.isEffectivelyOnline(
+                    p.id,
+                    fallback: p.isOnline,
+                  ),
+            )
+            .length
+        : 0;
     final int memberCount =
         (_chatDetails != null && _chatDetails!.effectiveMemberCount > 0)
             ? _chatDetails!.effectiveMemberCount
@@ -8128,6 +8144,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           initialAvatarUrl: resolvedAvatar,
           initialIsOnline: participant?.isOnline,
           initialLastSeen: participant?.lastSeen,
+          initialLastSeenStatus: participant?.lastSeenStatus,
         ),
       ),
     );
@@ -8197,6 +8214,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           initialAvatarUrl: resolvedAvatar,
           initialIsOnline: participant?.isOnline,
           initialLastSeen: participant?.lastSeen,
+          initialLastSeenStatus: participant?.lastSeenStatus,
         ),
       ),
     );

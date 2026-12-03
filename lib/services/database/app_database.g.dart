@@ -72,6 +72,12 @@ class $ChatsTable extends Chats with TableInfo<$ChatsTable, DbChat> {
   late final GeneratedColumn<String> lastSeen = GeneratedColumn<String>(
       'last_seen', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _lastSeenStatusMeta =
+      const VerificationMeta('lastSeenStatus');
+  @override
+  late final GeneratedColumn<String> lastSeenStatus = GeneratedColumn<String>(
+      'last_seen_status', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _isPinnedMeta =
       const VerificationMeta('isPinned');
   @override
@@ -351,6 +357,7 @@ class $ChatsTable extends Chats with TableInfo<$ChatsTable, DbChat> {
         unreadCount,
         isOnline,
         lastSeen,
+        lastSeenStatus,
         isPinned,
         lastMessageType,
         lastMessageIsRound,
@@ -449,6 +456,12 @@ class $ChatsTable extends Chats with TableInfo<$ChatsTable, DbChat> {
     if (data.containsKey('last_seen')) {
       context.handle(_lastSeenMeta,
           lastSeen.isAcceptableOrUnknown(data['last_seen']!, _lastSeenMeta));
+    }
+    if (data.containsKey('last_seen_status')) {
+      context.handle(
+          _lastSeenStatusMeta,
+          lastSeenStatus.isAcceptableOrUnknown(
+              data['last_seen_status']!, _lastSeenStatusMeta));
     }
     if (data.containsKey('is_pinned')) {
       context.handle(_isPinnedMeta,
@@ -674,6 +687,8 @@ class $ChatsTable extends Chats with TableInfo<$ChatsTable, DbChat> {
           .read(DriftSqlType.bool, data['${effectivePrefix}is_online'])!,
       lastSeen: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}last_seen']),
+      lastSeenStatus: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}last_seen_status']),
       isPinned: attachedDatabase.typeMapping
           .read(DriftSqlType.bool, data['${effectivePrefix}is_pinned'])!,
       lastMessageType: attachedDatabase.typeMapping.read(
@@ -771,6 +786,7 @@ class DbChat extends DataClass implements Insertable<DbChat> {
   final int unreadCount;
   final bool isOnline;
   final String? lastSeen;
+  final String? lastSeenStatus;
   final bool isPinned;
   final String? lastMessageType;
   final bool lastMessageIsRound;
@@ -816,6 +832,7 @@ class DbChat extends DataClass implements Insertable<DbChat> {
       required this.unreadCount,
       required this.isOnline,
       this.lastSeen,
+      this.lastSeenStatus,
       required this.isPinned,
       this.lastMessageType,
       required this.lastMessageIsRound,
@@ -870,6 +887,9 @@ class DbChat extends DataClass implements Insertable<DbChat> {
     map['is_online'] = Variable<bool>(isOnline);
     if (!nullToAbsent || lastSeen != null) {
       map['last_seen'] = Variable<String>(lastSeen);
+    }
+    if (!nullToAbsent || lastSeenStatus != null) {
+      map['last_seen_status'] = Variable<String>(lastSeenStatus);
     }
     map['is_pinned'] = Variable<bool>(isPinned);
     if (!nullToAbsent || lastMessageType != null) {
@@ -959,6 +979,9 @@ class DbChat extends DataClass implements Insertable<DbChat> {
       lastSeen: lastSeen == null && nullToAbsent
           ? const Value.absent()
           : Value(lastSeen),
+      lastSeenStatus: lastSeenStatus == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastSeenStatus),
       isPinned: Value(isPinned),
       lastMessageType: lastMessageType == null && nullToAbsent
           ? const Value.absent()
@@ -1039,6 +1062,7 @@ class DbChat extends DataClass implements Insertable<DbChat> {
       unreadCount: serializer.fromJson<int>(json['unreadCount']),
       isOnline: serializer.fromJson<bool>(json['isOnline']),
       lastSeen: serializer.fromJson<String?>(json['lastSeen']),
+      lastSeenStatus: serializer.fromJson<String?>(json['lastSeenStatus']),
       isPinned: serializer.fromJson<bool>(json['isPinned']),
       lastMessageType: serializer.fromJson<String?>(json['lastMessageType']),
       lastMessageIsRound: serializer.fromJson<bool>(json['lastMessageIsRound']),
@@ -1105,6 +1129,7 @@ class DbChat extends DataClass implements Insertable<DbChat> {
       'unreadCount': serializer.toJson<int>(unreadCount),
       'isOnline': serializer.toJson<bool>(isOnline),
       'lastSeen': serializer.toJson<String?>(lastSeen),
+      'lastSeenStatus': serializer.toJson<String?>(lastSeenStatus),
       'isPinned': serializer.toJson<bool>(isPinned),
       'lastMessageType': serializer.toJson<String?>(lastMessageType),
       'lastMessageIsRound': serializer.toJson<bool>(lastMessageIsRound),
@@ -1157,6 +1182,7 @@ class DbChat extends DataClass implements Insertable<DbChat> {
           int? unreadCount,
           bool? isOnline,
           Value<String?> lastSeen = const Value.absent(),
+          Value<String?> lastSeenStatus = const Value.absent(),
           bool? isPinned,
           Value<String?> lastMessageType = const Value.absent(),
           bool? lastMessageIsRound,
@@ -1204,6 +1230,8 @@ class DbChat extends DataClass implements Insertable<DbChat> {
         unreadCount: unreadCount ?? this.unreadCount,
         isOnline: isOnline ?? this.isOnline,
         lastSeen: lastSeen.present ? lastSeen.value : this.lastSeen,
+        lastSeenStatus:
+            lastSeenStatus.present ? lastSeenStatus.value : this.lastSeenStatus,
         isPinned: isPinned ?? this.isPinned,
         lastMessageType: lastMessageType.present
             ? lastMessageType.value
@@ -1281,6 +1309,9 @@ class DbChat extends DataClass implements Insertable<DbChat> {
           data.unreadCount.present ? data.unreadCount.value : this.unreadCount,
       isOnline: data.isOnline.present ? data.isOnline.value : this.isOnline,
       lastSeen: data.lastSeen.present ? data.lastSeen.value : this.lastSeen,
+      lastSeenStatus: data.lastSeenStatus.present
+          ? data.lastSeenStatus.value
+          : this.lastSeenStatus,
       isPinned: data.isPinned.present ? data.isPinned.value : this.isPinned,
       lastMessageType: data.lastMessageType.present
           ? data.lastMessageType.value
@@ -1384,6 +1415,7 @@ class DbChat extends DataClass implements Insertable<DbChat> {
           ..write('unreadCount: $unreadCount, ')
           ..write('isOnline: $isOnline, ')
           ..write('lastSeen: $lastSeen, ')
+          ..write('lastSeenStatus: $lastSeenStatus, ')
           ..write('isPinned: $isPinned, ')
           ..write('lastMessageType: $lastMessageType, ')
           ..write('lastMessageIsRound: $lastMessageIsRound, ')
@@ -1435,6 +1467,7 @@ class DbChat extends DataClass implements Insertable<DbChat> {
         unreadCount,
         isOnline,
         lastSeen,
+        lastSeenStatus,
         isPinned,
         lastMessageType,
         lastMessageIsRound,
@@ -1484,6 +1517,7 @@ class DbChat extends DataClass implements Insertable<DbChat> {
           other.unreadCount == this.unreadCount &&
           other.isOnline == this.isOnline &&
           other.lastSeen == this.lastSeen &&
+          other.lastSeenStatus == this.lastSeenStatus &&
           other.isPinned == this.isPinned &&
           other.lastMessageType == this.lastMessageType &&
           other.lastMessageIsRound == this.lastMessageIsRound &&
@@ -1532,6 +1566,7 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
   final Value<int> unreadCount;
   final Value<bool> isOnline;
   final Value<String?> lastSeen;
+  final Value<String?> lastSeenStatus;
   final Value<bool> isPinned;
   final Value<String?> lastMessageType;
   final Value<bool> lastMessageIsRound;
@@ -1578,6 +1613,7 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
     this.unreadCount = const Value.absent(),
     this.isOnline = const Value.absent(),
     this.lastSeen = const Value.absent(),
+    this.lastSeenStatus = const Value.absent(),
     this.isPinned = const Value.absent(),
     this.lastMessageType = const Value.absent(),
     this.lastMessageIsRound = const Value.absent(),
@@ -1625,6 +1661,7 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
     this.unreadCount = const Value.absent(),
     this.isOnline = const Value.absent(),
     this.lastSeen = const Value.absent(),
+    this.lastSeenStatus = const Value.absent(),
     this.isPinned = const Value.absent(),
     this.lastMessageType = const Value.absent(),
     this.lastMessageIsRound = const Value.absent(),
@@ -1675,6 +1712,7 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
     Expression<int>? unreadCount,
     Expression<bool>? isOnline,
     Expression<String>? lastSeen,
+    Expression<String>? lastSeenStatus,
     Expression<bool>? isPinned,
     Expression<String>? lastMessageType,
     Expression<bool>? lastMessageIsRound,
@@ -1722,6 +1760,7 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
       if (unreadCount != null) 'unread_count': unreadCount,
       if (isOnline != null) 'is_online': isOnline,
       if (lastSeen != null) 'last_seen': lastSeen,
+      if (lastSeenStatus != null) 'last_seen_status': lastSeenStatus,
       if (isPinned != null) 'is_pinned': isPinned,
       if (lastMessageType != null) 'last_message_type': lastMessageType,
       if (lastMessageIsRound != null)
@@ -1789,6 +1828,7 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
       Value<int>? unreadCount,
       Value<bool>? isOnline,
       Value<String?>? lastSeen,
+      Value<String?>? lastSeenStatus,
       Value<bool>? isPinned,
       Value<String?>? lastMessageType,
       Value<bool>? lastMessageIsRound,
@@ -1835,6 +1875,7 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
       unreadCount: unreadCount ?? this.unreadCount,
       isOnline: isOnline ?? this.isOnline,
       lastSeen: lastSeen ?? this.lastSeen,
+      lastSeenStatus: lastSeenStatus ?? this.lastSeenStatus,
       isPinned: isPinned ?? this.isPinned,
       lastMessageType: lastMessageType ?? this.lastMessageType,
       lastMessageIsRound: lastMessageIsRound ?? this.lastMessageIsRound,
@@ -1911,6 +1952,9 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
     }
     if (lastSeen.present) {
       map['last_seen'] = Variable<String>(lastSeen.value);
+    }
+    if (lastSeenStatus.present) {
+      map['last_seen_status'] = Variable<String>(lastSeenStatus.value);
     }
     if (isPinned.present) {
       map['is_pinned'] = Variable<bool>(isPinned.value);
@@ -2044,6 +2088,7 @@ class ChatsCompanion extends UpdateCompanion<DbChat> {
           ..write('unreadCount: $unreadCount, ')
           ..write('isOnline: $isOnline, ')
           ..write('lastSeen: $lastSeen, ')
+          ..write('lastSeenStatus: $lastSeenStatus, ')
           ..write('isPinned: $isPinned, ')
           ..write('lastMessageType: $lastMessageType, ')
           ..write('lastMessageIsRound: $lastMessageIsRound, ')
@@ -5531,6 +5576,7 @@ typedef $$ChatsTableCreateCompanionBuilder = ChatsCompanion Function({
   Value<int> unreadCount,
   Value<bool> isOnline,
   Value<String?> lastSeen,
+  Value<String?> lastSeenStatus,
   Value<bool> isPinned,
   Value<String?> lastMessageType,
   Value<bool> lastMessageIsRound,
@@ -5578,6 +5624,7 @@ typedef $$ChatsTableUpdateCompanionBuilder = ChatsCompanion Function({
   Value<int> unreadCount,
   Value<bool> isOnline,
   Value<String?> lastSeen,
+  Value<String?> lastSeenStatus,
   Value<bool> isPinned,
   Value<String?> lastMessageType,
   Value<bool> lastMessageIsRound,
@@ -5653,6 +5700,10 @@ class $$ChatsTableFilterComposer extends Composer<_$AppDatabase, $ChatsTable> {
 
   ColumnFilters<String> get lastSeen => $composableBuilder(
       column: $table.lastSeen, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get lastSeenStatus => $composableBuilder(
+      column: $table.lastSeenStatus,
+      builder: (column) => ColumnFilters(column));
 
   ColumnFilters<bool> get isPinned => $composableBuilder(
       column: $table.isPinned, builder: (column) => ColumnFilters(column));
@@ -5818,6 +5869,10 @@ class $$ChatsTableOrderingComposer
 
   ColumnOrderings<String> get lastSeen => $composableBuilder(
       column: $table.lastSeen, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get lastSeenStatus => $composableBuilder(
+      column: $table.lastSeenStatus,
+      builder: (column) => ColumnOrderings(column));
 
   ColumnOrderings<bool> get isPinned => $composableBuilder(
       column: $table.isPinned, builder: (column) => ColumnOrderings(column));
@@ -5986,6 +6041,9 @@ class $$ChatsTableAnnotationComposer
   GeneratedColumn<String> get lastSeen =>
       $composableBuilder(column: $table.lastSeen, builder: (column) => column);
 
+  GeneratedColumn<String> get lastSeenStatus => $composableBuilder(
+      column: $table.lastSeenStatus, builder: (column) => column);
+
   GeneratedColumn<bool> get isPinned =>
       $composableBuilder(column: $table.isPinned, builder: (column) => column);
 
@@ -6122,6 +6180,7 @@ class $$ChatsTableTableManager extends RootTableManager<
             Value<int> unreadCount = const Value.absent(),
             Value<bool> isOnline = const Value.absent(),
             Value<String?> lastSeen = const Value.absent(),
+            Value<String?> lastSeenStatus = const Value.absent(),
             Value<bool> isPinned = const Value.absent(),
             Value<String?> lastMessageType = const Value.absent(),
             Value<bool> lastMessageIsRound = const Value.absent(),
@@ -6169,6 +6228,7 @@ class $$ChatsTableTableManager extends RootTableManager<
             unreadCount: unreadCount,
             isOnline: isOnline,
             lastSeen: lastSeen,
+            lastSeenStatus: lastSeenStatus,
             isPinned: isPinned,
             lastMessageType: lastMessageType,
             lastMessageIsRound: lastMessageIsRound,
@@ -6216,6 +6276,7 @@ class $$ChatsTableTableManager extends RootTableManager<
             Value<int> unreadCount = const Value.absent(),
             Value<bool> isOnline = const Value.absent(),
             Value<String?> lastSeen = const Value.absent(),
+            Value<String?> lastSeenStatus = const Value.absent(),
             Value<bool> isPinned = const Value.absent(),
             Value<String?> lastMessageType = const Value.absent(),
             Value<bool> lastMessageIsRound = const Value.absent(),
@@ -6263,6 +6324,7 @@ class $$ChatsTableTableManager extends RootTableManager<
             unreadCount: unreadCount,
             isOnline: isOnline,
             lastSeen: lastSeen,
+            lastSeenStatus: lastSeenStatus,
             isPinned: isPinned,
             lastMessageType: lastMessageType,
             lastMessageIsRound: lastMessageIsRound,

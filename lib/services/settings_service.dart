@@ -1518,7 +1518,7 @@ class PrivacySettings {
   final bool showReadReceipts;
 
   const PrivacySettings({
-    this.lastSeenVisibility = PrivacyVisibility.contacts,
+    this.lastSeenVisibility = PrivacyVisibility.everybody,
     this.profilePhotoVisibility = PrivacyVisibility.everybody,
     this.phoneNumberVisibility = PrivacyVisibility.contacts,
     this.phoneCallPrivacy = PrivacyVisibility.contacts,
@@ -1565,7 +1565,7 @@ class PrivacySettings {
       );
 
   factory PrivacySettings.fromJson(Map<String, dynamic> json) => PrivacySettings(
-        lastSeenVisibility: PrivacyVisibility.fromJson(json['last_seen_visibility'] ?? 'contacts'),
+        lastSeenVisibility: PrivacyVisibility.fromJson(json['last_seen_visibility'] ?? 'everybody'),
         profilePhotoVisibility: PrivacyVisibility.fromJson(json['profile_photo_visibility'] ?? 'everybody'),
         phoneNumberVisibility: PrivacyVisibility.fromJson(json['phone_number_visibility'] ?? 'contacts'),
         phoneCallPrivacy: PrivacyVisibility.fromJson(json['phone_call_privacy'] ?? 'contacts'),

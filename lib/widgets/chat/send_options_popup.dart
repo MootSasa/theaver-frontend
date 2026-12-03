@@ -19,6 +19,7 @@ Future<SendOptionChoice?> showSendOptionsPopup({
   required BuildContext context,
   bool isPrivateChat = false,
   bool isPeerOnline = true,
+  bool canSendWhenOnline = true,
   bool showSilentOption = true,
   bool showEffectOption = true,
 }) {
@@ -57,7 +58,7 @@ Future<SendOptionChoice?> showSendOptionsPopup({
                 showChevron: true,
                 onTap: () => Navigator.of(ctx).pop(SendOptionChoice.schedule),
               ),
-              if (isPrivateChat && !isPeerOnline)
+              if (isPrivateChat && !isPeerOnline && canSendWhenOnline)
                 TheavListRow(
                   leading: iconoir.Wifi(
                     width: 20,

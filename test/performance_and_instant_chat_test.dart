@@ -258,9 +258,26 @@ void main() {
     });
 
     testWidgets(
-      'AvatarWithStatus avoids ClipPath by default and keeps ClipPath only with AvatarDecorationPreset',
+      'AvatarWithStatus avoids ClipPath when offline and uses analytical transparent cutout when online',
       (tester) async {
         final l10n = await _loadTestL10n(tester);
+        await tester.pumpWidget(
+          _buildHost(
+            l10n: l10n,
+            child: const Scaffold(
+              body: Center(
+                child: AvatarWithStatus(
+                  avatarUrl: null,
+                  name: 'Alice',
+                  radius: 24,
+                  isOnline: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(ClipPath), findsNothing);
+
         await tester.pumpWidget(
           _buildHost(
             l10n: l10n,
@@ -276,7 +293,18 @@ void main() {
             ),
           ),
         );
-        expect(find.byType(ClipPath), findsNothing);
+        await tester.pumpAndSettle();
+        expect(find.byType(ClipPath), findsOneWidget);
+        final plainClipper = tester
+            .widget<ClipPath>(find.byType(ClipPath))
+            .clipper as AvatarBadgeCutoutClipper;
+        expect(plainClipper.clipToCircle, isTrue);
+
+        // Online indicator must have NO opaque Border ring (true transparent cutout).
+        final dotWidget = tester.widget<DecoratedBox>(
+          find.byKey(const ValueKey('avatar_online_indicator')),
+        );
+        expect((dotWidget.decoration as BoxDecoration).border, isNull);
 
         await tester.pumpWidget(
           _buildHost(
@@ -288,13 +316,19 @@ void main() {
                   name: 'Alice',
                   radius: 24,
                   isOnline: true,
+                  animateDecoration: false,
                   decorationOverride: AvatarDecorationPreset.builtInDefaults.first,
                 ),
               ),
             ),
           ),
         );
+        await tester.pumpAndSettle();
         expect(find.byType(ClipPath), findsOneWidget);
+        final decoratedClipper = tester
+            .widget<ClipPath>(find.byType(ClipPath))
+            .clipper as AvatarBadgeCutoutClipper;
+        expect(decoratedClipper.clipToCircle, isFalse);
       },
     );
   });

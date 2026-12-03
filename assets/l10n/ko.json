@@ -2173,5 +2173,12 @@
   "app_icon_name_winter_scarf": "겨울 목도리",
   "app_icon_note_winter_scarf": "포근히 내리는 눈 속 하얀 털에 두른 따뜻한 크랜베리 목도리.",
   "app_icon_name_northern_aurora": "오로라",
-  "app_icon_note_northern_aurora": "북극 밤하늘에 부드럽게 물결치는 오로라와 순백의 담비."
+  "app_icon_note_northern_aurora": "북극 밤하늘에 부드럽게 물결치는 오로라와 순백의 담비.",
+  "chat_status_bot": "봇",
+  "chat_status_last_seen_date_time": "마지막 접속: {month} {day}일 {time}",
+  "chat_status_last_seen_date_year": "마지막 접속: {date}",
+  "chat_status_last_seen_within_week": "일주일 이내 접속",
+  "chat_status_last_seen_within_month": "한 달 이내 접속",
+  "chat_status_last_seen_long_time_ago": "오래전 접속",
+  "privacy_last_seen_hint": "온라인 상태 및 정확한 마지막 접속 시간의 공개 범위를 설정합니다."
 }

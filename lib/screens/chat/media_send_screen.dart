@@ -122,6 +122,7 @@ class MediaSendScreen extends StatefulWidget {
   final String? initialCaption;
   final bool isPrivateChat;
   final bool isPeerOnline;
+  final bool canSendWhenOnline;
   final bool showSilentOption;
 
   const MediaSendScreen({
@@ -130,6 +131,7 @@ class MediaSendScreen extends StatefulWidget {
     this.initialCaption,
     this.isPrivateChat = false,
     this.isPeerOnline = true,
+    this.canSendWhenOnline = true,
     this.showSilentOption = true,
   });
 
@@ -564,6 +566,7 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
       context: context,
       isPrivateChat: widget.isPrivateChat,
       isPeerOnline: widget.isPeerOnline,
+      canSendWhenOnline: widget.canSendWhenOnline,
       showSilentOption: widget.showSilentOption,
     );
     if (!mounted || choice == null) return;

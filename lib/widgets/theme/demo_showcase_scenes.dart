@@ -1012,6 +1012,7 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
               child: FloatingGlassAppBar(
                 name: contactName,
                 isOnline: true,
+                isConnected: true,
                 statusText: onlineText,
                 onBack: () {},
                 onTitleTap: () {},
@@ -1102,6 +1103,7 @@ class _DemoInspectorPane extends StatelessWidget {
                     name: ru ? 'Анна' : 'Anna',
                     radius: 34,
                     isOnline: true,
+                    ignoreConnectionState: true,
                     showDecoration: false,
                     resolveContactOverride: false,
                   ),
@@ -1803,6 +1805,7 @@ class _CallParticipantTile extends StatelessWidget {
             name: name,
             radius: 20,
             isOnline: isSpeaking,
+            ignoreConnectionState: true,
             showDecoration: false,
             resolveContactOverride: false,
           ),
@@ -2007,6 +2010,7 @@ class _DemoBotsMiniAppSceneState extends State<_DemoBotsMiniAppScene> {
                     child: FloatingGlassAppBar(
                       name: 'BotMother',
                       isOnline: false,
+                      isConnected: true,
                       isBot: true,
                       isVerified: true,
                       statusText: ru ? 'системный бот' : 'bot',

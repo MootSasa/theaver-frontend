@@ -152,6 +152,7 @@ class _UserSearchPickerDialogState extends State<_UserSearchPickerDialog> {
                                       name: titleText,
                                       radius: 20,
                                       isOnline: user.isOnline,
+                                      watchPresence: !user.isBot,
                                       resolveContactOverride: !user.isBot,
                                     ),
                                     title: titleText,

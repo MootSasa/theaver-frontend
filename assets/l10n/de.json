@@ -2173,5 +2173,12 @@
   "app_icon_name_winter_scarf": "Winterschal",
   "app_icon_note_winter_scarf": "Warmer Cranberry-Schal auf weißem Winterfell im Schneefall.",
   "app_icon_name_northern_aurora": "Polarlicht",
-  "app_icon_note_northern_aurora": "Sanfte Polarlicht-Wellen hinter einem arktischen Hermelin."
+  "app_icon_note_northern_aurora": "Sanfte Polarlicht-Wellen hinter einem arktischen Hermelin.",
+  "chat_status_bot": "Bot",
+  "chat_status_last_seen_date_time": "zuletzt gesehen am {day}. {month} um {time}",
+  "chat_status_last_seen_date_year": "zuletzt gesehen am {date}",
+  "chat_status_last_seen_within_week": "innerhalb einer Woche gesehen",
+  "chat_status_last_seen_within_month": "innerhalb eines Monats gesehen",
+  "chat_status_last_seen_long_time_ago": "vor langer Zeit gesehen",
+  "privacy_last_seen_hint": "Steuert die Sichtbarkeit deines Online-Status und der genauen Zuletzt-gesehen-Zeit."
 }

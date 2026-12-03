@@ -8,7 +8,9 @@ import 'database/app_database.dart';
 import '../config/app_config.dart';
 import '../models/community_models.dart';
 import '../models/profile_customization.dart';
+import '../utils/date_time_utils.dart';
 import 'peer_customization_cache.dart';
+import 'presence_store.dart';
 
 /// Unified peer item returned by `GET /api/search` in `my_peers` and `global_peers`.
 class SearchPeer {
@@ -24,6 +26,9 @@ class SearchPeer {
   final bool isPublic;
   final int memberCount;
   final bool isMember;
+  final bool isOnline;
+  final DateTime? lastSeen;
+  final String? lastSeenStatus;
   final PeerCustomization? peerCustomization;
 
   const SearchPeer({
@@ -39,6 +44,9 @@ class SearchPeer {
     this.isPublic = false,
     this.memberCount = 0,
     this.isMember = false,
+    this.isOnline = false,
+    this.lastSeen,
+    this.lastSeenStatus,
     this.peerCustomization,
   });
 
@@ -66,6 +74,9 @@ class SearchPeer {
     bool? isPublic,
     int? memberCount,
     bool? isMember,
+    bool? isOnline,
+    DateTime? lastSeen,
+    String? lastSeenStatus,
     PeerCustomization? peerCustomization,
   }) {
     return SearchPeer(
@@ -81,6 +92,9 @@ class SearchPeer {
       isPublic: isPublic ?? this.isPublic,
       memberCount: memberCount ?? this.memberCount,
       isMember: isMember ?? this.isMember,
+      isOnline: isOnline ?? this.isOnline,
+      lastSeen: lastSeen ?? this.lastSeen,
+      lastSeenStatus: lastSeenStatus ?? this.lastSeenStatus,
       peerCustomization: peerCustomization ?? this.peerCustomization,
     );
   }
@@ -143,6 +157,12 @@ class SearchPeer {
       isPublic: json['is_public'] == true,
       memberCount: (json['member_count'] as num?)?.toInt() ?? 0,
       isMember: json['is_member'] == true,
+      isOnline: json['is_online'] == true,
+      lastSeen: DateTimeUtils.parseUtcDateTime(json['last_seen']),
+      lastSeenStatus: () {
+        final s = json['last_seen_status']?.toString().trim();
+        return (s != null && s.isNotEmpty) ? s : null;
+      }(),
       peerCustomization: () {
         final rawCust = json['peer_customization'];
         final cust = rawCust is Map
@@ -187,17 +207,34 @@ class UnifiedSearchResult {
     final globalRaw = json['global_peers'] as List<dynamic>? ?? const [];
     final msgRaw = json['messages'] as List<dynamic>? ?? const [];
 
+    final parsedMyPeers = myRaw
+        .whereType<Map>()
+        .map((e) => SearchPeer.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final parsedGlobalPeers = globalRaw
+        .whereType<Map>()
+        .map((e) => SearchPeer.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+
+    PresenceStore.instance.ingestBatch(
+      [...parsedMyPeers, ...parsedGlobalPeers]
+          .where((p) => p.isUser && p.id.isNotEmpty)
+          .map(
+            (p) => (
+              userId: p.id,
+              isOnline: p.isOnline,
+              lastSeen: p.lastSeen,
+              lastSeenStatus: p.lastSeenStatus,
+              isBot: p.isBot,
+            ),
+          ),
+    );
+
     return UnifiedSearchResult(
       query: (json['query'] ?? '').toString(),
       type: (json['type'] ?? 'all').toString(),
-      myPeers: myRaw
-          .whereType<Map>()
-          .map((e) => SearchPeer.fromJson(Map<String, dynamic>.from(e)))
-          .toList(),
-      globalPeers: globalRaw
-          .whereType<Map>()
-          .map((e) => SearchPeer.fromJson(Map<String, dynamic>.from(e)))
-          .toList(),
+      myPeers: parsedMyPeers,
+      globalPeers: parsedGlobalPeers,
       messages: msgRaw
           .whereType<Map>()
           .map((e) => SearchResultMessage.fromJson(Map<String, dynamic>.from(e)))
@@ -251,6 +288,8 @@ class SearchResultUser {
   final bool isVerified;
   final bool isMyPeer;
   final bool isOnline;
+  final DateTime? lastSeen;
+  final String? lastSeenStatus;
   final PeerCustomization? peerCustomization;
 
   SearchResultUser({
@@ -265,6 +304,8 @@ class SearchResultUser {
     this.isVerified = false,
     this.isMyPeer = false,
     this.isOnline = false,
+    this.lastSeen,
+    this.lastSeenStatus,
     this.peerCustomization,
   });
 
@@ -282,6 +323,7 @@ class SearchResultUser {
     if (uid.isNotEmpty && cust != null) {
       PeerCustomizationCache.instance.put(uid, cust, notify: false);
     }
+    final rawStatus = json['last_seen_status']?.toString().trim();
     return SearchResultUser(
       id: uid,
       name: uid.isNotEmpty ? ContactsService.resolveName(uid, rawName) : rawName,
@@ -296,6 +338,9 @@ class SearchResultUser {
       isVerified: json['is_verified'] == true,
       isMyPeer: json['is_member'] == true,
       isOnline: json['is_online'] == true,
+      lastSeen: DateTimeUtils.parseUtcDateTime(json['last_seen']),
+      lastSeenStatus:
+          (rawStatus != null && rawStatus.isNotEmpty) ? rawStatus : null,
       peerCustomization: cust,
     );
   }
@@ -318,6 +363,9 @@ class SearchResultUser {
       isBot: peer.isBot,
       isVerified: peer.isVerified,
       isMyPeer: isMyPeer || peer.isMember,
+      isOnline: peer.isOnline,
+      lastSeen: peer.lastSeen,
+      lastSeenStatus: peer.lastSeenStatus,
       peerCustomization: peer.peerCustomization,
     );
   }

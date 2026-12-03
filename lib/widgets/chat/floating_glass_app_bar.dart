@@ -11,8 +11,8 @@ import '../../services/liquid_glass_provider.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../services/websocket_service.dart';
 import '../../utils/blur_utils.dart';
-import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
+import '../../utils/presence_formatter.dart';
 import '../../utils/swipe_back_route.dart';
 import '../common/peer_badges_widget.dart';
 import '../tiling/tile_viewport_scope.dart';
@@ -96,6 +96,7 @@ class FloatingGlassAppBar extends StatefulWidget {
   final String name;
   final bool isOnline;
   final DateTime? lastSeen;
+  final String? lastSeenStatus;
   final String? statusText;
   final Color? statusColor;
   final bool? isConnected;
@@ -140,6 +141,7 @@ class FloatingGlassAppBar extends StatefulWidget {
     required this.name,
     required this.isOnline,
     this.lastSeen,
+    this.lastSeenStatus,
     this.statusText,
     this.statusColor,
     this.isConnected,
@@ -972,8 +974,7 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                               ),
                             );
                           }
-                          final effectiveStatusText =
-                              widget.statusText ?? (widget.isBot ? 'бот' : null);
+                          final effectiveStatusText = widget.statusText;
                           Widget statusChild;
                           if (effectiveStatusText != null) {
                             final isHardcodedGrey = widget.statusColor == Colors.grey[600] ||
@@ -993,9 +994,16 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                               ),
                             );
                           } else {
-                            statusChild = _AutoRefreshingLastSeenText(
+                            statusChild = AutoRefreshingPresenceText(
                               isOnline: widget.isOnline,
                               lastSeen: widget.lastSeen,
+                              lastSeenStatus: widget.lastSeenStatus,
+                              isBot: widget.isBot,
+                              style: const TextStyle(
+                                fontSize: _kStatusFontSize,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              useAnimatedEllipsis: true,
                             );
                           }
                           if (widget.autoDeleteSeconds > 0) {
@@ -1371,109 +1379,6 @@ class _ChatActionsMorphMenu extends StatelessWidget {
   }
 }
 
-
-/// A widget that automatically and reactively updates the last seen status
-/// (e.g. from "just now" -> "1m ago" -> "2m ago") without requiring a page reload.
-class _AutoRefreshingLastSeenText extends StatefulWidget {
-  final bool isOnline;
-  final DateTime? lastSeen;
-
-  const _AutoRefreshingLastSeenText({
-    Key? key,
-    required this.isOnline,
-    this.lastSeen,
-  }) : super(key: key);
-
-  @override
-  State<_AutoRefreshingLastSeenText> createState() =>
-      _AutoRefreshingLastSeenTextState();
-}
-
-class _AutoRefreshingLastSeenTextState
-    extends State<_AutoRefreshingLastSeenText> {
-  Timer? _timer;
-  String _currentStatus = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _startTimerIfNeeded();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _updateStatus(rebuild: false);
-  }
-
-  @override
-  void didUpdateWidget(covariant _AutoRefreshingLastSeenText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isOnline != widget.isOnline ||
-        oldWidget.lastSeen != widget.lastSeen) {
-      _startTimerIfNeeded();
-      _updateStatus(rebuild: true);
-    }
-  }
-
-  void _startTimerIfNeeded() {
-    _timer?.cancel();
-    _timer = null;
-    if (!widget.isOnline && widget.lastSeen != null) {
-      _timer = Timer.periodic(const Duration(seconds: 3), (_) {
-        _updateStatus(rebuild: true);
-      });
-    }
-  }
-
-  void _updateStatus({required bool rebuild}) {
-    if (!mounted) return;
-    final newStatus = widget.isOnline
-        ? context.l10n.translate('chat_status_online')
-        : DateTimeUtils.formatLastSeen(widget.lastSeen, context);
-
-    if (newStatus != _currentStatus) {
-      if (rebuild) {
-        setState(() {
-          _currentStatus = newStatus;
-        });
-      } else {
-        _currentStatus = newStatus;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final themeExt = theme.extension<TheavThemeExtension>();
-    final isDark = theme.brightness == Brightness.dark;
-    final onlineColor = themeExt?.palette.onlineIndicator ?? (isDark ? const Color(0xFF4ADE80) : const Color(0xFF2E7D32));
-    final offlineColor = themeExt?.palette.subtext ??
-        (isDark ? Colors.white.withValues(alpha: 0.75) : const Color(0xFF4A4A4C));
-
-    final status = _currentStatus.isNotEmpty
-        ? _currentStatus
-        : (widget.isOnline
-            ? context.l10n.translate('chat_status_online')
-            : DateTimeUtils.formatLastSeen(widget.lastSeen, context));
-
-    return AnimatedEllipsisText(
-      text: status,
-      style: TextStyle(
-        fontSize: _kStatusFontSize,
-        color: widget.isOnline ? onlineColor : offlineColor,
-        fontWeight: FontWeight.w500,
-      ),
-    );
-  }
-}
 
 class _MeasureSizeRenderObject extends RenderProxyBox {
   Size? _oldSize;

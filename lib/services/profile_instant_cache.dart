@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/app_config.dart';
+import '../utils/date_time_utils.dart';
 import '../utils/image_utils.dart';
 import '../widgets/profile/profile_content_tabs.dart';
 import 'account_manager.dart';
@@ -13,6 +14,7 @@ import 'avatar_sync_service.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'notification_settings_provider.dart';
+import 'presence_store.dart';
 import 'profile_theme_provider.dart';
 
 /// Синхронный снимок данных профиля пользователя (своего или собеседника) для мгновенного открытия без lazy-загрузки.
@@ -30,6 +32,7 @@ class CachedUserProfileSnapshot {
   final List<int> avatarIds;
   final bool isOnline;
   final DateTime? lastSeen;
+  final String? lastSeenStatus;
   final String? musicTitle;
   final String? musicAuthor;
   final bool isMuted;
@@ -51,6 +54,7 @@ class CachedUserProfileSnapshot {
     this.avatarIds = const [],
     this.isOnline = false,
     this.lastSeen,
+    this.lastSeenStatus,
     this.musicTitle,
     this.musicAuthor,
     this.isMuted = false,
@@ -73,6 +77,8 @@ class CachedUserProfileSnapshot {
     List<int>? avatarIds,
     bool? isOnline,
     DateTime? lastSeen,
+    bool clearLastSeen = false,
+    String? lastSeenStatus,
     String? musicTitle,
     String? musicAuthor,
     bool? isMuted,
@@ -93,7 +99,8 @@ class CachedUserProfileSnapshot {
       avatarUrls: avatarUrls ?? this.avatarUrls,
       avatarIds: avatarIds ?? this.avatarIds,
       isOnline: isOnline ?? this.isOnline,
-      lastSeen: lastSeen ?? this.lastSeen,
+      lastSeen: clearLastSeen ? null : (lastSeen ?? this.lastSeen),
+      lastSeenStatus: lastSeenStatus ?? this.lastSeenStatus,
       musicTitle: musicTitle ?? this.musicTitle,
       musicAuthor: musicAuthor ?? this.musicAuthor,
       isMuted: isMuted ?? this.isMuted,
@@ -116,7 +123,8 @@ class CachedUserProfileSnapshot {
         'avatarUrls': avatarUrls,
         'avatarIds': avatarIds,
         'isOnline': isOnline,
-        'lastSeen': lastSeen?.toIso8601String(),
+        'lastSeen': lastSeen?.toUtc().toIso8601String(),
+        'lastSeenStatus': lastSeenStatus,
         'musicTitle': musicTitle,
         'musicAuthor': musicAuthor,
         'isMuted': isMuted,
@@ -153,8 +161,9 @@ class CachedUserProfileSnapshot {
           const [],
       isOnline: json['isOnline'] == true,
       lastSeen: json['lastSeen'] != null
-          ? DateTime.tryParse(json['lastSeen'].toString())
+          ? DateTimeUtils.parseUtcDateTime(json['lastSeen'])
           : null,
+      lastSeenStatus: json['lastSeenStatus']?.toString(),
       musicTitle: json['musicTitle']?.toString(),
       musicAuthor: json['musicAuthor']?.toString(),
       isMuted: json['isMuted'] == true,
@@ -217,6 +226,8 @@ class CachedGroupProfileSnapshot {
                   'role': m.role,
                   'is_online': m.isOnline,
                   'last_seen': m.lastSeen,
+                  'last_seen_status': m.lastSeenStatus,
+                  'is_bot': m.isBot,
                 })
             .toList(),
       };
@@ -635,6 +646,8 @@ class ProfileInstantCache {
             role: m.role,
             isOnline: m.isOnline,
             lastSeen: m.lastSeen,
+            lastSeenStatus: m.lastSeenStatus,
+            isBot: m.isBot,
           );
         }
         return m;
@@ -663,6 +676,68 @@ class ProfileInstantCache {
   void putSharedContent(String chatId, CachedSharedContentSnapshot content) {
     if (chatId.isEmpty) return;
     _sharedContentSnapshots[chatId] = content;
+  }
+
+  /// Updates cached presence of [userId] in RAM snapshots (user + group members) on live WS events.
+  void updateUserPresence(
+    String userId, {
+    required bool isOnline,
+    DateTime? lastSeenUtc,
+    String? lastSeenStatus,
+  }) {
+    if (userId.isEmpty) return;
+    final existing = _userSnapshots[userId];
+    if (existing != null) {
+      final updated = existing.copyWith(
+        isOnline: isOnline,
+        lastSeen: lastSeenUtc?.toLocal(),
+        clearLastSeen: lastSeenUtc == null,
+        lastSeenStatus: lastSeenStatus ?? (isOnline ? 'online' : existing.lastSeenStatus),
+      );
+      _userSnapshots[userId] = updated;
+      _persistUserSnapshot(updated);
+    }
+
+    final isoUtc = lastSeenUtc?.toUtc().toIso8601String();
+    for (final entry in _groupSnapshots.entries.toList()) {
+      final snap = entry.value;
+      bool changed = false;
+      final updatedMembers = snap.members.map((m) {
+        if (m.userId == userId) {
+          changed = true;
+          return ProfileMemberItem(
+            userId: m.userId,
+            name: m.name,
+            surname: m.surname,
+            username: m.username,
+            avatarUrl: m.avatarUrl,
+            role: m.role,
+            isOnline: isOnline,
+            lastSeen: isoUtc,
+            lastSeenStatus: lastSeenStatus ?? (isOnline ? 'online' : m.lastSeenStatus),
+            isBot: m.isBot,
+          );
+        }
+        return m;
+      }).toList();
+      if (changed) {
+        final updatedGroup = CachedGroupProfileSnapshot(
+          chatId: snap.chatId,
+          name: snap.name,
+          description: snap.description,
+          inviteLink: snap.inviteLink,
+          isPublic: snap.isPublic,
+          historyForNew: snap.historyForNew,
+          slowModeInterval: snap.slowModeInterval,
+          memberCount: snap.memberCount,
+          myRole: snap.myRole,
+          avatarUrl: snap.avatarUrl,
+          members: updatedMembers,
+          isMuted: snap.isMuted,
+        );
+        _groupSnapshots[entry.key] = updatedGroup;
+      }
+    }
   }
 
   Future<void> _persistUserSnapshot(CachedUserProfileSnapshot snapshot) async {
@@ -906,13 +981,21 @@ class ProfileInstantCache {
               ? (u['is_online'] as bool)
               : (existing?.isOnline ?? false),
           lastSeen: u['last_seen'] != null
-              ? DateTime.tryParse(u['last_seen'].toString())
-              : existing?.lastSeen,
+              ? DateTimeUtils.parseUtcDateTime(u['last_seen'])
+              : null,
+          lastSeenStatus: u['last_seen_status']?.toString(),
           isMuted: isMuted,
           isBlocked:
               _blockedUserIds.contains(userId) || (existing?.isBlocked ?? false),
           resolvedChatId: resolvedCid,
           colorPresetId: preset?.id ?? existing?.colorPresetId,
+        );
+        PresenceStore.instance.ingest(
+          userId,
+          isOnline: snap.isOnline,
+          lastSeen: snap.lastSeen,
+          lastSeenStatus: snap.lastSeenStatus,
+          isBot: u['is_bot'] == true,
         );
         putUserSnapshot(snap);
         if (context != null && context.mounted) {

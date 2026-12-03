@@ -378,6 +378,7 @@ class _DialogPreviewScene extends StatelessWidget {
           child: FloatingGlassAppBar(
             name: contactName,
             isOnline: true,
+            isConnected: true,
             statusText: onlineText,
             onBack: () {},
             onTitleTap: () {},

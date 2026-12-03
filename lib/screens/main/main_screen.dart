@@ -31,6 +31,7 @@ import '../../services/account_manager.dart';
 import '../../services/deep_link_service.dart';
 import '../../services/cache_service.dart';
 import '../../services/peer_customization_cache.dart';
+import '../../services/presence_store.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/profile_theme_provider.dart';
@@ -247,7 +248,7 @@ class _MainScreenState extends State<MainScreen>
   String? _currentUserId;
   UnreadCountProvider? _boundUnreadProvider;
   NotificationSettingsProvider? _boundNotifProvider;
-  final Map<String, ({bool isOnline, String? lastSeen})> _liveUserPresence = {};
+  DateTime? _appPausedAt;
   final Map<
       String,
       ({
@@ -1248,42 +1249,35 @@ class _MainScreenState extends State<MainScreen>
 
   /// Handle real-time presence changes for mutual contacts in chat list
   void _onUserStatus(WebSocketEvent event) {
-    final userId = event.data['user_id']?.toString();
-    final isOnline = event.data['is_online'] == true;
-    final lastSeen = event.data['last_seen'] != null
-        ? DateTimeUtils.parseUtcDateTime(event.data['last_seen'])
-            ?.toIso8601String()
-        : null;
-    final effectiveLastSeen =
-        lastSeen ?? (isOnline ? null : DateTime.now().toIso8601String());
+    final updated = PresenceStore.instance.applyWebSocketStatus(event.data);
+    if (updated == null) return;
+    final userId = updated.userId;
 
-    if (userId != null) {
-      _liveUserPresence[userId] = (
-        isOnline: isOnline,
-        lastSeen: effectiveLastSeen,
-      );
-      try {
-        AppDatabase(_currentUserId).updateUserStatus(
-          userId,
-          isOnline: isOnline,
-          lastSeen: effectiveLastSeen,
-        );
-      } catch (_) {}
-    }
-
-    if (userId != null && mounted) {
-      setState(() {
-        for (int i = 0; i < _chats.length; i++) {
-          if (_chats[i].chatType == 'private' &&
-              _chats[i].otherUserId == userId) {
-            _chats[i] = _chats[i].copyWith(
-              isOnline: isOnline,
-              lastSeen: effectiveLastSeen,
-            );
-          }
+    if (mounted) {
+      bool anyMatched = false;
+      for (int i = 0; i < _chats.length; i++) {
+        if (_chats[i].chatType == 'private' &&
+            _chats[i].otherUserId == userId) {
+          anyMatched = true;
+          break;
         }
-      });
-      _localStorage.saveChats(_chats);
+      }
+      if (anyMatched) {
+        setState(() {
+          for (int i = 0; i < _chats.length; i++) {
+            if (_chats[i].chatType == 'private' &&
+                _chats[i].otherUserId == userId) {
+              _chats[i] = _chats[i].copyWith(
+                isOnline: updated.isOnline,
+                lastSeen: updated.lastSeenIsoUtc,
+                clearLastSeen: updated.lastSeenUtc == null,
+                lastSeenStatus: updated.lastSeenStatus,
+              );
+            }
+          }
+        });
+        _localStorage.saveChats(_chats);
+      }
     }
   }
 
@@ -1509,13 +1503,25 @@ class _MainScreenState extends State<MainScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _appPausedAt ??= DateTime.now();
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
+      final pausedDuration = _appPausedAt != null
+          ? DateTime.now().difference(_appPausedAt!)
+          : Duration.zero;
+      _appPausedAt = null;
       // При возврате из фона: переподключить WS если не подключён, затем обновить чаты.
-      // Состояние foreground/background отслеживает сам NotificationService.
+      // Если пауза длилась > 15s, тихо синхронизируем чаты для актуализации статусов presence.
       if (!_isWsConnected) {
         _wsService.tryReconnect();
         _loadChats();
         _loadCommunities();
+      } else if (pausedDuration > const Duration(seconds: 15)) {
+        _loadChats(silent: true);
       }
       if (_lastUpdateCheckAt == null ||
           DateTime.now().difference(_lastUpdateCheckAt!) > const Duration(hours: 1)) {
@@ -1559,14 +1565,6 @@ class _MainScreenState extends State<MainScreen>
               _chatLastMessageIsRead[chat.id] = chat.lastMessageIsRead!;
             } else if (chat.chatType == 'saved') {
               _chatLastMessageIsRead[chat.id] = true;
-            }
-            if (chat.chatType == 'private' &&
-                chat.otherUserId != null &&
-                chat.otherUserId!.isNotEmpty) {
-              _liveUserPresence[chat.otherUserId!] = (
-                isOnline: chat.isOnline,
-                lastSeen: chat.lastSeen,
-              );
             }
           }
 
@@ -1716,12 +1714,16 @@ class _MainScreenState extends State<MainScreen>
 
     bool effectiveIsOnline = model.isOnline;
     String? effectiveLastSeen = model.lastSeen;
-    if (model.chatType == 'private' &&
-        model.otherUserId != null &&
-        _liveUserPresence.containsKey(model.otherUserId)) {
-      final live = _liveUserPresence[model.otherUserId]!;
-      effectiveIsOnline = live.isOnline;
-      effectiveLastSeen = live.lastSeen ?? model.lastSeen;
+    String? effectiveLastSeenStatus = model.lastSeenStatus;
+    bool clearEffectiveLastSeen = false;
+    if (model.chatType == 'private' && model.otherUserId != null) {
+      final live = PresenceStore.instance.get(model.otherUserId);
+      if (live != null) {
+        effectiveIsOnline = live.isOnline;
+        effectiveLastSeen = live.lastSeenIsoUtc;
+        effectiveLastSeenStatus = live.lastSeenStatus;
+        clearEffectiveLastSeen = live.lastSeenUtc == null;
+      }
     }
 
     if (model.chatType == 'private' &&
@@ -1737,9 +1739,11 @@ class _MainScreenState extends State<MainScreen>
       unreadCountOverride: effectiveUnreadCount,
       isOnlineOverride: effectiveIsOnline,
       lastSeenOverride: effectiveLastSeen,
+      lastSeenStatusOverride: effectiveLastSeenStatus,
     ).copyWith(
       name: name,
       avatarUrl: avatarUrl,
+      clearLastSeen: clearEffectiveLastSeen,
     );
   }
 
@@ -1847,7 +1851,7 @@ class _MainScreenState extends State<MainScreen>
     if (_isSelectMode) {
       _exitSelectMode();
     }
-    _liveUserPresence.clear();
+    PresenceStore.instance.clear();
     _saveChatsDebounceTimer?.cancel();
     for (final state in _chatTypingStates.values) {
       state.timer.cancel();
@@ -4361,6 +4365,7 @@ class _MainScreenState extends State<MainScreen>
               otherUserOnline: chat.isOnline,
               otherUserLastSeen:
                   DateTimeUtils.parseUtcDateTime(chat.lastSeen),
+              otherUserLastSeenStatus: chat.lastSeenStatus,
               otherUserId: chat.otherUserId,
             ),
           ),
@@ -4390,6 +4395,7 @@ class _MainScreenState extends State<MainScreen>
               otherUserOnline: chat.isOnline,
               otherUserLastSeen:
                   DateTimeUtils.parseUtcDateTime(chat.lastSeen),
+              otherUserLastSeenStatus: chat.lastSeenStatus,
               otherUserId: chat.otherUserId,
               initialChatType: 'system',
             ),

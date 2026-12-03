@@ -807,6 +807,7 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
                                       name: memberName,
                                       radius: 24,
                                       isOnline: member.isOnline,
+                                      watchPresence: !member.isBot,
                                       resolveContactOverride: !member.isBot,
                                     ),
                                     Positioned(
@@ -935,6 +936,7 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
         name: userName,
         radius: 21,
         isOnline: user.isOnline,
+        watchPresence: !user.isBot,
         resolveContactOverride: !user.isBot,
       ),
       titleWidget: Row(

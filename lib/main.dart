@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -38,8 +38,10 @@ import 'services/wallet_security_provider.dart';
 import 'services/wallpaper_provider.dart';
 import 'services/profile_theme_provider.dart';
 import 'services/peer_customization_cache.dart';
+import 'services/presence_store.dart';
 import 'services/profile_instant_cache.dart';
 import 'services/chat_instant_cache.dart';
+import 'services/websocket_service.dart';
 import 'utils/emoji_utils.dart';
 import 'l10n/app_localizations.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
@@ -213,6 +215,9 @@ class TheaverApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => PrivacySettingsProvider()..loadAll()),
         ChangeNotifierProvider(create: (_) => WallpaperProvider()..init()),
         ChangeNotifierProvider.value(value: PeerCustomizationCache.instance..init()),
+        ChangeNotifierProvider<PresenceStore>.value(
+          value: PresenceStore.instance,
+        ),
         ChangeNotifierProvider(create: (_) => ProfileThemeProvider()..init(), lazy: false),
         ChangeNotifierProvider(create: (_) => WalletSecurityProvider()),
         ChangeNotifierProvider.value(value: AppLockService.instance),
@@ -260,33 +265,35 @@ class TheaverApp extends StatelessWidget {
             navigatorObservers: [TilingBackGuardNavigatorObserver()],
             home: const SplashScreen(),
             builder: (context, child) {
-              return Stack(
-                children: [
-                  AppLockGate(
-                    child: Stack(
-                      children: [
-                        ActiveCallTopBanner(
-                          onRestoreCall: () => _restoreActiveCall(context),
-                          child: MinimizedMiniAppHost(
-                            navigatorKey: DeepLinkService().navigatorKey,
-                            child: child ?? const SizedBox.shrink(),
+              return _DesktopIdlePresenceWrapper(
+                child: Stack(
+                  children: [
+                    AppLockGate(
+                      child: Stack(
+                        children: [
+                          ActiveCallTopBanner(
+                            onRestoreCall: () => _restoreActiveCall(context),
+                            child: MinimizedMiniAppHost(
+                              navigatorKey: DeepLinkService().navigatorKey,
+                              child: child ?? const SizedBox.shrink(),
+                            ),
                           ),
-                        ),
-                        CallPipOverlay(
-                          onRestoreCall: () => _restoreActiveCall(context),
-                        ),
-                        const InAppNotificationBannerOverlay(),
-                        const FloatingVideoNoteOverlay(),
-                        const FloatingVideoPipOverlay(),
-                      ],
+                          CallPipOverlay(
+                            onRestoreCall: () => _restoreActiveCall(context),
+                          ),
+                          const InAppNotificationBannerOverlay(),
+                          const FloatingVideoNoteOverlay(),
+                          const FloatingVideoPipOverlay(),
+                        ],
+                      ),
                     ),
-                  ),
-                  // Mounted above AppLockGate so users can answer or decline
-                  // incoming calls even while the PIN/biometric lock screen is up.
-                  IncomingCallOverlay(
-                    onCallAccepted: () => _restoreActiveCall(context),
-                  ),
-                ],
+                    // Mounted above AppLockGate so users can answer or decline
+                    // incoming calls even while the PIN/biometric lock screen is up.
+                    IncomingCallOverlay(
+                      onCallAccepted: () => _restoreActiveCall(context),
+                    ),
+                  ],
+                ),
               );
             },
             onGenerateRoute: (settings) {
@@ -353,6 +360,94 @@ class TheaverApp extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// Tracks user pointer/scroll/keyboard activity on Desktop and Web to report
+/// AFK idle state (`is_idle: true`) to the WebSocket presence hub after 5 minutes
+/// of inactivity, while keeping foreground push suppression intact.
+class _DesktopIdlePresenceWrapper extends StatefulWidget {
+  final Widget child;
+  const _DesktopIdlePresenceWrapper({required this.child});
+
+  @override
+  State<_DesktopIdlePresenceWrapper> createState() =>
+      _DesktopIdlePresenceWrapperState();
+}
+
+class _DesktopIdlePresenceWrapperState
+    extends State<_DesktopIdlePresenceWrapper> {
+  static const Duration _idleThreshold = Duration(minutes: 5);
+  static const Duration _resetThrottle = Duration(seconds: 5);
+
+  Timer? _idleTimer;
+  DateTime? _lastResetAt;
+  bool _isIdle = false;
+
+  bool get _enabled =>
+      kIsWeb || Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_enabled) {
+      HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+      _scheduleIdleTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_enabled) {
+      HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+      _idleTimer?.cancel();
+      _idleTimer = null;
+    }
+    super.dispose();
+  }
+
+  bool _handleKeyEvent(KeyEvent event) {
+    _recordActivity();
+    return false;
+  }
+
+  void _recordActivity() {
+    if (!_enabled) return;
+    final now = DateTime.now();
+    if (_isIdle) {
+      _isIdle = false;
+      _lastResetAt = now;
+      WebSocketService().setIdleState(false);
+      _scheduleIdleTimer();
+      return;
+    }
+    if (_lastResetAt != null && now.difference(_lastResetAt!) < _resetThrottle) {
+      return;
+    }
+    _lastResetAt = now;
+    _scheduleIdleTimer();
+  }
+
+  void _scheduleIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = Timer(_idleThreshold, () {
+      if (!mounted) return;
+      _isIdle = true;
+      WebSocketService().setIdleState(true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_enabled) return widget.child;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _recordActivity(),
+      onPointerMove: (_) => _recordActivity(),
+      onPointerHover: (_) => _recordActivity(),
+      onPointerSignal: (_) => _recordActivity(),
+      child: widget.child,
     );
   }
 }

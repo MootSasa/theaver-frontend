@@ -41,6 +41,7 @@ import '../../widgets/chat/groups_channels_parity_widgets.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../models/profile_customization.dart';
 import '../../services/profile_instant_cache.dart';
+import '../../services/presence_store.dart';
 import '../../services/peer_customization_cache.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../services/notification_settings_provider.dart';
@@ -50,6 +51,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/image_utils.dart';
+import '../../utils/presence_formatter.dart';
 import '../../utils/swipe_back_route.dart';
 import '../../widgets/bot/mini_app_webview_sheet.dart';
 import '../../widgets/common/glass_modal_sheet.dart';
@@ -118,6 +120,7 @@ class ProfileScreen extends StatefulWidget {
   final String? initialAvatarUrl;
   final bool? initialIsOnline;
   final DateTime? initialLastSeen;
+  final String? initialLastSeenStatus;
   final String? chatId;
   final String? heroTag;
   final VoidCallback? onVoiceCall;
@@ -135,6 +138,7 @@ class ProfileScreen extends StatefulWidget {
     this.initialAvatarUrl,
     this.initialIsOnline,
     this.initialLastSeen,
+    this.initialLastSeenStatus,
     this.chatId,
     this.heroTag,
     this.onVoiceCall,
@@ -190,6 +194,7 @@ class ProfileScreenState extends State<ProfileScreen>
   DateTime? _birthday;
   bool _isOnline = false;
   DateTime? _lastSeen;
+  String? _lastSeenStatus;
   bool _isMuted = false;
   bool _isBlocked = false;
   bool _isInContacts = false;
@@ -456,11 +461,96 @@ class ProfileScreenState extends State<ProfileScreen>
     _ballisticScrollController.addListener(_onBallisticScrollTick);
 
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
+    PresenceStore.instance.addListener(_onPresenceStoreChanged);
 
     // Мгновенная синхронная гидратация всех данных профиля на Frame 0 (без lazy-загрузки);
     // сетевые и SQL-запросы _initializeProfileData() запускаются в didChangeDependencies
     // строго после окончания анимации перехода маршрута, чтобы не рвать Hero-перелёт.
     _hydrateSynchronouslyFromCache();
+  }
+
+  void _onPresenceStoreChanged() {
+    if (!mounted) return;
+    if (_isSelf) {
+      setState(() {});
+      return;
+    }
+    if (_isUser && widget.userId != null && widget.userId!.isNotEmpty) {
+      final entry = PresenceStore.instance.get(widget.userId);
+      if (entry != null &&
+          (_isOnline != entry.isOnline ||
+              _lastSeen != entry.lastSeenUtc ||
+              _lastSeenStatus != entry.lastSeenStatus)) {
+        setState(() {
+          _isOnline = entry.isOnline;
+          _lastSeen = entry.lastSeenUtc;
+          _lastSeenStatus = entry.lastSeenStatus;
+        });
+      } else {
+        // Still rebuild in case WS connection state changed (hides online dot/text).
+        setState(() {});
+      }
+      return;
+    }
+    if (_isGroup && (_participants.isNotEmpty || _members.isNotEmpty)) {
+      bool changed = false;
+      final nextParticipants = <ChatParticipant>[];
+      for (final p in _participants) {
+        final entry = PresenceStore.instance.get(p.id);
+        if (entry != null &&
+            (p.isOnline != entry.isOnline ||
+                p.lastSeen != entry.lastSeenUtc ||
+                p.lastSeenStatus != entry.lastSeenStatus)) {
+          changed = true;
+          nextParticipants.add(
+            ChatParticipant(
+              id: p.id,
+              username: p.username,
+              displayName: p.displayName,
+              avatarUrl: p.avatarUrl,
+              role: p.role,
+              isOnline: entry.isOnline,
+              lastSeen: entry.lastSeenUtc,
+              lastSeenStatus: entry.lastSeenStatus,
+              isBot: p.isBot,
+              isVerified: p.isVerified,
+              adminTitle: p.adminTitle,
+              isAnonymous: p.isAnonymous,
+              adminPermissions: p.adminPermissions,
+              memberRestrictions: p.memberRestrictions,
+              restrictedUntil: p.restrictedUntil,
+              isBanned: p.isBanned,
+              peerCustomization: p.peerCustomization,
+              promotedByUserId: p.promotedByUserId,
+            ),
+          );
+        } else {
+          nextParticipants.add(p);
+        }
+      }
+      if (changed) {
+        setState(() {
+          _participants = _sortParticipants(nextParticipants);
+          _members = _participants
+              .map(
+                (p) => ProfileMemberItem(
+                  userId: p.id,
+                  name: p.displayName.isNotEmpty ? p.displayName : p.username,
+                  username: p.username,
+                  avatarUrl: p.avatarUrl,
+                  role: p.role,
+                  isOnline: p.isOnline,
+                  isBot: p.isBot,
+                  lastSeen: p.lastSeen?.toUtc().toIso8601String(),
+                  lastSeenStatus: p.lastSeenStatus,
+                ),
+              )
+              .toList();
+        });
+      } else {
+        setState(() {});
+      }
+    }
   }
 
   void _onContactsRevisionChanged() {
@@ -604,6 +694,10 @@ class ProfileScreenState extends State<ProfileScreen>
           if (widget.initialLastSeen == null && snap.lastSeen != null) {
             _lastSeen = snap.lastSeen;
           }
+          if (widget.initialLastSeenStatus == null &&
+              snap.lastSeenStatus != null) {
+            _lastSeenStatus = snap.lastSeenStatus;
+          }
           _isMuted = snap.isMuted;
           _isBlocked = snap.isBlocked;
           if ((_resolvedChatId == null || _resolvedChatId!.isEmpty) &&
@@ -611,6 +705,12 @@ class ProfileScreenState extends State<ProfileScreen>
               snap.resolvedChatId!.isNotEmpty) {
             _resolvedChatId = snap.resolvedChatId;
           }
+        }
+        final livePresence = PresenceStore.instance.get(uid);
+        if (livePresence != null) {
+          _isOnline = livePresence.isOnline;
+          _lastSeen = livePresence.lastSeenUtc;
+          _lastSeenStatus = livePresence.lastSeenStatus;
         }
         if (cache.isUserBlockedSync(uid)) {
           _isBlocked = true;
@@ -933,6 +1033,7 @@ class ProfileScreenState extends State<ProfileScreen>
       AvatarSyncService().removeListener(_onAvatarSyncChanged);
     }
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
+    PresenceStore.instance.removeListener(_onPresenceStoreChanged);
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _nameController.dispose();
@@ -1161,6 +1262,7 @@ class ProfileScreenState extends State<ProfileScreen>
     }
     _isOnline = widget.initialIsOnline ?? false;
     _lastSeen = widget.initialLastSeen;
+    _lastSeenStatus = widget.initialLastSeenStatus;
     final cachedLum =
         ProfileInstantCache.instance.getAvatarLuminanceSync(_avatarUrl);
     if (cachedLum != null) {
@@ -1304,9 +1406,15 @@ class ProfileScreenState extends State<ProfileScreen>
           } else if (unameLower == 'botmother' || unameLower == 'walt') {
             _peerIsVerified = true;
           }
-          if (u['last_seen'] != null) {
-            _lastSeen = DateTime.tryParse(u['last_seen'].toString());
+          if (u['last_seen'] != null &&
+              u['last_seen'].toString().trim().isNotEmpty) {
+            _lastSeen = DateTimeUtils.parseUtcDateTime(u['last_seen']);
+          } else {
+            _lastSeen = null;
           }
+          final rawStatus = u['last_seen_status']?.toString().trim();
+          _lastSeenStatus =
+              (rawStatus != null && rawStatus.isNotEmpty) ? rawStatus : null;
 
           final rawOrigAvatar = u['original_avatar_url']?.toString().trim();
           final rawServerAvatar = u['avatar_url']?.toString().trim();
@@ -1449,6 +1557,13 @@ class ProfileScreenState extends State<ProfileScreen>
         } else {
           PeerCustomizationCache.instance.mergeFromJson(widget.userId!, u);
         }
+        PresenceStore.instance.ingest(
+          widget.userId!,
+          isOnline: _isOnline,
+          lastSeen: _lastSeen,
+          lastSeenStatus: _lastSeenStatus,
+          isBot: _peerIsBot,
+        );
         ProfileInstantCache.instance.putUserSnapshot(
           CachedUserProfileSnapshot(
             userId: widget.userId!,
@@ -1462,6 +1577,7 @@ class ProfileScreenState extends State<ProfileScreen>
             avatarUrls: List<String>.from(_originalAvatarUrls),
             isOnline: _isOnline,
             lastSeen: _lastSeen,
+            lastSeenStatus: _lastSeenStatus,
             isMuted: _isMuted,
             isBlocked: _isBlocked,
             resolvedChatId: _resolvedChatId,
@@ -1769,7 +1885,7 @@ class ProfileScreenState extends State<ProfileScreen>
                   role: p.role,
                   isOnline: p.isOnline,
                   isBot: p.isBot,
-                  lastSeen: p.lastSeen?.toIso8601String(),
+                  lastSeen: p.lastSeen?.toUtc().toIso8601String(),
                   lastSeenStatus: p.lastSeenStatus,
                 ),
               )
@@ -2117,16 +2233,36 @@ class ProfileScreenState extends State<ProfileScreen>
     return (val.isNotEmpty && val != key) ? val : fallback;
   }
 
+  bool get _isUserEffectivelyOnline =>
+      !_peerIsBot &&
+      PresenceStore.instance.isEffectivelyOnline(
+        widget.userId,
+        fallback: _isOnline,
+      );
+
   String _getStatusText(AppLocalizations l10n) {
     if (_isSelf) {
-      return _tr(l10n, 'profile_online', 'в сети');
+      return WebSocketService().isConnectedNotifier.value
+          ? _tr(l10n, 'profile_online', 'в сети')
+          : _tr(l10n, 'chat_status_connecting', 'подключение...');
     }
     if (_isSystem) {
       return _tr(l10n, 'system_notifications_subtitle', 'Служебный чат');
     }
     if (_isGroup) {
       final count = _memberCount > 0 ? _memberCount : _members.length;
-      final onlineCount = _members.where((m) => m.isOnline).length;
+      final onlineCount = WebSocketService().isConnectedNotifier.value
+          ? _members
+              .where(
+                (m) =>
+                    !m.isBot &&
+                    PresenceStore.instance.isEffectivelyOnline(
+                      m.userId,
+                      fallback: m.isOnline,
+                    ),
+              )
+              .length
+          : 0;
       final base = '$count ${_tr(l10n, 'group_info_members', 'участников')}';
       if (onlineCount > 0) {
         return '$base, $onlineCount ${_tr(l10n, 'profile_online', 'в сети')}';
@@ -2138,13 +2274,13 @@ class ProfileScreenState extends State<ProfileScreen>
       final tmpl = _tr(l10n, 'chat_status_subscribers_count', '{count} подписчиков');
       return tmpl.replaceAll('{count}', count.toString());
     }
-    if (_isOnline) {
-      return _tr(l10n, 'chat_online', 'в сети');
-    } else if (_lastSeen != null) {
-      return DateTimeUtils.formatLastSeen(_lastSeen, context);
-    } else {
-      return _tr(l10n, 'chat_offline', 'был(а) недавно');
-    }
+    return PresenceFormatter.format(
+      context,
+      isOnline: _isUserEffectivelyOnline,
+      lastSeen: _lastSeen,
+      lastSeenStatus: _lastSeenStatus,
+      isBot: _peerIsBot,
+    );
   }
 
   ProfileColorPreset? _getActiveColorPreset(ProfileThemeProvider profileTheme) {
@@ -2166,7 +2302,7 @@ class ProfileScreenState extends State<ProfileScreen>
       return activePreset.statusColor;
     }
     final palette = context.theav;
-    if (_isUser && _isOnline) {
+    if (_isUser && _isUserEffectivelyOnline) {
       return palette.onlineIndicator;
     }
     return palette.subtext;
@@ -2567,6 +2703,8 @@ class ProfileScreenState extends State<ProfileScreen>
           otherUserName: _getDisplayName(),
           otherUserAvatar: _avatarUrl,
           otherUserOnline: _isOnline,
+          otherUserLastSeen: _lastSeen,
+          otherUserLastSeenStatus: _lastSeenStatus,
         ),
       );
       return;
@@ -2592,6 +2730,8 @@ class ProfileScreenState extends State<ProfileScreen>
             otherUserName: _getDisplayName(),
             otherUserAvatar: _avatarUrl,
             otherUserOnline: _isOnline,
+            otherUserLastSeen: _lastSeen,
+            otherUserLastSeenStatus: _lastSeenStatus,
           ),
         );
       }
@@ -3058,6 +3198,7 @@ class ProfileScreenState extends State<ProfileScreen>
                           name: resolvedName,
                           radius: 20,
                           isOnline: member.isOnline,
+                          watchPresence: !member.isBot,
                           resolveContactOverride: !member.isBot,
                         ),
                         title: resolvedName,
@@ -4473,24 +4614,18 @@ class ProfileScreenState extends State<ProfileScreen>
     ChatParticipant member,
     AppLocalizations l10n,
   ) {
-    if (member.isOnline) {
-      return _tr(l10n, 'profile_online', 'в сети');
-    }
-    switch (member.lastSeenStatus) {
-      case 'recently':
-        return 'был(а) недавно';
-      case 'within_week':
-        return 'на этой неделе';
-      case 'within_month':
-        return 'в этом месяце';
-      case 'long_time_ago':
-        return 'давно';
-      default:
-        if (member.lastSeen != null) {
-          return DateTimeUtils.formatLastSeen(member.lastSeen, context);
-        }
-        return _tr(l10n, 'status_offline', 'был(а) недавно');
-    }
+    final live = PresenceStore.instance.get(member.id);
+    final isOnline = PresenceStore.instance.isEffectivelyOnline(
+      member.id,
+      fallback: member.isOnline,
+    );
+    return PresenceFormatter.format(
+      context,
+      isOnline: isOnline,
+      lastSeen: live?.lastSeenUtc ?? member.lastSeen,
+      lastSeenStatus: live?.lastSeenStatus ?? member.lastSeenStatus,
+      isBot: member.isBot || (live?.isBot ?? false),
+    );
   }
 
   Widget _buildUpgradedMemberRow(
@@ -4561,6 +4696,8 @@ class ProfileScreenState extends State<ProfileScreen>
               initialName: memberName,
               initialAvatarUrl: memberAvatarUrl,
               initialIsOnline: member.isOnline,
+              initialLastSeen: member.lastSeen,
+              initialLastSeenStatus: member.lastSeenStatus,
             ),
           ),
         );
@@ -4586,6 +4723,7 @@ class ProfileScreenState extends State<ProfileScreen>
               name: memberName,
               radius: 22,
               isOnline: member.isOnline,
+              watchPresence: !member.isBot,
               resolveContactOverride: !member.isBot,
               backgroundColor: accentColor.withValues(alpha: 0.2),
               decorationOverride: member.peerCustomization?.avatarDecoration,
@@ -4661,7 +4799,12 @@ class ProfileScreenState extends State<ProfileScreen>
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 12.5,
-                      color: member.isOnline ? accentColor : subColor,
+                      color: PresenceStore.instance.isEffectivelyOnline(
+                              member.id,
+                              fallback: member.isOnline,
+                            )
+                          ? accentColor
+                          : subColor,
                     ),
                   ),
                 ],
@@ -4770,6 +4913,8 @@ class ProfileScreenState extends State<ProfileScreen>
                       initialName: resolvedName,
                       initialAvatarUrl: resolvedAvatar,
                       initialIsOnline: member.isOnline,
+                      initialLastSeen: member.lastSeen,
+                      initialLastSeenStatus: member.lastSeenStatus,
                     ),
                   ),
                 );
@@ -7370,22 +7515,43 @@ class ProfileScreenState extends State<ProfileScreen>
                                           _textHeroFlightShuttleBuilder,
                                       child: Material(
                                         type: MaterialType.transparency,
-                                        child: Text(
-                                          _getStatusText(l10n),
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w500,
-                                            color: _getStatusColor(
-                                              context,
-                                              activePreset,
-                                              palette.primary
-                                                  .withValues(alpha: 0.85),
-                                            ),
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
+                                        child: _isUser
+                                            ? AutoRefreshingPresenceText(
+                                                isOnline:
+                                                    _isUserEffectivelyOnline,
+                                                lastSeen: _lastSeen,
+                                                lastSeenStatus: _lastSeenStatus,
+                                                isBot: _peerIsBot,
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: _getStatusColor(
+                                                    context,
+                                                    activePreset,
+                                                    palette.primary.withValues(
+                                                      alpha: 0.85,
+                                                    ),
+                                                  ),
+                                                ),
+                                              )
+                                            : Text(
+                                                _getStatusText(l10n),
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: _getStatusColor(
+                                                    context,
+                                                    activePreset,
+                                                    palette.primary.withValues(
+                                                      alpha: 0.85,
+                                                    ),
+                                                  ),
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
                                       ),
                                     ),
                                   ],

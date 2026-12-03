@@ -23,6 +23,7 @@ import '../models/profile_customization.dart';
 import '../utils/emoji_utils.dart';
 import 'community_service.dart';
 import 'peer_customization_cache.dart';
+import 'presence_store.dart';
 
 String? _nonEmptyString(dynamic raw) {
   if (raw == null) return null;
@@ -1409,7 +1410,8 @@ class Chat {
   final String updatedAt;
   final int unreadCount;
   final bool isOnline; // Online status for private chats
-  final String? lastSeen; // Last seen time for private chats
+  final String? lastSeen; // Last seen time (UTC ISO) for private chats
+  final String? lastSeenStatus; // Approximate or bot status ('online', 'recently', 'within_week', 'within_month', 'long_time_ago', 'bot')
   final bool isPinned; // Whether chat is pinned
   final String? otherUserId;
   final String? lastMessageGroupedId;
@@ -1470,6 +1472,7 @@ class Chat {
     this.unreadCount = 0,
     this.isOnline = false,
     this.lastSeen,
+    this.lastSeenStatus,
     this.isPinned = false,
     this.otherUserId,
     this.lastMessageGroupedId,
@@ -1791,6 +1794,7 @@ class Chat {
       unreadCount: effectiveUnreadCount,
       isOnline: _parseBoolFlag(json['is_online']),
       lastSeen: json['last_seen']?.toString(),
+      lastSeenStatus: _nonEmptyString(json['last_seen_status']),
       isPinned: _parseBoolFlag(json['is_pinned']),
       otherUserId: parsedOtherUserId,
       lastMessageGroupedId: json['last_message_grouped_id']?.toString(),
@@ -1857,6 +1861,7 @@ class Chat {
     int? unreadCountOverride,
     bool? isOnlineOverride,
     String? lastSeenOverride,
+    String? lastSeenStatusOverride,
     String? activeCallId,
   }) {
     final dbCust = PeerCustomization.tryParseJsonString(
@@ -1952,6 +1957,7 @@ class Chat {
       unreadCount: unreadCountOverride ?? model.unreadCount,
       isOnline: isOnlineOverride ?? model.isOnline,
       lastSeen: lastSeenOverride ?? model.lastSeen,
+      lastSeenStatus: lastSeenStatusOverride ?? model.lastSeenStatus,
       isPinned: model.isPinned,
       lastReadInboxMessageId: model.lastReadInboxMessageId,
       lastReadOutboxMessageId: model.lastReadOutboxMessageId,
@@ -2008,6 +2014,7 @@ class Chat {
       unreadCount: drift.Value(unreadCount),
       isOnline: drift.Value(isOnline),
       lastSeen: drift.Value(lastSeen),
+      lastSeenStatus: drift.Value(lastSeenStatus),
       isPinned: drift.Value(isPinned),
       lastReadInboxMessageId: drift.Value(lastReadInboxMessageId),
       lastReadOutboxMessageId: drift.Value(lastReadOutboxMessageId),
@@ -2067,6 +2074,8 @@ class Chat {
     int? unreadCount,
     bool? isOnline,
     String? lastSeen,
+    bool clearLastSeen = false,
+    String? lastSeenStatus,
     bool? isPinned,
     String? otherUserId,
     String? lastMessageGroupedId,
@@ -2152,7 +2161,8 @@ class Chat {
       updatedAt: updatedAt ?? this.updatedAt,
       unreadCount: unreadCount ?? this.unreadCount,
       isOnline: isOnline ?? this.isOnline,
-      lastSeen: lastSeen ?? this.lastSeen,
+      lastSeen: clearLastSeen ? null : (lastSeen ?? this.lastSeen),
+      lastSeenStatus: lastSeenStatus ?? this.lastSeenStatus,
       isPinned: isPinned ?? this.isPinned,
       otherUserId: effectiveOtherUid,
       lastMessageGroupedId: lastMessageGroupedId ?? this.lastMessageGroupedId,
@@ -4399,6 +4409,7 @@ class ChatParticipant {
     String? role,
     bool? isOnline,
     DateTime? lastSeen,
+    bool clearLastSeen = false,
     String? lastSeenStatus,
     bool? isBot,
     bool? isVerified,
@@ -4418,7 +4429,7 @@ class ChatParticipant {
       avatarUrl: avatarUrl ?? this.avatarUrl,
       role: role ?? this.role,
       isOnline: isOnline ?? this.isOnline,
-      lastSeen: lastSeen ?? this.lastSeen,
+      lastSeen: clearLastSeen ? null : (lastSeen ?? this.lastSeen),
       lastSeenStatus: lastSeenStatus ?? this.lastSeenStatus,
       isBot: isBot ?? this.isBot,
       isVerified: isVerified ?? this.isVerified,
@@ -4578,9 +4589,21 @@ class ChatService {
 
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
+        final chat = Chat.fromJson(data['chat']);
+        if (chat.chatType == 'private' &&
+            chat.otherUserId != null &&
+            chat.otherUserId!.isNotEmpty) {
+          PresenceStore.instance.ingest(
+            chat.otherUserId,
+            isOnline: chat.isOnline,
+            lastSeen: chat.lastSeen,
+            lastSeenStatus: chat.lastSeenStatus,
+            isBot: chat.isBot,
+          );
+        }
         return {
           'success': true,
-          'chat': Chat.fromJson(data['chat']),
+          'chat': chat,
           'message': data['message'] ?? 'Chat created successfully',
         };
       } else {
@@ -4633,6 +4656,26 @@ class ChatService {
             }
           }
         }
+        if (chats.isNotEmpty) {
+          PresenceStore.instance.ingestBatch(
+            chats
+                .where(
+                  (c) =>
+                      c.chatType == 'private' &&
+                      c.otherUserId != null &&
+                      c.otherUserId!.isNotEmpty,
+                )
+                .map(
+                  (c) => (
+                    userId: c.otherUserId,
+                    isOnline: c.isOnline,
+                    lastSeen: c.lastSeen,
+                    lastSeenStatus: c.lastSeenStatus,
+                    isBot: c.isBot,
+                  ),
+                ),
+          );
+        }
         return {'success': true, 'chats': chats};
       } else {
         return {
@@ -4669,9 +4712,25 @@ class ChatService {
 
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
+        final chatDetails = ChatDetails.fromJson(data['chat']);
+        if (chatDetails.participants.isNotEmpty) {
+          PresenceStore.instance.ingestBatch(
+            chatDetails.participants
+                .where((p) => p.id.isNotEmpty)
+                .map(
+                  (p) => (
+                    userId: p.id,
+                    isOnline: p.isOnline,
+                    lastSeen: p.lastSeen,
+                    lastSeenStatus: p.lastSeenStatus,
+                    isBot: p.isBot,
+                  ),
+                ),
+          );
+        }
         return {
           'success': true,
-          'chat': ChatDetails.fromJson(data['chat']),
+          'chat': chatDetails,
         };
       } else {
         return {
@@ -7607,10 +7666,26 @@ class ChatService {
       );
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 && data is Map && data['members'] is List) {
-        return (data['members'] as List)
+        final members = (data['members'] as List)
             .whereType<Map>()
             .map((m) => ChatParticipant.fromJson(Map<String, dynamic>.from(m)))
             .toList();
+        if (members.isNotEmpty) {
+          PresenceStore.instance.ingestBatch(
+            members
+                .where((p) => p.id.isNotEmpty)
+                .map(
+                  (p) => (
+                    userId: p.id,
+                    isOnline: p.isOnline,
+                    lastSeen: p.lastSeen,
+                    lastSeenStatus: p.lastSeenStatus,
+                    isBot: p.isBot,
+                  ),
+                ),
+          );
+        }
+        return members;
       }
       return [];
     } catch (e) {
@@ -7986,6 +8061,8 @@ class ChatService {
             : null;
         return {
           'success': true,
+          'delivered_immediately': data['delivered_immediately'] == true,
+          if (data['message'] != null) 'delivered_message': data['message'],
           if (parsed != null) 'scheduled_message': parsed,
         };
       }

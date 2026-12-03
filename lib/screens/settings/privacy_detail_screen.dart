@@ -17,6 +17,47 @@ class PrivacyDetailScreen extends StatefulWidget {
 
   const PrivacyDetailScreen({super.key, required this.field, required this.title});
 
+  /// Maps UI setting field names to backend canonical `rule_type` keys
+  /// stored in `user_privacy_exceptions`.
+  static String canonicalRuleType(String field) {
+    switch (field) {
+      case 'last_seen_visibility':
+      case 'last_seen':
+        return 'last_seen';
+      case 'profile_photo_visibility':
+      case 'profile_photo':
+        return 'profile_photo';
+      case 'phone_number_visibility':
+      case 'phone_number':
+        return 'phone_number';
+      case 'phone_call_privacy':
+      case 'phone_call':
+        return 'phone_call';
+      case 'call_privacy':
+      case 'calls':
+        return 'calls';
+      case 'groups_channels_privacy':
+      case 'groups_channels':
+        return 'groups_channels';
+      case 'bio_visibility':
+      case 'bio':
+        return 'bio';
+      case 'birthday_visibility':
+      case 'birthday':
+        return 'birthday';
+      case 'voice_messages_privacy':
+      case 'voice_messages':
+        return 'voice_messages';
+      case 'messages_privacy':
+      case 'messages':
+        return 'messages';
+      case 'forwarded_messages':
+        return 'forwarded_messages';
+      default:
+        return field;
+    }
+  }
+
   @override
   State<PrivacyDetailScreen> createState() => _PrivacyDetailScreenState();
 }
@@ -26,6 +67,8 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
   List<PrivacyException> _neverExceptions = [];
   bool _loading = true;
 
+  String get _ruleType => PrivacyDetailScreen.canonicalRuleType(widget.field);
+
   @override
   void initState() {
     super.initState();
@@ -34,7 +77,7 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
 
   Future<void> _loadExceptions() async {
     final provider = context.read<PrivacySettingsProvider>();
-    final exceptions = await provider.loadExceptions(widget.field);
+    final exceptions = await provider.loadExceptions(_ruleType);
     if (mounted) {
       setState(() {
         _alwaysExceptions = exceptions.where((e) => e.exceptionType == 'always').toList();
@@ -44,8 +87,7 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
     }
   }
 
-  PrivacyVisibility _currentValue() {
-    final p = context.read<PrivacySettingsProvider>().privacy;
+  PrivacyVisibility _currentValue(PrivacySettings p) {
     switch (widget.field) {
       case 'last_seen_visibility': return p.lastSeenVisibility;
       case 'profile_photo_visibility': return p.profilePhotoVisibility;
@@ -57,14 +99,15 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
       case 'birthday_visibility': return p.birthdayVisibility;
       case 'voice_messages_privacy': return p.voiceMessagesPrivacy;
       case 'messages_privacy': return p.messagesPrivacy;
-      default: return PrivacyVisibility.contacts;
+      default: return PrivacyVisibility.everybody;
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final currentValue = _currentValue();
+    final privacy = context.watch<PrivacySettingsProvider>().privacy;
+    final currentValue = _currentValue(privacy);
 
     return SettingsFloatingScaffold(
       title: widget.title,
@@ -77,6 +120,18 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
               _radioTile(l10n.translate('privacy_contacts'), PrivacyVisibility.contacts, currentValue),
               if (widget.field != 'messages_privacy')
                 _radioTile(l10n.translate('privacy_nobody'), PrivacyVisibility.nobody, currentValue),
+              if (widget.field == 'last_seen_visibility')
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Text(
+                    l10n.translate('privacy_last_seen_hint'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.grey[600],
+                      height: 1.35,
+                    ),
+                  ),
+                ),
 
               const Divider(height: 32),
 
@@ -159,7 +214,7 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
             onPressed: () async {
               await context
                   .read<PrivacySettingsProvider>()
-                  .removeException(e.id, widget.field);
+                  .removeException(e.id, _ruleType);
               _loadExceptions();
             },
           ),
@@ -184,7 +239,7 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
     if (picked == null || !mounted) return;
     final ok = await context
         .read<PrivacySettingsProvider>()
-        .addException(widget.field, picked.id, type);
+        .addException(_ruleType, picked.id, type);
     if (!mounted) return;
     if (ok) {
       await _loadExceptions();

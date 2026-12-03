@@ -101,6 +101,7 @@ import '../../services/account_manager.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/settings_service.dart';
 import '../../services/chat_instant_cache.dart';
+import '../../services/presence_store.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../widgets/chat/contact_picker_sheet.dart';
 import '../../widgets/chat/dm_parity_sheets.dart';
@@ -123,6 +124,7 @@ class PrivateChatScreen extends StatefulWidget {
   final String? initialMessageId;
   final bool? otherUserOnline;
   final DateTime? otherUserLastSeen;
+  final String? otherUserLastSeenStatus;
   final String? otherUserId;
   final Message? initialReplyMessage;
   final String? initialReplyChatId;
@@ -137,6 +139,7 @@ class PrivateChatScreen extends StatefulWidget {
     this.initialMessageId,
     this.otherUserOnline,
     this.otherUserLastSeen,
+    this.otherUserLastSeenStatus,
     this.otherUserId,
     this.initialReplyMessage,
     this.initialReplyChatId,
@@ -222,6 +225,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
   bool _isOtherUserOnline = false;
   DateTime? _otherUserLastSeen;
+  String? _otherUserLastSeenStatus;
   bool _isBot = false;
   bool _isVerified = false;
   BotInfo? _botInfo;
@@ -543,6 +547,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (widget.otherUserLastSeen != null) {
       _otherUserLastSeen = widget.otherUserLastSeen;
     }
+    if (widget.otherUserLastSeenStatus != null &&
+        widget.otherUserLastSeenStatus!.isNotEmpty) {
+      _otherUserLastSeenStatus = widget.otherUserLastSeenStatus;
+    }
     if (widget.initialReplyMessage != null) {
       _replyToMessage = widget.initialReplyMessage;
       _replyToChatId = widget.initialReplyChatId;
@@ -571,6 +579,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                 'private'));
     _otherUserId =
         widget.otherUserId ?? instant?.chat?.otherUserId ?? _otherUserId;
+    if (_otherUserLastSeenStatus == null &&
+        instant?.chat?.lastSeenStatus != null) {
+      _otherUserLastSeenStatus = instant!.chat!.lastSeenStatus;
+    }
+    final livePresence = PresenceStore.instance.get(_otherUserId);
+    if (livePresence != null) {
+      _isOtherUserOnline = livePresence.isOnline;
+      _otherUserLastSeen = livePresence.lastSeenUtc;
+      _otherUserLastSeenStatus = livePresence.lastSeenStatus;
+    }
+    PresenceStore.instance.addListener(_onPresenceStoreChanged);
     _chatName = (instant?.chatDetails?.name.isNotEmpty == true)
         ? instant!.chatDetails!.name
         : (instant?.chat?.name.isNotEmpty == true
@@ -1495,19 +1514,24 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                 setState(() {
                   _isOtherUserOnline = participant.isOnline;
                   _otherUserLastSeen = participant.lastSeen;
+                  _otherUserLastSeenStatus = participant.lastSeenStatus;
                 });
-                final lastSeenIso = participant.lastSeen?.toIso8601String();
+                final lastSeenIso =
+                    participant.lastSeen?.toUtc().toIso8601String();
                 try {
                   await db.updateChatPresence(
                     widget.chatId,
                     otherUserId: participant.id,
                     isOnline: participant.isOnline,
                     lastSeen: lastSeenIso,
+                    lastSeenStatus: participant.lastSeenStatus,
                   );
                   await db.updateUserStatus(
                     participant.id,
                     isOnline: participant.isOnline,
                     lastSeen: lastSeenIso,
+                    lastSeenStatus: participant.lastSeenStatus,
+                    clearLastSeen: participant.lastSeen == null,
                   );
                 } catch (_) {}
                 break;
@@ -2916,38 +2940,33 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
   }
 
+  void _onPresenceStoreChanged() {
+    if (!mounted || _otherUserId == null || _otherUserId!.isEmpty) return;
+    final entry = PresenceStore.instance.get(_otherUserId);
+    if (entry == null) return;
+    if (_isOtherUserOnline == entry.isOnline &&
+        _otherUserLastSeen == entry.lastSeenUtc &&
+        _otherUserLastSeenStatus == entry.lastSeenStatus) {
+      return;
+    }
+    setState(() {
+      _isOtherUserOnline = entry.isOnline;
+      _otherUserLastSeen = entry.lastSeenUtc;
+      _otherUserLastSeenStatus = entry.lastSeenStatus;
+    });
+  }
+
   void _onUserStatusUpdate(WebSocketEvent event) {
     final userId = event.data['user_id']?.toString();
     if (userId != _otherUserId) return;
 
-    if (mounted) {
-      setState(() {
-        _isOtherUserOnline = event.data['is_online'] == true;
-        if (event.data['last_seen'] != null) {
-          _otherUserLastSeen =
-              DateTimeUtils.parseUtcDateTime(event.data['last_seen']);
-        } else if (!_isOtherUserOnline) {
-          _otherUserLastSeen = DateTime.now();
-        }
-      });
-      final lastSeenIso = _otherUserLastSeen?.toIso8601String();
-      try {
-        final db = AppDatabase();
-        db.updateChatPresence(
-          widget.chatId,
-          otherUserId: userId,
-          isOnline: _isOtherUserOnline,
-          lastSeen: lastSeenIso,
-        );
-        if (userId != null) {
-          db.updateUserStatus(
-            userId,
-            isOnline: _isOtherUserOnline,
-            lastSeen: lastSeenIso,
-          );
-        }
-      } catch (_) {}
-    }
+    final updated = PresenceStore.instance.applyWebSocketStatus(event.data);
+    if (updated == null || !mounted) return;
+    setState(() {
+      _isOtherUserOnline = updated.isOnline;
+      _otherUserLastSeen = updated.lastSeenUtc;
+      _otherUserLastSeenStatus = updated.lastSeenStatus;
+    });
   }
 
   Timer? _typingKeepAliveTimer;
@@ -4440,6 +4459,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               _otherUsername != participant.username ||
               _isOtherUserOnline != participant.isOnline ||
               _otherUserLastSeen != participant.lastSeen ||
+              _otherUserLastSeenStatus != participant.lastSeenStatus ||
               _isBot != isBotPeer ||
               _isVerified != isVerifiedPeer;
           if (peerChanged) {
@@ -4450,6 +4470,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               _otherUsername = participant.username;
               _isOtherUserOnline = participant.isOnline;
               _otherUserLastSeen = participant.lastSeen;
+              _otherUserLastSeenStatus = participant.lastSeenStatus;
               _isBot = isBotPeer;
               _isVerified = isVerifiedPeer;
             });
@@ -4471,7 +4492,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               }),
             );
           }
-          final lastSeenIso = participant.lastSeen?.toIso8601String();
+          final lastSeenIso = participant.lastSeen?.toUtc().toIso8601String();
           try {
             final db = AppDatabase();
             unawaited(db.updateChatPresence(
@@ -4479,11 +4500,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               otherUserId: participant.id,
               isOnline: participant.isOnline,
               lastSeen: lastSeenIso,
+              lastSeenStatus: participant.lastSeenStatus,
             ));
             unawaited(db.updateUserStatus(
               participant.id,
               isOnline: participant.isOnline,
               lastSeen: lastSeenIso,
+              lastSeenStatus: participant.lastSeenStatus,
+              clearLastSeen: participant.lastSeen == null,
             ));
           } catch (_) {}
           ProfileInstantCache.instance.prefetchUser(
@@ -5899,6 +5923,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     : null,
                 isOnline: _isReadOnlySystemChat ? false : _isOtherUserOnline,
                 lastSeen: _isReadOnlySystemChat ? null : _otherUserLastSeen,
+                lastSeenStatus:
+                    _isReadOnlySystemChat ? null : _otherUserLastSeenStatus,
                 statusText: _watchingEmoji != null
                     ? context.l10n.translate('chat_watching_emoji', {'emoji': _watchingEmoji!})
                     : (_isTyping
@@ -5946,6 +5972,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                         initialAvatarUrl: resolvedPeerAvatar,
                         isOnline: isSavedChat ? null : _isOtherUserOnline,
                         lastSeen: isSavedChat ? null : _otherUserLastSeen,
+                        lastSeenStatus:
+                            isSavedChat ? null : _otherUserLastSeenStatus,
                         chatId: widget.chatId,
                         heroTag: heroTag,
                         onVoiceCall: isSavedChat ? null : _startVoiceCall,
@@ -7494,6 +7522,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (mounted) unawaited(_loadScheduledCount());
   }
 
+  bool get _canSendWhenOnline =>
+      !_isBot &&
+      !_isReadOnlySystemChat &&
+      _chatType != 'saved' &&
+      (_isOtherUserOnline || _otherUserLastSeen != null);
+
   Future<void> _handleSendLongPress() async {
     final parsedText = _textController.cleanText.trimRight();
     if (parsedText.trim().isEmpty && _attachedFiles.isEmpty) return;
@@ -7501,6 +7535,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       context: context,
       isPrivateChat: _chatType != 'saved',
       isPeerOnline: _isOtherUserOnline,
+      canSendWhenOnline: _canSendWhenOnline,
       showEffectOption: true,
     );
     if (!mounted || choice == null) return;
@@ -7525,6 +7560,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
 
     final entities = _textController.entities;
+    bool deliveredImmediately = false;
     if (_attachedFiles.isNotEmpty) {
       setState(() => _isUploading = true);
       try {
@@ -7535,7 +7571,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           final msgType = isVideo
               ? 'video'
               : (_isImageFile(file.path) ? 'image' : _getMessageTypeFromMimeType(uploadResult.mimeType));
-          await ChatService.createScheduledMessage(
+          final res = await ChatService.createScheduledMessage(
             chatId: widget.chatId,
             content: i == 0 ? parsedText : '',
             messageType: msgType,
@@ -7546,19 +7582,45 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             mediaPayload: uploadResult.toMediaPayload(),
             entities: i == 0 && entities.isNotEmpty ? entities : null,
           );
+          if (res['success'] != true) {
+            if (mounted) {
+              GlassToastService().show(
+                context,
+                res['message']?.toString() ?? 'Не удалось запланировать сообщение',
+                isError: true,
+              );
+            }
+            return;
+          }
+          if (res['delivered_immediately'] == true) {
+            deliveredImmediately = true;
+          }
         }
         _clearAttachedFiles();
       } finally {
         if (mounted) setState(() => _isUploading = false);
       }
     } else {
-      await ChatService.createScheduledMessage(
+      final res = await ChatService.createScheduledMessage(
         chatId: widget.chatId,
         content: parsedText,
         scheduleAt: scheduleAt,
         sendWhenOnline: sendWhenOnline,
         entities: entities.isNotEmpty ? entities : null,
       );
+      if (res['success'] != true) {
+        if (mounted) {
+          GlassToastService().show(
+            context,
+            res['message']?.toString() ?? 'Не удалось запланировать сообщение',
+            isError: true,
+          );
+        }
+        return;
+      }
+      if (res['delivered_immediately'] == true) {
+        deliveredImmediately = true;
+      }
     }
     _suppressDraftSave = true;
     try {
@@ -7586,9 +7648,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (mounted) {
       GlassToastService().show(
         context,
-        sendWhenOnline
-            ? 'Будет отправлено, когда собеседник появится в сети'
-            : 'Сообщение запланировано',
+        deliveredImmediately
+            ? 'Собеседник уже в сети — сообщение отправлено'
+            : (sendWhenOnline
+                ? 'Будет отправлено, когда собеседник появится в сети'
+                : 'Сообщение запланировано'),
       );
     }
   }
@@ -8242,6 +8306,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           initialAvatarUrl: resolvedPeerAvatar,
           isOnline: isSavedChat ? null : _isOtherUserOnline,
           lastSeen: isSavedChat ? null : _otherUserLastSeen,
+          lastSeenStatus: isSavedChat ? null : _otherUserLastSeenStatus,
           chatId: widget.chatId,
           heroTag: heroTag,
           onVoiceCall: isSavedChat ? null : _startVoiceCall,
@@ -8520,6 +8585,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           initialFiles: files,
           isPrivateChat: _chatType != 'saved',
           isPeerOnline: _isOtherUserOnline,
+          canSendWhenOnline: _canSendWhenOnline,
         ),
       ),
     );
@@ -8529,6 +8595,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (result.scheduleAt != null || result.sendWhenOnline) {
       setState(() => _isUploading = true);
       try {
+        bool deliveredImmediately = false;
         for (int i = 0; i < result.files.length; i++) {
           final file = result.files[i];
           final uploadResult = await _fileService.uploadFileChunked(file);
@@ -8542,7 +8609,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                       : _getMessageTypeFromMimeType(uploadResult.mimeType)));
           final caption = result.captionsByPath[file.path] ??
               (i == 0 ? (result.caption ?? '') : '');
-          await ChatService.createScheduledMessage(
+          final res = await ChatService.createScheduledMessage(
             chatId: widget.chatId,
             content: caption,
             messageType: msgType,
@@ -8553,14 +8620,29 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             hasMediaSpoiler: result.hasMediaSpoiler,
             mediaPayload: uploadResult.toMediaPayload(),
           );
+          if (res['success'] != true) {
+            if (mounted) {
+              GlassToastService().show(
+                context,
+                res['message']?.toString() ?? 'Не удалось запланировать медиа',
+                isError: true,
+              );
+            }
+            return;
+          }
+          if (res['delivered_immediately'] == true) {
+            deliveredImmediately = true;
+          }
         }
         unawaited(_loadScheduledCount());
         if (mounted) {
           GlassToastService().show(
             context,
-            result.sendWhenOnline
-                ? 'Будет отправлено при входе в сеть'
-                : 'Медиа запланировано',
+            deliveredImmediately
+                ? 'Собеседник уже в сети — медиа отправлено'
+                : (result.sendWhenOnline
+                    ? 'Будет отправлено при входе в сеть'
+                    : 'Медиа запланировано'),
           );
         }
       } finally {
@@ -9048,6 +9130,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   @override
   void dispose() {
+    PresenceStore.instance.removeListener(_onPresenceStoreChanged);
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     WidgetsBinding.instance.removeObserver(this);
     DeepLinkService.pendingInlinePrefill.removeListener(

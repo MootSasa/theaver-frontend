@@ -27,6 +27,7 @@ class Chats extends Table {
   IntColumn get unreadCount => integer().withDefault(const Constant(0))();
   BoolColumn get isOnline => boolean().withDefault(const Constant(false))();
   TextColumn get lastSeen => text().nullable()();
+  TextColumn get lastSeenStatus => text().nullable()();
   BoolColumn get isPinned => boolean().withDefault(const Constant(false))();
   TextColumn get lastMessageType => text().nullable()();
   BoolColumn get lastMessageIsRound => boolean().withDefault(const Constant(false))();
@@ -289,7 +290,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 16;
+  int get schemaVersion => 17;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -588,6 +589,9 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(
               'CREATE INDEX IF NOT EXISTS idx_messages_chat_topic ON messages(chat_id, topic_id, created_at) WHERE topic_id IS NOT NULL',
             );
+          }
+          if (from < 17) {
+            await _addColumnIfMissing('chats', 'last_seen_status', 'TEXT');
           }
         },
       );
@@ -1130,33 +1134,41 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  /// Обновить статус онлайн и время последнего визита собеседника во всех личных чатах с этим пользователем
+  /// Обновить статус онлайн, время последнего визита (строго UTC) и приблизительный статус во всех личных чатах с пользователем
   Future<void> updateUserStatus(
     String userId, {
     required bool isOnline,
     String? lastSeen,
+    bool clearLastSeen = false,
+    String? lastSeenStatus,
   }) async {
     if (userId.isEmpty) return;
     await ensureInitialized();
+    final Value<String?> lastSeenVal = clearLastSeen
+        ? const Value(null)
+        : (lastSeen != null ? Value(lastSeen) : const Value.absent());
+    final Value<String?> statusVal = lastSeenStatus != null
+        ? Value(lastSeenStatus)
+        : (isOnline ? const Value('online') : const Value.absent());
     await (update(chats)
           ..where((t) =>
               t.chatType.equals('private') & t.otherUserId.equals(userId)))
         .write(
       ChatsCompanion(
         isOnline: Value(isOnline),
-        lastSeen: lastSeen != null
-            ? Value(lastSeen)
-            : (isOnline ? const Value.absent() : Value(DateTime.now().toIso8601String())),
+        lastSeen: lastSeenVal,
+        lastSeenStatus: statusVal,
       ),
     );
   }
 
-  /// Обновить статус онлайн, время последнего визита и otherUserId для конкретного личного чата
+  /// Обновить статус онлайн, время последнего визита (строго UTC), приблизительный статус и otherUserId для конкретного личного чата
   Future<void> updateChatPresence(
     String chatId, {
     String? otherUserId,
     required bool isOnline,
     String? lastSeen,
+    String? lastSeenStatus,
   }) async {
     if (chatId.isEmpty) return;
     await ensureInitialized();
@@ -1167,6 +1179,9 @@ class AppDatabase extends _$AppDatabase {
             : const Value.absent(),
         isOnline: Value(isOnline),
         lastSeen: Value(lastSeen),
+        lastSeenStatus: lastSeenStatus != null
+            ? Value(lastSeenStatus)
+            : (isOnline ? const Value('online') : const Value.absent()),
       ),
     );
   }

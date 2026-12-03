@@ -2173,5 +2173,12 @@
   "app_icon_name_winter_scarf": "冬のマフラー",
   "app_icon_note_winter_scarf": "やさしい雪景色の中、白い毛並みに映えるクランベリー色のマフラー。",
   "app_icon_name_northern_aurora": "オーロラ",
-  "app_icon_note_northern_aurora": "夜空に揺らめくオーロラの波と純白のオコジョ。"
+  "app_icon_note_northern_aurora": "夜空に揺らめくオーロラの波と純白のオコジョ。",
+  "chat_status_bot": "ボット",
+  "chat_status_last_seen_date_time": "最終接続: {month}{day}日 {time}",
+  "chat_status_last_seen_date_year": "最終接続: {date}",
+  "chat_status_last_seen_within_week": "1週間以内に接続",
+  "chat_status_last_seen_within_month": "1か月以内に接続",
+  "chat_status_last_seen_long_time_ago": "かなり前に接続",
+  "privacy_last_seen_hint": "オンライン状態と正確な最終接続時刻の表示範囲を設定します。"
 }

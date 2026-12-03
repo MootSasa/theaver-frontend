@@ -12,6 +12,7 @@ class UserProfileScreen extends StatelessWidget {
   final String? initialAvatarUrl;
   final bool? isOnline;
   final DateTime? lastSeen;
+  final String? lastSeenStatus;
   final String? chatId;
   final String? heroTag;
   final VoidCallback? onVoiceCall;
@@ -27,6 +28,7 @@ class UserProfileScreen extends StatelessWidget {
     this.initialAvatarUrl,
     this.isOnline,
     this.lastSeen,
+    this.lastSeenStatus,
     this.chatId,
     this.heroTag,
     this.onVoiceCall,
@@ -46,6 +48,7 @@ class UserProfileScreen extends StatelessWidget {
       initialAvatarUrl: initialAvatarUrl,
       initialIsOnline: isSelf ? null : isOnline,
       initialLastSeen: isSelf ? null : lastSeen,
+      initialLastSeenStatus: isSelf ? null : lastSeenStatus,
       chatId: chatId,
       heroTag: heroTag ?? (userId.isNotEmpty ? userId : (initialName ?? 'profile')),
       onVoiceCall: isSelf ? null : onVoiceCall,

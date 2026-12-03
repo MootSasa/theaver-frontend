@@ -18,6 +18,7 @@ import 'liquid_glass_provider.dart';
 import 'notification_service.dart';
 import 'notification_settings_provider.dart';
 import 'power_saving_provider.dart';
+import 'presence_store.dart';
 import 'privacy_settings_provider.dart';
 import 'settings_service.dart';
 import 'tiling_layout_controller.dart';
@@ -159,6 +160,7 @@ class AccountSwitchOrchestrator {
 
       liquidGlass?.init();
       unread?.clearForAccountSwitch();
+      PresenceStore.instance.clear();
       if (notif != null) {
         unawaited(notif.reloadForUser());
       }

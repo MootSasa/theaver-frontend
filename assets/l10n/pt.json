@@ -2173,5 +2173,12 @@
   "app_icon_name_winter_scarf": "Cachecol de Inverno",
   "app_icon_note_winter_scarf": "Cachecol aconchegante de oxicoco sob neve suave.",
   "app_icon_name_northern_aurora": "Aurora Boreal",
-  "app_icon_note_northern_aurora": "Ondas suaves de aurora boreal e arminho ártico."
+  "app_icon_note_northern_aurora": "Ondas suaves de aurora boreal e arminho ártico.",
+  "chat_status_bot": "bot",
+  "chat_status_last_seen_date_time": "visto em {day} de {month} às {time}",
+  "chat_status_last_seen_date_year": "visto em {date}",
+  "chat_status_last_seen_within_week": "visto recentemente esta semana",
+  "chat_status_last_seen_within_month": "visto este mês",
+  "chat_status_last_seen_long_time_ago": "visto há muito tempo",
+  "privacy_last_seen_hint": "Controla quem pode ver seu status online e a hora exata do último acesso."
 }

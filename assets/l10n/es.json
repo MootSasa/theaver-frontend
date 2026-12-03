@@ -2173,5 +2173,12 @@
   "app_icon_name_winter_scarf": "Bufanda Invernal",
   "app_icon_note_winter_scarf": "Cálida bufanda arándano sobre pelaje blanco bajo suave nevada.",
   "app_icon_name_northern_aurora": "Aurora Boreal",
-  "app_icon_note_northern_aurora": "Ondas suaves de aurora boreal junto al armiño ártico."
+  "app_icon_note_northern_aurora": "Ondas suaves de aurora boreal junto al armiño ártico.",
+  "chat_status_bot": "bot",
+  "chat_status_last_seen_date_time": "últ. vez el {day} de {month} a las {time}",
+  "chat_status_last_seen_date_year": "últ. vez el {date}",
+  "chat_status_last_seen_within_week": "últ. vez hace unos días",
+  "chat_status_last_seen_within_month": "últ. vez hace unas semanas",
+  "chat_status_last_seen_long_time_ago": "últ. vez hace mucho tiempo",
+  "privacy_last_seen_hint": "Controla quién puede ver tu estado en línea y tu última conexión exacta."
 }

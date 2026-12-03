@@ -2173,5 +2173,12 @@
   "app_icon_name_winter_scarf": "Sciarpa Invernale",
   "app_icon_note_winter_scarf": "Calda sciarpa mirtillo rosso su manto bianco sotto la neve.",
   "app_icon_name_northern_aurora": "Aurora Boreale",
-  "app_icon_note_northern_aurora": "Onde luminose d'aurora boreale con ermellino artico."
+  "app_icon_note_northern_aurora": "Onde luminose d'aurora boreale con ermellino artico.",
+  "chat_status_bot": "bot",
+  "chat_status_last_seen_date_time": "ultimo accesso {day} {month} alle {time}",
+  "chat_status_last_seen_date_year": "ultimo accesso {date}",
+  "chat_status_last_seen_within_week": "ultimo accesso questa settimana",
+  "chat_status_last_seen_within_month": "ultimo accesso questo mese",
+  "chat_status_last_seen_long_time_ago": "ultimo accesso molto tempo fa",
+  "privacy_last_seen_hint": "Controlla chi può vedere il tuo stato online e la data esatta di ultimo accesso."
 }

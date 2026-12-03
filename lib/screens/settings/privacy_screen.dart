@@ -80,12 +80,6 @@ class PrivacyScreen extends StatelessWidget {
                 title: l10n.translate('privacy_section_toggles'),
                 children: [
                   AdaptiveSwitchListTile(
-                    title: Text(l10n.translate('privacy_show_online_status')),
-                    value: p.showOnlineStatus,
-                    onChanged: (v) =>
-                        provider.updatePrivacyField('show_online_status', v),
-                  ),
-                  AdaptiveSwitchListTile(
                     title: Text(l10n.translate('privacy_show_read_receipts')),
                     value: p.showReadReceipts,
                     onChanged: (v) =>

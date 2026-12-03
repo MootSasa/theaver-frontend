@@ -4,6 +4,7 @@ import 'call_models.dart';
 import 'profile_customization.dart';
 import '../services/contacts_service.dart';
 import '../services/peer_customization_cache.dart';
+import '../utils/date_time_utils.dart';
 
 int _parseCommunityInt(dynamic raw, [int fallback = 0]) {
   if (raw == null) return fallback;
@@ -421,6 +422,8 @@ class CommunityMember {
   final String? originalDisplayName;
   final String? avatarUrl;
   final bool isOnline;
+  final DateTime? lastSeen;
+  final String? lastSeenStatus;
   final bool isBot;
   final bool isVerified;
   final List<String> roleIds;
@@ -434,6 +437,8 @@ class CommunityMember {
     this.originalDisplayName,
     this.avatarUrl,
     this.isOnline = false,
+    this.lastSeen,
+    this.lastSeenStatus,
     this.isBot = false,
     this.isVerified = false,
     this.roleIds = const [],
@@ -470,6 +475,7 @@ class CommunityMember {
     if (!cust.isEmpty && userId.isNotEmpty) {
       PeerCustomizationCache.instance.put(userId, cust);
     }
+    final rawStatus = json['last_seen_status']?.toString().trim();
     return CommunityMember(
       userId: userId,
       username: (json['username'] ?? '').toString(),
@@ -479,6 +485,9 @@ class CommunityMember {
           (rawOrigName != null && rawOrigName.isNotEmpty) ? rawOrigName : null,
       avatarUrl: (rawAvatar != null && rawAvatar.isNotEmpty) ? rawAvatar : null,
       isOnline: json['is_online'] == true,
+      lastSeen: DateTimeUtils.parseUtcDateTime(json['last_seen']),
+      lastSeenStatus:
+          (rawStatus != null && rawStatus.isNotEmpty) ? rawStatus : null,
       isBot: json['is_bot'] == true,
       isVerified: json['is_verified'] == true,
       roleIds: parsedRoles,

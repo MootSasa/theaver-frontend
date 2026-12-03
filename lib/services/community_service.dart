@@ -13,6 +13,7 @@ import '../models/community_models.dart';
 import 'auth_service.dart';
 import 'database/app_database.dart';
 import 'notification_service.dart';
+import 'presence_store.dart';
 import 'unread_count_provider.dart';
 
 /// REST client for Theaver Communities (`/api/communities/*`).
@@ -1218,10 +1219,26 @@ class CommunityService {
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data is Map<String, dynamic> && data['members'] is List) {
-          return (data['members'] as List)
+          final members = (data['members'] as List)
               .whereType<Map>()
               .map((m) => CommunityMember.fromJson(Map<String, dynamic>.from(m)))
               .toList();
+          if (members.isNotEmpty) {
+            PresenceStore.instance.ingestBatch(
+              members
+                  .where((m) => m.userId.isNotEmpty)
+                  .map(
+                    (m) => (
+                      userId: m.userId,
+                      isOnline: m.isOnline,
+                      lastSeen: m.lastSeen,
+                      lastSeenStatus: m.lastSeenStatus,
+                      isBot: m.isBot,
+                    ),
+                  ),
+            );
+          }
+          return members;
         }
       }
     } catch (e) {

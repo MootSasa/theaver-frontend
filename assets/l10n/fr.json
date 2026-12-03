@@ -2173,5 +2173,12 @@
   "app_icon_name_winter_scarf": "Écharpe d'Hiver",
   "app_icon_note_winter_scarf": "Douce écharpe canneberge sur pelage blanc sous la neige.",
   "app_icon_name_northern_aurora": "Aurore Boréale",
-  "app_icon_note_northern_aurora": "Vagues douces d'aurore boréale et hermine arctique."
+  "app_icon_note_northern_aurora": "Vagues douces d'aurore boréale et hermine arctique.",
+  "chat_status_bot": "bot",
+  "chat_status_last_seen_date_time": "vu le {day} {month} à {time}",
+  "chat_status_last_seen_date_year": "vu le {date}",
+  "chat_status_last_seen_within_week": "vu cette semaine",
+  "chat_status_last_seen_within_month": "vu ce mois-ci",
+  "chat_status_last_seen_long_time_ago": "vu il y a longtemps",
+  "privacy_last_seen_hint": "Contrôle qui peut voir votre statut en ligne et votre heure de dernière connexion."
 }

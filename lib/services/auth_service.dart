@@ -22,6 +22,7 @@ import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'deep_link_service.dart';
 import 'draft_service.dart';
+import 'presence_store.dart';
 import 'websocket_service.dart';
 import 'notification_service.dart';
 import 'session_bootstrap_coordinator.dart';
@@ -416,6 +417,7 @@ class AuthService {
       try {
         WebSocketService().disconnect();
       } catch (_) {}
+      PresenceStore.instance.clear();
 
       // Grab token & current account info before wiping
       final token = await getToken();

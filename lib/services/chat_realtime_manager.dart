@@ -6,7 +6,6 @@ import 'package:uuid/uuid.dart';
 
 import '../models/community_models.dart';
 import '../models/profile_customization.dart';
-import '../utils/date_time_utils.dart';
 import 'auth_service.dart';
 import 'chat_instant_cache.dart';
 import 'chat_service.dart';
@@ -15,6 +14,7 @@ import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'notification_service.dart';
 import 'peer_customization_cache.dart';
+import 'presence_store.dart';
 import 'profile_instant_cache.dart';
 import 'sync_service.dart';
 import 'unread_count_provider.dart';
@@ -426,18 +426,21 @@ class ChatRealtimeManager {
         break;
 
       case WebSocketEventType.userStatus:
-        final statusUserId = event.data['user_id']?.toString();
-        final statusIsOnline = event.data['is_online'] == true;
-        final statusLastSeen = event.data['last_seen'] != null
-            ? DateTimeUtils.parseUtcDateTime(event.data['last_seen'])
-                ?.toIso8601String()
-            : (statusIsOnline ? null : DateTime.now().toIso8601String());
-        if (statusUserId != null) {
+        final updated = PresenceStore.instance.applyWebSocketStatus(event.data);
+        if (updated != null) {
+          ProfileInstantCache.instance.updateUserPresence(
+            updated.userId,
+            isOnline: updated.isOnline,
+            lastSeenUtc: updated.lastSeenUtc,
+            lastSeenStatus: updated.lastSeenStatus,
+          );
           try {
             await AppDatabase().updateUserStatus(
-              statusUserId,
-              isOnline: statusIsOnline,
-              lastSeen: statusLastSeen,
+              updated.userId,
+              isOnline: updated.isOnline,
+              lastSeen: updated.lastSeenIsoUtc,
+              clearLastSeen: updated.lastSeenUtc == null,
+              lastSeenStatus: updated.lastSeenStatus,
             );
           } catch (_) {}
         }

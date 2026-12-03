@@ -149,13 +149,19 @@ class ChatListTileItem extends StatelessWidget {
 
     final Widget fallbackIcon = _buildFallbackIcon();
 
+    final bool showSelectionBadge = isSelectMode && isSelected;
+    final bool showCallBadge = chat.hasActiveCall && !showSelectionBadge;
+    final bool showOnlineBadge =
+        isPrivateChat && !chat.isBot && !showSelectionBadge && !showCallBadge;
+
     final Widget baseAvatarWidget = isPrivateChat
         ? AvatarWithStatus(
             userId: chat.otherUserId,
             avatarUrl: effectiveAvatarUrl,
             name: effectiveDisplayName,
             radius: avatarRadius,
-            isOnline: isSelectMode ? false : chat.isOnline,
+            isOnline: showOnlineBadge ? chat.isOnline : false,
+            watchPresence: showOnlineBadge,
             decorationOverride: effectiveCust?.avatarDecoration,
             showDecoration: true,
             animateDecoration: false,
@@ -206,71 +212,24 @@ class ChatListTileItem extends StatelessWidget {
           )
         : baseAvatarWidget;
 
-    final Widget leadingWidget = Stack(
-      clipBehavior: Clip.none,
-      children: [
-        AnimatedScale(
-          scale: (isSelectMode && isSelected) ? 0.92 : 1.0,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          child: avatarWidget,
-        ),
-        if (chat.hasActiveCall && !(isSelectMode && isSelected))
-          Positioned(
-            right: -2,
-            bottom: -2,
-            child: IgnorePointer(
-              child: Container(
-                width: 16,
-                height: 16,
-                decoration: BoxDecoration(
-                  color: primaryColor,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: theme.scaffoldBackgroundColor,
-                    width: 1.5,
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: const iconoir.SoundHigh(
-                  width: 10,
-                  height: 10,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-          ),
-        Positioned(
-          right: -1,
-          bottom: -1,
-          child: IgnorePointer(
-            child: AnimatedScale(
-              scale: (isSelectMode && isSelected) ? 1.0 : 0.0,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutBack,
-              child: Container(
-                width: 20,
-                height: 20,
-                decoration: BoxDecoration(
-                  color: primaryColor,
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: theme.scaffoldBackgroundColor,
-                    width: 2,
-                  ),
-                ),
-                child: const Center(
-                  child: iconoir.Check(
-                    color: Colors.white,
-                    width: 12,
-                    height: 12,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+    final bool hasOverflowingAvatarFrame = chat.hasActiveCall ||
+        isCommunity ||
+        (isPrivateChat && effectiveCust?.avatarDecoration != null);
+
+    final Widget scaledAvatar = AnimatedScale(
+      scale: showSelectionBadge ? 0.92 : 1.0,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      child: avatarWidget,
+    );
+
+    final Widget leadingWidget = _ChatTileOverlayBadge(
+      avatar: scaledAvatar,
+      size: avatarRadius * 2,
+      clipToCircle: !hasOverflowingAvatarFrame,
+      showSelectionBadge: showSelectionBadge,
+      showCallBadge: showCallBadge,
+      accentColor: primaryColor,
     );
 
     final themeExt = theme.extension<TheavThemeExtension>();
@@ -1124,6 +1083,135 @@ class _ActiveCallAvatarRingState extends State<_ActiveCallAvatarRing>
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Animates selection checkmark and active-call badges using the shared
+/// transparent subtractive [AvatarCutoutBadgeHost] (no opaque border rings).
+class _ChatTileOverlayBadge extends StatefulWidget {
+  final Widget avatar;
+  final double size;
+  final bool clipToCircle;
+  final bool showSelectionBadge;
+  final bool showCallBadge;
+  final Color accentColor;
+
+  const _ChatTileOverlayBadge({
+    required this.avatar,
+    required this.size,
+    required this.clipToCircle,
+    required this.showSelectionBadge,
+    required this.showCallBadge,
+    required this.accentColor,
+  });
+
+  @override
+  State<_ChatTileOverlayBadge> createState() => _ChatTileOverlayBadgeState();
+}
+
+class _ChatTileOverlayBadgeState extends State<_ChatTileOverlayBadge>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _animation;
+
+  // Remembers which overlay badge was last shown so reverse animation
+  // shrinks out the same icon smoothly.
+  bool _lastWasSelection = false;
+
+  bool get _hasOverlay => widget.showSelectionBadge || widget.showCallBadge;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastWasSelection = widget.showSelectionBadge;
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 200),
+      value: _hasOverlay ? 1.0 : 0.0,
+    );
+    _animation = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChatTileOverlayBadge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.showSelectionBadge) {
+      _lastWasSelection = true;
+    } else if (widget.showCallBadge) {
+      _lastWasSelection = false;
+    }
+    if (_hasOverlay) {
+      if (_controller.status != AnimationStatus.forward &&
+          _controller.value < 1.0) {
+        _controller.forward();
+      }
+    } else {
+      if (_controller.status != AnimationStatus.reverse &&
+          _controller.value > 0.0) {
+        _controller.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isSelection =
+        widget.showSelectionBadge || (!_hasOverlay && _lastWasSelection);
+    final double diameter = isSelection ? 18.0 : 16.0;
+    final double gap = isSelection ? 2.2 : 2.0;
+
+    final Widget badge = isSelection
+        ? Container(
+            key: const ValueKey('avatar_selection_badge'),
+            decoration: BoxDecoration(
+              color: widget.accentColor,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: const iconoir.Check(
+              color: Colors.white,
+              width: 11,
+              height: 11,
+            ),
+          )
+        : Container(
+            key: const ValueKey('avatar_active_call_badge'),
+            decoration: BoxDecoration(
+              color: widget.accentColor,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: const iconoir.SoundHigh(
+              width: 10,
+              height: 10,
+              color: Colors.white,
+            ),
+          );
+
+    return AnimatedBuilder(
+      animation: _animation,
+      builder: (context, _) {
+        return AvatarCutoutBadgeHost(
+          avatar: widget.avatar,
+          size: widget.size,
+          clipToCircle: widget.clipToCircle,
+          badgeDiameter: diameter,
+          gap: gap,
+          progress: _animation.value,
+          badge: badge,
+        );
+      },
     );
   }
 }

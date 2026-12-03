@@ -2183,5 +2183,12 @@
   "app_icon_name_winter_scarf": "Winter Scarf",
   "app_icon_note_winter_scarf": "Cozy cranberry scarf over a snowy coat and gentle snowfall.",
   "app_icon_name_northern_aurora": "Aurora",
-  "app_icon_note_northern_aurora": "Flowing emerald ribbons of northern lights and an arctic ermine."
+  "app_icon_note_northern_aurora": "Flowing emerald ribbons of northern lights and an arctic ermine.",
+  "chat_status_bot": "bot",
+  "chat_status_last_seen_date_time": "last seen {day} {month} at {time}",
+  "chat_status_last_seen_date_year": "last seen {date}",
+  "chat_status_last_seen_within_week": "last seen within a week",
+  "chat_status_last_seen_within_month": "last seen within a month",
+  "chat_status_last_seen_long_time_ago": "last seen a long time ago",
+  "privacy_last_seen_hint": "Controls who can see your online status and exact last seen time. Restricted users only see an approximate status."
 }

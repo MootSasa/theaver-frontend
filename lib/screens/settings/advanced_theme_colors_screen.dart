@@ -880,6 +880,7 @@ class _IncomingBubbleMicroPreview extends StatelessWidget {
                 name: 'Александр',
                 radius: 14,
                 isOnline: true,
+                ignoreConnectionState: true,
               ),
               const SizedBox(width: 6),
               Container(
@@ -1355,6 +1356,7 @@ class _BadgesMicroPreview extends StatelessWidget {
                   name: 'T',
                   radius: 20,
                   isOnline: true,
+                  ignoreConnectionState: true,
                   backgroundColor: p.primary,
                 ),
                 const SizedBox(width: 10),

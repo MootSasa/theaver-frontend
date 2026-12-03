@@ -2183,5 +2183,12 @@
   "app_icon_name_winter_scarf": "Зимний шарф",
   "app_icon_note_winter_scarf": "Тёплый клюквенный шарф на белой шубке и мягкий снегопад.",
   "app_icon_name_northern_aurora": "Север. сияние",
-  "app_icon_note_northern_aurora": "Мягкие волны полярного сияния и арктическая белая ласка."
+  "app_icon_note_northern_aurora": "Мягкие волны полярного сияния и арктическая белая ласка.",
+  "chat_status_bot": "бот",
+  "chat_status_last_seen_date_time": "был(а) {day} {month} в {time}",
+  "chat_status_last_seen_date_year": "был(а) {date}",
+  "chat_status_last_seen_within_week": "был(а) на этой неделе",
+  "chat_status_last_seen_within_month": "был(а) в этом месяце",
+  "chat_status_last_seen_long_time_ago": "был(а) давно",
+  "privacy_last_seen_hint": "Управляет видимостью статуса «в сети» и точного времени последнего визита. Ограниченные пользователи увидят только приблизительный статус."
 }
