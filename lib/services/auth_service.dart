@@ -381,6 +381,7 @@ class AuthService {
             'requires_2fa': data['requires_2fa'] == true,
             'temp_2fa_token': data['temp_2fa_token'],
             'has_recovery_email': data['has_recovery_email'] == true,
+            'password_hint': data['password_hint']?.toString(),
             'error': data['error'],
             'message': data['message'] ?? 'Login failed',
           };
@@ -391,6 +392,7 @@ class AuthService {
           'requires_2fa': data['requires_2fa'] == true,
           'temp_2fa_token': data['temp_2fa_token'],
           'has_recovery_email': data['has_recovery_email'] == true,
+          'password_hint': data['password_hint']?.toString(),
           'error': data['error'],
           'message': data['requires_2fa'] == true
               ? (data['message'] ?? 'Two-factor authentication password required')
@@ -2070,6 +2072,7 @@ class AuthService {
       return {
         'statusCode': response.statusCode,
         'status': data['status']?.toString() ?? 'expired',
+        'password_hint': data['password_hint']?.toString(),
         'auth_token': data['auth_token']?.toString(),
         'token': data['token']?.toString(),
         'device_id': data['device_id']?.toString(),
@@ -2483,6 +2486,7 @@ class AuthService {
         'masked_email': data['masked_email']?.toString(),
         'requires_2fa': data['requires_2fa'] == true,
         'has_recovery_email': data['has_recovery_email'] == true,
+        'password_hint': data['password_hint']?.toString(),
         'prefill': prefill,
         'error': data['error']?.toString(),
         'message': data['message']?.toString(),

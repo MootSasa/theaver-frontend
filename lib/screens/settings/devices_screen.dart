@@ -13,18 +13,18 @@ import 'package:iconoir_flutter/regular/map_pin.dart';
 import 'package:iconoir_flutter/regular/clock.dart';
 import 'package:iconoir_flutter/regular/timer.dart';
 import 'package:iconoir_flutter/regular/refresh.dart';
-import 'package:iconoir_flutter/regular/nav_arrow_right.dart';
 import 'package:iconoir_flutter/regular/check.dart';
-import 'package:iconoir_flutter/regular/info_circle.dart';
+import 'package:iconoir_flutter/regular/qr_code.dart' as iconoir_qr;
 
 import '../../l10n/app_localizations.dart';
 import '../../services/account_manager.dart';
 import '../../services/auth_service.dart';
 import '../../services/deep_link_service.dart';
+import '../../services/glass_toast_service.dart';
 import '../../config/app_config.dart';
 import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/privacy/privacy_visual_tokens.dart';
 import '../../widgets/settings/settings_floating_header.dart';
-import '../../widgets/settings/settings_group.dart';
 import '../../utils/swipe_back_route.dart';
 import '../auth/login_screen.dart';
 
@@ -436,58 +436,49 @@ class _DevicesScreenState extends State<DevicesScreen> {
     showTheavModalSheet<void>(
       context: context,
       title: l10n.translate('devices_auto_terminate_title'),
-      padding: const EdgeInsets.fromLTRB(0, 8, 0, 14),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       builder: (ctx) {
-        return SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ...options.map((opt) {
-                final days = opt['days'] as int;
-                final label = opt['label'] as String;
-                final isSelected = _sessionsTTLDays == days;
-
-                return ListTile(
-                  title: Text(label),
-                  trailing: isSelected
-                      ? Check(
-                          width: 20,
-                          height: 20,
-                          color: Theme.of(context).primaryColor,
-                        )
-                      : null,
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    HapticFeedback.lightImpact();
-                    final prevDays = _sessionsTTLDays;
-                    setState(() {
-                      _sessionsTTLDays = days;
-                    });
-                    final success = await AuthService.setSessionsTTL(days);
-                    if (!mounted) return;
-                    if (success) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(l10n.translate('settings_saved')),
-                        ),
-                      );
-                    } else {
-                      setState(() {
-                        _sessionsTTLDays = prevDays;
-                      });
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(l10n.translate('common_error')),
-                          backgroundColor: Colors.red,
-                        ),
-                      );
-                    }
-                  },
-                );
-              }),
-            ],
-          ),
+        return TheavInsetGroup(
+          margin: EdgeInsets.zero,
+          dividerIndent: 16,
+          children: [
+            for (final opt in options)
+              TheavListRow(
+                title: opt['label'] as String,
+                trailing: TheavCheckCircle(
+                  selected: _sessionsTTLDays == (opt['days'] as int),
+                  size: 22,
+                ),
+                onTap: () async {
+                  final days = opt['days'] as int;
+                  Navigator.pop(ctx);
+                  final prevDays = _sessionsTTLDays;
+                  setState(() => _sessionsTTLDays = days);
+                  final success = await AuthService.setSessionsTTL(days);
+                  if (!mounted) return;
+                  if (success) {
+                    GlassToastService().show(
+                      context,
+                      l10n.translate('settings_saved'),
+                      iconWidget: Check(
+                        width: 16,
+                        height: 16,
+                        color: PrivacyPastelPalette.resolve(
+                          context,
+                          PrivacyTone.mint,
+                        ).foreground,
+                      ),
+                    );
+                  } else {
+                    setState(() => _sessionsTTLDays = prevDays);
+                    GlassToastService().showError(
+                      context,
+                      l10n.translate('common_error'),
+                    );
+                  }
+                },
+              ),
+          ],
         );
       },
     );
@@ -613,13 +604,13 @@ class _DevicesScreenState extends State<DevicesScreen> {
     return ListView(
       padding: EdgeInsets.only(
         top: SettingsFloatingHeader.topClearanceOf(context) + 8,
-        bottom: 24,
+        bottom: 32,
       ),
       children: [
         // Current Device Group
         if (currentSession != null) ...[
-          SettingsGroup(
-            title: l10n.translate('devices_this_device'),
+          TheavInsetGroup(
+            header: l10n.translate('devices_this_device'),
             children: [
               _buildSessionTile(
                 session: currentSession,
@@ -631,63 +622,28 @@ class _DevicesScreenState extends State<DevicesScreen> {
           ),
         ],
 
-        // Link Desktop / Web Device Group
-        SettingsGroup(
-          title: l10n.translate('devices_link_section'),
+        // Link Desktop / Web Device & Auto-Terminate TTL Group
+        TheavInsetGroup(
+          header: l10n.translate('devices_link_section'),
           children: [
-            ListTile(
-              leading: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primaryContainer.withOpacity(0.5),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                alignment: Alignment.center,
-                child: Icon(
-                  Icons.qr_code_2,
-                  size: 22,
-                  color: theme.colorScheme.primary,
-                ),
+            TheavListRow(
+              leading: const PrivacyIconBadge(
+                icon: iconoir_qr.QrCode(),
+                tone: PrivacyTone.sky,
               ),
-              title: Text(l10n.translate('devices_link_desktop_title')),
-              subtitle: Text(l10n.translate('devices_link_desktop_subtitle')),
-              trailing: NavArrowRight(
-                width: 18,
-                height: 18,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+              title: l10n.translate('devices_link_desktop_title'),
+              subtitle: l10n.translate('devices_link_desktop_subtitle'),
+              showChevron: true,
               onTap: _showLinkDeviceSheet,
             ),
-          ],
-        ),
-
-        // Session Auto-Termination TTL Group
-        SettingsGroup(
-          title: l10n.translate('devices_auto_terminate_section'),
-          children: [
-            ListTile(
-              leading: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primaryContainer.withOpacity(0.5),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                alignment: Alignment.center,
-                child: Timer(
-                  width: 22,
-                  height: 22,
-                  color: theme.colorScheme.primary,
-                ),
+            TheavListRow(
+              leading: const PrivacyIconBadge(
+                icon: Timer(),
+                tone: PrivacyTone.lilac,
               ),
-              title: Text(l10n.translate('devices_auto_terminate_title')),
-              subtitle: Text(_formatTTLString(_sessionsTTLDays)),
-              trailing: NavArrowRight(
-                width: 18,
-                height: 18,
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+              title: l10n.translate('devices_auto_terminate_title'),
+              valueText: _formatTTLString(_sessionsTTLDays),
+              showChevron: true,
               onTap: _showTTLDialog,
             ),
           ],
@@ -695,71 +651,42 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
         // Other Sessions Group
         if (otherSessions.isNotEmpty) ...[
-          SettingsGroup(
-            title: l10n.translate('devices_other_sessions'),
+          TheavInsetGroup(
+            header: l10n.translate('devices_other_sessions'),
+            footer: l10n.translate('devices_info_description'),
             children: [
-              ListTile(
-                leading: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: Colors.red.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  alignment: Alignment.center,
-                  child: const LogOut(
-                    width: 22,
-                    height: 22,
-                    color: Colors.red,
-                  ),
+              TheavListRow(
+                leading: const PrivacyIconBadge(
+                  icon: LogOut(),
+                  tone: PrivacyTone.rose,
                 ),
-                title: Text(
-                  l10n.translate('devices_terminate_all_short'),
-                  style: const TextStyle(
-                    color: Colors.red,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+                title: l10n.translate('devices_terminate_all_short'),
+                isDestructive: true,
                 onTap: _handleTerminateOthers,
               ),
-              ...otherSessions.map((session) => _buildSessionTile(
-                session: session,
-                isCurrent: false,
-                onRename: () => _handleRename(session),
-                onLogout: () => _handleLogout(session.id, session.deviceId),
-              )),
+              ...otherSessions.map(
+                (session) => _buildSessionTile(
+                  session: session,
+                  isCurrent: false,
+                  onRename: () => _handleRename(session),
+                  onLogout: () => _handleLogout(session.id, session.deviceId),
+                ),
+              ),
             ],
           ),
-        ],
-
-        // Security Info Group
-        SettingsGroup(
-          title: l10n.translate('devices_info_title'),
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  InfoCircle(
-                    width: 22,
-                    height: 22,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      l10n.translate('devices_info_description'),
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
+        ] else ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(32, 8, 32, 0),
+            child: Text(
+              l10n.translate('devices_info_description'),
+              style: TextStyle(
+                color: context.theav.subtext,
+                fontSize: 12.5,
+                height: 1.38,
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ],
     );
   }
@@ -939,32 +866,34 @@ class DeviceSessionTile extends StatelessWidget {
         ? '$appName • $osText'
         : osText;
 
-    final iconColor = isCurrent
-        ? theme.colorScheme.onPrimaryContainer
-        : theme.colorScheme.onSurfaceVariant;
+    final mintTone = PrivacyPastelPalette.resolve(context, PrivacyTone.mint);
+    final skyTone = PrivacyPastelPalette.resolve(context, PrivacyTone.sky);
+    final peachTone = PrivacyPastelPalette.resolve(context, PrivacyTone.peach);
+    final badgeTone = isCurrent ? mintTone : skyTone;
 
     return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       leading: Container(
-        width: 44,
-        height: 44,
+        width: 38,
+        height: 38,
         decoration: BoxDecoration(
-          color: isCurrent
-              ? theme.colorScheme.primaryContainer
-              : theme.colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
+          color: badgeTone.surface,
+          borderRadius: BorderRadius.circular(11),
         ),
         alignment: Alignment.center,
         child: iconBuilder != null
-            ? iconBuilder!(session.deviceType, iconColor)
-            : Icon(Icons.devices, color: iconColor, size: 22),
+            ? iconBuilder!(session.deviceType, badgeTone.foreground)
+            : Laptop(width: 20, height: 20, color: badgeTone.foreground),
       ),
       title: Row(
         children: [
           Expanded(
             child: Text(
               session.deviceName,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: isCurrent ? FontWeight.bold : FontWeight.w500,
+              style: TextStyle(
+                color: context.theav.onSurface,
+                fontSize: 15.5,
+                fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w500,
               ),
               overflow: TextOverflow.ellipsis,
             ),
@@ -972,15 +901,16 @@ class DeviceSessionTile extends StatelessWidget {
           if (!session.isOfficialClient)
             Container(
               margin: const EdgeInsets.only(left: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: theme.colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(10),
+                color: peachTone.surface,
+                borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
                 l10n.translate('devices_custom_client_badge'),
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSecondaryContainer,
+                style: TextStyle(
+                  color: peachTone.foreground,
+                  fontSize: 11,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -990,14 +920,15 @@ class DeviceSessionTile extends StatelessWidget {
               margin: const EdgeInsets.only(left: 8),
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: theme.colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(10),
+                color: mintTone.surface,
+                borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
                 l10n.translate('devices_active_now'),
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.primary,
-                  fontWeight: FontWeight.bold,
+                style: TextStyle(
+                  color: mintTone.foreground,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),

@@ -243,6 +243,7 @@ class _LoginScreenState extends State<LoginScreen> {
       final choice = await _showTwoFactorSheet(
         allowEmailReset: true,
         hasRecoveryEmail: res['has_recovery_email'] == true,
+        passwordHint: res['password_hint']?.toString(),
         usernameOrEmail: identifier,
         passwordForReset: password,
       );
@@ -287,12 +288,15 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<Map<String, dynamic>?> _showTwoFactorSheet({
     bool allowEmailReset = false,
     bool hasRecoveryEmail = false,
+    String? passwordHint,
     String? usernameOrEmail,
     String? passwordForReset,
   }) async {
     final l10n = context.l10n;
     final ctrl = TextEditingController();
     bool useRecoveryCode = false;
+    bool obscurePassword = true;
+    final trimmedHint = (passwordHint ?? '').trim();
 
     final result = await showTheavCompactModalCard<Map<String, dynamic>>(
       context: context,
@@ -316,6 +320,22 @@ class _LoginScreenState extends State<LoginScreen> {
                     style: TextStyle(fontSize: 14, color: palette.subtext),
                   ),
                 ),
+                if (!useRecoveryCode && trimmedHint.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Text(
+                      sheetL10n
+                          .translate('auth_2fa_hint_line')
+                          .replaceAll('{hint}', trimmedHint),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: palette.primary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TheavInsetGroup(
                   margin: EdgeInsets.zero,
@@ -323,7 +343,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     TheavInlineTextField(
                       controller: ctrl,
                       autofocus: true,
-                      obscureText: !useRecoveryCode,
+                      obscureText: !useRecoveryCode && obscurePassword,
                       placeholder: useRecoveryCode
                           ? sheetL10n.translate('auth_2fa_backup_code_label')
                           : sheetL10n.translate('security_2fa_password_label'),
@@ -332,6 +352,25 @@ class _LoginScreenState extends State<LoginScreen> {
                         height: 19,
                         color: palette.subtext,
                       ),
+                      suffix: !useRecoveryCode
+                          ? GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => setSheetState(
+                                () => obscurePassword = !obscurePassword,
+                              ),
+                              child: obscurePassword
+                                  ? iconoir.Eye(
+                                      width: 19,
+                                      height: 19,
+                                      color: palette.subtext,
+                                    )
+                                  : iconoir.EyeClosed(
+                                      width: 19,
+                                      height: 19,
+                                      color: palette.subtext,
+                                    ),
+                            )
+                          : null,
                       onSubmitted: (v) {
                         if (v.trim().isNotEmpty) {
                           Navigator.of(sheetCtx).pop({
@@ -572,7 +611,9 @@ class _LoginScreenState extends State<LoginScreen> {
     if (status == 'awaiting_2fa' && !_qrAwaiting2faHandled) {
       _qrAwaiting2faHandled = true;
       _qrPollTimer?.cancel();
-      final choice = await _showTwoFactorSheet();
+      final choice = await _showTwoFactorSheet(
+        passwordHint: res['password_hint']?.toString(),
+      );
       if (!mounted) return;
       if (choice == null || (choice['value']?.toString() ?? '').isEmpty) {
         _qrAwaiting2faHandled = false;
@@ -885,7 +926,9 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     if (status == 'awaiting_2fa') {
-      final choice = await _showTwoFactorSheet();
+      final choice = await _showTwoFactorSheet(
+        passwordHint: res['password_hint']?.toString(),
+      );
       if (mounted && choice != null) {
         final val = choice['value']?.toString() ?? '';
         if (val.isNotEmpty) {

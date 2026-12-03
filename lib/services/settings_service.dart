@@ -1501,27 +1501,47 @@ enum PrivacyVisibility {
           orElse: () => PrivacyVisibility.contacts);
 }
 
+/// Счётчик исключений для одного правила приватности
+class PrivacyExceptionCount {
+  final int always;
+  final int never;
+
+  const PrivacyExceptionCount({this.always = 0, this.never = 0});
+
+  int get total => always + never;
+
+  factory PrivacyExceptionCount.fromJson(Map<String, dynamic> json) =>
+      PrivacyExceptionCount(
+        always: (json['always'] as num?)?.toInt() ?? 0,
+        never: (json['never'] as num?)?.toInt() ?? 0,
+      );
+}
+
 /// Расширенные настройки приватности
 class PrivacySettings {
   final PrivacyVisibility lastSeenVisibility;
   final PrivacyVisibility profilePhotoVisibility;
   final PrivacyVisibility phoneNumberVisibility;
+  final PrivacyVisibility phoneDiscovery; // everybody / contacts
   final PrivacyVisibility phoneCallPrivacy;
   final PrivacyVisibility callPrivacy;
   final PrivacyVisibility groupsChannelsPrivacy;
   final PrivacyVisibility bioVisibility;
   final PrivacyVisibility birthdayVisibility;
-  final PrivacyVisibility forwardedMessages; // everybody=show sender, nobody=anonymous
+  final PrivacyVisibility forwardedMessages; // everybody / contacts / nobody
   final PrivacyVisibility voiceMessagesPrivacy;
   final PrivacyVisibility messagesPrivacy; // everybody / contacts
+  final int defaultMessageAutoDeleteTime; // seconds: 0, 86400, 604800, 2592000
   final bool showOnlineStatus;
   final bool showReadReceipts;
+  final Map<String, PrivacyExceptionCount> exceptionCounts;
 
   const PrivacySettings({
     this.lastSeenVisibility = PrivacyVisibility.everybody,
     this.profilePhotoVisibility = PrivacyVisibility.everybody,
     this.phoneNumberVisibility = PrivacyVisibility.contacts,
-    this.phoneCallPrivacy = PrivacyVisibility.contacts,
+    this.phoneDiscovery = PrivacyVisibility.everybody,
+    this.phoneCallPrivacy = PrivacyVisibility.everybody,
     this.callPrivacy = PrivacyVisibility.everybody,
     this.groupsChannelsPrivacy = PrivacyVisibility.everybody,
     this.bioVisibility = PrivacyVisibility.everybody,
@@ -1529,14 +1549,17 @@ class PrivacySettings {
     this.forwardedMessages = PrivacyVisibility.everybody,
     this.voiceMessagesPrivacy = PrivacyVisibility.everybody,
     this.messagesPrivacy = PrivacyVisibility.everybody,
+    this.defaultMessageAutoDeleteTime = 0,
     this.showOnlineStatus = true,
     this.showReadReceipts = true,
+    this.exceptionCounts = const {},
   });
 
   PrivacySettings copyWith({
     PrivacyVisibility? lastSeenVisibility,
     PrivacyVisibility? profilePhotoVisibility,
     PrivacyVisibility? phoneNumberVisibility,
+    PrivacyVisibility? phoneDiscovery,
     PrivacyVisibility? phoneCallPrivacy,
     PrivacyVisibility? callPrivacy,
     PrivacyVisibility? groupsChannelsPrivacy,
@@ -1545,46 +1568,89 @@ class PrivacySettings {
     PrivacyVisibility? forwardedMessages,
     PrivacyVisibility? voiceMessagesPrivacy,
     PrivacyVisibility? messagesPrivacy,
+    int? defaultMessageAutoDeleteTime,
     bool? showOnlineStatus,
     bool? showReadReceipts,
+    Map<String, PrivacyExceptionCount>? exceptionCounts,
   }) =>
       PrivacySettings(
         lastSeenVisibility: lastSeenVisibility ?? this.lastSeenVisibility,
-        profilePhotoVisibility: profilePhotoVisibility ?? this.profilePhotoVisibility,
-        phoneNumberVisibility: phoneNumberVisibility ?? this.phoneNumberVisibility,
+        profilePhotoVisibility:
+            profilePhotoVisibility ?? this.profilePhotoVisibility,
+        phoneNumberVisibility:
+            phoneNumberVisibility ?? this.phoneNumberVisibility,
+        phoneDiscovery: phoneDiscovery ?? this.phoneDiscovery,
         phoneCallPrivacy: phoneCallPrivacy ?? this.phoneCallPrivacy,
         callPrivacy: callPrivacy ?? this.callPrivacy,
-        groupsChannelsPrivacy: groupsChannelsPrivacy ?? this.groupsChannelsPrivacy,
+        groupsChannelsPrivacy:
+            groupsChannelsPrivacy ?? this.groupsChannelsPrivacy,
         bioVisibility: bioVisibility ?? this.bioVisibility,
         birthdayVisibility: birthdayVisibility ?? this.birthdayVisibility,
         forwardedMessages: forwardedMessages ?? this.forwardedMessages,
-        voiceMessagesPrivacy: voiceMessagesPrivacy ?? this.voiceMessagesPrivacy,
+        voiceMessagesPrivacy:
+            voiceMessagesPrivacy ?? this.voiceMessagesPrivacy,
         messagesPrivacy: messagesPrivacy ?? this.messagesPrivacy,
+        defaultMessageAutoDeleteTime:
+            defaultMessageAutoDeleteTime ?? this.defaultMessageAutoDeleteTime,
         showOnlineStatus: showOnlineStatus ?? this.showOnlineStatus,
         showReadReceipts: showReadReceipts ?? this.showReadReceipts,
+        exceptionCounts: exceptionCounts ?? this.exceptionCounts,
       );
 
-  factory PrivacySettings.fromJson(Map<String, dynamic> json) => PrivacySettings(
-        lastSeenVisibility: PrivacyVisibility.fromJson(json['last_seen_visibility'] ?? 'everybody'),
-        profilePhotoVisibility: PrivacyVisibility.fromJson(json['profile_photo_visibility'] ?? 'everybody'),
-        phoneNumberVisibility: PrivacyVisibility.fromJson(json['phone_number_visibility'] ?? 'contacts'),
-        phoneCallPrivacy: PrivacyVisibility.fromJson(json['phone_call_privacy'] ?? 'contacts'),
-        callPrivacy: PrivacyVisibility.fromJson(json['call_privacy'] ?? 'everybody'),
-        groupsChannelsPrivacy: PrivacyVisibility.fromJson(json['groups_channels_privacy'] ?? 'everybody'),
-        bioVisibility: PrivacyVisibility.fromJson(json['bio_visibility'] ?? 'everybody'),
-        birthdayVisibility: PrivacyVisibility.fromJson(json['birthday_visibility'] ?? 'contacts'),
-        forwardedMessages: PrivacyVisibility.fromJson(json['forwarded_messages'] ?? 'everybody'),
-        voiceMessagesPrivacy: PrivacyVisibility.fromJson(json['voice_messages_privacy'] ?? 'everybody'),
-        messagesPrivacy: PrivacyVisibility.fromJson(json['messages_privacy'] ?? 'everybody'),
-        showOnlineStatus: json['show_online_status'] ?? true,
-        showReadReceipts: json['show_read_receipts'] ?? true,
-      );
+  static Map<String, PrivacyExceptionCount> _parseExceptionCounts(dynamic raw) {
+    if (raw is! Map) return const {};
+    final out = <String, PrivacyExceptionCount>{};
+    raw.forEach((key, value) {
+      if (value is Map) {
+        out[key.toString()] =
+            PrivacyExceptionCount.fromJson(Map<String, dynamic>.from(value));
+      }
+    });
+    return out;
+  }
+
+  factory PrivacySettings.fromJson(Map<String, dynamic> json) {
+    final callVis = PrivacyVisibility.fromJson(
+      (json['call_privacy'] ?? json['phone_call_privacy'] ?? 'everybody')
+          .toString(),
+    );
+    return PrivacySettings(
+      lastSeenVisibility: PrivacyVisibility.fromJson(
+          (json['last_seen_visibility'] ?? 'everybody').toString()),
+      profilePhotoVisibility: PrivacyVisibility.fromJson(
+          (json['profile_photo_visibility'] ?? 'everybody').toString()),
+      phoneNumberVisibility: PrivacyVisibility.fromJson(
+          (json['phone_number_visibility'] ?? 'contacts').toString()),
+      phoneDiscovery: PrivacyVisibility.fromJson(
+          (json['phone_discovery'] ?? 'everybody').toString()),
+      phoneCallPrivacy: callVis,
+      callPrivacy: callVis,
+      groupsChannelsPrivacy: PrivacyVisibility.fromJson(
+          (json['groups_channels_privacy'] ?? 'everybody').toString()),
+      bioVisibility: PrivacyVisibility.fromJson(
+          (json['bio_visibility'] ?? 'everybody').toString()),
+      birthdayVisibility: PrivacyVisibility.fromJson(
+          (json['birthday_visibility'] ?? 'contacts').toString()),
+      forwardedMessages: PrivacyVisibility.fromJson(
+          (json['forwarded_messages'] ?? 'everybody').toString()),
+      voiceMessagesPrivacy: PrivacyVisibility.fromJson(
+          (json['voice_messages_privacy'] ?? 'everybody').toString()),
+      messagesPrivacy: PrivacyVisibility.fromJson(
+          (json['messages_privacy'] ?? 'everybody').toString()),
+      defaultMessageAutoDeleteTime:
+          (json['default_message_auto_delete_time'] as num?)?.toInt() ?? 0,
+      showOnlineStatus: json['show_online_status'] ?? true,
+      showReadReceipts: json['show_read_receipts'] ?? true,
+      exceptionCounts: _parseExceptionCounts(json['exception_counts']),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'last_seen_visibility': lastSeenVisibility.toJson(),
         'profile_photo_visibility': profilePhotoVisibility.toJson(),
         'phone_number_visibility': phoneNumberVisibility.toJson(),
-        'phone_call_privacy': phoneCallPrivacy.toJson(),
+        'phone_discovery': phoneDiscovery.toJson(),
+        'phone_call_privacy': callPrivacy.toJson(),
         'call_privacy': callPrivacy.toJson(),
         'groups_channels_privacy': groupsChannelsPrivacy.toJson(),
         'bio_visibility': bioVisibility.toJson(),
@@ -1592,6 +1658,7 @@ class PrivacySettings {
         'forwarded_messages': forwardedMessages.toJson(),
         'voice_messages_privacy': voiceMessagesPrivacy.toJson(),
         'messages_privacy': messagesPrivacy.toJson(),
+        'default_message_auto_delete_time': defaultMessageAutoDeleteTime,
         'show_online_status': showOnlineStatus,
         'show_read_receipts': showReadReceipts,
       };
@@ -1634,19 +1701,26 @@ class PrivacyException {
 class TwoFactorAuthSettings {
   final bool enabled;
   final bool hasPassword;
+  final String passwordHint;
   final String recoveryEmail;
+  final int recoveryCodesRemaining;
 
   const TwoFactorAuthSettings({
     this.enabled = false,
     this.hasPassword = false,
+    this.passwordHint = '',
     this.recoveryEmail = '',
+    this.recoveryCodesRemaining = 0,
   });
 
   factory TwoFactorAuthSettings.fromJson(Map<String, dynamic> json) =>
       TwoFactorAuthSettings(
         enabled: json['enabled'] ?? false,
         hasPassword: json['has_password'] ?? false,
-        recoveryEmail: json['recovery_email'] ?? '',
+        passwordHint: (json['password_hint'] ?? '').toString(),
+        recoveryEmail: (json['recovery_email'] ?? '').toString(),
+        recoveryCodesRemaining:
+            (json['recovery_codes_remaining'] as num?)?.toInt() ?? 0,
       );
 }
 

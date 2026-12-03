@@ -1,58 +1,62 @@
 import 'package:flutter/material.dart';
-import '../../widgets/settings/settings_floating_header.dart';
+import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
+
 import '../../l10n/app_localizations.dart';
 import '../../services/account_manager.dart';
 import '../../services/contacts_service.dart';
+import '../../services/glass_toast_service.dart';
 import '../../services/privacy_settings_provider.dart';
 import '../../services/settings_service.dart';
+import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/privacy/privacy_live_preview_card.dart';
+import '../../widgets/privacy/privacy_visual_tokens.dart';
+import '../../widgets/settings/settings_floating_header.dart';
 import '../../widgets/settings/user_search_picker_dialog.dart';
 import '../../widgets/user/avatar_with_status.dart';
 
-/// Экран детальной настройки одного правила приватности.
-/// Выбор видимости + исключения (всегда/никогда для конкретных пользователей).
+/// Detail editor for an individual privacy rule: live interactive preview,
+/// 2- or 3-tier visibility selector, optional phone discovery control, and
+/// context-aware multi-select exception lists.
 class PrivacyDetailScreen extends StatefulWidget {
-  final String field;
   final String title;
+  final String field;
+  final String ruleType;
 
-  const PrivacyDetailScreen({super.key, required this.field, required this.title});
+  /// Rules like `messages` only support Everybody / Contacts.
+  final bool allowNobody;
 
-  /// Maps UI setting field names to backend canonical `rule_type` keys
-  /// stored in `user_privacy_exceptions`.
-  static String canonicalRuleType(String field) {
+  PrivacyDetailScreen({
+    super.key,
+    required this.title,
+    required this.field,
+    String? ruleType,
+    this.allowNobody = true,
+  }) : ruleType = ruleType ?? _inferRuleType(field);
+
+  static String _inferRuleType(String field) {
     switch (field) {
       case 'last_seen_visibility':
-      case 'last_seen':
         return 'last_seen';
       case 'profile_photo_visibility':
-      case 'profile_photo':
         return 'profile_photo';
       case 'phone_number_visibility':
-      case 'phone_number':
         return 'phone_number';
       case 'phone_call_privacy':
-      case 'phone_call':
-        return 'phone_call';
       case 'call_privacy':
-      case 'calls':
-        return 'calls';
+        return 'call';
       case 'groups_channels_privacy':
-      case 'groups_channels':
         return 'groups_channels';
       case 'bio_visibility':
-      case 'bio':
         return 'bio';
       case 'birthday_visibility':
-      case 'birthday':
         return 'birthday';
-      case 'voice_messages_privacy':
-      case 'voice_messages':
-        return 'voice_messages';
-      case 'messages_privacy':
-      case 'messages':
-        return 'messages';
       case 'forwarded_messages':
         return 'forwarded_messages';
+      case 'voice_messages_privacy':
+        return 'voice_messages';
+      case 'messages_privacy':
+        return 'messages';
       default:
         return field;
     }
@@ -63,190 +67,421 @@ class PrivacyDetailScreen extends StatefulWidget {
 }
 
 class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
-  List<PrivacyException> _alwaysExceptions = [];
-  List<PrivacyException> _neverExceptions = [];
-  bool _loading = true;
-
-  String get _ruleType => PrivacyDetailScreen.canonicalRuleType(widget.field);
-
   @override
   void initState() {
     super.initState();
-    _loadExceptions();
+    ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      context.read<PrivacySettingsProvider>().loadExceptions(widget.ruleType);
+    });
   }
 
-  Future<void> _loadExceptions() async {
-    final provider = context.read<PrivacySettingsProvider>();
-    final exceptions = await provider.loadExceptions(_ruleType);
-    if (mounted) {
-      setState(() {
-        _alwaysExceptions = exceptions.where((e) => e.exceptionType == 'always').toList();
-        _neverExceptions = exceptions.where((e) => e.exceptionType == 'never').toList();
-        _loading = false;
-      });
-    }
+  void _onContactsRevisionChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
+    super.dispose();
   }
 
   PrivacyVisibility _currentValue(PrivacySettings p) {
     switch (widget.field) {
-      case 'last_seen_visibility': return p.lastSeenVisibility;
-      case 'profile_photo_visibility': return p.profilePhotoVisibility;
-      case 'phone_number_visibility': return p.phoneNumberVisibility;
-      case 'phone_call_privacy': return p.phoneCallPrivacy;
-      case 'call_privacy': return p.callPrivacy;
-      case 'groups_channels_privacy': return p.groupsChannelsPrivacy;
-      case 'bio_visibility': return p.bioVisibility;
-      case 'birthday_visibility': return p.birthdayVisibility;
-      case 'voice_messages_privacy': return p.voiceMessagesPrivacy;
-      case 'messages_privacy': return p.messagesPrivacy;
-      default: return PrivacyVisibility.everybody;
+      case 'last_seen_visibility':
+        return p.lastSeenVisibility;
+      case 'profile_photo_visibility':
+        return p.profilePhotoVisibility;
+      case 'phone_number_visibility':
+        return p.phoneNumberVisibility;
+      case 'phone_call_privacy':
+      case 'call_privacy':
+        return p.callPrivacy;
+      case 'groups_channels_privacy':
+        return p.groupsChannelsPrivacy;
+      case 'bio_visibility':
+        return p.bioVisibility;
+      case 'birthday_visibility':
+        return p.birthdayVisibility;
+      case 'forwarded_messages':
+        return p.forwardedMessages;
+      case 'voice_messages_privacy':
+        return p.voiceMessagesPrivacy;
+      case 'messages_privacy':
+        return p.messagesPrivacy;
+      default:
+        return PrivacyVisibility.everybody;
+    }
+  }
+
+  String _sectionHeader(AppLocalizations l10n) {
+    switch (widget.ruleType) {
+      case 'forwarded_messages':
+        return l10n.translate('privacy_header_forwarded');
+      case 'call':
+        return l10n.translate('privacy_header_calls');
+      case 'voice_messages':
+        return l10n.translate('privacy_header_voice');
+      case 'messages':
+        return l10n.translate('privacy_header_messages');
+      case 'groups_channels':
+        return l10n.translate('privacy_header_groups');
+      default:
+        return l10n.translate('privacy_who_can_see');
+    }
+  }
+
+  String? _ruleFooter(AppLocalizations l10n, PrivacyVisibility current) {
+    switch (widget.ruleType) {
+      case 'last_seen':
+        return current == PrivacyVisibility.everybody
+            ? l10n.translate('privacy_footer_last_seen_everybody')
+            : l10n.translate('privacy_footer_last_seen_restricted');
+      case 'forwarded_messages':
+        return current == PrivacyVisibility.nobody
+            ? l10n.translate('privacy_footer_forwarded_nobody')
+            : l10n.translate('privacy_footer_forwarded_general');
+      case 'phone_number':
+        return current == PrivacyVisibility.nobody
+            ? l10n.translate('privacy_footer_phone_nobody')
+            : null;
+      case 'call':
+        return l10n.translate('privacy_footer_calls');
+      case 'groups_channels':
+        return l10n.translate('privacy_footer_groups');
+      case 'messages':
+        return l10n.translate('privacy_footer_messages');
+      default:
+        return null;
+    }
+  }
+
+  Future<void> _setVisibility(PrivacyVisibility value) async {
+    final l10n = context.l10n;
+    final provider = context.read<PrivacySettingsProvider>();
+    if (_currentValue(provider.privacy) == value) return;
+    final ok = await provider.updatePrivacyField(widget.field, value);
+    if (!mounted) return;
+    if (!ok) {
+      GlassToastService().showError(context, l10n.translate('common_error'));
+    }
+  }
+
+  Future<void> _setPhoneDiscovery(PrivacyVisibility value) async {
+    final l10n = context.l10n;
+    final provider = context.read<PrivacySettingsProvider>();
+    if (provider.privacy.phoneDiscovery == value) return;
+    final ok = await provider.updatePrivacyField('phone_discovery', value);
+    if (!mounted) return;
+    if (!ok) {
+      GlassToastService().showError(context, l10n.translate('common_error'));
+    }
+  }
+
+  Future<void> _addExceptions(String exceptionType) async {
+    final l10n = context.l10n;
+    final provider = context.read<PrivacySettingsProvider>();
+    final existingIds = provider.exceptions
+        .where((e) => e.exceptionType == exceptionType)
+        .map((e) => e.targetUserId)
+        .toSet();
+    final pickedList = await showMultiUserSearchPickerSheet(
+      context,
+      title: exceptionType == 'always'
+          ? l10n.translate('privacy_always_allow')
+          : l10n.translate('privacy_never_allow'),
+      excludeUserIds: existingIds,
+    );
+    if (pickedList == null || pickedList.isEmpty || !mounted) return;
+    final ids = pickedList.map((u) => u.id).toList();
+    final addedCount = await provider.addExceptionsBatch(
+      widget.ruleType,
+      ids,
+      exceptionType,
+    );
+    if (!mounted) return;
+    if (addedCount == 0) {
+      GlassToastService().showError(context, l10n.translate('common_error'));
+    } else {
+      GlassToastService().show(
+        context,
+        l10n
+            .translate('privacy_exceptions_added_toast')
+            .replaceAll('{count}', '$addedCount'),
+        iconWidget: iconoir.Check(
+          width: 16,
+          height: 16,
+          color: PrivacyPastelPalette.resolve(context, PrivacyTone.mint)
+              .foreground,
+        ),
+      );
+    }
+  }
+
+  Future<void> _removeException(PrivacyException ex) async {
+    final l10n = context.l10n;
+    final ok = await context
+        .read<PrivacySettingsProvider>()
+        .removeException(ex.id, widget.ruleType);
+    if (!mounted) return;
+    if (!ok) {
+      GlassToastService().showError(context, l10n.translate('common_error'));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final privacy = context.watch<PrivacySettingsProvider>().privacy;
-    final currentValue = _currentValue(privacy);
+    final palette = context.theav;
+    final acc = AccountManager().currentAccount;
+    final profile = SettingsService().userProfile;
+    final accDisplayName = acc?.displayName ?? '';
+    final displayName = accDisplayName.isNotEmpty
+        ? accDisplayName
+        : [profile?.name ?? '', profile?.surname ?? '']
+            .where((s) => s.trim().isNotEmpty)
+            .join(' ');
+    final rawAvatar = acc?.avatarUrl ?? profile?.avatarUrl;
+    final avatarUrl =
+        (rawAvatar != null && rawAvatar.isNotEmpty) ? rawAvatar : null;
+    final motionDuration =
+        PrivacyPastelPalette.motionDuration(context, milliseconds: 260);
 
     return SettingsFloatingScaffold(
       title: widget.title,
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(children: [
-              // Выбор видимости
-              _sectionHeader(l10n.translate('privacy_who_can_see')),
-              _radioTile(l10n.translate('privacy_everybody'), PrivacyVisibility.everybody, currentValue),
-              _radioTile(l10n.translate('privacy_contacts'), PrivacyVisibility.contacts, currentValue),
-              if (widget.field != 'messages_privacy')
-                _radioTile(l10n.translate('privacy_nobody'), PrivacyVisibility.nobody, currentValue),
-              if (widget.field == 'last_seen_visibility')
+      body: Consumer<PrivacySettingsProvider>(
+        builder: (context, provider, _) {
+          final current = _currentValue(provider.privacy);
+          final alwaysList = provider.exceptions
+              .where((e) => e.exceptionType == 'always')
+              .toList();
+          final neverList = provider.exceptions
+              .where((e) => e.exceptionType == 'never')
+              .toList();
+
+          // Like Telegram: only show exception groups that can actually change the rule.
+          final showAlwaysSection = current != PrivacyVisibility.everybody;
+          final showNeverSection = current != PrivacyVisibility.nobody;
+          final showPhoneDiscovery = widget.ruleType == 'phone_number' &&
+              current == PrivacyVisibility.nobody;
+
+          return ListView(
+            padding: EdgeInsets.only(
+              top: SettingsFloatingHeader.topClearanceOf(context) + 8,
+              bottom: 32,
+            ),
+            children: [
+              if (PrivacyLivePreviewCard.supportsRule(widget.ruleType))
+                PrivacyLivePreviewCard(
+                  ruleType: widget.ruleType,
+                  visibility: current,
+                  phoneDiscovery: provider.privacy.phoneDiscovery,
+                  displayName: displayName,
+                  avatarUrl: avatarUrl,
+                  phone: profile?.phone,
+                ),
+              TheavInsetGroup(
+                header: _sectionHeader(l10n),
+                footer: _ruleFooter(l10n, current),
+                dividerIndent: 16,
+                children: [
+                  TheavListRow(
+                    title: l10n.translate('privacy_everybody'),
+                    trailing: TheavCheckCircle(
+                      selected: current == PrivacyVisibility.everybody,
+                      size: 22,
+                    ),
+                    onTap: () => _setVisibility(PrivacyVisibility.everybody),
+                  ),
+                  TheavListRow(
+                    title: l10n.translate('privacy_contacts'),
+                    trailing: TheavCheckCircle(
+                      selected: current == PrivacyVisibility.contacts,
+                      size: 22,
+                    ),
+                    onTap: () => _setVisibility(PrivacyVisibility.contacts),
+                  ),
+                  if (widget.allowNobody)
+                    TheavListRow(
+                      title: l10n.translate('privacy_nobody'),
+                      trailing: TheavCheckCircle(
+                        selected: current == PrivacyVisibility.nobody,
+                        size: 22,
+                      ),
+                      onTap: () => _setVisibility(PrivacyVisibility.nobody),
+                    ),
+                ],
+              ),
+              AnimatedSize(
+                duration: motionDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: showPhoneDiscovery
+                    ? TheavInsetGroup(
+                        header: l10n.translate('privacy_phone_discovery_title'),
+                        footer: provider.privacy.phoneDiscovery ==
+                                PrivacyVisibility.contacts
+                            ? l10n.translate(
+                                'privacy_phone_discovery_footer_contacts')
+                            : l10n.translate(
+                                'privacy_phone_discovery_footer_everybody'),
+                        dividerIndent: 16,
+                        children: [
+                          TheavListRow(
+                            title: l10n.translate('privacy_everybody'),
+                            trailing: TheavCheckCircle(
+                              selected: provider.privacy.phoneDiscovery ==
+                                  PrivacyVisibility.everybody,
+                              size: 22,
+                            ),
+                            onTap: () =>
+                                _setPhoneDiscovery(PrivacyVisibility.everybody),
+                          ),
+                          TheavListRow(
+                            title: l10n.translate('privacy_contacts'),
+                            trailing: TheavCheckCircle(
+                              selected: provider.privacy.phoneDiscovery ==
+                                  PrivacyVisibility.contacts,
+                              size: 22,
+                            ),
+                            onTap: () =>
+                                _setPhoneDiscovery(PrivacyVisibility.contacts),
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              AnimatedSize(
+                duration: motionDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: showAlwaysSection
+                    ? _buildExceptionsGroup(
+                        context: context,
+                        title: l10n.translate('privacy_always_allow'),
+                        items: alwaysList,
+                        exceptionType: 'always',
+                        tone: PrivacyTone.mint,
+                        loading: provider.isLoadingExceptions &&
+                            provider.exceptions.isEmpty,
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              AnimatedSize(
+                duration: motionDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: showNeverSection
+                    ? _buildExceptionsGroup(
+                        context: context,
+                        title: l10n.translate('privacy_never_allow'),
+                        items: neverList,
+                        exceptionType: 'never',
+                        tone: PrivacyTone.rose,
+                        loading: provider.isLoadingExceptions &&
+                            provider.exceptions.isEmpty,
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              if (showAlwaysSection || showNeverSection)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(32, 6, 32, 0),
                   child: Text(
-                    l10n.translate('privacy_last_seen_hint'),
+                    l10n.translate('privacy_exceptions_footer'),
                     style: TextStyle(
+                      color: palette.subtext,
                       fontSize: 12.5,
-                      color: Colors.grey[600],
                       height: 1.35,
                     ),
                   ),
                 ),
-
-              const Divider(height: 32),
-
-              // Исключения: всегда делиться
-              _sectionHeader(l10n.translate('privacy_always_share_with')),
-              if (_alwaysExceptions.isEmpty)
-                _emptyHint(l10n.translate('privacy_no_exceptions')),
-              ..._alwaysExceptions.map((e) => _exceptionTile(e, 'always')),
-
-              ListTile(
-                leading: const Icon(Icons.person_add, color: Colors.blue),
-                title: Text(l10n.translate('privacy_add_exception')),
-                onTap: () => _addException('always'),
-              ),
-
-              const Divider(height: 32),
-
-              // Исключения: никогда не делиться
-              _sectionHeader(l10n.translate('privacy_never_share_with')),
-              if (_neverExceptions.isEmpty)
-                _emptyHint(l10n.translate('privacy_no_exceptions')),
-              ..._neverExceptions.map((e) => _exceptionTile(e, 'never')),
-
-              ListTile(
-                leading: const Icon(Icons.person_add, color: Colors.red),
-                title: Text(l10n.translate('privacy_add_exception')),
-                onTap: () => _addException('never'),
-              ),
-            ]),
+            ],
+          );
+        },
+      ),
     );
   }
 
-  Widget _sectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-      child: Text(title,
-          style: TextStyle(color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600, fontSize: 13)),
-    );
-  }
-
-  Widget _radioTile(String label, PrivacyVisibility value, PrivacyVisibility current) {
-    return RadioListTile<PrivacyVisibility>(
-      title: Text(label),
-      value: value,
-      groupValue: current,
-      onChanged: (v) {
-        if (v != null) {
-          context.read<PrivacySettingsProvider>().updatePrivacyField(widget.field, v);
-        }
-      },
-    );
-  }
-
-  Widget _emptyHint(String text) {
-    return Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8), child: Text(text, style: TextStyle(color: Colors.grey[500])));
-  }
-
-  Widget _exceptionTile(PrivacyException e, String type) {
-    return ValueListenableBuilder<int>(
-      valueListenable: ContactsService.revisionNotifier,
-      builder: (context, _, __) {
-        final resolvedName = ContactsService.resolvePeerName(
-          e.targetUserId,
-          e.targetUserName,
-        );
-        final resolvedAvatar = ContactsService.resolvePeerAvatarUrl(
-          e.targetUserId,
-          e.targetUserAvatarUrl,
-        );
-        return ListTile(
-          leading: AvatarWithStatus(
-            userId: e.targetUserId,
-            avatarUrl: resolvedAvatar,
-            name: resolvedName,
-            radius: 20,
-          ),
-          title: Text(resolvedName),
-          trailing: IconButton(
-            icon: const Icon(Icons.close, size: 20),
-            onPressed: () async {
-              await context
-                  .read<PrivacySettingsProvider>()
-                  .removeException(e.id, _ruleType);
-              _loadExceptions();
-            },
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _addException(String type) async {
+  Widget _buildExceptionsGroup({
+    required BuildContext context,
+    required String title,
+    required List<PrivacyException> items,
+    required String exceptionType,
+    required PrivacyTone tone,
+    required bool loading,
+  }) {
     final l10n = context.l10n;
-    final selfId = AccountManager().currentAccount?.userId;
-    final exclude = <String>{
-      if (selfId != null && selfId.isNotEmpty) selfId,
-      ..._alwaysExceptions.map((e) => e.targetUserId),
-      ..._neverExceptions.map((e) => e.targetUserId),
-    };
-    final picked = await showUserSearchPickerDialog(
-      context,
-      title: l10n.translate('privacy_add_exception'),
-      excludeUserIds: exclude,
+    final palette = context.theav;
+    final resolvedTone = PrivacyPastelPalette.resolve(context, tone);
+
+    return TheavInsetGroup(
+      header: items.isEmpty ? title : '$title (${items.length})',
+      children: [
+        TheavListRow(
+          leading: PrivacyIconBadge(
+            icon: iconoir.UserPlus(
+              width: 16,
+              height: 16,
+              color: resolvedTone.foreground,
+            ),
+            tone: tone,
+          ),
+          title: l10n.translate('privacy_add_users'),
+          showChevron: true,
+          onTap: () => _addExceptions(exceptionType),
+        ),
+        if (loading)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 14),
+            child: Center(
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          )
+        else
+          for (final ex in items) _buildExceptionRow(context, ex, palette),
+      ],
     );
-    if (picked == null || !mounted) return;
-    final ok = await context
-        .read<PrivacySettingsProvider>()
-        .addException(_ruleType, picked.id, type);
-    if (!mounted) return;
-    if (ok) {
-      await _loadExceptions();
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.translate('common_error'))),
-      );
-    }
+  }
+
+  Widget _buildExceptionRow(
+    BuildContext context,
+    PrivacyException ex,
+    TheavPalette palette,
+  ) {
+    final resolvedName = ContactsService.resolvePeerName(
+      ex.targetUserId,
+      ex.targetUserName,
+    );
+    final fullAvatarUrl = ContactsService.resolvePeerAvatarUrl(
+      ex.targetUserId,
+      ex.targetUserAvatarUrl,
+    );
+
+    return TheavListRow(
+      leading: AvatarWithStatus(
+        name: resolvedName,
+        avatarUrl: fullAvatarUrl,
+        isOnline: false,
+        radius: 17,
+      ),
+      title: resolvedName,
+      trailing: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _removeException(ex),
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: iconoir.Xmark(
+            width: 18,
+            height: 18,
+            color: palette.subtext,
+          ),
+        ),
+      ),
+    );
   }
 }

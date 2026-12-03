@@ -445,10 +445,10 @@ class _SettingsScreenState extends State<SettingsScreen>
             },
           ),
 
-          // Privacy Section
+          // Privacy & Security Section
           ListTile(
             leading: iconoir.ShieldCheck(width: 22, height: 22, color: accent),
-            title: Text(l10n.translate('settings_privacy')),
+            title: Text(l10n.translate('privacy_and_security_title')),
             onTap: () {
               HapticUtils.tap();
               Navigator.push(

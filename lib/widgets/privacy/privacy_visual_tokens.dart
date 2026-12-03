@@ -1,0 +1,234 @@
+import 'package:flutter/material.dart';
+
+import '../../services/power_saving_provider.dart';
+import '../design_system/theav_design_system.dart';
+
+/// Semantic pastel tone used across Privacy & Security icon badges, emblems,
+/// and live preview cards without borders or harsh outlines.
+enum PrivacyTone {
+  /// App lock / passcode / shield accent.
+  lavender,
+
+  /// Two-step verification / cloud password.
+  peach,
+
+  /// Verified email / healthy protection state.
+  mint,
+
+  /// Active devices / calls / communication.
+  sky,
+
+  /// Blocked users / destructive or warning states.
+  rose,
+
+  /// Auto-delete / forwarded messages / ephemerality.
+  lilac,
+
+  /// Profile visibility / presence / groups.
+  sage,
+
+  /// Harmonizes directly with the active [TheavPalette.primary].
+  primary,
+}
+
+/// Resolves soft pastel foreground & fill tones for both light and dark modes.
+class PrivacyPastelPalette {
+  final Color foreground;
+  final Color surface;
+  final Color softFill;
+
+  const PrivacyPastelPalette({
+    required this.foreground,
+    required this.surface,
+    required this.softFill,
+  });
+
+  static PrivacyPastelPalette resolve(BuildContext context, PrivacyTone tone) {
+    final palette = context.theav;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final Color base = switch (tone) {
+      PrivacyTone.lavender =>
+        isDark ? const Color(0xFFB4B6FF) : const Color(0xFF5D62C9),
+      PrivacyTone.peach =>
+        isDark ? const Color(0xFFF6C29B) : const Color(0xFFC8783C),
+      PrivacyTone.mint =>
+        isDark ? const Color(0xFF8FD9B6) : const Color(0xFF2D8A62),
+      PrivacyTone.sky =>
+        isDark ? const Color(0xFF93CCF8) : const Color(0xFF3A7CB8),
+      PrivacyTone.rose =>
+        isDark ? const Color(0xFFF3A1AD) : const Color(0xFFC55061),
+      PrivacyTone.lilac =>
+        isDark ? const Color(0xFFD2AEEB) : const Color(0xFF8457AD),
+      PrivacyTone.sage =>
+        isDark ? const Color(0xFFA7D3B9) : const Color(0xFF478262),
+      PrivacyTone.primary => palette.primary,
+    };
+
+    return PrivacyPastelPalette(
+      foreground: base,
+      surface: base.withValues(alpha: isDark ? 0.17 : 0.12),
+      softFill: base.withValues(alpha: isDark ? 0.10 : 0.075),
+    );
+  }
+
+  /// Respects both system reduced-motion and Theaver's [PowerSavingProvider].
+  static bool animationsEnabled(BuildContext context) {
+    final disableMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return !disableMotion && PowerSavingProvider.instance.allowAnimations;
+  }
+
+  /// Standard animation duration that collapses cleanly to zero when motion is disabled.
+  static Duration motionDuration(
+    BuildContext context, {
+    int milliseconds = 320,
+  }) {
+    return animationsEnabled(context)
+        ? Duration(milliseconds: milliseconds)
+        : Duration.zero;
+  }
+}
+
+/// Soft borderless 30x30 squircle icon badge used consistently across every
+/// Privacy & Security settings row.
+class PrivacyIconBadge extends StatelessWidget {
+  final Widget icon;
+  final PrivacyTone tone;
+  final double size;
+  final double iconSize;
+
+  const PrivacyIconBadge({
+    super.key,
+    required this.icon,
+    required this.tone,
+    this.size = 30.0,
+    this.iconSize = 17.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final resolved = PrivacyPastelPalette.resolve(context, tone);
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: resolved.surface,
+        borderRadius: BorderRadius.circular(size * 0.3),
+      ),
+      alignment: Alignment.center,
+      child: IconTheme(
+        data: IconThemeData(color: resolved.foreground, size: iconSize),
+        child: SizedBox(
+          width: iconSize,
+          height: iconSize,
+          child: Center(child: icon),
+        ),
+      ),
+    );
+  }
+}
+
+/// Borderless tactile capsule button tailored for Privacy & Security flows
+/// (supports soft pastel tones and destructive actions without heavy outlines).
+class PrivacyActionButton extends StatefulWidget {
+  final String label;
+  final VoidCallback? onPressed;
+  final bool isLoading;
+  final bool isDestructive;
+  final bool tonal;
+  final PrivacyTone? tone;
+
+  const PrivacyActionButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.isLoading = false,
+    this.isDestructive = false,
+    this.tonal = false,
+    this.tone,
+  });
+
+  @override
+  State<PrivacyActionButton> createState() => _PrivacyActionButtonState();
+}
+
+class _PrivacyActionButtonState extends State<PrivacyActionButton> {
+  bool _pressed = false;
+
+  bool get _interactive => !widget.isLoading && widget.onPressed != null;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.theav;
+    final resolvedTone = PrivacyPastelPalette.resolve(
+      context,
+      widget.tone ??
+          (widget.isDestructive ? PrivacyTone.rose : PrivacyTone.primary),
+    );
+
+    final Color bg;
+    final Color fg;
+    if (widget.tonal) {
+      bg = resolvedTone.surface;
+      fg = resolvedTone.foreground;
+    } else if (widget.isDestructive) {
+      bg = palette.error;
+      fg = Colors.white;
+    } else {
+      bg = palette.primary;
+      fg = palette.onPrimary;
+    }
+
+    return GestureDetector(
+      onTapDown: _interactive ? (_) => setState(() => _pressed = true) : null,
+      onTapUp: _interactive
+          ? (_) {
+              setState(() => _pressed = false);
+              widget.onPressed?.call();
+            }
+          : null,
+      onTapCancel: () {
+        if (_pressed) setState(() => _pressed = false);
+      },
+      child: AnimatedScale(
+        scale: _pressed ? 0.97 : 1.0,
+        duration:
+            PrivacyPastelPalette.motionDuration(context, milliseconds: 110),
+        curve: Curves.easeOutCubic,
+        child: AnimatedOpacity(
+          opacity: _interactive ? 1.0 : 0.55,
+          duration:
+              PrivacyPastelPalette.motionDuration(context, milliseconds: 140),
+          child: Container(
+            height: 48,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(24),
+            ),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: widget.isLoading
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(fg),
+                    ),
+                  )
+                : Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}

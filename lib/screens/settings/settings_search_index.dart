@@ -8,7 +8,9 @@ import 'accounts_screen.dart';
 import 'badge_settings_screen.dart';
 import 'blocked_users_screen.dart';
 import 'app_icon_screen.dart';
+import 'app_lock_screen.dart';
 import 'appearance_screen.dart';
+import 'auto_delete_messages_screen.dart';
 import 'bots_and_mini_apps_screen.dart';
 import 'change_email_screen.dart';
 import 'chat_settings_screen.dart';
@@ -20,13 +22,12 @@ import 'folders_screen.dart';
 import 'language_screen.dart';
 import 'notification_exceptions_screen.dart';
 import 'notifications_screen.dart';
-import 'passcode_screen.dart';
 import 'power_saving_screen.dart';
 import 'privacy_screen.dart';
 import 'profile_customization_screen.dart';
 import 'profile_screen.dart';
-import 'security_screen.dart';
 import 'storage_screen.dart';
+import 'two_factor_screen.dart';
 import 'wallpaper_screen.dart';
 
 /// Descriptor for a searchable item inside SettingsScreen.
@@ -124,38 +125,89 @@ class SettingsSearchIndex {
       ),
       SettingsSearchEntry(
         id: 'privacy',
-        titleKey: 'settings_privacy',
-        fallbackTitle: 'Конфиденциальность',
+        titleKey: 'privacy_and_security_title',
+        fallbackTitle: 'Приватность и безопасность',
         sectionKey: 'settings_privacy',
         fallbackSection: 'Приватность и безопасность',
-        keywords: const ['privacy', 'last seen', 'birthday', 'приватность', 'был в сети', 'фото'],
+        keywords: const [
+          'privacy',
+          'security',
+          'last seen',
+          'birthday',
+          'phone discovery',
+          'forwarded',
+          'приватность',
+          'безопасность',
+          'был в сети',
+          'фото',
+          'пересылка',
+          'поиск по номеру',
+        ],
         icon: Icons.shield_outlined,
         onSelect: (c) => _push(c, const PrivacyScreen()),
       ),
       SettingsSearchEntry(
         id: 'security_2fa',
-        titleKey: 'security_title',
-        fallbackTitle: 'Безопасность и 2FA',
+        titleKey: 'security_2fa',
+        fallbackTitle: 'Облачный пароль (2FA)',
         sectionKey: 'settings_privacy',
         fallbackSection: 'Приватность и безопасность',
-        keywords: const ['2fa', 'two-factor', 'password', 'recovery', 'двухфакторная', 'пароль', 'облачный'],
+        keywords: const [
+          '2fa',
+          'two-factor',
+          'password',
+          'hint',
+          'recovery',
+          'двухфакторная',
+          'пароль',
+          'облачный',
+          'подсказка',
+        ],
         icon: Icons.security_outlined,
-        onSelect: (c) => _push(c, const SecurityScreen()),
+        onSelect: (c) => _push(c, const TwoFactorScreen()),
       ),
       SettingsSearchEntry(
         id: 'passcode_lock',
-        titleKey: 'passcode_title',
+        titleKey: 'security_app_lock',
         fallbackTitle: 'Код-пароль и блокировка',
         sectionKey: 'settings_privacy',
         fallbackSection: 'Приватность и безопасность',
-        keywords: const ['pin', 'passcode', 'biometric', 'lock', 'код', 'пин', 'биометрия', 'блокировка'],
+        keywords: const [
+          'pin',
+          'passcode',
+          'biometric',
+          'lock',
+          'screenshot',
+          'код',
+          'пин',
+          'биометрия',
+          'блокировка',
+          'скриншоты',
+        ],
         icon: Icons.pin_outlined,
-        onSelect: (c) => _push(c, const PasscodeScreen()),
+        onSelect: (c) => _push(c, const AppLockScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'auto_delete_messages',
+        titleKey: 'privacy_auto_delete_title',
+        fallbackTitle: 'Автоудаление сообщений',
+        sectionKey: 'settings_privacy',
+        fallbackSection: 'Приватность и безопасность',
+        keywords: const [
+          'auto delete',
+          'timer',
+          'disappearing',
+          'автоудаление',
+          'таймер',
+          'сообщения',
+        ],
+        icon: Icons.timer_outlined,
+        onSelect: (c) => _push(c, const AutoDeleteMessagesScreen()),
       ),
       SettingsSearchEntry(
         id: 'recovery_email',
-        titleKey: 'email_verify_title',
-        fallbackTitle: 'Почта и смена e-mail',
+        titleKey: 'email_screen_title',
+        fallbackTitle: 'Почта аккаунта',
         sectionKey: 'settings_privacy',
         fallbackSection: 'Приватность и безопасность',
         keywords: const ['email', 'mail', 'otp', 'почта', 'сменить почту', 'подтвердить'],
@@ -164,7 +216,7 @@ class SettingsSearchIndex {
       ),
       SettingsSearchEntry(
         id: 'blocked_users',
-        titleKey: 'blocked_users_title',
+        titleKey: 'security_blocked_users',
         fallbackTitle: 'Чёрный список',
         sectionKey: 'settings_privacy',
         fallbackSection: 'Приватность и безопасность',
@@ -180,7 +232,7 @@ class SettingsSearchIndex {
         fallbackSection: 'Приватность и безопасность',
         keywords: const ['delete account', 'remove account', 'удалить аккаунт', 'удаление'],
         icon: Icons.delete_outline,
-        onSelect: (c) => _push(c, const SecurityScreen()),
+        onSelect: (c) => _push(c, const PrivacyScreen()),
       ),
       SettingsSearchEntry(
         id: 'devices',
