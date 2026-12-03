@@ -397,7 +397,7 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
                   TheavListRow(
                     leading: const PrivacyIconBadge(
                       icon: iconoir.ShieldXmark(),
-                      tone: PrivacyTone.rose,
+                      isDestructive: true,
                     ),
                     title: l10n.translate('security_2fa_disable_title'),
                     isDestructive: true,

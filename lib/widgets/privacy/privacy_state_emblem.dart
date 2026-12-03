@@ -40,14 +40,13 @@ class PrivacyStateEmblem extends StatelessWidget {
   PrivacyTone _tone() {
     if (isError) return PrivacyTone.rose;
     return switch (kind) {
-      PrivacyEmblemKind.lock => PrivacyTone.lavender,
+      PrivacyEmblemKind.lock => PrivacyTone.primary,
       PrivacyEmblemKind.twoFactor =>
-        progress >= 0.5 ? PrivacyTone.mint : PrivacyTone.peach,
-      PrivacyEmblemKind.autoDelete =>
-        progress > 0.05 ? PrivacyTone.lilac : PrivacyTone.sky,
+        progress >= 0.5 ? PrivacyTone.mint : PrivacyTone.primary,
+      PrivacyEmblemKind.autoDelete => PrivacyTone.primary,
       PrivacyEmblemKind.email =>
-        progress >= 0.5 ? PrivacyTone.mint : PrivacyTone.sky,
-      PrivacyEmblemKind.blockedEmpty => PrivacyTone.sage,
+        progress >= 0.5 ? PrivacyTone.mint : PrivacyTone.primary,
+      PrivacyEmblemKind.blockedEmpty => PrivacyTone.primary,
     };
   }
 

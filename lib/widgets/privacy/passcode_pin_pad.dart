@@ -89,7 +89,7 @@ class _PasscodePinPadState extends State<PasscodePinPad>
   @override
   Widget build(BuildContext context) {
     final palette = context.theav;
-    final lavender = PrivacyPastelPalette.resolve(context, PrivacyTone.lavender);
+    final accent = PrivacyPastelPalette.resolve(context, PrivacyTone.primary);
     final rose = PrivacyPastelPalette.resolve(context, PrivacyTone.rose);
     final dotAnimDuration =
         PrivacyPastelPalette.motionDuration(context, milliseconds: 180);
@@ -117,7 +117,7 @@ class _PasscodePinPadState extends State<PasscodePinPad>
                 final dotColor = widget.hasError
                     ? rose.foreground
                     : (filled
-                        ? lavender.foreground
+                        ? accent.foreground
                         : palette.onSurface.withValues(alpha: 0.14));
 
                 return Padding(
@@ -158,7 +158,7 @@ class _PasscodePinPadState extends State<PasscodePinPad>
                         child: iconoir.Fingerprint(
                           width: 26,
                           height: 26,
-                          color: lavender.foreground,
+                          color: accent.foreground,
                         ),
                       )
                     else
@@ -227,9 +227,9 @@ class _PinDigitKeyState extends State<_PinDigitKey> {
   Widget build(BuildContext context) {
     final palette = context.theav;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final lavender = PrivacyPastelPalette.resolve(context, PrivacyTone.lavender);
+    final accent = PrivacyPastelPalette.resolve(context, PrivacyTone.primary);
     final baseFill = palette.onSurface.withValues(alpha: isDark ? 0.08 : 0.055);
-    final pressedFill = lavender.surface;
+    final pressedFill = accent.surface;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -263,7 +263,7 @@ class _PinDigitKeyState extends State<_PinDigitKey> {
               fontSize: 27,
               fontWeight: FontWeight.w500,
               color: widget.enabled
-                  ? (_pressed ? lavender.foreground : palette.onSurface)
+                  ? (_pressed ? accent.foreground : palette.onSurface)
                   : palette.subtext.withValues(alpha: 0.4),
             ),
           ),

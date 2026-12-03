@@ -89,41 +89,42 @@ class PrivacyPastelPalette {
   }
 }
 
-/// Soft borderless 30x30 squircle icon badge used consistently across every
-/// Privacy & Security settings row.
+/// Classic Theaver settings icon matching the main Settings screen:
+/// crisp 22x22 bare iconoir glyph in [TheavPalette.primary] (or
+/// [TheavPalette.error] when [isDestructive] is true), without colored boxes.
 class PrivacyIconBadge extends StatelessWidget {
   final Widget icon;
   final PrivacyTone tone;
+  final bool isDestructive;
   final double size;
   final double iconSize;
 
   const PrivacyIconBadge({
     super.key,
     required this.icon,
-    required this.tone,
-    this.size = 30.0,
-    this.iconSize = 17.0,
+    this.tone = PrivacyTone.primary,
+    this.isDestructive = false,
+    this.size = 24.0,
+    this.iconSize = 22.0,
   });
 
   @override
   Widget build(BuildContext context) {
-    final resolved = PrivacyPastelPalette.resolve(context, tone);
-    return Container(
+    final palette = context.theav;
+    final color = isDestructive ? palette.error : palette.primary;
+    return SizedBox(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: resolved.surface,
-        borderRadius: BorderRadius.circular(size * 0.3),
-      ),
-      alignment: Alignment.center,
-      child: ColorFiltered(
-        colorFilter: ColorFilter.mode(resolved.foreground, BlendMode.srcIn),
-        child: IconTheme(
-          data: IconThemeData(color: resolved.foreground, size: iconSize),
-          child: SizedBox(
-            width: iconSize,
-            height: iconSize,
-            child: Center(child: icon),
+      child: Center(
+        child: ColorFiltered(
+          colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+          child: IconTheme(
+            data: IconThemeData(color: color, size: iconSize),
+            child: SizedBox(
+              width: iconSize,
+              height: iconSize,
+              child: Center(child: icon),
+            ),
           ),
         ),
       ),

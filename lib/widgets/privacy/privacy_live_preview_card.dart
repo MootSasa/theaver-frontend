@@ -39,15 +39,7 @@ class PrivacyLivePreviewCard extends StatelessWidget {
         'birthday',
       }.contains(ruleType);
 
-  PrivacyTone _toneForRule() => switch (ruleType) {
-        'forwarded_messages' => PrivacyTone.lilac,
-        'last_seen' => PrivacyTone.sage,
-        'profile_photo' => PrivacyTone.sky,
-        'phone_number' => PrivacyTone.mint,
-        'bio' => PrivacyTone.lavender,
-        'birthday' => PrivacyTone.peach,
-        _ => PrivacyTone.primary,
-      };
+  PrivacyTone _toneForRule() => PrivacyTone.primary;
 
   @override
   Widget build(BuildContext context) {

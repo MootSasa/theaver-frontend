@@ -173,7 +173,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
                   TheavListRow(
                     leading: const PrivacyIconBadge(
                       icon: iconoir.LockSlash(),
-                      tone: PrivacyTone.rose,
+                      isDestructive: true,
                     ),
                     title: l10n.translate('passcode_disable_action'),
                     isDestructive: true,

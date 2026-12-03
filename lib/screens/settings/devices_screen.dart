@@ -658,7 +658,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
               TheavListRow(
                 leading: const PrivacyIconBadge(
                   icon: LogOut(),
-                  tone: PrivacyTone.rose,
+                  isDestructive: true,
                 ),
                 title: l10n.translate('devices_terminate_all_short'),
                 isDestructive: true,
@@ -866,24 +866,20 @@ class DeviceSessionTile extends StatelessWidget {
         ? '$appName • $osText'
         : osText;
 
-    final mintTone = PrivacyPastelPalette.resolve(context, PrivacyTone.mint);
-    final skyTone = PrivacyPastelPalette.resolve(context, PrivacyTone.sky);
-    final peachTone = PrivacyPastelPalette.resolve(context, PrivacyTone.peach);
-    final badgeTone = isCurrent ? mintTone : skyTone;
+    final palette = context.theav;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final iconColor = isCurrent ? palette.primary : palette.subtext;
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      leading: Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: badgeTone.surface,
-          borderRadius: BorderRadius.circular(11),
+      leading: SizedBox(
+        width: 28,
+        height: 28,
+        child: Center(
+          child: iconBuilder != null
+              ? iconBuilder!(session.deviceType, iconColor)
+              : Laptop(width: 22, height: 22, color: iconColor),
         ),
-        alignment: Alignment.center,
-        child: iconBuilder != null
-            ? iconBuilder!(session.deviceType, badgeTone.foreground)
-            : Laptop(width: 20, height: 20, color: badgeTone.foreground),
       ),
       title: Row(
         children: [
@@ -891,7 +887,7 @@ class DeviceSessionTile extends StatelessWidget {
             child: Text(
               session.deviceName,
               style: TextStyle(
-                color: context.theav.onSurface,
+                color: palette.onSurface,
                 fontSize: 15.5,
                 fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w500,
               ),
@@ -903,13 +899,13 @@ class DeviceSessionTile extends StatelessWidget {
               margin: const EdgeInsets.only(left: 6),
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: peachTone.surface,
+                color: palette.onSurface.withValues(alpha: isDark ? 0.12 : 0.08),
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
                 l10n.translate('devices_custom_client_badge'),
                 style: TextStyle(
-                  color: peachTone.foreground,
+                  color: palette.subtext,
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                 ),
@@ -920,13 +916,13 @@ class DeviceSessionTile extends StatelessWidget {
               margin: const EdgeInsets.only(left: 8),
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: mintTone.surface,
+                color: palette.primary.withValues(alpha: isDark ? 0.18 : 0.12),
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
                 l10n.translate('devices_active_now'),
                 style: TextStyle(
-                  color: mintTone.foreground,
+                  color: palette.primary,
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                 ),

@@ -556,7 +556,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                   TheavListRow(
                     leading: const PrivacyIconBadge(
                       icon: iconoir.Trash(),
-                      tone: PrivacyTone.rose,
+                      isDestructive: true,
                     ),
                     title: l10n.translate('security_delete_account_title'),
                     isDestructive: true,
