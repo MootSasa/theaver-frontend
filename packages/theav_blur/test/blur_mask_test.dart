@@ -142,4 +142,42 @@ void main() {
       expect(a, isNot(equals(c)));
     });
   });
+
+  group('BlurCurveLut.distanceForWeight & saturation matrix', () {
+    test('distanceForWeight inverts monotonically decreasing LUTs accurately', () {
+      for (final Curve curve in <Curve>[
+        Curves.linear,
+        Curves.easeInQuart,
+        Curves.easeInOut,
+        Curves.easeOutCubic,
+      ]) {
+        final BlurCurveLut lut = BlurCurveLut.fromCurve(curve);
+        expect(lut.distanceForWeight(1.0), closeTo(0.0, 0.01));
+        expect(lut.distanceForWeight(0.0), closeTo(1.0, 0.01));
+        for (final double target in <double>[0.15, 0.35, 0.5, 0.75, 0.9]) {
+          final double d = lut.distanceForWeight(target);
+          expect(lut.evaluate(d), closeTo(target, 0.02));
+        }
+      }
+    });
+
+    test('buildSaturationColorMatrix produces identity at 1.0 and grayscale at 0.0', () {
+      final List<double> identity =
+          BlurShaderUniforms.buildSaturationColorMatrix(1.0);
+      expect(identity.length, 20);
+      expect(identity[0], closeTo(1.0, 1e-6));
+      expect(identity[1], closeTo(0.0, 1e-6));
+      expect(identity[6], closeTo(1.0, 1e-6));
+      expect(identity[12], closeTo(1.0, 1e-6));
+      expect(identity[18], closeTo(1.0, 1e-6));
+
+      final List<double> gray =
+          BlurShaderUniforms.buildSaturationColorMatrix(0.0);
+      expect(gray[0], closeTo(0.299, 1e-6));
+      expect(gray[1], closeTo(0.587, 1e-6));
+      expect(gray[2], closeTo(0.114, 1e-6));
+      expect(gray[5], closeTo(0.299, 1e-6));
+      expect(gray[10], closeTo(0.299, 1e-6));
+    });
+  });
 }

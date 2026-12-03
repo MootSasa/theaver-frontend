@@ -434,13 +434,13 @@ void main() {
       expect(buttonsRect.bottom, lessThanOrEqualTo(avatarRect.bottom + 2.0));
       expect(buttonsRect.top, greaterThan(nameRect.bottom));
 
-      // No milky background tint wash over photo; protective readability scrim is active instead.
+      // Clean progressive dissolve without milky wash or darkened horizontal band.
       final edgeBlur =
           tester.widget<WidgetEdgeBlur>(find.byType(WidgetEdgeBlur));
       expect(edgeBlur.tintColor.a, closeTo(0.0, 0.001));
       expect(
         find.byKey(const ValueKey<String>('expandable_avatar_readability_scrim')),
-        findsOneWidget,
+        findsNothing,
       );
 
       // Status bar blur stays strictly within statusBarHeight (54dp, no extra pixels).

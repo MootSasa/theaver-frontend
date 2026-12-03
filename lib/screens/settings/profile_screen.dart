@@ -7457,14 +7457,14 @@ class ProfileScreenState extends State<ProfileScreen>
     );
 
     final double bottomLum = _avatarMetrics?.bottomLuminance ?? 0.5;
-    // Без «молочной» заливки цветом фона поверх размытого фото: чистое мягкое
-    // альфа-растворение; за читаемость ника и статуса отвечает мягкий тёмный
-    // градиент-скрайм поверх размытой зоны (`textReadabilityScrimOpacity`).
+    // Чистое плавное альфа-растворение размытой зеркальной юбки без «молочной»
+    // заливки и без тёмной горизонтальной полосы поверх нижней части аватарки;
+    // читаемость ника и статуса обеспечивают мягкие адаптивные тени самих букв.
     const Color heroTransitionTintColor = Colors.black;
     const double heroTintOpacity = 0.0;
-    final double textReadabilityScrimOpacity = hasRealPhoto
-        ? (0.30 + bottomLum * 0.28).clamp(0.30, 0.52)
-        : 0.0;
+    const double textReadabilityScrimOpacity = 0.0;
+    final double expandedTextShadowAlpha =
+        (0.45 + bottomLum * 0.25).clamp(0.45, 0.70);
 
     final bool useExpandedAvatarLayer =
         m > 0.004 || _pullPreviewProgress > 0.002;
@@ -7787,7 +7787,9 @@ class ProfileScreenState extends State<ProfileScreen>
                                                           Shadow(
                                                             color: Colors.black
                                                                 .withValues(
-                                                              alpha: 0.45 * m,
+                                                              alpha:
+                                                                  expandedTextShadowAlpha *
+                                                                      m,
                                                             ),
                                                             blurRadius: 6.0,
                                                             offset:
@@ -7799,7 +7801,10 @@ class ProfileScreenState extends State<ProfileScreen>
                                                           Shadow(
                                                             color: Colors.black
                                                                 .withValues(
-                                                              alpha: 0.38 * m,
+                                                              alpha:
+                                                                  (expandedTextShadowAlpha *
+                                                                          0.80) *
+                                                                      m,
                                                             ),
                                                             blurRadius: 18.0,
                                                             offset:
@@ -7869,7 +7874,9 @@ class ProfileScreenState extends State<ProfileScreen>
                                                     Shadow(
                                                       color: Colors.black
                                                           .withValues(
-                                                        alpha: 0.45 * m,
+                                                        alpha:
+                                                            expandedTextShadowAlpha *
+                                                                m,
                                                       ),
                                                       blurRadius: 6.0,
                                                       offset:
@@ -7878,7 +7885,10 @@ class ProfileScreenState extends State<ProfileScreen>
                                                     Shadow(
                                                       color: Colors.black
                                                           .withValues(
-                                                        alpha: 0.30 * m,
+                                                        alpha:
+                                                            (expandedTextShadowAlpha *
+                                                                    0.68) *
+                                                                m,
                                                       ),
                                                       blurRadius: 14.0,
                                                       offset:

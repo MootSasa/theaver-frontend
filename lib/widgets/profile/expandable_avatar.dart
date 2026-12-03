@@ -510,7 +510,7 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
 
     final bool willUseShaderBlur = widget.enableBottomEdgeBlur &&
         BlurConfig.enabled &&
-        BlurShaders.supportsBackdropShader &&
+        BlurShaders.supportsWidgetShader &&
         BlurShaders.isLoaded;
 
     Widget photoLayer = Stack(
