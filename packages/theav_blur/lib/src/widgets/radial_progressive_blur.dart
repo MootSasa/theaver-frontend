@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 import '../core/blur_batch.dart';
@@ -77,14 +80,12 @@ class _RadialProgressiveBlurState extends State<RadialProgressiveBlur> {
       return widget.child ?? const SizedBox.shrink();
     }
 
-    final bool shaderActive = widget.enabled &&
-        BlurConfig.enabled &&
-        widget.sigma > 0.05 &&
-        BlurShaders.supportsBackdropShader;
-
-    if (shaderActive && !BlurShaders.isLoaded) {
-      BlurShaders.scheduleEnsureLoaded();
-    }
+    final bool blurEnabled =
+        widget.enabled && BlurConfig.enabled && widget.sigma > 0.05;
+    final bool canUseBackdropShader =
+        blurEnabled && BlurShaders.supportsBackdropShader;
+    final bool canUseWidgetShader =
+        blurEnabled && BlurShaders.supportsWidgetShader;
 
     final BlurCurveLut lut = BlurCurveLut.fromCurve(widget.curve);
     final BlurPassSpec spec = BlurPassSpec(
@@ -103,7 +104,10 @@ class _RadialProgressiveBlurState extends State<RadialProgressiveBlur> {
 
     if (widget.blurChildDirectly) {
       final Widget target = widget.child ?? const SizedBox.shrink();
-      if (!shaderActive || !BlurShaders.isLoaded) {
+      if (canUseWidgetShader && !BlurShaders.isLoaded) {
+        BlurShaders.scheduleEnsureLoaded();
+      }
+      if (!canUseWidgetShader || !BlurShaders.isLoaded) {
         return target;
       }
       return TheavWidgetBlurBox(
@@ -114,8 +118,12 @@ class _RadialProgressiveBlurState extends State<RadialProgressiveBlur> {
       );
     }
 
+    if (canUseBackdropShader && !BlurShaders.isLoaded) {
+      BlurShaders.scheduleEnsureLoaded();
+    }
+
     Widget backdrop;
-    if (shaderActive && BlurShaders.isLoaded) {
+    if (canUseBackdropShader && BlurShaders.isLoaded) {
       backdrop = TheavBackdropBlurBox(
         spec: spec,
         screenSize: MediaQuery.sizeOf(context),
@@ -128,6 +136,8 @@ class _RadialProgressiveBlurState extends State<RadialProgressiveBlur> {
         quality: widget.quality,
         child: const SizedBox.expand(),
       );
+    } else if (blurEnabled) {
+      backdrop = _buildSkiaRadialBackdropBlur(lut: lut, progress: progress);
     } else {
       backdrop = _buildRadialScrimFallback(progress);
     }
@@ -142,6 +152,91 @@ class _RadialProgressiveBlurState extends State<RadialProgressiveBlur> {
         IgnorePointer(child: backdrop),
         widget.child!,
       ],
+    );
+  }
+
+  Widget _buildSkiaRadialBackdropBlur({
+    required BlurCurveLut lut,
+    required double progress,
+  }) {
+    final double effectiveSigma = (widget.sigma * progress).clamp(0.0, 32.0);
+    if (effectiveSigma < 0.25) {
+      return _buildRadialScrimFallback(progress);
+    }
+
+    final BlurQuality resolvedQuality = widget.quality ?? BlurConfig.quality;
+    int steps = switch (resolvedQuality) {
+      BlurQuality.fast => 4,
+      BlurQuality.balanced => 5,
+      BlurQuality.smooth => 7,
+    };
+    if (effectiveSigma < 2.0) {
+      steps = math.min(steps, 3);
+    }
+
+    final bool hasSaturation = (widget.saturation - 1.0).abs() > 0.001;
+    final double stepSaturation = hasSaturation
+        ? math.pow(widget.saturation.clamp(0.05, 4.0), 1.0 / steps).toDouble()
+        : 1.0;
+    final ColorFilter? satFilter = hasSaturation
+        ? ColorFilter.matrix(
+            BlurShaderUniforms.buildSaturationColorMatrix(stepSaturation),
+          )
+        : null;
+
+    final double span = math.max(widget.outerRadius - widget.innerRadius, 0.001);
+    final List<Widget> layers = <Widget>[];
+    double accumVar = 0.0;
+
+    for (int i = 0; i < steps; i++) {
+      final double midWeight = (i + 0.5) / steps;
+      final double d = lut.distanceForWeight(midWeight).clamp(0.0, 1.0);
+      final double t = widget.invert ? d : (1.0 - d);
+      final double radiusNorm = widget.innerRadius + t * span;
+
+      final double targetSigma = effectiveSigma * ((i + 1) / steps);
+      final double targetVar = targetSigma * targetSigma;
+      final double deltaVar = targetVar - accumVar;
+      if (deltaVar <= 0.02) continue;
+      final double stepSigma = math.sqrt(deltaVar);
+      accumVar = targetVar;
+
+      ui.ImageFilter filter = ui.ImageFilter.blur(
+        sigmaX: stepSigma,
+        sigmaY: stepSigma,
+        tileMode: ui.TileMode.clamp,
+      );
+      if (satFilter != null) {
+        filter = ui.ImageFilter.compose(outer: satFilter, inner: filter);
+      }
+
+      layers.add(
+        Positioned.fill(
+          child: ClipPath(
+            clipper: _RadialBlurBandClipper(
+              focalPoint: widget.focalPoint,
+              radiusNorm: radiusNorm,
+              invert: widget.invert,
+            ),
+            child: BackdropFilter(
+              filter: filter,
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (widget.tintColor.a * progress > 0.001) {
+      layers.add(Positioned.fill(child: _buildRadialScrimFallback(progress)));
+    }
+
+    if (layers.isEmpty) {
+      return const SizedBox.expand();
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: layers,
     );
   }
 
@@ -168,4 +263,40 @@ class _RadialProgressiveBlurState extends State<RadialProgressiveBlur> {
       child: const SizedBox.expand(),
     );
   }
+}
+
+class _RadialBlurBandClipper extends CustomClipper<Path> {
+  final Alignment focalPoint;
+  final double radiusNorm;
+  final bool invert;
+
+  const _RadialBlurBandClipper({
+    required this.focalPoint,
+    required this.radiusNorm,
+    required this.invert,
+  });
+
+  @override
+  Path getClip(Size size) {
+    final Offset center = Offset(
+      (focalPoint.x + 1.0) * 0.5 * size.width,
+      (focalPoint.y + 1.0) * 0.5 * size.height,
+    );
+    final double radiusPx = math.max(1.0, radiusNorm * size.shortestSide);
+    final Rect circleRect = Rect.fromCircle(center: center, radius: radiusPx);
+
+    if (invert) {
+      return Path()..addOval(circleRect);
+    }
+    return Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size)
+      ..addOval(circleRect);
+  }
+
+  @override
+  bool shouldReclip(covariant _RadialBlurBandClipper oldClipper) =>
+      oldClipper.focalPoint != focalPoint ||
+      oldClipper.radiusNorm != radiusNorm ||
+      oldClipper.invert != invert;
 }

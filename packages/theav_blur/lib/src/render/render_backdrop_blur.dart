@@ -351,6 +351,10 @@ class RenderTheavBackdropBlur extends RenderProxyBox
       );
     }
 
+    if (!ui.ImageFilter.isShaderFilterSupported) {
+      return null;
+    }
+
     final RenderObject? subpassAncestor = findBlurFilterSubpassAncestor(this);
     final Matrix4 transform = getTransformTo(subpassAncestor);
     final Size surfaceSize =

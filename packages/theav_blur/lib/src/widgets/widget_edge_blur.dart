@@ -15,13 +15,14 @@ import '../render/render_widget_blur.dart';
 /// headers where only the widget itself needs a soft blurred fade into the
 /// page background.
 ///
-/// - On Impeller (when enabled): combines progressive edge blur + alpha
-///   dissolve in **one** `ImageFilter.shader` pass (replacing both a separate
-///   `ShaderMask` and a `BackdropFilter` overlay). Pixels outside [blurExtent]
-///   and [dissolveExtent] take a single-tap early-out.
-/// - On Web/Skia or when blur is disabled in Power Saving mode: skips the blur
-///   and cleanly preserves the smooth alpha dissolve via `ShaderMask(dstIn)`
-///   when [dissolveExtent] > 0.
+/// - On Impeller (Android, iOS, macOS): combines progressive edge blur + mirror
+///   extension + alpha dissolve in one `ImageFilter.shader` pass.
+/// - On Skia/Web (Windows, Linux, CanvasKit, Skwasm): runs the exact same
+///   progressive / mirror / dissolve shaders via `TheavSkiaWidgetBlurLayer`
+///   (`Scene.toImageSync` + `Paint.shader`, zero `BackdropFilter` readbacks).
+/// - When blur is disabled in Power Saving mode (or before shaders finish
+///   loading): skips the blur and cleanly preserves the smooth alpha dissolve
+///   via `ShaderMask(dstIn)` when [dissolveExtent] > 0.
 /// - When [progress] <= `0.001`: returns [child] directly with zero extra
 ///   compositing layers.
 class WidgetEdgeBlur extends StatefulWidget {
@@ -114,7 +115,7 @@ class _WidgetEdgeBlurState extends State<WidgetEdgeBlur> {
     final bool hasDissolve = widget.dissolveExtent > 0.5;
     final bool blurEnabled =
         widget.enabled && BlurConfig.enabled && widget.sigma > 0.05;
-    final bool canUseShader = blurEnabled && BlurShaders.supportsBackdropShader;
+    final bool canUseShader = blurEnabled && BlurShaders.supportsWidgetShader;
 
     if (canUseShader && !BlurShaders.isLoaded) {
       BlurShaders.scheduleEnsureLoaded();

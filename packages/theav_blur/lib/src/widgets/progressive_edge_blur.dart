@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 import '../core/blur_adaptivity.dart';
@@ -9,10 +12,15 @@ import '../render/render_backdrop_blur.dart';
 
 /// High-performance progressive edge blur over live scrolling content.
 ///
-/// Replaces multi-pass Gaussian `BackdropFilter` + `BlendMode.dstIn` stacks with
-/// a true variable-radius Impeller shader (`sigma` ramps smoothly from `0` at
-/// the inner boundary to [sigma] at the hugged [edge], with 1-tap early-out in
-/// the sharp zone and built-in tint gradient in the same pass).
+/// - **Impeller (Android, iOS, macOS):** runs a true variable-radius GPU shader
+///   (`sigma` ramps smoothly from `0` at the inner boundary to [sigma] at the
+///   hugged [edge], with 1-tap early-out and built-in tint gradient).
+/// - **Skia / Web (Windows, Linux, CanvasKit, Skwasm):** renders a calibrated
+///   multi-step cascading `BackdropFilter` progressive blur whose variance
+///   profile matches [blurCurve] (with smooth [tintColor] overlay and
+///   progressive [saturation]).
+/// - **Power Saving / disabled (`enabled: false` or `!BlurConfig.enabled`):**
+///   renders only the pure gradient scrim fallback with zero `BackdropFilter`.
 ///
 /// To animate smoothly without Impeller texture reallocation churn, keep
 /// [extent] (or the parent `Positioned` height/width) fixed and animate
@@ -162,16 +170,16 @@ class _ProgressiveEdgeBlurState extends State<ProgressiveEdgeBlur>
     if (progress <= 0.001) {
       band = foreground ?? const SizedBox.shrink();
     } else {
-      final bool blurActive = widget.enabled &&
-          BlurConfig.enabled &&
-          widget.sigma > 0.05 &&
-          BlurShaders.supportsBackdropShader;
+      final bool blurEnabled =
+          widget.enabled && BlurConfig.enabled && widget.sigma > 0.05;
+      final bool useImpellerShader =
+          blurEnabled && BlurShaders.supportsBackdropShader;
 
       final BlurCurveLut blurLut = BlurCurveLut.fromCurve(widget.blurCurve);
       final BlurCurveLut tintLut = BlurCurveLut.fromCurve(widget.tintCurve);
 
       Widget effectLayer;
-      if (blurActive) {
+      if (useImpellerShader) {
         if (!BlurShaders.isLoaded) {
           BlurShaders.scheduleEnsureLoaded();
         }
@@ -211,6 +219,13 @@ class _ProgressiveEdgeBlurState extends State<ProgressiveEdgeBlur>
             progress: progress,
           );
         }
+      } else if (blurEnabled) {
+        effectLayer = _buildSkiaProgressiveBlur(
+          blurLut: blurLut,
+          tintLut: tintLut,
+          tintColor: resolvedTint,
+          progress: progress,
+        );
       } else {
         effectLayer = _buildScrimFallback(
           color: widget.fallbackTintColor ?? resolvedTint,
@@ -241,6 +256,113 @@ class _ProgressiveEdgeBlurState extends State<ProgressiveEdgeBlur>
       width: vertical ? double.infinity : ext,
       height: vertical ? ext : double.infinity,
       child: band,
+    );
+  }
+
+  Widget _buildSkiaProgressiveBlur({
+    required BlurCurveLut blurLut,
+    required BlurCurveLut tintLut,
+    required Color tintColor,
+    required double progress,
+  }) {
+    final double effectiveSigma = (widget.sigma * progress).clamp(0.0, 32.0);
+    if (effectiveSigma < 0.25) {
+      return _buildScrimFallback(
+        color: tintColor,
+        lut: tintLut,
+        progress: progress,
+      );
+    }
+
+    final BlurQuality resolvedQuality = widget.quality ?? BlurConfig.quality;
+    int steps = switch (resolvedQuality) {
+      BlurQuality.fast => 4,
+      BlurQuality.balanced => 6,
+      BlurQuality.smooth => 8,
+    };
+    if (effectiveSigma < 2.0) {
+      steps = math.min(steps, 3);
+    }
+
+    final bool vertical =
+        widget.edge == BlurEdge.top || widget.edge == BlurEdge.bottom;
+    final Alignment alignment = switch (widget.edge) {
+      BlurEdge.top => Alignment.topCenter,
+      BlurEdge.bottom => Alignment.bottomCenter,
+      BlurEdge.left => Alignment.centerLeft,
+      BlurEdge.right => Alignment.centerRight,
+    };
+
+    final bool hasSaturation = (widget.saturation - 1.0).abs() > 0.001;
+    final double stepSaturation = hasSaturation
+        ? math.pow(widget.saturation.clamp(0.05, 4.0), 1.0 / steps).toDouble()
+        : 1.0;
+    final ColorFilter? satFilter = hasSaturation
+        ? ColorFilter.matrix(
+            BlurShaderUniforms.buildSaturationColorMatrix(stepSaturation),
+          )
+        : null;
+
+    final List<Widget> layers = <Widget>[];
+    double accumVar = 0.0;
+    for (int i = 0; i < steps; i++) {
+      final double midWeight = (i + 0.5) / steps;
+      final double coverage =
+          blurLut.distanceForWeight(midWeight).clamp(0.08, 1.0);
+      final double targetSigma = effectiveSigma * ((i + 1) / steps);
+      final double targetVar = targetSigma * targetSigma;
+      final double deltaVar = targetVar - accumVar;
+      if (deltaVar <= 0.02) continue;
+      final double stepSigma = math.sqrt(deltaVar);
+      accumVar = targetVar;
+
+      ui.ImageFilter filter = ui.ImageFilter.blur(
+        sigmaX: stepSigma,
+        sigmaY: stepSigma,
+        tileMode: ui.TileMode.clamp,
+      );
+      if (satFilter != null) {
+        filter = ui.ImageFilter.compose(outer: satFilter, inner: filter);
+      }
+
+      layers.add(
+        Positioned.fill(
+          child: Align(
+            alignment: alignment,
+            child: FractionallySizedBox(
+              widthFactor: vertical ? 1.0 : coverage,
+              heightFactor: vertical ? coverage : 1.0,
+              child: ClipRect(
+                child: BackdropFilter(
+                  filter: filter,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (tintColor.a * progress > 0.001) {
+      layers.add(
+        Positioned.fill(
+          child: _buildScrimFallback(
+            color: tintColor,
+            lut: tintLut,
+            progress: progress,
+          ),
+        ),
+      );
+    }
+
+    if (layers.isEmpty) {
+      return const SizedBox.expand();
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: layers,
     );
   }
 

@@ -210,14 +210,23 @@ class _FrostedBlurSurfaceState extends State<FrostedBlurSurface>
     Widget content,
   ) {
     final double clampedSigma = widget.sigma.clamp(0.5, 24.0);
+    ui.ImageFilter filter = ui.ImageFilter.blur(
+      sigmaX: clampedSigma,
+      sigmaY: clampedSigma,
+      tileMode: ui.TileMode.clamp,
+    );
+    if ((widget.saturation - 1.0).abs() > 0.001) {
+      filter = ui.ImageFilter.compose(
+        outer: ColorFilter.matrix(
+          BlurShaderUniforms.buildSaturationColorMatrix(widget.saturation),
+        ),
+        inner: filter,
+      );
+    }
     return ClipRRect(
       borderRadius: resolvedRadius,
       child: BackdropFilter.grouped(
-        filter: ui.ImageFilter.blur(
-          sigmaX: clampedSigma,
-          sigmaY: clampedSigma,
-          tileMode: ui.TileMode.clamp,
-        ),
+        filter: filter,
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: tint,
