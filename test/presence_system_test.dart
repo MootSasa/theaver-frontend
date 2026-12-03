@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/screens/settings/privacy_detail_screen.dart';
 import 'package:theaver/screens/settings/privacy_screen.dart';
+import 'package:theaver/services/app_lock_service.dart';
 import 'package:theaver/services/chat_service.dart';
 import 'package:theaver/services/liquid_glass_provider.dart';
 import 'package:theaver/services/presence_store.dart';
@@ -15,6 +16,7 @@ import 'package:theaver/services/websocket_service.dart';
 import 'package:theaver/utils/date_time_utils.dart';
 import 'package:theaver/utils/presence_formatter.dart';
 import 'package:theaver/widgets/chat/chat_list_tile_item.dart';
+import 'package:theaver/widgets/design_system/theav_design_system.dart';
 import 'package:theaver/widgets/user/avatar_with_status.dart';
 
 class _MapLocalizations extends AppLocalizations {
@@ -65,8 +67,10 @@ const Map<String, String> _ruStrings = {
   'privacy_section_visibility': 'Кто видит',
   'privacy_section_toggles': 'Переключатели',
   'privacy_last_seen': 'Был(а) в сети',
-  'privacy_last_seen_hint':
-      'Управляет видимостью статуса «в сети» и точного времени последнего захода.',
+  'privacy_footer_last_seen_everybody':
+      'Все пользователи видят, когда вы в сети или заходили в последний раз.',
+  'privacy_footer_last_seen_restricted':
+      'Если вы скрываете точное время от человека, его статус тоже станет для вас приблизительным.',
   'privacy_profile_photo': 'Фото профиля',
   'privacy_phone_number': 'Номер телефона',
   'privacy_phone_call': 'Звонки по телефону',
@@ -79,14 +83,14 @@ const Map<String, String> _ruStrings = {
   'privacy_forward_show_sender': 'Показывать отправителя',
   'privacy_show_online_status': 'Показывать статус онлайн',
   'privacy_show_read_receipts': 'Отчёты о прочтении',
+  'privacy_read_receipts': 'Отчёты о прочтении',
   'privacy_who_can_see': 'Кто может видеть',
   'privacy_everybody': 'Все',
   'privacy_contacts': 'Мои контакты',
   'privacy_nobody': 'Никто',
-  'privacy_always_share_with': 'Всегда делиться',
-  'privacy_never_share_with': 'Никогда не делиться',
-  'privacy_no_exceptions': 'Нет исключений',
-  'privacy_add_exception': 'Добавить исключение',
+  'privacy_always_allow': 'Всегда показывать',
+  'privacy_never_allow': 'Никогда не показывать',
+  'privacy_add_users': 'Добавить пользователей',
   'security_title': 'Безопасность',
 };
 
@@ -100,6 +104,12 @@ class _FakePrivacyProvider extends PrivacySettingsProvider {
 
   @override
   bool get isLoading => false;
+
+  @override
+  bool get hasLoadedPrivacy => true;
+
+  @override
+  Future<void> loadAll() async {}
 
   @override
   Future<List<PrivacyException>> loadExceptions(String ruleType) async {
@@ -131,6 +141,9 @@ Widget _wrapWithLocale(
       ChangeNotifierProvider(create: (_) => LiquidGlassProvider()),
       ChangeNotifierProvider<PresenceStore>.value(
         value: PresenceStore.instance,
+      ),
+      ChangeNotifierProvider<AppLockService>.value(
+        value: AppLockService.instance,
       ),
       if (privacyProvider != null)
         ChangeNotifierProvider<PrivacySettingsProvider>.value(
@@ -509,7 +522,7 @@ void main() {
       );
       expect(
         PrivacyDetailScreen.canonicalRuleType('call_privacy'),
-        'calls',
+        'call',
       );
       expect(
         PrivacyDetailScreen.canonicalRuleType('groups_channels_privacy'),
@@ -530,45 +543,59 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      await tester.scrollUntilVisible(
+        find.text('Отчёты о прочтении'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('Показывать статус онлайн'), findsNothing);
       expect(find.text('Отчёты о прочтении'), findsOneWidget);
     });
 
-    testWidgets('PrivacyDetailScreen updates radio selection immediately and loads canonical rule_type', (
-      tester,
-    ) async {
-      final fake = _FakePrivacyProvider();
-      await tester.pumpWidget(
-        _wrapWithLocale(
-          const PrivacyDetailScreen(
-            field: 'last_seen_visibility',
-            title: 'Был(а) в сети',
+    testWidgets(
+      'PrivacyDetailScreen updates selection immediately and loads canonical rule_type',
+      (tester) async {
+        final fake = _FakePrivacyProvider();
+        await tester.pumpWidget(
+          _wrapWithLocale(
+            const PrivacyDetailScreen(
+              field: 'last_seen_visibility',
+              title: 'Был(а) в сети',
+            ),
+            privacyProvider: fake,
           ),
-          privacyProvider: fake,
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(fake.loadedRuleTypes, ['last_seen']);
-      expect(
-        find.text(
-          'Управляет видимостью статуса «в сети» и точного времени последнего захода.',
-        ),
-        findsOneWidget,
-      );
+        expect(fake.loadedRuleTypes, ['last_seen']);
+        expect(
+          find.text(
+            'Все пользователи видят, когда вы в сети или заходили в последний раз.',
+          ),
+          findsOneWidget,
+        );
 
-      // Default is PrivacyVisibility.everybody; tap "Никто" and verify immediate reactive update.
-      await tester.tap(find.text('Никто'));
-      await tester.pumpAndSettle();
+        // Default is PrivacyVisibility.everybody; tap "Никто" and verify immediate reactive update.
+        await tester.tap(find.text('Никто'));
+        await tester.pumpAndSettle();
 
-      expect(fake.privacy.lastSeenVisibility, PrivacyVisibility.nobody);
-      final nobodyRadio = tester.widget<RadioListTile<PrivacyVisibility>>(
-        find.widgetWithText(RadioListTile<PrivacyVisibility>, 'Никто'),
-      );
-      expect(nobodyRadio.groupValue, PrivacyVisibility.nobody);
-    });
+        expect(fake.privacy.lastSeenVisibility, PrivacyVisibility.nobody);
+        final nobodyRow = tester.widget<TheavListRow>(
+          find.ancestor(
+            of: find.text('Никто'),
+            matching: find.byType(TheavListRow),
+          ),
+        );
+        expect((nobodyRow.trailing as TheavCheckCircle).selected, isTrue);
+        expect(
+          find.text(
+            'Если вы скрываете точное время от человека, его статус тоже станет для вас приблизительным.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

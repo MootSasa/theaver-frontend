@@ -21,20 +21,22 @@ import '../../widgets/user/avatar_with_status.dart';
 class PrivacyDetailScreen extends StatefulWidget {
   final String title;
   final String field;
-  final String ruleType;
+  final String? _explicitRuleType;
 
   /// Rules like `messages` only support Everybody / Contacts.
   final bool allowNobody;
 
-  PrivacyDetailScreen({
+  const PrivacyDetailScreen({
     super.key,
     required this.title,
     required this.field,
     String? ruleType,
     this.allowNobody = true,
-  }) : ruleType = ruleType ?? _inferRuleType(field);
+  }) : _explicitRuleType = ruleType;
 
-  static String _inferRuleType(String field) {
+  String get ruleType => _explicitRuleType ?? canonicalRuleType(field);
+
+  static String canonicalRuleType(String field) {
     switch (field) {
       case 'last_seen_visibility':
         return 'last_seen';
