@@ -204,6 +204,7 @@ class BlurPassSpec {
   final double progress;
   final double blurExtentFraction;
   final double dissolveExtentFraction;
+  final double mirrorSplitFraction;
   final Alignment radialCenter;
   final double radialInnerRadius;
   final double radialOuterRadius;
@@ -220,6 +221,7 @@ class BlurPassSpec {
     this.progress = 1.0,
     this.blurExtentFraction = 1.0,
     this.dissolveExtentFraction = 1.0,
+    this.mirrorSplitFraction = 0.0,
     this.radialCenter = Alignment.center,
     this.radialInnerRadius = 0.25,
     this.radialOuterRadius = 0.75,
@@ -242,6 +244,7 @@ class BlurPassSpec {
           progress == other.progress &&
           blurExtentFraction == other.blurExtentFraction &&
           dissolveExtentFraction == other.dissolveExtentFraction &&
+          mirrorSplitFraction == other.mirrorSplitFraction &&
           radialCenter == other.radialCenter &&
           radialInnerRadius == other.radialInnerRadius &&
           radialOuterRadius == other.radialOuterRadius &&
@@ -259,6 +262,7 @@ class BlurPassSpec {
         progress,
         blurExtentFraction,
         dissolveExtentFraction,
+        mirrorSplitFraction,
         radialCenter,
         radialInnerRadius,
         radialOuterRadius,
@@ -294,7 +298,7 @@ class BlurShaderUniforms {
         ..setFloat(startIndex, spec.blurExtentFraction.clamp(0.0001, 1.0))
         ..setFloat(
             startIndex + 1, spec.dissolveExtentFraction.clamp(0.0001, 1.0))
-        ..setFloat(startIndex + 2, 0.0)
+        ..setFloat(startIndex + 2, spec.mirrorSplitFraction.clamp(0.0, 1.0))
         ..setFloat(startIndex + 3, 0.0);
     }
   }

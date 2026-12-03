@@ -1498,6 +1498,8 @@
   "profile_choose_new_photo": "Choose new photo",
   "profile_choose_photo": "Choose photo",
   "profile_color_apply": "Apply",
+  "profile_color_auto_photo": "Match Photo",
+  "profile_color_auto_photo_grad": "Photo Gradient",
   "profile_color_bg_emoji": "Background Emoji",
   "profile_color_choose_custom": "Choose Custom Color",
   "profile_color_custom": "Custom Color",

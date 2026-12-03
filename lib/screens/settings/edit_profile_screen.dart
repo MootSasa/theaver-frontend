@@ -151,18 +151,36 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     }
   }
 
+  void _recordAvatarId(String? url, int? id) {
+    if (url == null || url.isEmpty || id == null || id <= 0) return;
+    _avatarIdByUrl[url] = id;
+    final canonical = canonicalAvatarKey(url);
+    if (canonical != null && canonical.isNotEmpty) {
+      _avatarIdByUrl[canonical] = id;
+    }
+    AvatarSyncService().recordAvatarId(url, id);
+  }
+
+  int? _lookupAvatarId(String? url) {
+    if (url == null || url.isEmpty) return null;
+    final canonical = canonicalAvatarKey(url);
+    return (canonical != null ? _avatarIdByUrl[canonical] : null) ??
+        _avatarIdByUrl[url] ??
+        _avatarIdByUrl[getValidAvatarUrl(url) ?? ''] ??
+        AvatarSyncService().resolveAvatarId(url);
+  }
+
   Future<void> _loadCurrentAvatars() async {
     final acc = _accountManager.currentAccount;
     if (acc == null) return;
     try {
-      final localHistory =
-          await AvatarSyncService().getLocalAvatarUrls(acc.userId);
       final userRes = await AuthService.getCurrentUser();
       if (!mounted) return;
 
-      final combined = <String>[...localHistory];
       if (userRes['success'] == true && userRes['user'] is Map) {
         final user = Map<String, dynamic>.from(userRes['user'] as Map);
+        final serverUrls = <String>[];
+        final serverIdsByUrl = <String, int>{};
         final serverAvatars = user['avatars'];
         if (serverAvatars is List) {
           for (final item in serverAvatars) {
@@ -173,28 +191,42 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 ? rawId
                 : (rawId is num ? rawId.toInt() : int.tryParse('$rawId'));
             if (url.isNotEmpty) {
-              if (!combined.contains(url)) combined.add(url);
+              serverUrls.add(url);
               if (id != null && id > 0) {
-                _avatarIdByUrl[url] = id;
-                final valid = getValidAvatarUrl(url);
-                if (valid != null) _avatarIdByUrl[valid] = id;
+                serverIdsByUrl[url] = id;
+                _recordAvatarId(url, id);
               }
             }
           }
         }
         final primaryServerUrl = (user['avatar_url'] ?? '').toString().trim();
-        if (primaryServerUrl.isNotEmpty && !combined.contains(primaryServerUrl)) {
-          combined.add(primaryServerUrl);
+        if (serverUrls.isEmpty && primaryServerUrl.isNotEmpty) {
+          serverUrls.add(primaryServerUrl);
         }
-      }
 
-      if (!mounted) return;
-      setState(() {
-        _avatarUrls = combined;
-        if (combined.isNotEmpty) {
-          _avatarUrl = combined.first;
-        }
-      });
+        final combined = await AvatarSyncService().reconcileWithServerAvatars(
+          acc.userId,
+          serverUrls,
+          serverIdsByUrl: serverIdsByUrl,
+        );
+        if (!mounted) return;
+        setState(() {
+          _avatarUrls = combined;
+          _avatarUrl = combined.isNotEmpty ? combined.first : null;
+        });
+      } else {
+        final localHistory =
+            await AvatarSyncService().getLocalAvatarUrls(acc.userId);
+        if (!mounted) return;
+        setState(() {
+          _avatarUrls = AvatarSyncService().mergeWithLocalHistory(
+            localHistory: localHistory,
+            existingUrls: _avatarUrls,
+            accountAvatarUrl: acc.avatarUrl,
+          );
+          _avatarUrl = _avatarUrls.isNotEmpty ? _avatarUrls.first : null;
+        });
+      }
     } catch (_) {}
   }
 
@@ -205,17 +237,16 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     final localHistory = await AvatarSyncService().getLocalAvatarUrls(acc.userId);
     if (!mounted) return;
     setState(() {
-      final combined = <String>[...localHistory];
-      for (final existing in _avatarUrls) {
-        if (existing.isNotEmpty && !combined.contains(existing)) {
-          combined.add(existing);
-        }
-      }
+      final combined = AvatarSyncService().mergeWithLocalHistory(
+        localHistory: localHistory,
+        existingUrls: _avatarUrls,
+        accountAvatarUrl: acc.avatarUrl,
+      );
       _avatarUrls = combined;
-      if (acc.avatarUrl != null && acc.avatarUrl!.isNotEmpty) {
-        _avatarUrl = acc.avatarUrl;
-      } else if (combined.isNotEmpty) {
+      if (combined.isNotEmpty) {
         _avatarUrl = combined.first;
+      } else if (acc.avatarUrl != null && acc.avatarUrl!.isNotEmpty) {
+        _avatarUrl = acc.avatarUrl;
       } else {
         _avatarUrl = null;
       }
@@ -299,11 +330,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           if (!mounted) return;
           setState(() {
             _avatarUrl = uploadedUrl;
-            _avatarUrls.remove(uploadedUrl);
+            final uploadedKey = canonicalAvatarKey(uploadedUrl);
+            _avatarUrls.removeWhere(
+              (u) => canonicalAvatarKey(u) == uploadedKey,
+            );
             if (uploadedUrl.isNotEmpty) {
               _avatarUrls.insert(0, uploadedUrl);
               if (uploadedId != null && uploadedId > 0) {
-                _avatarIdByUrl[uploadedUrl] = uploadedId;
+                _recordAvatarId(uploadedUrl, uploadedId);
               }
             }
             _avatarChanged = true;
@@ -343,10 +377,20 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         avatarCrop: pick.miniCrop?.toCompactParam(),
       );
       if (!mounted) return;
+      final syncedInfo = AvatarSyncService().resolveSyncedInfo(permanentPath);
+      final effectiveEntry = syncedInfo?.remoteUrl ?? permanentPath;
+      final effectiveKey = canonicalAvatarKey(effectiveEntry);
+      final permanentKey = canonicalAvatarKey(permanentPath);
       setState(() {
-        _avatarUrl = permanentPath;
-        _avatarUrls.remove(permanentPath);
-        _avatarUrls.insert(0, permanentPath);
+        _avatarUrl = effectiveEntry;
+        _avatarUrls.removeWhere((u) {
+          final k = canonicalAvatarKey(u);
+          return k == effectiveKey || k == permanentKey;
+        });
+        _avatarUrls.insert(0, effectiveEntry);
+        if (syncedInfo?.avatarId != null) {
+          _recordAvatarId(effectiveEntry, syncedInfo!.avatarId);
+        }
         _avatarChanged = true;
       });
       GlassToastService().show(
@@ -402,17 +446,20 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     setState(() => _isAvatarBusy = true);
     try {
       final topAvatar = _avatarUrls.isNotEmpty ? _avatarUrls.first : _avatarUrl;
-      final isLocalAvatar = topAvatar != null &&
-          !kIsWeb &&
-          (topAvatar.startsWith('/') ||
-              topAvatar.startsWith('file:') ||
-              File(topAvatar).existsSync());
+      final syncedInfo = AvatarSyncService().resolveSyncedInfo(topAvatar);
+      final isPureLocalAvatar =
+          syncedInfo == null && isLocalAvatarPath(topAvatar);
 
-      if (isLocalAvatar) {
-        await AvatarSyncService().removeAvatar(account.userId, topAvatar);
+      if (isPureLocalAvatar && topAvatar != null) {
+        await AvatarSyncService().removeAvatar(
+          account.userId,
+          topAvatar,
+          notify: false,
+        );
         if (!mounted) return;
+        final targetKey = canonicalAvatarKey(topAvatar);
         setState(() {
-          if (_avatarUrls.isNotEmpty) _avatarUrls.removeAt(0);
+          _avatarUrls.removeWhere((u) => canonicalAvatarKey(u) == targetKey);
           _avatarUrl = _avatarUrls.isNotEmpty ? _avatarUrls.first : null;
           _avatarChanged = true;
         });
@@ -429,22 +476,69 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         return;
       }
 
-      int? avatarId;
-      if (topAvatar != null && topAvatar.isNotEmpty) {
-        avatarId = _avatarIdByUrl[topAvatar] ??
-            _avatarIdByUrl[getValidAvatarUrl(topAvatar) ?? ''];
+      final remoteTarget = syncedInfo?.remoteUrl ?? topAvatar;
+      int? avatarId = syncedInfo?.avatarId ?? _lookupAvatarId(remoteTarget);
+      if (avatarId == null && remoteTarget != null && remoteTarget.isNotEmpty) {
+        final refreshRes = await AuthService.getCurrentUser();
+        if (refreshRes['success'] == true && refreshRes['user'] is Map) {
+          final user = Map<String, dynamic>.from(refreshRes['user'] as Map);
+          final serverAvatars = user['avatars'];
+          if (serverAvatars is List) {
+            for (final item in serverAvatars) {
+              if (item is! Map) continue;
+              final u = (item['avatar_url'] ?? '').toString().trim();
+              final rawId = item['id'];
+              final id = rawId is int
+                  ? rawId
+                  : (rawId is num ? rawId.toInt() : int.tryParse('$rawId'));
+              _recordAvatarId(u, id);
+            }
+          }
+          avatarId = _lookupAvatarId(remoteTarget);
+        }
       }
-      final result = await AuthService.deleteAvatar(avatarId: avatarId);
       if (!mounted) return;
 
-      if (result['success'] == true) {
+      final targetKey = canonicalAvatarKey(topAvatar);
+      final remoteKey = canonicalAvatarKey(remoteTarget);
+      final remainingAfter = _avatarUrls
+          .where((u) {
+            final k = canonicalAvatarKey(u);
+            return k != targetKey && k != remoteKey;
+          })
+          .toList();
+      final nextPrimary = remainingAfter.isNotEmpty ? remainingAfter.first : '';
+
+      final result = await AuthService.deleteAvatar(
+        avatarId: avatarId,
+        nextAvatarUrl: nextPrimary,
+      );
+      if (!mounted) return;
+
+      if (result['success'] == true || result['status_code'] == 404) {
         if (topAvatar != null && topAvatar.isNotEmpty) {
-          await AvatarSyncService().removeAvatar(account.userId, topAvatar);
+          await AvatarSyncService().removeAvatar(
+            account.userId,
+            topAvatar,
+            notify: false,
+          );
+          if (remoteTarget != null && remoteTarget != topAvatar) {
+            await AvatarSyncService().removeAvatar(
+              account.userId,
+              remoteTarget,
+              notify: false,
+            );
+          }
           _avatarIdByUrl.remove(topAvatar);
+          if (targetKey != null) _avatarIdByUrl.remove(targetKey);
+          if (remoteKey != null) _avatarIdByUrl.remove(remoteKey);
         }
         if (!mounted) return;
         setState(() {
-          if (_avatarUrls.isNotEmpty) _avatarUrls.removeAt(0);
+          _avatarUrls.removeWhere((u) {
+            final k = canonicalAvatarKey(u);
+            return k == targetKey || k == remoteKey;
+          });
           _avatarUrl = _avatarUrls.isNotEmpty ? _avatarUrls.first : null;
           _avatarChanged = true;
         });

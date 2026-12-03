@@ -291,6 +291,10 @@ class StickerMediaView extends StatefulWidget {
   final Color? adaptiveTintColor;
   final bool? isAdaptiveOverride;
 
+  /// Optional key used to persist & restore Lottie playback progress across
+  /// temporary unmounts (e.g. avatar decoration frames during scroll/expand).
+  final String? phaseKey;
+
   const StickerMediaView({
     super.key,
     required this.fileUrl,
@@ -304,6 +308,7 @@ class StickerMediaView extends StatefulWidget {
     this.fit = BoxFit.contain,
     this.adaptiveTintColor,
     this.isAdaptiveOverride,
+    this.phaseKey,
   });
 
   /// Determines whether [url] should be rendered via Lottie rather than raster image codecs.
@@ -350,13 +355,19 @@ class StickerMediaView extends StatefulWidget {
   State<StickerMediaView> createState() => _StickerMediaViewState();
 }
 
-class _StickerMediaViewState extends State<StickerMediaView> {
+class _StickerMediaViewState extends State<StickerMediaView>
+    with SingleTickerProviderStateMixin {
+  static final Map<String, double> _savedLottiePhaseByKey = <String, double>{};
+  static const int _maxSavedLottiePhases = 64;
+
   LottieComposition? _composition;
+  AnimationController? _lottieController;
   ui.Image? _bakedFirstFrame;
   int _loadToken = 0;
   String? _overrideUrl;
   bool _forceLottie = false;
   bool _didAttemptRasterFallback = false;
+  bool _hasEverAnimated = false;
 
   String get _activeUrl => _overrideUrl ?? widget.fileUrl;
 
@@ -367,12 +378,16 @@ class _StickerMediaViewState extends State<StickerMediaView> {
   @override
   void initState() {
     super.initState();
+    _hasEverAnimated = widget.animate;
     _loadIfNeeded();
   }
 
   @override
   void didUpdateWidget(covariant StickerMediaView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.animate) {
+      _hasEverAnimated = true;
+    }
     final urlChanged = oldWidget.fileUrl != widget.fileUrl ||
         oldWidget.thumbnailUrl != widget.thumbnailUrl;
     if (urlChanged) {
@@ -381,12 +396,78 @@ class _StickerMediaViewState extends State<StickerMediaView> {
       _didAttemptRasterFallback = false;
       _composition = null;
       _bakedFirstFrame = null;
+      _hasEverAnimated = widget.animate;
+      _lottieController?.stop();
+      _lottieController?.value = 0.0;
     }
     if (urlChanged ||
         oldWidget.format != widget.format ||
         oldWidget.animate != widget.animate) {
       _loadIfNeeded();
     }
+    if (oldWidget.animate != widget.animate ||
+        oldWidget.repeat != widget.repeat ||
+        oldWidget.phaseKey != widget.phaseKey ||
+        urlChanged) {
+      _syncLottieController();
+    }
+  }
+
+  void _saveLottiePhase(String? key) {
+    final ctrl = _lottieController;
+    if (key == null || key.isEmpty || ctrl == null) return;
+    if (_savedLottiePhaseByKey.length >= _maxSavedLottiePhases &&
+        !_savedLottiePhaseByKey.containsKey(key)) {
+      _savedLottiePhaseByKey.remove(_savedLottiePhaseByKey.keys.first);
+    }
+    _savedLottiePhaseByKey[key] = ctrl.value;
+  }
+
+  void _syncLottieController() {
+    final comp = _composition;
+    if (!_effectiveIsLottie || comp == null) {
+      _lottieController?.stop();
+      return;
+    }
+    final duration = comp.duration > Duration.zero
+        ? comp.duration
+        : const Duration(seconds: 1);
+    var ctrl = _lottieController;
+    if (ctrl == null) {
+      final pk = widget.phaseKey;
+      final initialVal = (pk != null && pk.isNotEmpty)
+          ? (_savedLottiePhaseByKey[pk] ?? 0.0).clamp(0.0, 1.0)
+          : 0.0;
+      ctrl = AnimationController(
+        vsync: this,
+        duration: duration,
+        value: initialVal,
+      );
+      _lottieController = ctrl;
+    } else if (ctrl.duration != duration) {
+      ctrl.duration = duration;
+    }
+
+    if (widget.animate) {
+      if (!ctrl.isAnimating) {
+        if (widget.repeat) {
+          ctrl.repeat();
+        } else if (ctrl.value < 1.0) {
+          ctrl.forward();
+        }
+      }
+    } else {
+      if (ctrl.isAnimating) {
+        ctrl.stop();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _saveLottiePhase(widget.phaseKey);
+    _lottieController?.dispose();
+    super.dispose();
   }
 
   Future<void> _loadIfNeeded() async {
@@ -396,9 +477,14 @@ class _StickerMediaViewState extends State<StickerMediaView> {
     final cached = StickerService.instance.getCachedComposition(targetUrl);
     if (cached != null) {
       if (mounted && token == _loadToken && _composition != cached) {
-        setState(() => _composition = cached);
+        setState(() {
+          _composition = cached;
+          _syncLottieController();
+        });
+      } else if (mounted && token == _loadToken) {
+        _syncLottieController();
       }
-      if (!widget.animate && _bakedFirstFrame == null) {
+      if (!widget.animate && !_hasEverAnimated && _bakedFirstFrame == null) {
         final frame = await StickerService.instance.getBakedFirstFrame(
           targetUrl,
           size: (widget.width * 2).round().clamp(64, 256),
@@ -410,7 +496,7 @@ class _StickerMediaViewState extends State<StickerMediaView> {
       return;
     }
 
-    if (!widget.animate) {
+    if (!widget.animate && !_hasEverAnimated) {
       final frame = await StickerService.instance.getBakedFirstFrame(
         targetUrl,
         size: (widget.width * 2).round().clamp(64, 256),
@@ -421,7 +507,10 @@ class _StickerMediaViewState extends State<StickerMediaView> {
     }
     final comp = await StickerService.instance.getLottieComposition(targetUrl);
     if (mounted && token == _loadToken && comp != null) {
-      setState(() => _composition = comp);
+      setState(() {
+        _composition = comp;
+        _syncLottieController();
+      });
     }
   }
 
@@ -434,7 +523,11 @@ class _StickerMediaViewState extends State<StickerMediaView> {
 
     Widget content;
     if (_effectiveIsLottie) {
-      if (!widget.animate && _bakedFirstFrame != null) {
+      // Only fall back to baked frame-0 image when the widget has NEVER animated
+      // (static thumbnails/grids). Once animated, keep the controlled Lottie
+      // mounted and paused on its exact current frame so scrolling/moving never
+      // snaps back to frame 0 or restarts playback.
+      if (!widget.animate && !_hasEverAnimated && _bakedFirstFrame != null) {
         content = RawImage(
           image: _bakedFirstFrame,
           width: widget.width,
@@ -442,8 +535,10 @@ class _StickerMediaViewState extends State<StickerMediaView> {
           fit: widget.fit,
         );
       } else if (_composition != null) {
+        _syncLottieController();
         content = Lottie(
           composition: _composition,
+          controller: _lottieController,
           width: widget.width,
           height: widget.height,
           fit: widget.fit,
@@ -463,7 +558,7 @@ class _StickerMediaViewState extends State<StickerMediaView> {
       }
     } else {
       final bool isAnimRaster = widget.isAnimatedRaster;
-      final String? staticThumbUrl = !widget.animate
+      final String? staticThumbUrl = (!widget.animate && !_hasEverAnimated)
           ? StickerService.instance.resolveStaticThumbnailUrl(
               activeUrl,
               explicitThumbnailUrl: widget.thumbnailUrl,
@@ -471,7 +566,8 @@ class _StickerMediaViewState extends State<StickerMediaView> {
             )
           : null;
 
-      final bool useStaticThumb = !widget.animate && staticThumbUrl != null;
+      final bool useStaticThumb =
+          !widget.animate && !_hasEverAnimated && staticThumbUrl != null;
       final String effectiveUrl = useStaticThumb
           ? staticThumbUrl
           : StickerService.resolveUrl(activeUrl);

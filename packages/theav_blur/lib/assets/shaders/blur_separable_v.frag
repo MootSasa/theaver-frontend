@@ -28,7 +28,7 @@ uniform vec4 u_tintCurveB;
 
 out vec4 frag_color;
 
-#define MAX_HALF_TAPS 9
+#define MAX_HALF_TAPS 14
 
 vec2 renderTexUv(vec2 uv) {
 #if defined(IMPELLER_TARGET_OPENGLES) && !defined(IMPELLER_OPENGLES_UNFLIPPED_DEPRECATED)

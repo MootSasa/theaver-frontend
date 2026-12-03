@@ -13,6 +13,7 @@ import '../../models/name_color_preset.dart';
 import '../../models/profile_customization.dart';
 import '../../services/account_manager.dart';
 import '../../services/auth_service.dart';
+import '../../services/avatar_color_extractor.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/name_color_sync_service.dart';
@@ -21,6 +22,7 @@ import '../../services/profile_theme_provider.dart';
 import '../../services/sticker_service.dart';
 import '../../theme/theav_theme.dart';
 import '../../utils/haptic_utils.dart';
+import '../../utils/image_utils.dart';
 import '../../widgets/common/adaptive_switch.dart';
 import '../../widgets/common/glass_modal_sheet.dart';
 import '../../widgets/common/peer_badges_widget.dart';
@@ -87,6 +89,7 @@ class _ProfileCustomizationScreenState
 
   bool _isUploadingBanner = false;
   String? _userId;
+  AvatarVisualMetrics? _avatarMetrics;
 
   static int _normalizeInitialTab(int raw) => raw == 1 ? 1 : 0;
 
@@ -145,6 +148,7 @@ class _ProfileCustomizationScreenState
 
     PeerCustomizationCache.instance.refreshCatalogs();
     StickerService.instance.ensureInitialized();
+    _loadAvatarMetrics();
 
     if (widget.initialTab == 2) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -257,8 +261,38 @@ class _ProfileCustomizationScreenState
 
   String? _avatarUrl() => AccountManager().currentAccount?.avatarUrl;
 
-  ProfileColorPreset _effectiveCoverPreset(ProfileThemeProvider provider) =>
+  void _loadAvatarMetrics() {
+    final url = _avatarUrl();
+    if (url == null || url.isEmpty) return;
+    final cached = AvatarColorExtractor.getCachedSync(url);
+    if (cached != null) {
+      _avatarMetrics = cached;
+      return;
+    }
+    final provider = avatarImageProvider(url, maxDecodeDimension: 32);
+    if (provider == null) return;
+    unawaited(
+      AvatarColorExtractor.extract(provider, cacheKey: url).then((metrics) {
+        if (mounted && metrics != null) {
+          setState(() => _avatarMetrics = metrics);
+        }
+      }),
+    );
+  }
+
+  ProfileColorPreset _rawCoverPreset(ProfileThemeProvider provider) =>
       _draftCoverPreset ?? provider.currentPreset ?? ProfileColorPresets.blue;
+
+  ProfileColorPreset _effectiveCoverPreset(
+    ProfileThemeProvider provider, {
+    required bool isDark,
+    Color? fallbackBackground,
+  }) =>
+      _rawCoverPreset(provider).resolveForDisplay(
+        metrics: _avatarMetrics,
+        isDark: isDark,
+        fallbackBackground: fallbackBackground,
+      );
 
   NameColorPreset _effectiveNamePreset(ProfileThemeProvider provider) =>
       _draftNamePreset ?? provider.currentNameColorPreset;
@@ -307,7 +341,12 @@ class _ProfileCustomizationScreenState
   void _pickCustomCoverColor() {
     HapticUtils.selection();
     final provider = context.read<ProfileThemeProvider>();
-    final current = _effectiveCoverPreset(provider);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final current = _effectiveCoverPreset(
+      provider,
+      isDark: isDark,
+      fallbackBackground: context.theav.background,
+    );
     _colorPickerController.showIOSCustomColorPicker(
       context: context,
       startingColor: current.backgroundColor.withValues(alpha: 1.0),
@@ -1070,6 +1109,13 @@ class _ProfileCustomizationScreenState
                 selectedPreset: coverPreset,
                 onSelect: _onCoverPresetSelected,
                 onPickCustomColor: _pickCustomCoverColor,
+                photoPreviewSolid: Theme.of(context).brightness == Brightness.dark
+                    ? _avatarMetrics?.solidDark
+                    : _avatarMetrics?.solidLight,
+                photoPreviewGradient:
+                    Theme.of(context).brightness == Brightness.dark
+                        ? _avatarMetrics?.gradientDark
+                        : _avatarMetrics?.gradientLight,
               ),
             ),
             ListTile(
@@ -1603,7 +1649,12 @@ class _ProfileCustomizationScreenState
     final themeProvider = context.watch<ProfileThemeProvider>();
     final cache = context.watch<PeerCustomizationCache>();
 
-    final coverPreset = _effectiveCoverPreset(themeProvider);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final coverPreset = _effectiveCoverPreset(
+      themeProvider,
+      isDark: isDark,
+      fallbackBackground: context.theav.background,
+    );
     final isDarkBackdrop = _computeCoverLuminance(coverPreset) < 0.60;
     final baseBgColor = coverPreset.isGradient &&
             coverPreset.gradientColors != null &&

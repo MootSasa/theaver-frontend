@@ -1,12 +1,9 @@
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:theav_blur/theav_blur.dart';
-import '../../config/app_config.dart';
 import '../../models/profile_customization.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/image_utils.dart';
@@ -71,6 +68,13 @@ class ExpandableAvatar extends StatefulWidget {
   /// Отключается, когда внешний слой метабола рисует рамку отдельным необрезаемым компаньоном.
   final bool showDecoration;
 
+  /// Общий ключ декорации рамки для бесшовного переноса без перезапуска анимации
+  /// между [ProfileAvatarMetaballLayer] и [ExpandableAvatar].
+  final Key? decorationKey;
+
+  /// Ключ сохранения фазы анимации рамки при временном скрытии (раскрытие/скролл).
+  final String? decorationPhaseKey;
+
   /// Имя пользователя для плейсхолдера
   final String displayName;
 
@@ -102,6 +106,22 @@ class ExpandableAvatar extends StatefulWidget {
   /// (при `false` сохраняется только плавное альфа-растворение).
   final bool enableBottomEdgeBlur;
 
+  /// Высота нижней зеркальной «юбки» (в dp) под квадратным фото 1:1,
+  /// поверх которой в раскрытом состоянии ложатся ник, статус и кнопки действий.
+  /// При `0.0` (по умолчанию) виджет сохраняет строгое соотношение 1:1.
+  final double mirrorSkirtHeight;
+
+  /// Цвет фона профиля, к которому мягко подтягивается нижняя размытая зона
+  /// раскрытой аватарки для гарантированной читаемости ника и бесшовного стыка.
+  final Color? bottomDissolveTintColor;
+
+  /// Сила цветового тинта в зоне растворения (`0.0 .. 1.0`).
+  final double bottomDissolveTintOpacity;
+
+  /// Сила мягкого тёмного защитного градиента (скрайма) за ником и статусом
+  /// (`0.0 .. 1.0`, пик в зоне текста с плавным выходом в `0.0` сверху и снизу).
+  final double textReadabilityScrimOpacity;
+
   /// Опциональный обработчик завершения вертикального перетаскивания
   final GestureDragEndCallback? onVerticalDragEnd;
 
@@ -121,7 +141,13 @@ class ExpandableAvatar extends StatefulWidget {
     this.backgroundColor,
     this.decoration,
     this.showDecoration = true,
+    this.decorationKey,
+    this.decorationPhaseKey,
     this.enableBottomEdgeBlur = true,
+    this.mirrorSkirtHeight = 0.0,
+    this.bottomDissolveTintColor,
+    this.bottomDissolveTintOpacity = 0.0,
+    this.textReadabilityScrimOpacity = 0.0,
     this.displayName = '',
     this.heroTagPrefix = 'avatar_hero',
     this.chatAvatarHeroTag,
@@ -173,6 +199,22 @@ class ExpandableAvatar extends StatefulWidget {
   static double calculateBorderRadius(double size, double expandFactor) {
     final p = expandFactor.clamp(0.0, 1.0);
     return (size * 0.5) * (1.0 - p);
+  }
+
+  /// Прогресс проявления нижнего блюра и зеркальной юбки (`0.0` в круге, `1.0` в квадрате).
+  static double calculateDissolveProgress(double expandFactor) {
+    final p = expandFactor.clamp(0.0, 1.0);
+    return Curves.easeInOutCubic.transform(((p - 0.15) / 0.85).clamp(0.0, 1.0));
+  }
+
+  /// Фактическая высота зеркальной юбки в текущий момент морфинга `expandFactor`.
+  static double calculateActiveMirrorSkirt(
+    double mirrorSkirtHeight,
+    double expandFactor, {
+    bool hasRealPhoto = true,
+  }) {
+    if (!hasRealPhoto || mirrorSkirtHeight <= 0.5) return 0.0;
+    return mirrorSkirtHeight * calculateDissolveProgress(expandFactor);
   }
 
   @override
@@ -242,11 +284,20 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
     _loopPageController = PageController(initialPage: _currentVirtualPage);
   }
 
+  void _notifyPageChangedAfterFrame(int page) {
+    if (widget.onPageChanged == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _currentPage != page) return;
+      widget.onPageChanged?.call(page);
+    });
+  }
+
   @override
   void didUpdateWidget(ExpandableAvatar oldWidget) {
     super.didUpdateWidget(oldWidget);
     final count = widget.avatarUrls.length;
     // При начале сворачивания из квадрата в круг плавно возвращаем карусель к главному фото (0)
+    // и уведомляем родителя, чтобы адаптивный фон синхронно вернулся к первой аватарке.
     if (widget.expandFactor < 0.98 && oldWidget.expandFactor >= 0.98) {
       if (_currentPage != 0 && count > 1) {
         _currentPage = 0;
@@ -258,6 +309,7 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
             curve: Curves.easeInOutCubic,
           );
         }
+        _notifyPageChangedAfterFrame(0);
       }
     }
 
@@ -400,6 +452,7 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
         _currentVirtualPage =
             _kInfiniteCenterBase * widget.avatarUrls.length;
       }
+      _notifyPageChangedAfterFrame(0);
     }
 
     final isFullyExpanded = progress >= 0.85;
@@ -442,65 +495,191 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
               : const SizedBox.expand()));
     }
 
-    final dissolveProgress = Curves.easeInOutCubic
-        .transform(((progress - 0.15) / 0.85).clamp(0.0, 1.0));
+    final dissolveProgress =
+        ExpandableAvatar.calculateDissolveProgress(progress);
+
+    final bool hasRealPhoto =
+        widget.avatarUrls.isNotEmpty || widget.avatarFile != null;
+    final double activeMirrorSkirt =
+        ExpandableAvatar.calculateActiveMirrorSkirt(
+      widget.mirrorSkirtHeight,
+      progress,
+      hasRealPhoto: hasRealPhoto,
+    );
+    final double totalHeight = boxHeight + activeMirrorSkirt;
+
+    final bool willUseShaderBlur = widget.enableBottomEdgeBlur &&
+        BlurConfig.enabled &&
+        BlurShaders.supportsBackdropShader &&
+        BlurShaders.isLoaded;
 
     Widget photoLayer = Stack(
       clipBehavior: Clip.hardEdge,
       fit: StackFit.expand,
       children: [
-        // 1. Основное изображение аватарки
-        Positioned.fill(
+        // 1. Основное изображение аватарки (честный квадрат 1:1 в верхней области)
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: boxHeight,
           child: Container(
+            key: const ValueKey<String>('expandable_avatar_primary_photo'),
             color: bgColor,
             child: avatarContent,
           ),
         ),
 
-        // 2. Плейсхолдер если нет фото
-        if (widget.avatarFile == null && widget.avatarUrls.isEmpty)
-          Center(
-            child: widget.fallbackBuilder != null
-                ? widget.fallbackBuilder!(context, iconSize)
-                : Text(
-                    widget.displayName.isNotEmpty
-                        ? widget.displayName[0].toUpperCase()
-                        : '?',
-                    style: TextStyle(
-                      color: bgColor.computeLuminance() > 0.5
-                          ? Colors.black54
-                          : Colors.white70,
-                      fontSize: iconSize,
-                      fontWeight: FontWeight.w300,
-                    ),
+        // 1.5. Зеркальное продолжение нижней кромки только для fallback без GPU-шейдера
+        // (на Impeller зеркалирование выполняет сам шейдер theav_blur без дублирования виджетов).
+        if (activeMirrorSkirt > 0.5 && !willUseShaderBlur)
+          Positioned(
+            top: boxHeight,
+            left: 0,
+            right: 0,
+            height: activeMirrorSkirt,
+            child: IgnorePointer(
+              child: ClipRect(
+                child: OverflowBox(
+                  alignment: Alignment.topCenter,
+                  minHeight: boxHeight,
+                  maxHeight: boxHeight,
+                  minWidth: boxWidth,
+                  maxWidth: boxWidth,
+                  child: Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.diagonal3Values(1.0, -1.0, 1.0),
+                    child: targetUrl != null && targetUrl.isNotEmpty
+                        ? _buildAvatarImage(
+                            targetUrl,
+                            boxWidth,
+                            boxHeight,
+                            bgColor,
+                            iconSize,
+                            isDark,
+                            Alignment.center,
+                            false,
+                          )
+                        : (widget.avatarFile != null
+                            ? Image.file(
+                                widget.avatarFile!,
+                                fit: BoxFit.cover,
+                                alignment: Alignment.center,
+                                width: boxWidth,
+                                height: boxHeight,
+                              )
+                            : ColoredBox(color: bgColor)),
                   ),
+                ),
+              ),
+            ),
+          ),
+
+        // 2. Плейсхолдер если нет фото
+        if (!hasRealPhoto)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: boxHeight,
+            child: Center(
+              child: widget.fallbackBuilder != null
+                  ? widget.fallbackBuilder!(context, iconSize)
+                  : Text(
+                      widget.displayName.isNotEmpty
+                          ? widget.displayName[0].toUpperCase()
+                          : '?',
+                      style: TextStyle(
+                        color: bgColor.computeLuminance() > 0.5
+                            ? Colors.black54
+                            : Colors.white70,
+                        fontSize: iconSize,
+                        fontWeight: FontWeight.w300,
+                      ),
+                    ),
+            ),
           ),
       ],
     );
 
-    // Однопроходный прогрессивный блюр + истинное альфа-растворение нижней
-    // кромки развёрнутой аватарки без BackdropFilter readback и отдельного ShaderMask.
+    // Прогрессивный 2-pass Gaussian блюр + зеркальная юбка + чистое плавное
+    // альфа-растворение нижней кромки без BackdropFilter readback.
     if (dissolveProgress > 0.001) {
-      final double safeHeight = math.max(1.0, boxHeight);
+      final double safeSquareHeight = math.max(1.0, boxHeight);
       final double overlapShift =
           (widget.bottomCollapseOverlap * dissolveProgress)
-              .clamp(0.0, safeHeight * 0.45);
+              .clamp(0.0, safeSquareHeight * 0.45);
+      final bool hasMirrorSkirt = activeMirrorSkirt > 0.5;
+      // Блюр плавно нарастает выше границы 1:1 (~25% высоты квадрата),
+      // полностью скрывая стык зеркального отражения, и доходит до низа юбки.
+      final double blurExtent = hasMirrorSkirt
+          ? (activeMirrorSkirt + safeSquareHeight * 0.25 + overlapShift)
+          : ((safeSquareHeight * 0.24).clamp(48.0, 96.0) + overlapShift);
+      // Растворение начинается мягко с середины ника (0 производная у d=1)
+      // и плавно тает через статус и весь ряд кнопок до самого низа юбки (0 у d=0).
+      final double dissolveExtent = hasMirrorSkirt
+          ? (activeMirrorSkirt + 20.0 + overlapShift)
+          : ((safeSquareHeight * 0.20).clamp(52.0, 88.0) + overlapShift);
+      final Color effectiveTint = (widget.bottomDissolveTintColor != null &&
+              widget.bottomDissolveTintOpacity > 0.001)
+          ? widget.bottomDissolveTintColor!.withValues(
+              alpha: widget.bottomDissolveTintOpacity.clamp(0.0, 1.0),
+            )
+          : const Color(0x00000000);
+
       photoLayer = WidgetEdgeBlur(
         edge: BlurEdge.bottom,
-        blurExtent: 36.0 + overlapShift,
-        dissolveExtent: 44.0 + overlapShift,
-        sigma: 6.0,
+        blurExtent: blurExtent,
+        dissolveExtent: dissolveExtent,
+        mirrorExtension: activeMirrorSkirt,
+        sigma: hasMirrorSkirt ? 26.0 : 14.0,
         progress: dissolveProgress,
+        blurCurve: Curves.easeInOutCubic,
+        dissolveCurve: Curves.easeInOutQuad,
+        tintColor: effectiveTint,
         enabled: widget.enableBottomEdgeBlur,
         child: photoLayer,
       );
     }
+
+    final double scrimPeak =
+        (widget.textReadabilityScrimOpacity * dissolveProgress).clamp(0.0, 0.70);
 
     final Widget innerStack = Stack(
       clipBehavior: Clip.hardEdge,
       fit: StackFit.expand,
       children: [
         Positioned.fill(child: photoLayer),
+
+        // 2.5. Мягкий защитный градиент-скрайм за ником и статусом (0 -> пик -> 0,
+        // без резких границ сверху и снизу, не смещает старт прогрессивного блюра).
+        if (activeMirrorSkirt > 0.5 && scrimPeak > 0.005)
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            height: math.min(totalHeight, activeMirrorSkirt + 136.0),
+            child: IgnorePointer(
+              child: DecoratedBox(
+                key: const ValueKey<String>('expandable_avatar_readability_scrim'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const <double>[0.0, 0.26, 0.46, 0.66, 0.86, 1.0],
+                    colors: <Color>[
+                      Colors.black.withValues(alpha: 0.0),
+                      Colors.black.withValues(alpha: scrimPeak * 0.45),
+                      Colors.black.withValues(alpha: scrimPeak),
+                      Colors.black.withValues(alpha: scrimPeak * 0.62),
+                      Colors.black.withValues(alpha: scrimPeak * 0.14),
+                      Colors.black.withValues(alpha: 0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
 
         // 3. Верхний градиентный скрайм для контраста индикаторов историй
         _buildTopGradientScrim(progress),
@@ -512,7 +691,7 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
 
     Widget avatarContentBox = Container(
       width: boxWidth,
-      height: boxHeight,
+      height: totalHeight,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(borderRadius),
       ),
@@ -555,17 +734,25 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
       final frameOpacity =
           (1.0 - (progress / 0.26).clamp(0.0, 1.0)).clamp(0.0, 1.0);
       if (frameOpacity > 0.001) {
+        const double baseD = ExpandableAvatar.baseCollapsedSize;
+        final double ringScale = minBoxDim / baseD;
         finalChild = Stack(
           alignment: Alignment.center,
           clipBehavior: Clip.none,
           children: [
             avatarContentBox,
             IgnorePointer(
-              child: AvatarDecorationFrame(
-                decoration: dec,
-                avatarDiameter: minBoxDim,
-                opacity: frameOpacity,
-                child: SizedBox(width: minBoxDim, height: minBoxDim),
+              child: Transform.scale(
+                scale: ringScale,
+                alignment: Alignment.center,
+                child: AvatarDecorationFrame(
+                  key: widget.decorationKey,
+                  phaseKey: widget.decorationPhaseKey,
+                  decoration: dec,
+                  avatarDiameter: baseD,
+                  opacity: frameOpacity,
+                  child: const SizedBox(width: baseD, height: baseD),
+                ),
               ),
             ),
           ],
@@ -746,77 +933,26 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
     required double iconSize,
     required bool isDark,
   }) {
-    if (cleanUrl.startsWith('data:')) {
-      final provider = avatarFullImageProvider(cleanUrl);
-      if (provider != null) {
-        return Image(
-          image: provider,
-          fit: fit,
-          alignment: alignment,
-          width: width,
-          height: height,
-          gaplessPlayback: true,
-          errorBuilder: (context, error, stackTrace) =>
-              _avatarErrorWidget(bgColor, iconSize, isDark),
-        );
-      }
-      return _avatarErrorWidget(bgColor, iconSize, isDark);
-    }
-
-    if (!kIsWeb && cleanUrl.startsWith('file://')) {
-      try {
-        final filePath = Uri.parse(cleanUrl).toFilePath();
-        final file = File(filePath);
-        if (file.existsSync()) {
-          return Image.file(
-            file,
-            fit: fit,
-            alignment: alignment,
-            width: width,
-            height: height,
-            gaplessPlayback: true,
-            errorBuilder: (context, error, stackTrace) =>
-                _avatarErrorWidget(bgColor, iconSize, isDark),
-          );
-        }
-        return _avatarErrorWidget(bgColor, iconSize, isDark);
-      } catch (_) {
-        return _avatarErrorWidget(bgColor, iconSize, isDark);
-      }
-    }
-
-    if (!kIsWeb && File(cleanUrl).existsSync()) {
-      return Image.file(
-        File(cleanUrl),
+    final ImageProvider? provider = avatarFullImageProvider(cleanUrl);
+    if (provider != null) {
+      return Image(
+        image: provider,
         fit: fit,
         alignment: alignment,
         width: width,
         height: height,
         gaplessPlayback: true,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (wasSynchronouslyLoaded || frame != null) {
+            return child;
+          }
+          return Container(
+            width: width,
+            height: height,
+            color: bgColor,
+          );
+        },
         errorBuilder: (context, error, stackTrace) =>
-            _avatarErrorWidget(bgColor, iconSize, isDark),
-      );
-    }
-
-    final validUrl = stripAvatarCropFragment(getValidAvatarUrl(cleanUrl));
-    if (validUrl != null &&
-        (validUrl.startsWith('http://') || validUrl.startsWith('https://'))) {
-      return CachedNetworkImage(
-        imageUrl: validUrl,
-        cacheKey: AppConfig.cacheKeyForUrl(validUrl),
-        httpHeaders: AppConfig.authHeadersForUrl(validUrl),
-        fit: fit,
-        alignment: alignment,
-        width: width,
-        height: height,
-        fadeInDuration: Duration.zero,
-        fadeOutDuration: Duration.zero,
-        placeholder: (context, _) => Container(
-          width: width,
-          height: height,
-          color: bgColor,
-        ),
-        errorWidget: (context, _, __) =>
             _avatarErrorWidget(bgColor, iconSize, isDark),
       );
     }
@@ -1003,6 +1139,23 @@ class _ExpandableAvatarState extends State<ExpandableAvatar> {
 
     return Hero(
       tag: tag,
+      createRectTween: (begin, end) => RectTween(begin: begin, end: end),
+      placeholderBuilder: (context, heroSize, child) {
+        if (clampedExpand >= 0.85) {
+          // Keep the 1:1 photo painted behind the fading black viewer backdrop
+          // so WidgetEdgeBlur's mirrored skirt never flashes solid bgColor
+          // or disappears while the Hero lifts off or lands back.
+          return SizedBox(
+            width: heroSize.width,
+            height: heroSize.height,
+            child: child,
+          );
+        }
+        return SizedBox(
+          width: heroSize.width,
+          height: heroSize.height,
+        );
+      },
       flightShuttleBuilder: (
         flightContext,
         animation,

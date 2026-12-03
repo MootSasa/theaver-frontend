@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -15,6 +16,7 @@ import 'package:theaver/services/peer_customization_cache.dart';
 import 'package:theaver/services/power_saving_provider.dart';
 import 'package:theaver/services/profile_theme_provider.dart';
 import 'package:theaver/services/settings_service.dart';
+import 'package:theaver/widgets/chat/sticker_item_widget.dart';
 import 'package:theaver/widgets/profile/expandable_avatar.dart';
 import 'package:theaver/widgets/profile/liquid_glass_profile_buttons.dart';
 import 'package:theaver/widgets/profile/profile_avatar_metaball_layer.dart';
@@ -619,6 +621,150 @@ void main() {
         expect(restoredFrame.opacity, closeTo(1.0, 0.001));
       }
     });
+
+    testWidgets(
+      'preserves StickerMediaView state across opacity changes and keeps decoration animation continuous during ProfileScreen movement',
+      (tester) async {
+        // 1. Media decoration: crossing opacity 1.0 -> 0.5 -> 1.0 must NOT unmount StickerMediaView.
+        const mediaPreset = AvatarDecorationPreset(
+          id: 'test_media_frame',
+          nameKey: 'testMediaFrame',
+          category: 'animated',
+          renderMode: 'media',
+          mediaUrl: 'https://example.com/ring.tgs',
+          mediaFormat: 'tgs',
+          isAnimated: true,
+        );
+        Widget buildMediaFrame(double opacity, bool animate) {
+          return MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: AvatarDecorationFrame(
+                  decoration: mediaPreset,
+                  avatarDiameter: 110.0,
+                  opacity: opacity,
+                  animate: animate,
+                  child: const SizedBox(width: 110.0, height: 110.0),
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildMediaFrame(1.0, true));
+        await tester.pump();
+        final State stickerStateInitial =
+            tester.state(find.byType(StickerMediaView));
+
+        await tester.pumpWidget(buildMediaFrame(0.6, true));
+        await tester.pump();
+        expect(
+          identical(
+            tester.state(find.byType(StickerMediaView)),
+            stickerStateInitial,
+          ),
+          isTrue,
+        );
+
+        await tester.pumpWidget(buildMediaFrame(0.4, false));
+        await tester.pump();
+        expect(
+          identical(
+            tester.state(find.byType(StickerMediaView)),
+            stickerStateInitial,
+          ),
+          isTrue,
+        );
+
+        await tester.pumpWidget(buildMediaFrame(1.0, true));
+        await tester.pump();
+        expect(
+          identical(
+            tester.state(find.byType(StickerMediaView)),
+            stickerStateInitial,
+          ),
+          isTrue,
+        );
+
+        // 2. ProfileScreen movement: shared decorationKey keeps exact AvatarDecorationFrameState
+        // across pull preview (ProfileAvatarMetaballLayer <-> ExpandableAvatar) and phaseKey
+        // preserves phase across scroll unmount/remount (p >= 0.36 -> 0).
+        final proceduralPreset = AvatarDecorationPreset.builtInDefaults
+            .firstWhere((d) => d.id == 'neon_pulse');
+        PeerCustomizationCache.instance.put(
+          'dec_continuous_peer',
+          PeerCustomization(avatarDecoration: proceduralPreset),
+        );
+        final glassProvider = LiquidGlassProvider();
+        await glassProvider.setMode(GlassMode.disabled);
+
+        await tester.pumpWidget(
+          _buildProfileTestApp(
+            glassProvider: glassProvider,
+            child: const ProfileScreen(
+              userId: 'dec_continuous_peer',
+              initialName: 'Frame Continuity',
+              initialIsOnline: true,
+              heroTag: 'dec_continuous_peer',
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 900));
+
+        final AvatarDecorationFrameState idleFrameState =
+            tester.state<AvatarDecorationFrameState>(
+          find.byType(AvatarDecorationFrame),
+        );
+        final double phaseBeforePull = idleFrameState.debugAnimationValue;
+        expect((phaseBeforePull - 0.25).abs(), greaterThan(0.10));
+
+        // Pull down slightly into ExpandableAvatar pull-preview (useExpandedAvatarLayer -> true).
+        final pull = await tester.startGesture(const Offset(196.0, 220.0));
+        await pull.moveBy(const Offset(0.0, 50.0));
+        await tester.pump(const Duration(milliseconds: 16));
+
+        final AvatarDecorationFrameState pulledFrameState =
+            tester.state<AvatarDecorationFrameState>(
+          find.byType(AvatarDecorationFrame),
+        );
+        expect(identical(pulledFrameState, idleFrameState), isTrue);
+        expect(
+          pulledFrameState.debugAnimationValue,
+          greaterThanOrEqualTo(phaseBeforePull),
+        );
+
+        await pull.up();
+        for (int i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        final AvatarDecorationFrameState settledFrameState =
+            tester.state<AvatarDecorationFrameState>(
+          find.byType(AvatarDecorationFrame),
+        );
+        expect(identical(settledFrameState, idleFrameState), isTrue);
+
+        // Scroll deep past p >= 0.36 (frame unmounts) and back to 0: phase restores without resetting to 0.25.
+        final double phaseBeforeScroll =
+            settledFrameState.debugAnimationValue;
+        final scrollable =
+            tester.state<ScrollableState>(find.byType(Scrollable).first);
+        scrollable.position.jumpTo(120.0);
+        await tester.pump();
+        expect(find.byType(AvatarDecorationFrame), findsNothing);
+
+        scrollable.position.jumpTo(0.0);
+        await tester.pump();
+        final AvatarDecorationFrameState restoredFrameState =
+            tester.state<AvatarDecorationFrameState>(
+          find.byType(AvatarDecorationFrame),
+        );
+        expect(
+          restoredFrameState.debugAnimationValue,
+          closeTo(phaseBeforeScroll, 0.05),
+        );
+      },
+    );
   });
 
   group('ProfileScreen integration across LiquidGlass (full/lite), Material & PowerSaving', () {
@@ -1018,12 +1164,165 @@ void main() {
         final expandedAvatar =
             tester.widget<ExpandableAvatar>(find.byType(ExpandableAvatar));
         expect(expandedAvatar.expandFactor, closeTo(1.0, 0.005));
+        // Real photo crop remains strictly 1:1 (393x393) for both 9:16 and 16:9,
+        // while the outer box appends the blurred mirror skirt underneath.
         expect(
-          tester.getSize(find.byType(ExpandableAvatar)),
+          tester.getSize(
+            find.byKey(const ValueKey<String>('expandable_avatar_primary_photo')),
+          ),
           const Size(393.0, 393.0),
+        );
+        expect(
+          tester.getSize(find.byType(ExpandableAvatar)).width,
+          closeTo(393.0, 0.5),
+        );
+        expect(
+          tester.getSize(find.byType(ExpandableAvatar)).height,
+          closeTo(393.0 + expandedAvatar.mirrorSkirtHeight, 0.5),
         );
         expect(tester.takeException(), isNull);
       }
     });
+
+    testWidgets(
+      'Fast collapse from expanded avatar follows a monotonic, jump-free path to circle and into cutout',
+      (tester) async {
+        final glassProvider = LiquidGlassProvider();
+        await glassProvider.setMode(GlassMode.disabled);
+
+        await tester.pumpWidget(
+          _buildProfileTestApp(
+            glassProvider: glassProvider,
+            child: const ProfileScreen(
+              userId: 'fast_collapse_smooth_peer',
+              initialName: 'Smooth Collapse',
+              initialIsOnline: true,
+              heroTag: 'fast_collapse_smooth_peer',
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Capture resting circular avatar center (scrollOffset == 0).
+        final double restingCenterY =
+            tester.getCenter(find.byType(ExpandableAvatar)).dy;
+
+        // 1. Expand avatar into 1:1 square.
+        final pullDown1 = await tester.startGesture(const Offset(196.0, 220.0));
+        await pullDown1.moveBy(const Offset(0.0, 175.0));
+        await tester.pump();
+        await pullDown1.up();
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ExpandableAvatar>(find.byType(ExpandableAvatar)).expandFactor,
+          closeTo(1.0, 0.005),
+        );
+
+        // 2. Medium-fast flick UP (collapses to resting circle at scrollOffset == 0):
+        // avatar center must never arch above the endpoints or jump downward mid-collapse.
+        await tester.flingFrom(
+          const Offset(196.0, 320.0),
+          const Offset(0.0, -55.0),
+          1300.0,
+        );
+        final List<double> circleCentersY = <double>[];
+        final List<double> circleTopsY = <double>[];
+        for (int i = 0; i < 24; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          final finder = find.byType(ExpandableAvatar);
+          if (finder.evaluate().isNotEmpty) {
+            circleCentersY.add(tester.getCenter(finder).dy);
+            circleTopsY.add(tester.getTopLeft(finder).dy);
+          }
+        }
+        expect(circleCentersY, isNotEmpty);
+        final double minAllowedCenterY =
+            math.min(circleCentersY.first, restingCenterY) - 1.5;
+        for (final double cy in circleCentersY) {
+          expect(
+            cy,
+            greaterThanOrEqualTo(minAllowedCenterY),
+            reason:
+                'Avatar center arched upward above collapse endpoints ($circleCentersY)',
+          );
+        }
+        // Top coordinate should glide monotonically downward from ~0 -> topOffset without snapping back.
+        for (int i = 1; i < circleTopsY.length; i++) {
+          expect(
+            circleTopsY[i],
+            greaterThanOrEqualTo(circleTopsY[i - 1] - 1.5),
+            reason: 'Avatar top reversed during circle collapse ($circleTopsY)',
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(
+          tester.getCenter(find.byType(ExpandableAvatar)).dy,
+          closeTo(restingCenterY, 1.0),
+        );
+
+        // 3. Re-expand into 1:1 square, then high-speed flick UP all the way into the cutout:
+        // centerY must climb monotonically from expanded -> circle -> cutout with zero downward jump!
+        final pullDown2 = await tester.startGesture(const Offset(196.0, 220.0));
+        await pullDown2.moveBy(const Offset(0.0, 175.0));
+        await tester.pump();
+        await pullDown2.up();
+        await tester.pumpAndSettle();
+
+        await tester.flingFrom(
+          const Offset(196.0, 340.0),
+          const Offset(0.0, -75.0),
+          2400.0,
+        );
+        final List<double> cutoutCentersY = <double>[];
+        final List<double> cutoutScrolls = <double>[];
+        bool sawMetaballHandoff = false;
+        for (int i = 0; i < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          final hasMeta =
+              find.byType(ProfileAvatarMetaballLayer).evaluate().isNotEmpty;
+          if (hasMeta) {
+            sawMetaballHandoff = true;
+          }
+          final scrollable =
+              tester.state<ScrollableState>(find.byType(Scrollable).first);
+          cutoutScrolls.add(scrollable.position.pixels);
+          final finder = find.byType(ExpandableAvatar);
+          if (finder.evaluate().isNotEmpty) {
+            cutoutCentersY.add(tester.getRect(finder).center.dy);
+          }
+        }
+        expect(sawMetaballHandoff, isTrue);
+        expect(cutoutCentersY.length, greaterThanOrEqualTo(5));
+        expect(
+          cutoutScrolls.last,
+          greaterThan(200.0),
+          reason:
+              'Scroll position must continue seamlessly into the cutout without resetting to 0 ($cutoutScrolls)',
+        );
+        for (int i = 1; i < cutoutScrolls.length; i++) {
+          expect(
+            cutoutScrolls[i],
+            greaterThanOrEqualTo(cutoutScrolls[i - 1] - 0.5),
+            reason:
+                'Scroll position dropped backwards during fast collapse ($cutoutScrolls)',
+          );
+        }
+        for (int i = 1; i < cutoutCentersY.length; i++) {
+          expect(
+            cutoutCentersY[i],
+            lessThanOrEqualTo(cutoutCentersY[i - 1] + 1.5),
+            reason:
+                'Avatar jumped downward during fast collapse into cutout ($cutoutCentersY)',
+          );
+          expect(
+            (cutoutCentersY[i - 1] - cutoutCentersY[i]).abs(),
+            lessThan(38.0),
+            reason:
+                'Abrupt vertical jump detected between frames ($cutoutCentersY)',
+          );
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
