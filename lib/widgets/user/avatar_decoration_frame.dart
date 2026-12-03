@@ -18,6 +18,10 @@ class AvatarDecorationFrame extends StatefulWidget {
   final bool animate;
   final double opacity;
 
+  /// Optional key used to preserve procedural & media animation phase across
+  /// temporary unmounts (such as scrolling past `p >= 0.36` or expanding an avatar).
+  final String? phaseKey;
+
   const AvatarDecorationFrame({
     super.key,
     required this.decoration,
@@ -25,6 +29,7 @@ class AvatarDecorationFrame extends StatefulWidget {
     required this.child,
     this.animate = true,
     this.opacity = 1.0,
+    this.phaseKey,
   });
 
   @override
@@ -33,18 +38,39 @@ class AvatarDecorationFrame extends StatefulWidget {
 
 class AvatarDecorationFrameState extends State<AvatarDecorationFrame>
     with SingleTickerProviderStateMixin {
+  static final Map<String, double> _savedPhaseByKey = <String, double>{};
+  static const int _maxSavedPhases = 64;
+
   late final AnimationController _controller;
 
   @visibleForTesting
   double get debugAnimationValue => _controller.value;
 
+  String? _resolvedPhaseKey([AvatarDecorationPreset? dec]) {
+    final base = widget.phaseKey;
+    final preset = dec ?? widget.decoration;
+    if (base == null || base.isEmpty || preset == null) return null;
+    return '$base:${preset.id}';
+  }
+
+  void _savePhase(String? key) {
+    if (key == null || key.isEmpty) return;
+    if (_savedPhaseByKey.length >= _maxSavedPhases &&
+        !_savedPhaseByKey.containsKey(key)) {
+      _savedPhaseByKey.remove(_savedPhaseByKey.keys.first);
+    }
+    _savedPhaseByKey[key] = _controller.value;
+  }
+
   @override
   void initState() {
     super.initState();
+    final key = _resolvedPhaseKey();
+    final initialValue = (key != null ? _savedPhaseByKey[key] : null) ?? 0.25;
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 3600),
-      value: 0.25,
+      value: initialValue.clamp(0.0, 1.0),
     );
   }
 
@@ -58,6 +84,9 @@ class AvatarDecorationFrameState extends State<AvatarDecorationFrame>
   void didUpdateWidget(covariant AvatarDecorationFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
     final presetChanged = oldWidget.decoration?.id != widget.decoration?.id;
+    if (presetChanged && oldWidget.phaseKey != null && oldWidget.decoration != null) {
+      _savePhase('${oldWidget.phaseKey}:${oldWidget.decoration!.id}');
+    }
     if (oldWidget.decoration != widget.decoration ||
         oldWidget.animate != widget.animate ||
         oldWidget.avatarDiameter != widget.avatarDiameter ||
@@ -94,6 +123,7 @@ class AvatarDecorationFrameState extends State<AvatarDecorationFrame>
 
   @override
   void dispose() {
+    _savePhase(_resolvedPhaseKey());
     _controller.dispose();
     super.dispose();
   }
@@ -107,6 +137,7 @@ class AvatarDecorationFrameState extends State<AvatarDecorationFrame>
 
     final shouldAnimate = _shouldAnimate(context);
     final outerSize = widget.avatarDiameter * 1.24;
+    final mediaPhaseKey = _resolvedPhaseKey(dec);
 
     Widget overlay;
     if (dec.isMedia) {
@@ -120,6 +151,7 @@ class AvatarDecorationFrameState extends State<AvatarDecorationFrame>
           height: outerSize,
           animate: shouldAnimate,
           fit: BoxFit.contain,
+          phaseKey: mediaPhaseKey,
         ),
       );
     } else {
@@ -143,9 +175,13 @@ class AvatarDecorationFrameState extends State<AvatarDecorationFrame>
       );
     }
 
-    if (widget.opacity < 0.999) {
-      overlay = Opacity(opacity: widget.opacity.clamp(0.0, 1.0), child: overlay);
-    }
+    // Keep Opacity unconditionally in the tree so crossing opacity == 1.0
+    // never changes child widget types or unmounts/restarts StickerMediaView.
+    // Flutter's RenderOpacity is a zero-cost pass-through at opacity == 1.0.
+    overlay = Opacity(
+      opacity: dec.isMedia ? widget.opacity.clamp(0.0, 1.0) : 1.0,
+      child: overlay,
+    );
 
     return SizedBox(
       width: outerSize,

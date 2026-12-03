@@ -10,7 +10,7 @@ uniform sampler2D u_tex;
 uniform vec4 u_rect;
 // [6..9]  x=maxSigmaPx, y=progress(0..1), z=maskMode(0..6), w=flags (bit0: isLocal)
 uniform vec4 u_params;
-// [10..13] Edge: x=blurExtentFrac, y=dissolveExtentFrac | Radial: x=cx, y=cy, z=innerR, w=outerR
+// [10..13] Edge: x=blurExtentFrac, y=dissolveExtentFrac, z=mirrorSplitFrac | Radial: x=cx, y=cy, z=innerR, w=outerR
 uniform vec4 u_extra;
 // [14..17] Optional clip rect (leftPx, topPx, widthPx, heightPx); z<=0 disables clip-origin check.
 uniform vec4 u_clipRect;
@@ -20,7 +20,7 @@ uniform vec4 u_blurCurveB;
 
 out vec4 frag_color;
 
-#define MAX_HALF_TAPS 9
+#define MAX_HALF_TAPS 14
 
 vec2 renderTexUv(vec2 uv) {
 #if defined(IMPELLER_TARGET_OPENGLES) && !defined(IMPELLER_OPENGLES_UNFLIPPED_DEPRECATED)
@@ -73,6 +73,34 @@ vec2 detectClipOrigin(vec2 texSize) {
     return clipLocal ? u_clipRect.xy : vec2(0.0);
 }
 
+vec2 mirrorSampleUv(vec2 uv, float mode, float mirrorSplit, vec2 halfTexel) {
+    if (mirrorSplit <= 0.001 || mirrorSplit >= 0.999) {
+        return uv;
+    }
+    if (mode < 0.5) {
+        // 0 = top mirror extension: real content lives in [mirrorSplit .. 1.0]
+        float lo = min(1.0 - halfTexel.y, mirrorSplit + halfTexel.y);
+        float y = uv.y < mirrorSplit ? (2.0 * mirrorSplit - uv.y) : uv.y;
+        return vec2(uv.x, clamp(y, lo, 1.0 - halfTexel.y));
+    } else if (mode < 1.5) {
+        // 1 = bottom mirror extension: real content lives in [0.0 .. mirrorSplit]
+        float hi = max(halfTexel.y, mirrorSplit - halfTexel.y);
+        float y = uv.y > mirrorSplit ? (2.0 * mirrorSplit - uv.y) : uv.y;
+        return vec2(uv.x, clamp(y, halfTexel.y, hi));
+    } else if (mode < 2.5) {
+        // 2 = left mirror extension: real content lives in [mirrorSplit .. 1.0]
+        float lo = min(1.0 - halfTexel.x, mirrorSplit + halfTexel.x);
+        float x = uv.x < mirrorSplit ? (2.0 * mirrorSplit - uv.x) : uv.x;
+        return vec2(clamp(x, lo, 1.0 - halfTexel.x), uv.y);
+    } else if (mode < 3.5) {
+        // 3 = right mirror extension: real content lives in [0.0 .. mirrorSplit]
+        float hi = max(halfTexel.x, mirrorSplit - halfTexel.x);
+        float x = uv.x > mirrorSplit ? (2.0 * mirrorSplit - uv.x) : uv.x;
+        return vec2(clamp(x, halfTexel.x, hi), uv.y);
+    }
+    return uv;
+}
+
 void main() {
     vec2 safeTexSize = max(u_size, vec2(1.0));
     bool isLocal = mod(u_params.w, 2.0) > 0.5;
@@ -86,6 +114,7 @@ void main() {
 
     float mode = u_params.z;
     float blurExtent = mode < 3.5 ? u_extra.x : 1.0;
+    float mirrorSplit = (isLocal && mode < 3.5) ? u_extra.z : 0.0;
     float dBlur = computeMaskDistance(localUv, rectSize, mode, blurExtent);
     float blurWeight = evalCurve(dBlur, u_blurCurveA, u_blurCurveB);
     float sigma = u_params.x * clamp(u_params.y, 0.0, 1.0) * blurWeight;
@@ -93,9 +122,10 @@ void main() {
     vec2 pxToUv = 1.0 / safeTexSize;
     vec2 halfTexel = 0.5 * pxToUv;
     vec2 baseUv = clamp(localFragPx * pxToUv, halfTexel, 1.0 - halfTexel);
+    vec2 sampleBaseUv = mirrorSampleUv(baseUv, mode, mirrorSplit, halfTexel);
 
     if (sigma < 0.35) {
-        vec4 c = texture(u_tex, renderTexUv(baseUv));
+        vec4 c = texture(u_tex, renderTexUv(sampleBaseUv));
         if (!isLocal) c.a = 1.0;
         frag_color = c;
         return;
@@ -109,7 +139,7 @@ void main() {
     float jitter = (ign(fragPx) - 0.5) * stride * jitterAmt;
     float invTwoSigma2 = 0.5 / max(sigma * sigma, 0.0001);
 
-    vec4 sum = texture(u_tex, renderTexUv(baseUv));
+    vec4 sum = texture(u_tex, renderTexUv(sampleBaseUv));
     float wSum = 1.0;
 
     for (int i = 1; i <= MAX_HALF_TAPS; i++) {
@@ -119,15 +149,25 @@ void main() {
         float wPos = exp(-offPos * offPos * invTwoSigma2);
         float wNeg = exp(-offNeg * offNeg * invTwoSigma2);
 
-        vec2 uvPos = clamp(
-            baseUv + vec2(offPos * pxToUv.x, 0.0),
-            halfTexel,
-            1.0 - halfTexel
+        vec2 uvPos = mirrorSampleUv(
+            clamp(
+                sampleBaseUv + vec2(offPos * pxToUv.x, 0.0),
+                halfTexel,
+                1.0 - halfTexel
+            ),
+            mode,
+            mirrorSplit,
+            halfTexel
         );
-        vec2 uvNeg = clamp(
-            baseUv - vec2(offNeg * pxToUv.x, 0.0),
-            halfTexel,
-            1.0 - halfTexel
+        vec2 uvNeg = mirrorSampleUv(
+            clamp(
+                sampleBaseUv - vec2(offNeg * pxToUv.x, 0.0),
+                halfTexel,
+                1.0 - halfTexel
+            ),
+            mode,
+            mirrorSplit,
+            halfTexel
         );
         sum += texture(u_tex, renderTexUv(uvPos)) * wPos;
         sum += texture(u_tex, renderTexUv(uvNeg)) * wNeg;

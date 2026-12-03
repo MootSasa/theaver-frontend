@@ -31,10 +31,44 @@ class BlurShaders {
   @visibleForTesting
   static bool? debugBackdropShaderSupportOverride;
 
+  /// Override hook for unit/widget tests to toggle Skia/Web direct widget
+  /// shader capture (`TheavSkiaWidgetBlurLayer`).
+  @visibleForTesting
+  static bool? debugWidgetShaderSupportOverride;
+
+  static bool _runtimeWidgetShaderCaptureOk = true;
+
   /// Whether the running engine supports `ui.ImageFilter.shader` (Impeller).
   static bool get supportsBackdropShader =>
       debugBackdropShaderSupportOverride ??
       ui.ImageFilter.isShaderFilterSupported;
+
+  /// Whether direct widget shader passes (`WidgetEdgeBlur`,
+  /// `RadialProgressiveBlur(blurChildDirectly: true)`) are supported on this
+  /// engine: via `ImageFilter.shader` on Impeller, or via offscreen
+  /// `Scene.toImageSync` + `Paint.shader` on Skia (Windows/Linux) and Web
+  /// (CanvasKit/Skwasm).
+  static bool get supportsWidgetShader =>
+      debugWidgetShaderSupportOverride ??
+      (supportsBackdropShader || _runtimeWidgetShaderCaptureOk);
+
+  /// Records a runtime capture failure (e.g. broken WebGL context) so Skia/Web
+  /// widget blur cleanly degrades to its zero-shader fallback without repeating
+  /// exceptions every frame.
+  @internal
+  static void markWidgetShaderCaptureUnsupported() {
+    if (!_runtimeWidgetShaderCaptureOk) return;
+    _runtimeWidgetShaderCaptureOk = false;
+    loadRevision.value++;
+  }
+
+  /// Resets test/runtime overrides (intended for unit/widget tests).
+  @visibleForTesting
+  static void resetSupportOverridesForTest() {
+    debugBackdropShaderSupportOverride = null;
+    debugWidgetShaderSupportOverride = null;
+    _runtimeWidgetShaderCaptureOk = true;
+  }
 
   /// Whether all shader programs have finished loading.
   static bool get isLoaded =>

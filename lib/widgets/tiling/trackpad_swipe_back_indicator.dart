@@ -305,6 +305,9 @@ class _TrackpadBackGestureWrapperState extends State<TrackpadBackGestureWrapper>
   }
 
   void _onPanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    if (_lastPointerPosition == null) {
+      _recordPointerLocation(event);
+    }
     if (_WslTouchpadBridge.instance.isHandlingActiveGesture) return;
     _applyHorizontalDelta(event.panDelta.dx, event.panDelta.dy);
   }
@@ -315,6 +318,7 @@ class _TrackpadBackGestureWrapperState extends State<TrackpadBackGestureWrapper>
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
+    _recordPointerLocation(event);
     if (event is PointerScrollEvent) {
       _WslTouchpadBridge.instance.onPointerScrollInWrapper(this, event);
     }

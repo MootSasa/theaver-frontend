@@ -137,24 +137,31 @@ class _FrostedBlurSurfaceState extends State<FrostedBlurSurface>
         ),
       );
     } else if (BlurShaders.supportsBackdropShader) {
-      if (!BlurShaders.isLoaded) {
+      final bool needsSaturationShader = (widget.saturation - 1.0).abs() > 0.001;
+      if (needsSaturationShader && !BlurShaders.isLoaded) {
         BlurShaders.scheduleEnsureLoaded();
       }
 
-      if (BlurShaders.isLoaded) {
+      if (!needsSaturationShader || BlurShaders.isLoaded) {
+        // When saturation is neutral, paint tint on a lightweight DecoratedBox
+        // so RenderTheavBackdropBlur takes Impeller's hardware-downsampled
+        // batched ui.ImageFilter.blur fast path with zero full-res GLSL passes.
         final BlurPassSpec spec = BlurPassSpec(
           mode: BlurMaskMode.uniform,
           maxSigma: widget.sigma,
           progress: 1.0,
-          tintColor: tint,
-          tintProgress: 1.0,
+          tintColor: needsSaturationShader ? tint : Colors.transparent,
+          tintProgress: needsSaturationShader ? 1.0 : 0.0,
           saturation: widget.saturation,
         );
 
         Widget inner = content;
-        if (widget.border != null) {
+        final bool paintBoxOverlay =
+            (!needsSaturationShader && tint.a > 0.001) || widget.border != null;
+        if (paintBoxOverlay) {
           inner = DecoratedBox(
             decoration: BoxDecoration(
+              color: !needsSaturationShader && tint.a > 0.001 ? tint : null,
               borderRadius: resolvedRadius,
               border: widget.border,
             ),
@@ -171,7 +178,8 @@ class _FrostedBlurSurfaceState extends State<FrostedBlurSurface>
             explicitBackdropId: widget.backdropId,
             joinLiquidGlassBatch: widget.joinLiquidGlassBatch,
           ),
-          quality: widget.quality,
+          quality: widget.quality ??
+              (needsSaturationShader ? BlurQuality.fast : null),
           borderRadius: resolvedRadius,
           clipChild: resolvedRadius != BorderRadius.zero,
           child: inner,
@@ -202,14 +210,23 @@ class _FrostedBlurSurfaceState extends State<FrostedBlurSurface>
     Widget content,
   ) {
     final double clampedSigma = widget.sigma.clamp(0.5, 24.0);
+    ui.ImageFilter filter = ui.ImageFilter.blur(
+      sigmaX: clampedSigma,
+      sigmaY: clampedSigma,
+      tileMode: ui.TileMode.clamp,
+    );
+    if ((widget.saturation - 1.0).abs() > 0.001) {
+      filter = ui.ImageFilter.compose(
+        outer: ColorFilter.matrix(
+          BlurShaderUniforms.buildSaturationColorMatrix(widget.saturation),
+        ),
+        inner: filter,
+      );
+    }
     return ClipRRect(
       borderRadius: resolvedRadius,
       child: BackdropFilter.grouped(
-        filter: ui.ImageFilter.blur(
-          sigmaX: clampedSigma,
-          sigmaY: clampedSigma,
-          tileMode: ui.TileMode.clamp,
-        ),
+        filter: filter,
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: tint,

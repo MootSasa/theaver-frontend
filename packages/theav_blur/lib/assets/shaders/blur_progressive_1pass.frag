@@ -12,7 +12,7 @@ uniform vec4 u_rect;
 //         flags bit0 (1.0): local/ImageFiltered texture (preserve alpha, origin 0)
 //         flags bit1 (2.0): alphaDissolve enabled
 uniform vec4 u_params;
-// [10..13] Edge mode (0..3): x=blurExtentFrac, y=dissolveExtentFrac, z=unused, w=unused
+// [10..13] Edge mode (0..3): x=blurExtentFrac, y=dissolveExtentFrac, z=mirrorSplitFrac, w=unused
 //          Radial mode (4..5): x=centerNormX, y=centerNormY, z=innerRadius, w=outerRadius
 uniform vec4 u_extra;
 // [14..17] Straight-alpha tint color (r, g, b, maxAlpha).
@@ -95,6 +95,30 @@ vec3 applySaturationPremul(vec3 rgb, float alpha, float saturation) {
     return clamp(saturated, vec3(0.0), vec3(alpha));
 }
 
+vec2 mirrorSampleUv(vec2 uv, float mode, float mirrorSplit, vec2 halfTexel) {
+    if (mirrorSplit <= 0.001 || mirrorSplit >= 0.999) {
+        return uv;
+    }
+    if (mode < 0.5) {
+        float lo = min(1.0 - halfTexel.y, mirrorSplit + halfTexel.y);
+        float y = uv.y < mirrorSplit ? (2.0 * mirrorSplit - uv.y) : uv.y;
+        return vec2(uv.x, clamp(y, lo, 1.0 - halfTexel.y));
+    } else if (mode < 1.5) {
+        float hi = max(halfTexel.y, mirrorSplit - halfTexel.y);
+        float y = uv.y > mirrorSplit ? (2.0 * mirrorSplit - uv.y) : uv.y;
+        return vec2(uv.x, clamp(y, halfTexel.y, hi));
+    } else if (mode < 2.5) {
+        float lo = min(1.0 - halfTexel.x, mirrorSplit + halfTexel.x);
+        float x = uv.x < mirrorSplit ? (2.0 * mirrorSplit - uv.x) : uv.x;
+        return vec2(clamp(x, lo, 1.0 - halfTexel.x), uv.y);
+    } else if (mode < 3.5) {
+        float hi = max(halfTexel.x, mirrorSplit - halfTexel.x);
+        float x = uv.x > mirrorSplit ? (2.0 * mirrorSplit - uv.x) : uv.x;
+        return vec2(clamp(x, halfTexel.x, hi), uv.y);
+    }
+    return uv;
+}
+
 void main() {
     vec2 safeTexSize = max(u_size, vec2(1.0));
     vec2 fragPx = FlutterFragCoord().xy;
@@ -110,6 +134,7 @@ void main() {
     float mode = u_params.z;
     float blurExtent = mode < 3.5 ? u_extra.x : 1.0;
     float dissolveExtent = mode < 3.5 ? u_extra.y : 1.0;
+    float mirrorSplit = (isLocal && mode < 3.5) ? u_extra.z : 0.0;
 
     float dBlur = computeMaskDistance(localUv, rectSize, mode, blurExtent);
     float dTint = computeMaskDistance(localUv, rectSize, mode, dissolveExtent);
@@ -126,7 +151,8 @@ void main() {
     vec4 color;
     if (sigma < 0.35) {
         // Early-out: sharp region costs a single texture fetch.
-        color = texture(u_tex, renderTexUv(baseUv));
+        vec2 sampleUv = mirrorSampleUv(baseUv, mode, mirrorSplit, halfTexel);
+        color = texture(u_tex, renderTexUv(sampleUv));
     } else {
         float logicalSigma = sigma / max(u_style.z, 1.0);
         float maxTaps = clamp(u_style.y, 6.0, float(MAX_TAPS));
@@ -141,11 +167,12 @@ void main() {
             float u = (float(k) + jitter) / n * 0.9802;
             float r = sigma * sqrt(-2.0 * log(1.0 - u));
             float a = float(k) * 2.39996323 + spin;
-            vec2 sampleUv = clamp(
+            vec2 rawUv = clamp(
                 baseUv + vec2(cos(a), sin(a)) * r * pxToUv,
                 halfTexel,
                 1.0 - halfTexel
             );
+            vec2 sampleUv = mirrorSampleUv(rawUv, mode, mirrorSplit, halfTexel);
             sum += texture(u_tex, renderTexUv(sampleUv));
         }
         color = sum / n;

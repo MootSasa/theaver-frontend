@@ -1492,7 +1492,10 @@ class AuthService {
   /// Deletes the user's primary avatar by removing the newest one.
   /// Uses the new DELETE /api/user/avatars/:avatarId endpoint.
   /// Returns a map containing success status and message.
-  static Future<Map<String, dynamic>> deleteAvatar({int? avatarId}) async {
+  static Future<Map<String, dynamic>> deleteAvatar({
+    int? avatarId,
+    String? nextAvatarUrl,
+  }) async {
     try {
       final token = await getToken();
       if (token == null) {
@@ -1511,32 +1514,33 @@ class AuthService {
           },
         );
 
+        final data = _tryDecodeMap(response.body);
         if (response.statusCode == 200) {
-          final data = jsonDecode(response.body);
           if (data['success'] == true) {
-            // Refresh profile to get updated avatar_url
             final accountManager = AccountManager();
             if (accountManager.currentAccount != null) {
               await accountManager.updateAccountProfile(
                 accountManager.currentAccount!.userId,
-                avatarUrl: '',
+                avatarUrl: nextAvatarUrl ?? '',
               );
             }
             return {
               'success': true,
+              'status_code': response.statusCode,
               'message': data['message'] ?? 'Avatar deleted successfully',
             };
           } else {
             return {
               'success': false,
+              'status_code': response.statusCode,
               'message': data['message'] ?? 'Failed to delete avatar',
             };
           }
         } else {
-          final data = jsonDecode(response.body);
           return {
             'success': false,
-            'message': _getErrorMessage(response.statusCode, data['message']),
+            'status_code': response.statusCode,
+            'message': _getErrorMessage(response.statusCode, data['message']?.toString()),
           };
         }
       }
@@ -1553,32 +1557,34 @@ class AuthService {
         }),
       );
 
+      final data = _tryDecodeMap(response.body);
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
         if (data['success'] == true) {
           // Update account profile to remove avatar
           final accountManager = AccountManager();
           if (accountManager.currentAccount != null) {
             await accountManager.updateAccountProfile(
               accountManager.currentAccount!.userId,
-              avatarUrl: '',
+              avatarUrl: nextAvatarUrl ?? '',
             );
           }
           return {
             'success': true,
+            'status_code': response.statusCode,
             'message': data['message'] ?? 'Avatar deleted successfully',
           };
         } else {
           return {
             'success': false,
+            'status_code': response.statusCode,
             'message': data['message'] ?? 'Failed to delete avatar',
           };
         }
       } else {
-        final data = jsonDecode(response.body);
         return {
           'success': false,
-          'message': _getErrorMessage(response.statusCode, data['message']),
+          'status_code': response.statusCode,
+          'message': _getErrorMessage(response.statusCode, data['message']?.toString()),
         };
       }
     } catch (e) {

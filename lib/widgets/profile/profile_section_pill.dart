@@ -211,42 +211,44 @@ class ProfileSectionPillState extends State<ProfileSectionPill>
         ),
       );
 
-      final bool hasEnclosingBatch =
-          LiquidGlassBatch.backdropIdOf(context) != null;
-      final Widget morphSurface = LiquidGlassMorph(
-        key: const ValueKey<String>('profile_section_pill_morph'),
-        alignment: Alignment.topCenter,
-        motion: LiquidGlassMorphMotion.fluid,
-        smoothness: 28,
-        style: pillStyle,
-        child: _isOpen
-            ? _SectionMorphMenuList(
-                key: const ValueKey<String>('section_menu'),
-                width: _menuWidth,
-                sections: widget.sections,
-                selectedIndex: safeIndex,
-                isDark: isDark,
-                onSelectSection: _selectItem,
-              )
-            : _TitlePillContent(
-                key: const ValueKey<String>('section_pill'),
-                minWidth: closedPillWidth,
-                title: currentSection.label,
-                titleKey: currentSection.type.name,
-                showChevron: widget.sections.length > 1,
-                isDark: isDark,
-                onTap: _toggleMenu,
-              ),
-      );
-
       final Widget morphChild = SizedBox(
         width: _menuWidth,
         height: folderMenuHeight,
-        child: _isOpen
-            ? LiquidGlassBatch.exclude(child: morphSurface)
-            : (hasEnclosingBatch
-                ? morphSurface
-                : LiquidGlassBatch(child: morphSurface)),
+        child: LiquidGlassMorph(
+          key: const ValueKey<String>('profile_section_pill_morph'),
+          alignment: Alignment.topCenter,
+          motion: LiquidGlassMorphMotion.fluid,
+          smoothness: 28,
+          style: pillStyle,
+          touch: !_isOpen
+              ? const LiquidGlassTouch.flexing(
+                  LiquidGlassFlex(
+                    stretch: 6,
+                    squeeze: 0.70,
+                    lean: 0.28,
+                    grip: 0.50,
+                  ),
+                )
+              : null,
+          child: _isOpen
+              ? _SectionMorphMenuList(
+                  key: const ValueKey<String>('section_menu'),
+                  width: _menuWidth,
+                  sections: widget.sections,
+                  selectedIndex: safeIndex,
+                  isDark: isDark,
+                  onSelectSection: _selectItem,
+                )
+              : _TitlePillContent(
+                  key: const ValueKey<String>('section_pill'),
+                  minWidth: closedPillWidth,
+                  title: currentSection.label,
+                  titleKey: currentSection.type.name,
+                  showChevron: widget.sections.length > 1,
+                  isDark: isDark,
+                  onTap: _toggleMenu,
+                ),
+        ),
       );
 
       if (widget.onOpenChanged != null) {
@@ -263,7 +265,6 @@ class ProfileSectionPillState extends State<ProfileSectionPill>
       );
     }
     final mat = ProfileMaterialStyle.of(context);
-    final barBackgroundColor = mat.buttonFill;
     final borderColor = mat.borderColor;
     final double baseShadowAlpha = mat.isDark ? 0.24 : 0.08;
 
@@ -304,7 +305,7 @@ class ProfileSectionPillState extends State<ProfileSectionPill>
                 width: currentWidth,
                 height: currentHeight,
                 decoration: BoxDecoration(
-                  color: barBackgroundColor,
+                  color: Color.lerp(mat.buttonFill, mat.panelFill, progress)!,
                   borderRadius: BorderRadius.circular(_barRadius),
                   border: Border.all(
                     color: borderColor,

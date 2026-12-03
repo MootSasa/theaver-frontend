@@ -13,12 +13,22 @@ class ColorPalettePicker extends StatefulWidget {
   final VoidCallback? onPickCustomColor;
   final EdgeInsetsGeometry horizontalPadding;
 
+  /// Живой предпросмотр сплошного цвета, извлечённого из текущей аватарки
+  /// (отображается в кружке пресета «В цвет фото»).
+  final Color? photoPreviewSolid;
+
+  /// Живой предпросмотр градиента, извлечённого из текущей аватарки
+  /// (отображается в кружке пресета «Градиент из фото»).
+  final List<Color>? photoPreviewGradient;
+
   const ColorPalettePicker({
     Key? key,
     required this.selectedPreset,
     required this.onSelect,
     this.onPickCustomColor,
     this.horizontalPadding = const EdgeInsets.symmetric(horizontal: 16),
+    this.photoPreviewSolid,
+    this.photoPreviewGradient,
   }) : super(key: key);
 
   @override
@@ -272,11 +282,21 @@ class _ColorPalettePickerState extends State<ColorPalettePicker> {
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: widget.horizontalPadding,
-            itemCount: ProfileColorPresets.row1Solids.length + 1,
+            itemCount: ProfileColorPresets.row1Solids.length + 2,
             separatorBuilder: (_, __) => const SizedBox(width: 10),
             itemBuilder: (context, index) {
-              if (index < ProfileColorPresets.row1Solids.length) {
-                final preset = ProfileColorPresets.row1Solids[index];
+              if (index == 0) {
+                return _buildPhotoAdaptiveButton(
+                  context: context,
+                  isGradient: false,
+                  isSelected:
+                      widget.selectedPreset?.id == ProfileColorPresets.autoPhotoId,
+                  isDark: isDark,
+                );
+              }
+              final solidIdx = index - 1;
+              if (solidIdx < ProfileColorPresets.row1Solids.length) {
+                final preset = ProfileColorPresets.row1Solids[solidIdx];
                 return _buildColorCircle(
                   context: context,
                   preset: preset,
@@ -301,11 +321,21 @@ class _ColorPalettePickerState extends State<ColorPalettePicker> {
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: widget.horizontalPadding,
-            itemCount: ProfileColorPresets.row2Gradients.length + 1,
+            itemCount: ProfileColorPresets.row2Gradients.length + 2,
             separatorBuilder: (_, __) => const SizedBox(width: 10),
             itemBuilder: (context, index) {
-              if (index < ProfileColorPresets.row2Gradients.length) {
-                final preset = ProfileColorPresets.row2Gradients[index];
+              if (index == 0) {
+                return _buildPhotoAdaptiveButton(
+                  context: context,
+                  isGradient: true,
+                  isSelected: widget.selectedPreset?.id ==
+                      ProfileColorPresets.autoPhotoGradId,
+                  isDark: isDark,
+                );
+              }
+              final gradIdx = index - 1;
+              if (gradIdx < ProfileColorPresets.row2Gradients.length) {
+                final preset = ProfileColorPresets.row2Gradients[gradIdx];
                 return _buildColorCircle(
                   context: context,
                   preset: preset,
@@ -325,6 +355,111 @@ class _ColorPalettePickerState extends State<ColorPalettePicker> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildPhotoAdaptiveButton({
+    required BuildContext context,
+    required bool isGradient,
+    required bool isSelected,
+    required bool isDark,
+  }) {
+    const size = 36.0;
+    final theme = Theme.of(context);
+    final preset = isGradient
+        ? ProfileColorPresets.autoPhotoGrad
+        : ProfileColorPresets.autoPhoto;
+
+    final Color fallbackSolid =
+        isDark ? const Color(0xFF243445) : const Color(0xFFD5E1EE);
+    final Color solidColor = widget.photoPreviewSolid ?? fallbackSolid;
+
+    final List<Color> gradColors = (widget.photoPreviewGradient != null &&
+            widget.photoPreviewGradient!.length >= 2)
+        ? widget.photoPreviewGradient!
+        : (isDark
+            ? const <Color>[Color(0xFF334960), Color(0xFF141D27)]
+            : const <Color>[Color(0xFFCDE0F3), Color(0xFFEAF0F7)]);
+
+    final double previewLuminance = isGradient
+        ? (gradColors[0].computeLuminance() + gradColors[1].computeLuminance()) *
+            0.5
+        : solidColor.computeLuminance();
+    final Color iconColor =
+        previewLuminance > 0.55 ? const Color(0xFF1C1C1E) : Colors.white;
+
+    final Widget circleContent = Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: isGradient ? null : solidColor,
+        gradient: isGradient
+            ? LinearGradient(
+                colors: [
+                  gradColors[0],
+                  gradColors[0],
+                  gradColors[1],
+                  gradColors[1],
+                ],
+                stops: const [0.0, 0.5, 0.5, 1.0],
+                transform: const GradientRotation(-math.pi / 4),
+              )
+            : null,
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.22)
+              : Colors.black.withValues(alpha: 0.12),
+          width: 1.0,
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          Icons.auto_awesome_rounded,
+          size: 16,
+          color: iconColor,
+        ),
+      ),
+    );
+
+    final tooltipLabel = translateOrFallback(
+      context,
+      isGradient ? 'profile_color_auto_photo_grad' : 'profile_color_auto_photo',
+      isGradient ? 'Photo Gradient' : 'Match Photo',
+    );
+
+    final Widget wrapped = isSelected
+        ? Container(
+            width: size + 6,
+            height: size + 6,
+            padding: const EdgeInsets.all(2.5),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isDark ? Colors.white : theme.colorScheme.primary,
+                width: 2.0,
+              ),
+            ),
+            child: circleContent,
+          )
+        : Padding(
+            padding: const EdgeInsets.all(3),
+            child: circleContent,
+          );
+
+    return Tooltip(
+      message: tooltipLabel,
+      child: GestureDetector(
+        key: ValueKey<String>(
+          isGradient ? 'palette_auto_photo_grad' : 'palette_auto_photo_solid',
+        ),
+        onTap: () {
+          HapticUtils.selection();
+          widget.onSelect(preset);
+        },
+        behavior: HitTestBehavior.opaque,
+        child: wrapped,
+      ),
     );
   }
 

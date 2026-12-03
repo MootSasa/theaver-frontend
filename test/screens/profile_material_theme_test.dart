@@ -139,7 +139,6 @@ void main() {
         bio: 'Adaptive Material UI',
         musicTitle: 'Midnight City',
         musicAuthor: 'M83',
-        colorPresetId: 'blue',
       ),
     );
   });
@@ -165,7 +164,7 @@ void main() {
 
   group('ProfileScreen Material theme & system brightness adaptation', () {
     testWidgets(
-      'Follows system ThemeMode (Light <-> Dark) even when ProfileColorPresets.blue cover is active',
+      'Follows system ThemeMode (Light <-> Dark) on neutral profile without colored cover',
       (tester) async {
         configurePhoneViewport(tester);
         tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
@@ -176,7 +175,7 @@ void main() {
 
         final profileThemeProvider = ProfileThemeProvider();
         await profileThemeProvider.init();
-        await profileThemeProvider.setPreset(ProfileColorPresets.blue);
+        await profileThemeProvider.setPreset(null);
 
         final emeraldLight = _builtInById('emerald_nature');
         final emeraldDark = _builtInById('emerald_nature_dark');
@@ -381,7 +380,7 @@ void main() {
     );
 
     testWidgets(
-      'Dynamically updates all buttons, panels, and section pill dropdown across active app themes',
+      'Dynamically updates all buttons, panels, and section pill dropdown across active app themes on neutral profile',
       (tester) async {
         configurePhoneViewport(tester);
 
@@ -390,7 +389,7 @@ void main() {
 
         final profileThemeProvider = ProfileThemeProvider();
         await profileThemeProvider.init();
-        await profileThemeProvider.setPreset(ProfileColorPresets.blue);
+        await profileThemeProvider.setPreset(null);
 
         final themeProvider = ThemeProvider();
         final warmRomance = _builtInById('warm_romance');
@@ -549,6 +548,151 @@ void main() {
           ).computeLuminance(),
           lessThan(0.08),
         );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
+      },
+    );
+
+    testWidgets(
+      'Harmonizes all Material profile controls tonally with the active profile backdrop color',
+      (tester) async {
+        configurePhoneViewport(tester);
+        tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+        addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+        final glassProvider = LiquidGlassProvider();
+        await glassProvider.setMode(GlassMode.disabled);
+
+        final profileThemeProvider = ProfileThemeProvider();
+        await profileThemeProvider.init();
+        await profileThemeProvider.setPreset(ProfileColorPresets.blue);
+
+        final emeraldLight = _builtInById('emerald_nature');
+        final emeraldDark = _builtInById('emerald_nature_dark');
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(
+                value: glassProvider,
+              ),
+              ChangeNotifierProvider<ProfileThemeProvider>.value(
+                value: profileThemeProvider,
+              ),
+              ChangeNotifierProvider<PeerCustomizationCache>.value(
+                value: PeerCustomizationCache.instance,
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.fromTheavTheme(emeraldLight),
+              darkTheme: AppTheme.fromTheavTheme(emeraldDark),
+              themeMode: ThemeMode.system,
+              localizationsDelegates: const [
+                _TestAppLocalizationsDelegate(),
+              ],
+              home: const ProfileScreen(
+                entityType: ProfileEntityType.self,
+                initialName: 'Theme Tester',
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // 1. Blue cover in Light mode -> all Material elements adopt deep cohesive blue tonal surfaces with white foreground.
+        final blueBackFill = _findNearestAncestorFilledColor(
+          tester,
+          find.byType(iconoir.NavArrowLeft),
+        );
+        final blueMoreFill = _findNearestAncestorFilledColor(
+          tester,
+          find.byType(iconoir.MoreVert),
+        );
+        final blueActionFill = _findFirstFilledContainerColor(
+          tester,
+          find.byType(LiquidGlassProfileButtons),
+        );
+        final blueMusicFill = _findFirstFilledContainerColor(
+          tester,
+          find.byType(LiquidGlassMusicStatus),
+        );
+        final blueInfoFill = _findFirstFilledContainerColor(
+          tester,
+          find.byType(LiquidGlassInfoPanel),
+        );
+        final bluePillFill = _findFirstFilledContainerColor(
+          tester,
+          find.byType(ProfileSectionPill),
+        );
+
+        for (final fill in <Color>[
+          blueBackFill,
+          blueMoreFill,
+          blueActionFill,
+          blueMusicFill,
+          blueInfoFill,
+          bluePillFill,
+        ]) {
+          expect(fill.b, greaterThan(fill.r));
+          expect(fill.computeLuminance(), lessThanOrEqualTo(0.18));
+        }
+
+        expect(
+          tester.widget<iconoir.NavArrowLeft>(find.byType(iconoir.NavArrowLeft)).color,
+          equals(Colors.white),
+        );
+        expect(
+          tester.widget<iconoir.Camera>(find.byType(iconoir.Camera)).color,
+          equals(Colors.white),
+        );
+        expect(
+          tester.widget<Text>(find.text('@theme_tester')).style?.color,
+          equals(Colors.white),
+        );
+        expect(
+          tester.widget<Text>(find.text('Стена')).style?.color,
+          equals(Colors.white),
+        );
+        final blueQrColor =
+            tester.widget<iconoir.QrCode>(find.byType(iconoir.QrCode)).color!;
+        expect(blueQrColor.b, greaterThan(blueQrColor.r));
+
+        // 2. Switch profile cover to Red -> all Material controls shift to cohesive crimson tonal surfaces.
+        await profileThemeProvider.setPreset(ProfileColorPresets.red);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        final redActionFill = _findFirstFilledContainerColor(
+          tester,
+          find.byType(LiquidGlassProfileButtons),
+        );
+        final redInfoFill = _findFirstFilledContainerColor(
+          tester,
+          find.byType(LiquidGlassInfoPanel),
+        );
+        final redPillFill = _findFirstFilledContainerColor(
+          tester,
+          find.byType(ProfileSectionPill),
+        );
+        for (final fill in <Color>[redActionFill, redInfoFill, redPillFill]) {
+          expect(fill.r, greaterThan(fill.b));
+          expect(fill.computeLuminance(), lessThanOrEqualTo(0.18));
+        }
+        final redQrColor =
+            tester.widget<iconoir.QrCode>(find.byType(iconoir.QrCode)).color!;
+        expect(redQrColor.r, greaterThan(redQrColor.b));
+
+        // Open section dropdown and verify selected item uses luminous red-tinted accent, inactive uses white.
+        await tester.tap(find.text('Стена'));
+        await tester.pumpAndSettle();
+        final selectedColor =
+            tester.widget<Text>(find.text('Стена')).style!.color!;
+        final unselectedColor =
+            tester.widget<Text>(find.text('Подарки')).style!.color!;
+        expect(selectedColor.r, greaterThan(selectedColor.b));
+        expect(unselectedColor, equals(Colors.white));
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 3));

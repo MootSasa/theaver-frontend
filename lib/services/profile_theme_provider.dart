@@ -8,6 +8,7 @@ import '../models/name_color_preset.dart';
 import '../models/profile_customization.dart';
 import 'account_manager.dart';
 import 'auth_service.dart';
+import 'avatar_color_extractor.dart';
 import 'peer_customization_cache.dart';
 import 'profile_instant_cache.dart';
 import 'sticker_service.dart';
@@ -21,6 +22,7 @@ class ProfileColorPreset {
   final Color ringColor;
   final Color statusColor;
   final bool isCustom;
+  final bool isPhotoAdaptive;
 
   bool get isGradient => gradientColors != null && gradientColors!.length > 1;
 
@@ -32,7 +34,56 @@ class ProfileColorPreset {
     required this.ringColor,
     required this.statusColor,
     this.isCustom = false,
+    this.isPhotoAdaptive = false,
   });
+
+  /// Разрешает адаптивный пресет «В цвет фото» в конкретные цвета для текущей
+  /// аватарки и яркости темы (`isDark`). Обычные и кастомные пресеты
+  /// возвращаются без изменений.
+  ProfileColorPreset resolveForDisplay({
+    required AvatarVisualMetrics? metrics,
+    required bool isDark,
+    Color? fallbackBackground,
+  }) {
+    if (!isPhotoAdaptive) return this;
+    if (metrics != null) {
+      return metrics.toResolvedPreset(
+        isGradient: isGradient,
+        isDark: isDark,
+      );
+    }
+    final Color defaultSlate =
+        isDark ? const Color(0xFF1F2D3A) : const Color(0xFF2F4459);
+    final Color bg = (fallbackBackground != null &&
+            fallbackBackground.computeLuminance() <= 0.45)
+        ? fallbackBackground
+        : defaultSlate;
+    final Color bottomBg =
+        Color.lerp(bg, Colors.black, 0.22) ?? bg;
+    return ProfileColorPreset(
+      id: id,
+      nameKey: nameKey,
+      backgroundColor: bg,
+      gradientColors: isGradient ? <Color>[bg, bottomBg] : null,
+      ringColor: ringColor,
+      statusColor: Color.alphaBlend(Colors.white.withValues(alpha: 0.78), bg),
+      isPhotoAdaptive: true,
+    );
+  }
+
+  /// Возвращает цвет фона на вертикальной позиции `t` в `[0.0 .. 1.0]`
+  /// (для бесшовного стыка размытой кромки фото с вертикальным градиентом).
+  Color sampleColorAt(double t) {
+    if (isGradient && gradientColors != null && gradientColors!.length >= 2) {
+      return Color.lerp(
+            gradientColors!.first,
+            gradientColors!.last,
+            t.clamp(0.0, 1.0),
+          ) ??
+          backgroundColor;
+    }
+    return backgroundColor;
+  }
 
   /// Создание пользовательского пресета из выбранного цвета
   factory ProfileColorPreset.fromCustomColor(Color color) {
@@ -67,8 +118,32 @@ class ProfileColorPreset {
   }
 }
 
-/// 16 дизайнерских цветовых палитр профиля (сплошные и диагональные двухцветные полукруги)
+/// 16 дизайнерских цветовых палитр профиля + адаптивные пресеты «В цвет фото»
 class ProfileColorPresets {
+  static const String autoPhotoId = 'auto_photo';
+  static const String autoPhotoGradId = 'auto_photo_grad';
+
+  /// Адаптивный сплошной цвет, извлекаемый из активной аватарки профиля.
+  static const autoPhoto = ProfileColorPreset(
+    id: autoPhotoId,
+    nameKey: 'profile_color_auto_photo',
+    backgroundColor: Color(0xFF1D2834),
+    ringColor: Color(0xFF7FA6C9),
+    statusColor: Color(0xFFC2D7EA),
+    isPhotoAdaptive: true,
+  );
+
+  /// Адаптивный двухцветный градиент, извлекаемый из активной аватарки профиля.
+  static const autoPhotoGrad = ProfileColorPreset(
+    id: autoPhotoGradId,
+    nameKey: 'profile_color_auto_photo_grad',
+    backgroundColor: Color(0xFF283A4E),
+    gradientColors: [Color(0xFF334960), Color(0xFF141D27)],
+    ringColor: Color(0xFF8AB4DB),
+    statusColor: Color(0xFFC8DDF0),
+    isPhotoAdaptive: true,
+  );
+
   // Ряд 1: Сплошные цвета
   static const blue = ProfileColorPreset(
     id: 'blue',
@@ -235,6 +310,12 @@ class ProfileColorPresets {
   ];
 
   static ProfileColorPreset getById(String id) {
+    if (id == autoPhotoId) {
+      return autoPhoto;
+    }
+    if (id == autoPhotoGradId) {
+      return autoPhotoGrad;
+    }
     if (id.startsWith('custom_grad_')) {
       final parts = id.replaceFirst('custom_grad_', '').split('_');
       if (parts.length == 2) {

@@ -108,6 +108,27 @@ class BlurCurveLut {
     return _at(i0) + (_at(i1) - _at(i0)) * f;
   }
 
+  /// Finds the normalized distance `d in [0, 1]` where [evaluate]`(d)` crosses
+  /// [targetWeight] (assuming a standard monotonically non-increasing falloff
+  /// from `d = 0 -> 1.0` to `d = 1 -> 0.0`). Used by Skia/Web cascading
+  /// `BackdropFilter` bands to place steps densely where the curve is steepest.
+  double distanceForWeight(double targetWeight) {
+    final double w = targetWeight.clamp(0.0, 1.0);
+    if (w >= v0) return 0.0;
+    if (w <= v7) return 1.0;
+    double lo = 0.0;
+    double hi = 1.0;
+    for (int iter = 0; iter < 10; iter++) {
+      final double mid = (lo + hi) * 0.5;
+      if (evaluate(mid) > w) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return (lo + hi) * 0.5;
+  }
+
   double _at(int i) {
     switch (i) {
       case 0:
@@ -204,6 +225,7 @@ class BlurPassSpec {
   final double progress;
   final double blurExtentFraction;
   final double dissolveExtentFraction;
+  final double mirrorSplitFraction;
   final Alignment radialCenter;
   final double radialInnerRadius;
   final double radialOuterRadius;
@@ -220,6 +242,7 @@ class BlurPassSpec {
     this.progress = 1.0,
     this.blurExtentFraction = 1.0,
     this.dissolveExtentFraction = 1.0,
+    this.mirrorSplitFraction = 0.0,
     this.radialCenter = Alignment.center,
     this.radialInnerRadius = 0.25,
     this.radialOuterRadius = 0.75,
@@ -242,6 +265,7 @@ class BlurPassSpec {
           progress == other.progress &&
           blurExtentFraction == other.blurExtentFraction &&
           dissolveExtentFraction == other.dissolveExtentFraction &&
+          mirrorSplitFraction == other.mirrorSplitFraction &&
           radialCenter == other.radialCenter &&
           radialInnerRadius == other.radialInnerRadius &&
           radialOuterRadius == other.radialOuterRadius &&
@@ -259,6 +283,7 @@ class BlurPassSpec {
         progress,
         blurExtentFraction,
         dissolveExtentFraction,
+        mirrorSplitFraction,
         radialCenter,
         radialInnerRadius,
         radialOuterRadius,
@@ -294,7 +319,7 @@ class BlurShaderUniforms {
         ..setFloat(startIndex, spec.blurExtentFraction.clamp(0.0001, 1.0))
         ..setFloat(
             startIndex + 1, spec.dissolveExtentFraction.clamp(0.0001, 1.0))
-        ..setFloat(startIndex + 2, 0.0)
+        ..setFloat(startIndex + 2, spec.mirrorSplitFraction.clamp(0.0, 1.0))
         ..setFloat(startIndex + 3, 0.0);
     }
   }
@@ -505,5 +530,24 @@ class BlurShaderUniforms {
       ..setFloat(44, dpr <= 0 ? 1.0 : dpr)
       ..setFloat(45, spec.alphaDissolve ? 1.0 : 0.0)
       ..setImageSampler(0, image);
+  }
+
+  /// Builds a 4x5 Rec.601 color matrix matching GLSL `applySaturationPremul`
+  /// (`luma = dot(rgb, vec3(0.299, 0.587, 0.114))`) for Skia/Web `ColorFilter`.
+  static List<double> buildSaturationColorMatrix(double saturation) {
+    final double s = saturation.clamp(0.0, 4.0);
+    final double inv = 1.0 - s;
+    const double rW = 0.299;
+    const double gW = 0.587;
+    const double bW = 0.114;
+    final double r = inv * rW;
+    final double g = inv * gW;
+    final double b = inv * bW;
+    return <double>[
+      r + s, g,     b,     0.0, 0.0,
+      r,     g + s, b,     0.0, 0.0,
+      r,     g,     b + s, 0.0, 0.0,
+      0.0,   0.0,   0.0,   1.0, 0.0,
+    ];
   }
 }
