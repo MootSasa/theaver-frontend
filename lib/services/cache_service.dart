@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -8,10 +9,12 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
 import 'account_manager.dart';
+import 'browser_data_service.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'emoji_effect_cache_service.dart';
 import 'media_cache_manager.dart';
+import 'settings_service.dart';
 
 /// Representation of a single media category in cache
 class CacheCategoryInfo {
@@ -77,6 +80,155 @@ class CacheBreakdown {
   }
 
   List<CacheCategoryInfo> get categories => [photos, videos, audio, files, other];
+}
+
+/// Metadata for a single cached file on disk (used in Large/Media/Docs tabs).
+class CachedFileEntry {
+  final String path;
+  final String fileName;
+  final String category; // photos | videos | audio | files | other
+  final int sizeBytes;
+  final DateTime modifiedAt;
+  final String? chatId;
+  final String? chatName;
+
+  const CachedFileEntry({
+    required this.path,
+    required this.fileName,
+    required this.category,
+    required this.sizeBytes,
+    required this.modifiedAt,
+    this.chatId,
+    this.chatName,
+  });
+
+  String get sizeHuman => CacheService.formatBytes(sizeBytes);
+
+  CachedFileEntry withChat(String? chatId, String? chatName) => CachedFileEntry(
+        path: path,
+        fileName: fileName,
+        category: category,
+        sizeBytes: sizeBytes,
+        modifiedAt: modifiedAt,
+        chatId: chatId,
+        chatName: chatName,
+      );
+}
+
+/// Detailed per-chat local cache breakdown across categories.
+class ChatCacheDetail {
+  final String chatId;
+  final String chatName;
+  final String chatType;
+  final int totalBytes;
+  final int fileCount;
+  final int photosBytes;
+  final int photosCount;
+  final int videosBytes;
+  final int videosCount;
+  final int audioBytes;
+  final int audioCount;
+  final int filesBytes;
+  final int filesCount;
+  final int otherBytes;
+  final int otherCount;
+
+  const ChatCacheDetail({
+    required this.chatId,
+    required this.chatName,
+    this.chatType = 'private',
+    required this.totalBytes,
+    required this.fileCount,
+    this.photosBytes = 0,
+    this.photosCount = 0,
+    this.videosBytes = 0,
+    this.videosCount = 0,
+    this.audioBytes = 0,
+    this.audioCount = 0,
+    this.filesBytes = 0,
+    this.filesCount = 0,
+    this.otherBytes = 0,
+    this.otherCount = 0,
+  });
+
+  String get sizeHuman => CacheService.formatBytes(totalBytes);
+}
+
+/// A set of byte-identical cached files detected via size + SHA-256.
+class DuplicateGroup {
+  final String hash;
+  final int sizeBytes;
+  final String keepPath;
+  final List<String> duplicatePaths;
+
+  const DuplicateGroup({
+    required this.hash,
+    required this.sizeBytes,
+    required this.keepPath,
+    required this.duplicatePaths,
+  });
+
+  int get reclaimableBytes => sizeBytes * duplicatePaths.length;
+}
+
+/// Actionable Smart Cleanup summary categorizing safely reclaimable cache.
+class SmartCleanupPlan {
+  final List<CachedFileEntry> staleFiles;
+  final int staleBytes;
+  final List<DuplicateGroup> duplicateGroups;
+  final int duplicateBytes;
+  final List<CachedFileEntry> staleApks;
+  final int staleApksBytes;
+  final int stickerEmojiBytes;
+  final int browserCacheBytes;
+
+  const SmartCleanupPlan({
+    this.staleFiles = const [],
+    this.staleBytes = 0,
+    this.duplicateGroups = const [],
+    this.duplicateBytes = 0,
+    this.staleApks = const [],
+    this.staleApksBytes = 0,
+    this.stickerEmojiBytes = 0,
+    this.browserCacheBytes = 0,
+  });
+
+  factory SmartCleanupPlan.empty() => const SmartCleanupPlan();
+
+  int get duplicateFileCount =>
+      duplicateGroups.fold<int>(0, (acc, g) => acc + g.duplicatePaths.length);
+
+  int get totalReclaimableBytes =>
+      staleBytes +
+      duplicateBytes +
+      staleApksBytes +
+      stickerEmojiBytes +
+      browserCacheBytes;
+
+  bool get hasAnythingToClean => totalReclaimableBytes > 0;
+}
+
+/// Full local storage snapshot for the Storage Usage screen.
+class ExtendedStorageStats {
+  final CacheBreakdown breakdown;
+  final int stickerEmojiBytes;
+  final int browserCacheBytes;
+  final int databaseBytes;
+  final List<CachedFileEntry> allFiles;
+
+  const ExtendedStorageStats({
+    required this.breakdown,
+    this.stickerEmojiBytes = 0,
+    this.browserCacheBytes = 0,
+    this.databaseBytes = 0,
+    this.allFiles = const [],
+  });
+
+  factory ExtendedStorageStats.empty() => ExtendedStorageStats(
+        breakdown: CacheBreakdown.empty(),
+      );
+
+  int get totalWithDbBytes => breakdown.totalBytes + databaseBytes;
 }
 
 /// Service for calculating, categorizing, clearing, and auto-purging local cache.
@@ -488,6 +640,674 @@ class CacheService {
     return freedBytes;
   }
 
+  static bool _isStickerOrEmojiPath(String filePath) {
+    final lower = filePath.toLowerCase();
+    return lower.contains('emoji_effects') ||
+        lower.contains('animated_emojis') ||
+        lower.contains('static_emojis') ||
+        lower.contains('dice_cache');
+  }
+
+  static bool _isBrowserCachePath(String filePath) {
+    final lower = filePath.toLowerCase();
+    return lower.contains('webview') ||
+        lower.contains('org.chromium') ||
+        lower.contains('ebwebview') ||
+        lower.contains('httpcache');
+  }
+
+  static Map<String, dynamic> _scanExtendedSync(List<String> dirPaths) {
+    var photosBytes = 0;
+    var photosCount = 0;
+    var videosBytes = 0;
+    var videosCount = 0;
+    var audioBytes = 0;
+    var audioCount = 0;
+    var filesBytes = 0;
+    var filesCount = 0;
+    var otherBytes = 0;
+    var otherCount = 0;
+    var stickerEmojiBytes = 0;
+    var browserCacheBytes = 0;
+
+    final rawFiles = <Map<String, dynamic>>[];
+    final filePaths = _collectCacheFilePathsSync(dirPaths);
+
+    for (final filePath in filePaths) {
+      try {
+        final f = File(filePath);
+        final stat = f.statSync();
+        final len = stat.size;
+        if (len <= 0) continue;
+
+        final category = categorizeFile(filePath);
+        switch (category) {
+          case 'photos':
+            photosBytes += len;
+            photosCount++;
+            break;
+          case 'videos':
+            videosBytes += len;
+            videosCount++;
+            break;
+          case 'audio':
+            audioBytes += len;
+            audioCount++;
+            break;
+          case 'files':
+            filesBytes += len;
+            filesCount++;
+            break;
+          default:
+            otherBytes += len;
+            otherCount++;
+            break;
+        }
+        if (_isStickerOrEmojiPath(filePath)) {
+          stickerEmojiBytes += len;
+        }
+        if (_isBrowserCachePath(filePath)) {
+          browserCacheBytes += len;
+        }
+        rawFiles.add({
+          'path': filePath,
+          'name': p.basename(filePath),
+          'cat': category,
+          'size': len,
+          'mtime': stat.modified.millisecondsSinceEpoch,
+        });
+      } catch (_) {}
+    }
+
+    rawFiles.sort((a, b) => (b['size'] as int).compareTo(a['size'] as int));
+
+    return {
+      'photosBytes': photosBytes,
+      'photosCount': photosCount,
+      'videosBytes': videosBytes,
+      'videosCount': videosCount,
+      'audioBytes': audioBytes,
+      'audioCount': audioCount,
+      'filesBytes': filesBytes,
+      'filesCount': filesCount,
+      'otherBytes': otherBytes,
+      'otherCount': otherCount,
+      'stickerEmojiBytes': stickerEmojiBytes,
+      'browserCacheBytes': browserCacheBytes,
+      'files': rawFiles,
+    };
+  }
+
+  /// Collects full local cache stats, SQLite DB size, browser/sticker sub-sizes,
+  /// and sorted cached file entries inside a background isolate.
+  Future<ExtendedStorageStats> getExtendedStorageStats() async {
+    if (kIsWeb) return ExtendedStorageStats.empty();
+
+    final dirs = await _getCacheDirectories();
+    final dirPaths = dirs.map((d) => d.path).toList();
+    final dbSizeFuture = AppDatabase().getDatabaseSizeBytes();
+
+    if (dirPaths.isEmpty) {
+      return ExtendedStorageStats(
+        breakdown: CacheBreakdown.empty(),
+        databaseBytes: await dbSizeFuture,
+      );
+    }
+
+    final raw = await Isolate.run(() => _scanExtendedSync(dirPaths));
+    final photosBytes = raw['photosBytes'] as int? ?? 0;
+    final videosBytes = raw['videosBytes'] as int? ?? 0;
+    final audioBytes = raw['audioBytes'] as int? ?? 0;
+    final filesBytes = raw['filesBytes'] as int? ?? 0;
+    final otherBytes = raw['otherBytes'] as int? ?? 0;
+    final total =
+        photosBytes + videosBytes + audioBytes + filesBytes + otherBytes;
+
+    final rawFiles = (raw['files'] as List<dynamic>? ?? const []);
+    final entries = <CachedFileEntry>[
+      for (final item in rawFiles)
+        if (item is Map)
+          CachedFileEntry(
+            path: item['path'] as String,
+            fileName: item['name'] as String,
+            category: item['cat'] as String,
+            sizeBytes: item['size'] as int,
+            modifiedAt: DateTime.fromMillisecondsSinceEpoch(
+              item['mtime'] as int,
+            ),
+          ),
+    ];
+
+    final dbBytes = await dbSizeFuture;
+    return ExtendedStorageStats(
+      breakdown: CacheBreakdown(
+        totalBytes: total,
+        photos: CacheCategoryInfo(
+          key: 'photos',
+          sizeBytes: photosBytes,
+          fileCount: raw['photosCount'] as int? ?? 0,
+        ),
+        videos: CacheCategoryInfo(
+          key: 'videos',
+          sizeBytes: videosBytes,
+          fileCount: raw['videosCount'] as int? ?? 0,
+        ),
+        audio: CacheCategoryInfo(
+          key: 'audio',
+          sizeBytes: audioBytes,
+          fileCount: raw['audioCount'] as int? ?? 0,
+        ),
+        files: CacheCategoryInfo(
+          key: 'files',
+          sizeBytes: filesBytes,
+          fileCount: raw['filesCount'] as int? ?? 0,
+        ),
+        other: CacheCategoryInfo(
+          key: 'other',
+          sizeBytes: otherBytes,
+          fileCount: raw['otherCount'] as int? ?? 0,
+        ),
+      ),
+      stickerEmojiBytes: raw['stickerEmojiBytes'] as int? ?? 0,
+      browserCacheBytes: raw['browserCacheBytes'] as int? ?? 0,
+      databaseBytes: dbBytes,
+      allFiles: entries,
+    );
+  }
+
+  /// Resolves a map of canonical file path -> `(chatId, chatType, chatName)`
+  /// from local Drift messages so per-chat stats and TTL rules map cleanly.
+  Future<Map<String, ({String chatId, String chatType, String chatName})>>
+      _buildFileToChatIndex() async {
+    final index = <String, ({String chatId, String chatType, String chatName})>{};
+    if (kIsWeb) return index;
+    try {
+      final db = AppDatabase();
+      final chats = await db.getChats();
+      final chatMeta = <String, ({String type, String name})>{};
+      for (final c in chats) {
+        final name = c.chatType == 'saved'
+            ? (c.name.isNotEmpty ? c.name : 'Избранное')
+            : (c.name.isNotEmpty ? c.name : 'Чат');
+        chatMeta[c.chatId] = (type: c.chatType, name: name);
+      }
+
+      final messages = await db.getMessagesWithFiles();
+      for (final msg in messages) {
+        final rawUrl = msg.fileUrl;
+        if (rawUrl == null || rawUrl.isEmpty) continue;
+        final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
+        File? cachedFile =
+            await MediaCacheManager.instance.getCachedFile(rawUrl) ??
+                await MediaCacheManager.instance.getCachedFile(resolvedUrl);
+        if (cachedFile == null &&
+            (msg.messageType == 'image' || msg.messageType == 'sticker')) {
+          try {
+            final info =
+                await DefaultCacheManager().getFileFromCache(resolvedUrl) ??
+                    await DefaultCacheManager().getFileFromCache(rawUrl);
+            cachedFile = info?.file;
+          } catch (_) {}
+        }
+        if (cachedFile != null && cachedFile.existsSync()) {
+          final canonical = p.canonicalize(cachedFile.path);
+          final meta = chatMeta[msg.chatId] ?? (type: 'private', name: 'Чат');
+          index.putIfAbsent(
+            canonical,
+            () => (chatId: msg.chatId, chatType: meta.type, chatName: meta.name),
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('CacheService: _buildFileToChatIndex error: $e');
+    }
+    return index;
+  }
+
+  /// Per-chat local cache breakdown across all 5 categories.
+  Future<List<ChatCacheDetail>> getDetailedChatCacheStats() async {
+    if (kIsWeb) return const <ChatCacheDetail>[];
+    try {
+      final db = AppDatabase();
+      final chats = await db.getChats();
+      final chatMeta = <String, ({String type, String name})>{};
+      for (final c in chats) {
+        final name = c.chatType == 'saved'
+            ? (c.name.isNotEmpty ? c.name : 'Избранное')
+            : (c.name.isNotEmpty ? c.name : 'Чат');
+        chatMeta[c.chatId] = (type: c.chatType, name: name);
+      }
+
+      final messages = await db.getMessagesWithFiles();
+      final seenChatFiles = <String, Set<String>>{};
+      final acc = <String, Map<String, int>>{};
+
+      for (final msg in messages) {
+        final rawUrl = msg.fileUrl;
+        if (rawUrl == null || rawUrl.isEmpty) continue;
+        final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
+        File? cachedFile =
+            await MediaCacheManager.instance.getCachedFile(rawUrl) ??
+                await MediaCacheManager.instance.getCachedFile(resolvedUrl);
+        if (cachedFile == null &&
+            (msg.messageType == 'image' || msg.messageType == 'sticker')) {
+          try {
+            final info =
+                await DefaultCacheManager().getFileFromCache(resolvedUrl) ??
+                    await DefaultCacheManager().getFileFromCache(rawUrl);
+            cachedFile = info?.file;
+          } catch (_) {}
+        }
+        if (cachedFile == null || !cachedFile.existsSync()) continue;
+        final canonical = p.canonicalize(cachedFile.path);
+        final seen = seenChatFiles.putIfAbsent(msg.chatId, () => <String>{});
+        if (!seen.add(canonical)) continue;
+
+        int len = 0;
+        try {
+          len = cachedFile.lengthSync();
+        } catch (_) {}
+        if (len <= 0) continue;
+
+        final cat = _categoryForMessageTypeOrPath(msg.messageType, canonical);
+        final bucket = acc.putIfAbsent(
+          msg.chatId,
+          () => {
+            'total': 0,
+            'count': 0,
+            'photosB': 0,
+            'photosC': 0,
+            'videosB': 0,
+            'videosC': 0,
+            'audioB': 0,
+            'audioC': 0,
+            'filesB': 0,
+            'filesC': 0,
+            'otherB': 0,
+            'otherC': 0,
+          },
+        );
+        bucket['total'] = bucket['total']! + len;
+        bucket['count'] = bucket['count']! + 1;
+        bucket['${cat}B'] = bucket['${cat}B']! + len;
+        bucket['${cat}C'] = bucket['${cat}C']! + 1;
+      }
+
+      final result = <ChatCacheDetail>[];
+      for (final entry in acc.entries) {
+        final b = entry.value;
+        if ((b['total'] ?? 0) <= 0) continue;
+        final meta = chatMeta[entry.key] ?? (type: 'private', name: 'Чат');
+        result.add(
+          ChatCacheDetail(
+            chatId: entry.key,
+            chatName: meta.name,
+            chatType: meta.type,
+            totalBytes: b['total']!,
+            fileCount: b['count']!,
+            photosBytes: b['photosB']!,
+            photosCount: b['photosC']!,
+            videosBytes: b['videosB']!,
+            videosCount: b['videosC']!,
+            audioBytes: b['audioB']!,
+            audioCount: b['audioC']!,
+            filesBytes: b['filesB']!,
+            filesCount: b['filesC']!,
+            otherBytes: b['otherB']!,
+            otherCount: b['otherC']!,
+          ),
+        );
+      }
+      result.sort((a, b) => b.totalBytes.compareTo(a.totalBytes));
+      return result;
+    } catch (e) {
+      debugPrint('CacheService: getDetailedChatCacheStats error: $e');
+      return const <ChatCacheDetail>[];
+    }
+  }
+
+  static String _categoryForMessageTypeOrPath(String messageType, String path) {
+    switch (messageType.toLowerCase()) {
+      case 'image':
+      case 'photo':
+      case 'gif':
+        return 'photos';
+      case 'video':
+      case 'video_note':
+        return 'videos';
+      case 'voice':
+      case 'audio':
+        return 'audio';
+      case 'file':
+      case 'document':
+        return 'files';
+      case 'sticker':
+        return 'other';
+      default:
+        return categorizeFile(path);
+    }
+  }
+
+  /// Selectively clears chosen media categories cached for a specific [chatId].
+  Future<int> clearChatCacheCategories(
+    String chatId, {
+    bool photos = true,
+    bool videos = true,
+    bool audio = true,
+    bool files = true,
+    bool other = true,
+  }) async {
+    if (kIsWeb || chatId.isEmpty) return 0;
+    if (photos && videos && audio && files && other) {
+      return clearChatCache(chatId);
+    }
+    var freedBytes = 0;
+    try {
+      final db = AppDatabase();
+      final messages = await db.getMessagesWithFiles(chatId: chatId);
+      final processedUrls = <String>{};
+
+      for (final msg in messages) {
+        final rawUrl = msg.fileUrl;
+        if (rawUrl == null || rawUrl.isEmpty) continue;
+        if (!processedUrls.add(rawUrl)) continue;
+
+        final cat = _categoryForMessageTypeOrPath(msg.messageType, rawUrl);
+        final shouldClear = (cat == 'photos' && photos) ||
+            (cat == 'videos' && videos) ||
+            (cat == 'audio' && audio) ||
+            (cat == 'files' && files) ||
+            (cat == 'other' && other);
+        if (!shouldClear) continue;
+
+        freedBytes += await MediaCacheManager.instance.deleteMedia(rawUrl);
+        try {
+          final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
+          final cachedInfo =
+              await DefaultCacheManager().getFileFromCache(resolvedUrl);
+          if (cachedInfo != null && await cachedInfo.file.exists()) {
+            freedBytes += await cachedInfo.file.length();
+          }
+          await DefaultCacheManager().removeFile(resolvedUrl);
+          if (resolvedUrl != rawUrl) {
+            await DefaultCacheManager().removeFile(rawUrl);
+          }
+        } catch (_) {}
+      }
+      if (photos) {
+        try {
+          PaintingBinding.instance.imageCache.clear();
+          PaintingBinding.instance.imageCache.clearLiveImages();
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('CacheService: clearChatCacheCategories error: $e');
+    }
+    return freedBytes;
+  }
+
+  static List<Map<String, dynamic>> _findDuplicatesSync(
+    List<Map<String, dynamic>> entries,
+  ) {
+    // Phase 1: group by exact byte size (> 4 KB) so we only hash real collisions.
+    final bySize = <int, List<Map<String, dynamic>>>{};
+    for (final e in entries) {
+      final size = e['size'] as int;
+      if (size < 4096) continue;
+      final path = e['path'] as String;
+      if (_isStickerOrEmojiPath(path) || _isBrowserCachePath(path)) continue;
+      bySize.putIfAbsent(size, () => []).add(e);
+    }
+
+    final result = <Map<String, dynamic>>[];
+    for (final group in bySize.values) {
+      if (group.length < 2) continue;
+      final byHash = <String, List<Map<String, dynamic>>>{};
+      for (final item in group) {
+        final filePath = item['path'] as String;
+        try {
+          final bytes = File(filePath).readAsBytesSync();
+          final digest = sha256.convert(bytes).toString();
+          byHash.putIfAbsent(digest, () => []).add(item);
+        } catch (_) {}
+      }
+      for (final hEntry in byHash.entries) {
+        final dupList = hEntry.value;
+        if (dupList.length < 2) continue;
+        // Keep the most recently modified copy, mark older copies as duplicates
+        dupList.sort((a, b) => (b['mtime'] as int).compareTo(a['mtime'] as int));
+        result.add({
+          'hash': hEntry.key,
+          'size': dupList.first['size'] as int,
+          'keep': dupList.first['path'] as String,
+          'dups': [
+            for (int i = 1; i < dupList.length; i++) dupList[i]['path'] as String,
+          ],
+        });
+      }
+    }
+    return result;
+  }
+
+  /// Analyzes local cache for safe one-tap Smart Cleanup items:
+  /// stale files (>30 days outside [protectedChatIds]), byte-identical
+  /// duplicates (SHA-256), stale APK installers (>24h), sticker/emoji cache,
+  /// and in-app browser cache.
+  Future<SmartCleanupPlan> analyzeSmartCleanup({
+    Set<String> protectedChatIds = const <String>{},
+    Duration staleAge = const Duration(days: 30),
+    ExtendedStorageStats? preloadedStats,
+    List<String>? dirPathsOverride,
+  }) async {
+    if (kIsWeb) return SmartCleanupPlan.empty();
+
+    ExtendedStorageStats stats;
+    if (dirPathsOverride != null) {
+      final raw = await Isolate.run(() => _scanExtendedSync(dirPathsOverride));
+      final rawFiles = (raw['files'] as List<dynamic>? ?? const []);
+      stats = ExtendedStorageStats(
+        breakdown: CacheBreakdown.empty(),
+        stickerEmojiBytes: raw['stickerEmojiBytes'] as int? ?? 0,
+        browserCacheBytes: raw['browserCacheBytes'] as int? ?? 0,
+        allFiles: [
+          for (final item in rawFiles)
+            if (item is Map)
+              CachedFileEntry(
+                path: item['path'] as String,
+                fileName: item['name'] as String,
+                category: item['cat'] as String,
+                sizeBytes: item['size'] as int,
+                modifiedAt: DateTime.fromMillisecondsSinceEpoch(
+                  item['mtime'] as int,
+                ),
+              ),
+        ],
+      );
+    } else {
+      stats = preloadedStats ?? await getExtendedStorageStats();
+    }
+
+    final fileToChat = dirPathsOverride != null
+        ? const <String, ({String chatId, String chatType, String chatName})>{}
+        : await _buildFileToChatIndex();
+
+    final now = DateTime.now();
+    final staleCutoff = now.subtract(staleAge);
+    final apkCutoff = now.subtract(const Duration(hours: 24));
+
+    final staleFiles = <CachedFileEntry>[];
+    var staleBytes = 0;
+    final staleApks = <CachedFileEntry>[];
+    var staleApksBytes = 0;
+    final dupCandidates = <Map<String, dynamic>>[];
+
+    for (final entry in stats.allFiles) {
+      final canonical = p.canonicalize(entry.path);
+      final chatInfo = fileToChat[canonical];
+      final effectiveChatId = chatInfo?.chatId ?? entry.chatId;
+      final isProtected =
+          effectiveChatId != null && protectedChatIds.contains(effectiveChatId);
+      final baseLower = entry.fileName.toLowerCase();
+
+      if (baseLower.endsWith('.apk') && entry.modifiedAt.isBefore(apkCutoff)) {
+        staleApks.add(entry);
+        staleApksBytes += entry.sizeBytes;
+        continue;
+      }
+
+      if (_isStickerOrEmojiPath(entry.path) || _isBrowserCachePath(entry.path)) {
+        continue;
+      }
+
+      if (!isProtected && entry.modifiedAt.isBefore(staleCutoff)) {
+        staleFiles.add(
+          chatInfo != null
+              ? entry.withChat(chatInfo.chatId, chatInfo.chatName)
+              : entry,
+        );
+        staleBytes += entry.sizeBytes;
+      }
+
+      if (!isProtected) {
+        dupCandidates.add({
+          'path': entry.path,
+          'size': entry.sizeBytes,
+          'mtime': entry.modifiedAt.millisecondsSinceEpoch,
+        });
+      }
+    }
+
+    final rawDupGroups = dupCandidates.length >= 2
+        ? await Isolate.run(() => _findDuplicatesSync(dupCandidates))
+        : const <Map<String, dynamic>>[];
+
+    final stalePathSet = staleFiles.map((e) => p.canonicalize(e.path)).toSet();
+    final duplicateGroups = <DuplicateGroup>[];
+    var duplicateBytes = 0;
+
+    for (final rawGroup in rawDupGroups) {
+      final size = rawGroup['size'] as int;
+      final keep = rawGroup['keep'] as String;
+      // Avoid double-counting files already counted in staleFiles
+      final dups = (rawGroup['dups'] as List<dynamic>)
+          .cast<String>()
+          .where((dp) => !stalePathSet.contains(p.canonicalize(dp)))
+          .toList();
+      if (dups.isEmpty) continue;
+      final grp = DuplicateGroup(
+        hash: rawGroup['hash'] as String,
+        sizeBytes: size,
+        keepPath: keep,
+        duplicatePaths: dups,
+      );
+      duplicateGroups.add(grp);
+      duplicateBytes += grp.reclaimableBytes;
+    }
+
+    return SmartCleanupPlan(
+      staleFiles: staleFiles,
+      staleBytes: staleBytes,
+      duplicateGroups: duplicateGroups,
+      duplicateBytes: duplicateBytes,
+      staleApks: staleApks,
+      staleApksBytes: staleApksBytes,
+      stickerEmojiBytes: stats.stickerEmojiBytes,
+      browserCacheBytes: stats.browserCacheBytes,
+    );
+  }
+
+  /// Executes selected sections of a [SmartCleanupPlan] and returns freed bytes.
+  Future<int> executeSmartCleanup({
+    required SmartCleanupPlan plan,
+    bool clearStale = true,
+    bool clearDuplicates = true,
+    bool clearApks = true,
+    bool clearStickers = true,
+    bool clearBrowser = true,
+  }) async {
+    if (kIsWeb) return 0;
+    final pathsToDelete = <String>{};
+
+    if (clearStale) {
+      for (final f in plan.staleFiles) {
+        pathsToDelete.add(f.path);
+      }
+    }
+    if (clearDuplicates) {
+      for (final g in plan.duplicateGroups) {
+        pathsToDelete.addAll(g.duplicatePaths);
+      }
+    }
+    if (clearApks) {
+      for (final f in plan.staleApks) {
+        pathsToDelete.add(f.path);
+      }
+    }
+
+    var freed = await deleteSpecificFiles(pathsToDelete.toList());
+
+    if (clearStickers && plan.stickerEmojiBytes > 0) {
+      final diskFiles = await _collectCacheFiles();
+      for (final file in diskFiles) {
+        if (_isStickerOrEmojiPath(file.path)) {
+          try {
+            final len = file.lengthSync();
+            file.deleteSync();
+            freed += len;
+          } catch (_) {}
+        }
+      }
+      EmojiEffectCacheService.instance.clearMemoryCache();
+    }
+
+    if (clearBrowser) {
+      final diskFiles = await _collectCacheFiles();
+      for (final file in diskFiles) {
+        if (_isBrowserCachePath(file.path)) {
+          try {
+            final len = file.lengthSync();
+            file.deleteSync();
+            freed += len;
+          } catch (_) {}
+        }
+      }
+      try {
+        await BrowserDataService.instance.clearHistoryAndCookies(
+          clearHistory: false,
+          clearCookiesAndSiteData: true,
+        );
+      } catch (_) {}
+    }
+
+    if (freed > 0) {
+      MediaCacheManager.instance.clearMemoryCache();
+    }
+    return freed;
+  }
+
+  /// Deletes specific cached files by absolute path and returns total freed bytes.
+  Future<int> deleteSpecificFiles(List<String> paths) async {
+    if (kIsWeb || paths.isEmpty) return 0;
+    var freed = 0;
+    for (final rawPath in paths) {
+      try {
+        final f = File(rawPath);
+        if (f.existsSync()) {
+          final len = f.lengthSync();
+          f.deleteSync();
+          freed += len;
+        }
+      } catch (_) {}
+    }
+    if (freed > 0) {
+      MediaCacheManager.instance.clearMemoryCache();
+      try {
+        PaintingBinding.instance.imageCache.clear();
+      } catch (_) {}
+    }
+    return freed;
+  }
+
   /// Cleans up permanent files and SharedPreferences keys scoped to a specific [userId] on logout.
   Future<void> clearUserPermanentData(String userId) async {
     if (userId.isEmpty) return;
@@ -550,21 +1370,38 @@ class CacheService {
     }
   }
 
-  /// Execute automatic cache cleanup based on Keep Media period and Max Cache Size limit.
-  /// Safe to invoke on app start and in background.
-  Future<int> runAutoCleanup({
-    String keepMediaPeriod = 'forever',
-    int maxCacheSizeBytes = 0,
-  }) async {
-    if (kIsWeb) return 0;
-    var freedBytes = 0;
-
-    final Duration? maxAge = switch (keepMediaPeriod) {
+  static Duration? _durationForKeepPeriod(String period) {
+    return switch (period) {
+      '1day' => const Duration(days: 1),
       '3days' => const Duration(days: 3),
       '1week' => const Duration(days: 7),
       '1month' => const Duration(days: 30),
       _ => null, // 'forever' or unsupported
     };
+  }
+
+  /// Execute automatic cache cleanup based on per-chat-type Keep Media periods,
+  /// per-chat exceptions, and Max Cache Size limit.
+  /// Safe to invoke on app start and in background.
+  Future<int> runAutoCleanup({
+    String keepMediaPeriod = 'forever',
+    int maxCacheSizeBytes = 0,
+    String? keepPrivateChats,
+    String? keepGroups,
+    String? keepChannels,
+    Map<String, String> keepExceptions = const <String, String>{},
+  }) async {
+    if (kIsWeb) return 0;
+    var freedBytes = 0;
+
+    final bool hasGranularRules = keepPrivateChats != null ||
+        keepGroups != null ||
+        keepChannels != null ||
+        keepExceptions.isNotEmpty;
+
+    final fileToChat = hasGranularRules
+        ? await _buildFileToChatIndex()
+        : const <String, ({String chatId, String chatType, String chatName})>{};
 
     final files = await _collectCacheFiles();
     final now = DateTime.now();
@@ -587,43 +1424,74 @@ class CacheService {
       }
     }
 
-    // 1. Age-based eviction if period != forever
-    if (maxAge != null) {
-      final cutoff = now.subtract(maxAge);
-      for (final file in List<File>.from(files)) {
-        try {
-          final stat = file.statSync();
-          if (stat.modified.isBefore(cutoff)) {
-            final size = stat.size;
-            file.deleteSync();
-            files.remove(file);
-            freedBytes += size;
+    // 1. Age-based eviction honoring per-chat exceptions and per-chat-type TTLs
+    final protectedPaths = <String>{};
+    for (final file in List<File>.from(files)) {
+      final canonical = p.canonicalize(file.path);
+      final chatInfo = fileToChat[canonical];
+      String effectivePeriod = keepMediaPeriod;
+
+      if (chatInfo != null) {
+        final ex = keepExceptions[chatInfo.chatId];
+        if (ex != null) {
+          effectivePeriod = ex;
+          if (ex == 'forever') {
+            protectedPaths.add(canonical);
           }
-        } catch (_) {}
+        } else if (hasGranularRules) {
+          switch (chatInfo.chatType) {
+            case 'group':
+            case 'supergroup':
+              effectivePeriod = keepGroups ?? keepMediaPeriod;
+              break;
+            case 'channel':
+              effectivePeriod = keepChannels ?? keepMediaPeriod;
+              break;
+            default:
+              effectivePeriod = keepPrivateChats ?? keepMediaPeriod;
+              break;
+          }
+        }
+      } else if (hasGranularRules && keepPrivateChats != null) {
+        effectivePeriod = keepPrivateChats;
       }
+
+      final maxAge = _durationForKeepPeriod(effectivePeriod);
+      if (maxAge == null) continue;
+      final cutoff = now.subtract(maxAge);
+      try {
+        final stat = file.statSync();
+        if (stat.modified.isBefore(cutoff)) {
+          final size = stat.size;
+          file.deleteSync();
+          files.remove(file);
+          freedBytes += size;
+        }
+      } catch (_) {}
     }
 
-    // 2. Size-based eviction if maxCacheSizeBytes > 0
+    // 2. Size-based LRU eviction if maxCacheSizeBytes > 0 (respects 'forever' exceptions)
     if (maxCacheSizeBytes > 0) {
       var currentTotal = 0;
       final fileEntries = <({File file, DateTime modified, int size})>[];
 
       for (final file in files) {
         try {
+          final canonical = p.canonicalize(file.path);
           final base = p.basename(file.path).toLowerCase();
           final stat = file.statSync();
-          // Do not evict an APK installer that was downloaded within the last hour
           if (base.endsWith('.apk') &&
               stat.modified.isAfter(apkActiveCutoff)) {
             continue;
           }
           currentTotal += stat.size;
-          fileEntries.add((file: file, modified: stat.modified, size: stat.size));
+          if (!protectedPaths.contains(canonical)) {
+            fileEntries.add((file: file, modified: stat.modified, size: stat.size));
+          }
         } catch (_) {}
       }
 
       if (currentTotal > maxCacheSizeBytes) {
-        // Sort oldest first (LRU)
         fileEntries.sort((a, b) => a.modified.compareTo(b.modified));
 
         for (final entry in fileEntries) {
@@ -667,13 +1535,18 @@ class CacheService {
     }
   }
 
-  /// Set keep media period and run auto-cleanup
-  Future<void> setKeepMediaPeriod(String value) async {
+  /// Set keep media period and optionally run auto-cleanup
+  Future<void> setKeepMediaPeriod(String value, {bool runCleanup = true}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_scopedPrefKey(keyKeepMedia), value);
-      final maxSizeBytes = await getMaxCacheSize();
-      await runAutoCleanup(keepMediaPeriod: value, maxCacheSizeBytes: maxSizeBytes);
+      if (runCleanup) {
+        final maxSizeBytes = await getMaxCacheSize();
+        await runAutoCleanup(
+          keepMediaPeriod: value,
+          maxCacheSizeBytes: maxSizeBytes,
+        );
+      }
     } catch (e) {
       debugPrint('CacheService: setKeepMediaPeriod error: $e');
     }
@@ -691,13 +1564,15 @@ class CacheService {
     }
   }
 
-  /// Set max cache size in bytes and run auto-cleanup
-  Future<void> setMaxCacheSize(int bytes) async {
+  /// Set max cache size in bytes and optionally run auto-cleanup
+  Future<void> setMaxCacheSize(int bytes, {bool runCleanup = true}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(_scopedPrefKey(keyMaxCacheSize), bytes);
-      final period = await getKeepMediaPeriod();
-      await runAutoCleanup(keepMediaPeriod: period, maxCacheSizeBytes: bytes);
+      if (runCleanup) {
+        final period = await getKeepMediaPeriod();
+        await runAutoCleanup(keepMediaPeriod: period, maxCacheSizeBytes: bytes);
+      }
     } catch (e) {
       debugPrint('CacheService: setMaxCacheSize error: $e');
     }
@@ -706,9 +1581,19 @@ class CacheService {
   /// Initialize cache service and run background auto-cleanup
   Future<void> init() async {
     try {
-      final period = await getKeepMediaPeriod();
-      final maxSize = await getMaxCacheSize();
-      await runAutoCleanup(keepMediaPeriod: period, maxCacheSizeBytes: maxSize);
+      final local = SettingsService().storageSettings;
+      final legacyPeriod = await getKeepMediaPeriod();
+      final legacyMaxSize = await getMaxCacheSize();
+      final effectiveMaxSize =
+          local.maxCacheSizeBytes > 0 ? local.maxCacheSizeBytes : legacyMaxSize;
+      await runAutoCleanup(
+        keepMediaPeriod: legacyPeriod,
+        maxCacheSizeBytes: effectiveMaxSize,
+        keepPrivateChats: local.keepPrivateChats,
+        keepGroups: local.keepGroups,
+        keepChannels: local.keepChannels,
+        keepExceptions: local.keepExceptions,
+      );
     } catch (e) {
       debugPrint('CacheService: init error: $e');
     }

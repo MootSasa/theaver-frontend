@@ -17,7 +17,10 @@ import 'call_service.dart';
 import 'chat_instant_cache.dart';
 import 'contacts_service.dart';
 import 'deep_link_service.dart';
+import 'media_cache_manager.dart';
+import 'network_usage_service.dart';
 import 'notification_service.dart';
+import 'settings_service.dart';
 import 'websocket_service.dart';
 
 class FloatingCallReaction {
@@ -1820,11 +1823,28 @@ class CallStateProvider extends ChangeNotifier {
     }
   }
 
+  bool _shouldUseLessDataForCall() {
+    final mode = SettingsService().storageSettings.callsUseLessData;
+    if (mode == 'always') return true;
+    if (mode == 'cellular') {
+      return MediaCacheManager.instance.currentNetworkType != 'wifi';
+    }
+    return false;
+  }
+
+  final Map<String, ({int sent, int received})> _lastPeerCallBytes = {};
+
   Future<void> _applySenderEncodingParameters(
     RTCRtpSender sender,
     StreamConfig config,
   ) async {
     try {
+      final lowData = _shouldUseLessDataForCall();
+      final effectiveBitrateKbps =
+          lowData ? math.min(config.bitrateKbps, 450) : config.bitrateKbps;
+      final effectiveFps = lowData ? math.min(config.fps, 20) : config.fps;
+      final effectiveHeight =
+          lowData && config.height > 480 ? 480 : config.height;
       final params = sender.parameters;
       if (params.encodings != null && params.encodings!.isNotEmpty) {
         double actualTrackHeight = 0;
@@ -1844,12 +1864,12 @@ class CallStateProvider extends ChangeNotifier {
         } catch (_) {}
 
         for (final encoding in params.encodings!) {
-          encoding.maxBitrate = config.bitrateKbps * 1000;
-          encoding.maxFramerate = config.fps;
+          encoding.maxBitrate = effectiveBitrateKbps * 1000;
+          encoding.maxFramerate = effectiveFps;
 
           double scale = 1.0;
-          if (config.height > 0 && actualTrackHeight > config.height) {
-            scale = (actualTrackHeight / config.height).clamp(1.0, 4.0);
+          if (effectiveHeight > 0 && actualTrackHeight > effectiveHeight) {
+            scale = (actualTrackHeight / effectiveHeight).clamp(1.0, 4.0);
           }
           encoding.scaleResolutionDownBy = scale;
         }
@@ -1904,11 +1924,15 @@ class CallStateProvider extends ChangeNotifier {
         }
       }
 
-      final maxBitrateKbps = config.bitrateKbps > 0 ? config.bitrateKbps : 6000;
+      final rawMaxBitrateKbps =
+          config.bitrateKbps > 0 ? config.bitrateKbps : 6000;
+      final maxBitrateKbps = _shouldUseLessDataForCall()
+          ? math.min(rawMaxBitrateKbps, 450)
+          : rawMaxBitrateKbps;
       final startBitrateKbps =
-          (maxBitrateKbps * 0.75).round().clamp(1500, maxBitrateKbps);
+          (maxBitrateKbps * 0.75).round().clamp(150, maxBitrateKbps);
       final minBitrateKbps =
-          (maxBitrateKbps * 0.25).round().clamp(600, startBitrateKbps);
+          (maxBitrateKbps * 0.25).round().clamp(100, startBitrateKbps);
       final fmtpSeenPts = <String>{};
 
       bool inVideoSection = false;
@@ -3354,9 +3378,18 @@ class CallStateProvider extends ChangeNotifier {
       final pc = entry.value;
       try {
         final stats = await pc.getStats();
+        int peerSentTotal = 0;
+        int peerRecvTotal = 0;
         for (final report in stats) {
           final type = report.type.toLowerCase();
           final vals = report.values;
+          if (type.contains('inbound-rtp')) {
+            final recv = vals['bytesReceived'];
+            if (recv is num && recv > 0) peerRecvTotal += recv.toInt();
+          } else if (type.contains('outbound-rtp')) {
+            final sent = vals['bytesSent'];
+            if (sent is num && sent > 0) peerSentTotal += sent.toInt();
+          }
           if (type.contains('inbound-rtp') || type.contains('track')) {
             final kind = (vals['kind'] ?? vals['mediaType'] ?? '').toString();
             if (kind == 'audio') {
@@ -3373,6 +3406,31 @@ class CallStateProvider extends ChangeNotifier {
                 speakingUserIds.add(myId);
               }
             }
+          }
+        }
+        if (peerSentTotal > 0 || peerRecvTotal > 0) {
+          final prev = _lastPeerCallBytes[peerId];
+          final sentDelta =
+              prev != null && peerSentTotal >= prev.sent
+                  ? peerSentTotal - prev.sent
+                  : 0;
+          final recvDelta =
+              prev != null && peerRecvTotal >= prev.received
+                  ? peerRecvTotal - prev.received
+                  : 0;
+          _lastPeerCallBytes[peerId] = (
+            sent: peerSentTotal,
+            received: peerRecvTotal,
+          );
+          if (sentDelta > 0 || recvDelta > 0) {
+            NetworkUsageService.instance.recordTransfer(
+              transport: NetworkTransport.fromNetworkType(
+                MediaCacheManager.instance.currentNetworkType,
+              ),
+              category: TrafficCategory.calls,
+              sentBytes: sentDelta,
+              receivedBytes: recvDelta,
+            );
           }
         }
       } catch (_) {}

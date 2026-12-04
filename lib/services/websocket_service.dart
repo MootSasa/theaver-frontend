@@ -9,6 +9,8 @@ import '../config/app_config.dart';
 import 'auth_service.dart';
 import 'avatar_sync_service.dart';
 import 'account_manager.dart';
+import 'media_cache_manager.dart';
+import 'network_usage_service.dart';
 
 /// Event types for WebSocket messages
 enum WebSocketEventType {
@@ -609,7 +611,15 @@ class WebSocketService {
     _pongTimeoutTimer?.cancel();
     _pongTimeoutTimer = null;
     try {
-      final json = jsonDecode(message as String) as Map<String, dynamic>;
+      final rawMessage = message as String;
+      NetworkUsageService.instance.recordTransfer(
+        transport: NetworkTransport.fromNetworkType(
+          MediaCacheManager.instance.currentNetworkType,
+        ),
+        category: TrafficCategory.messages,
+        receivedBytes: utf8.encode(rawMessage).length,
+      );
+      final json = jsonDecode(rawMessage) as Map<String, dynamic>;
       final rawType = json['type'] as String?;
 
       if (rawType == 'rpc_result' || rawType == 'rpc_error') {
@@ -796,7 +806,15 @@ class WebSocketService {
       payload['req_id'] = reqId;
     }
 
-    _channel!.sink.add(jsonEncode(payload));
+    final encoded = jsonEncode(payload);
+    NetworkUsageService.instance.recordTransfer(
+      transport: NetworkTransport.fromNetworkType(
+        MediaCacheManager.instance.currentNetworkType,
+      ),
+      category: TrafficCategory.messages,
+      sentBytes: utf8.encode(encoded).length,
+    );
+    _channel!.sink.add(encoded);
   }
 
   /// Send a bidirectional WebSocket RPC call and wait for `rpc_result` / `rpc_error`.

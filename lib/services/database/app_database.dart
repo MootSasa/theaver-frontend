@@ -275,6 +275,33 @@ class AppDatabase extends _$AppDatabase {
     } catch (_) {}
   }
 
+  /// Returns total on-disk bytes occupied by this user's SQLite database
+  /// including WAL and SHM sidecar files (0 on Web / in-memory testing DBs).
+  Future<int> getDatabaseSizeBytes() async {
+    final dbName =
+        (userId.isNotEmpty && userId != 'default') ? 'theaver_$userId' : 'theaver';
+    try {
+      return await impl.getDatabaseFileSizeBytes(dbName);
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Safely checkpoints WAL and compacts empty SQLite pages via `VACUUM`
+  /// without deleting any messages or chats.
+  Future<({int beforeBytes, int afterBytes})> optimizeDatabase() async {
+    await ensureInitialized();
+    final before = await getDatabaseSizeBytes();
+    try {
+      await customStatement('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch (_) {}
+    try {
+      await customStatement('VACUUM;');
+    } catch (_) {}
+    final after = await getDatabaseSizeBytes();
+    return (beforeBytes: before, afterBytes: after);
+  }
+
   Future<void> _addColumnIfMissing(
     String tableName,
     String columnName,

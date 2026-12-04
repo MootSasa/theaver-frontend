@@ -11,6 +11,7 @@ import 'app_icon_screen.dart';
 import 'app_lock_screen.dart';
 import 'appearance_screen.dart';
 import 'auto_delete_messages_screen.dart';
+import 'auto_download_settings_screen.dart';
 import 'bots_and_mini_apps_screen.dart';
 import 'change_email_screen.dart';
 import 'chat_settings_screen.dart';
@@ -20,6 +21,7 @@ import 'edit_profile_screen.dart';
 import 'folder_edit_screen.dart';
 import 'folders_screen.dart';
 import 'language_screen.dart';
+import 'network_usage_screen.dart';
 import 'notification_exceptions_screen.dart';
 import 'notifications_screen.dart';
 import 'power_saving_screen.dart';
@@ -27,6 +29,7 @@ import 'privacy_screen.dart';
 import 'profile_customization_screen.dart';
 import 'profile_screen.dart';
 import 'storage_screen.dart';
+import 'storage_usage_screen.dart';
 import 'two_factor_screen.dart';
 import 'wallpaper_screen.dart';
 
@@ -508,10 +511,98 @@ class SettingsSearchIndex {
         titleKey: 'settings_data_storage',
         fallbackTitle: 'Данные и память',
         sectionKey: 'settings_data_storage',
-        fallbackSection: 'Память',
-        keywords: const ['storage', 'cache', 'clear', 'память', 'кэш', 'очистить', 'автозагрузка'],
+        fallbackSection: 'Данные и память',
+        keywords: const [
+          'storage',
+          'data',
+          'cache',
+          'clear',
+          'compression',
+          'gallery',
+          'calls less data',
+          'память',
+          'данные',
+          'кэш',
+          'очистить',
+          'автозагрузка',
+          'сжатие',
+          'галерея',
+        ],
         icon: Icons.storage_outlined,
         onSelect: (c) => _push(c, const StorageScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'storage_usage',
+        titleKey: 'storage_usage_title',
+        fallbackTitle: 'Использование памяти',
+        sectionKey: 'settings_data_storage',
+        fallbackSection: 'Данные и память',
+        keywords: const [
+          'storage usage',
+          'disk',
+          'smart cleanup',
+          'duplicates',
+          'database',
+          'vacuum',
+          'cache limit',
+          'keep media',
+          'использование памяти',
+          'диск',
+          'умная очистка',
+          'дубликаты',
+          'база данных',
+          'лимит кэша',
+          'автоудаление',
+          'очистка',
+        ],
+        icon: Icons.pie_chart_outline,
+        onSelect: (c) => _push(c, const StorageUsageScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'network_usage',
+        titleKey: 'storage_network_usage',
+        fallbackTitle: 'Использование сети',
+        sectionKey: 'settings_data_storage',
+        fallbackSection: 'Данные и память',
+        keywords: const [
+          'network usage',
+          'traffic',
+          'mobile data',
+          'wifi',
+          'roaming',
+          'bytes',
+          'использование сети',
+          'трафик',
+          'мобильная сеть',
+          'роуминг',
+          'экономия трафика',
+        ],
+        icon: Icons.data_usage_outlined,
+        onSelect: (c) => _push(c, const NetworkUsageScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'auto_download',
+        titleKey: 'storage_auto_download',
+        fallbackTitle: 'Автозагрузка медиа',
+        sectionKey: 'settings_data_storage',
+        fallbackSection: 'Данные и память',
+        keywords: const [
+          'auto download',
+          'autodownload',
+          'wifi',
+          'cellular',
+          'roaming',
+          'photos',
+          'videos',
+          'автозагрузка',
+          'медиа',
+          'вайфай',
+          'мобильная сеть',
+          'роуминг',
+        ],
+        icon: Icons.download_for_offline_outlined,
+        onSelect: (c) =>
+            _push(c, const AutoDownloadSettingsScreen(networkKey: 'wifi')),
       ),
       SettingsSearchEntry(
         id: 'power_saving',

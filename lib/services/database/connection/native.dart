@@ -50,3 +50,19 @@ Future<void> deleteAllDatabaseFiles() async {
   } catch (_) {}
 }
 
+Future<int> getDatabaseFileSizeBytes(String name) async {
+  var total = 0;
+  try {
+    final dbFolder = await getApplicationDocumentsDirectory();
+    final baseName =
+        name.endsWith('.db') ? name.substring(0, name.length - 3) : name;
+    for (final ext in ['.db', '.db-wal', '.db-shm']) {
+      final file = File(p.join(dbFolder.path, '$baseName$ext'));
+      if (await file.exists()) {
+        total += await file.length();
+      }
+    }
+  } catch (_) {}
+  return total;
+}
+

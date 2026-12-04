@@ -6,8 +6,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as path;
+import 'package:photo_manager/photo_manager.dart';
 import '../config/app_config.dart';
 import 'auth_service.dart';
+import 'network_usage_service.dart';
 import 'settings_service.dart';
 import 'cache_service.dart';
 
@@ -1123,6 +1125,11 @@ class MediaCacheManager {
             _cancelTokens.remove(key);
           }
           _emitProgress(url, actualLength, actualLength, onProgress, onByteProgress, isFinalized: true);
+          NetworkUsageService.instance.recordMediaTransfer(
+            networkType: currentNetworkType,
+            mediaCategory: CacheService.categorizeFile(targetPath),
+            receivedBytes: actualLength,
+          );
           _triggerDebouncedCacheCleanup();
           return finalFile;
         } else if (actualLength == 0) {
@@ -1174,6 +1181,47 @@ class MediaCacheManager {
   DateTime? _lastNetworkCheckTime;
   bool _isCheckingNetwork = false;
 
+  /// Current detected network type ('wifi' | 'cellular' | 'roaming' | 'none').
+  String get currentNetworkType {
+    _refreshNetworkTypeIfNeeded();
+    return _cachedNetworkType;
+  }
+
+  /// Optionally saves a newly downloaded photo/video to the device gallery if
+  /// the user enabled "Save to Gallery" for [chatType] and permission is already granted.
+  Future<void> saveMediaToGalleryIfEnabled(
+    File file, {
+    required String mediaType,
+    required String chatType,
+  }) async {
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    final s = SettingsService().storageSettings;
+    final enabled = switch (chatType.toLowerCase()) {
+      'group' || 'supergroup' => s.saveToGalleryGroups,
+      'channel' => s.saveToGalleryChannels,
+      _ => s.saveToGalleryPrivate,
+    };
+    if (!enabled) return;
+    try {
+      final perm = await PhotoManager.getPermissionState(
+        requestOption: const PermissionRequestOption(),
+      );
+      if (!perm.isAuth) return;
+      final lower = mediaType.toLowerCase();
+      if (lower == 'image' || lower == 'photo') {
+        await PhotoManager.editor.saveImageWithPath(
+          file.path,
+          title: path.basename(file.path),
+        );
+      } else if (lower == 'video') {
+        await PhotoManager.editor.saveVideo(
+          file,
+          title: path.basename(file.path),
+        );
+      }
+    } catch (_) {}
+  }
+
   void _refreshNetworkTypeIfNeeded() {
     if (kIsWeb) return;
     final now = DateTime.now();
@@ -1186,7 +1234,7 @@ class MediaCacheManager {
     _lastNetworkCheckTime = now;
     Future.microtask(() async {
       try {
-        if (Platform.isAndroid) {
+        if (Platform.isAndroid || Platform.isIOS) {
           final result = await _networkChannel.invokeMethod<String>('getNetworkType');
           if (result != null && result.isNotEmpty) {
             _cachedNetworkType = result;
@@ -1228,10 +1276,12 @@ class MediaCacheManager {
     });
   }
 
-  /// Evaluates whether media should auto-download based on user Settings, real connectivity, and size limits
+  /// Evaluates whether media should auto-download based on user Settings,
+  /// real connectivity, chat type, and configurable MB limits.
   bool shouldAutoDownload({
     required String messageType,
     int? fileSize,
+    String? chatType,
     bool? isWifi,
   }) {
     _refreshNetworkTypeIfNeeded();
@@ -1241,61 +1291,36 @@ class MediaCacheManager {
         : _cachedNetworkType;
     if (netType == 'none') return false;
 
-    final bool wifi = netType == 'wifi';
-    final bool roaming = netType == 'roaming';
+    final profile = settings.profileForNetwork(netType);
+    if (!profile.enabled) return false;
     final int size = fileSize ?? 0;
 
+    bool checkSize(AutoDownloadRule rule, {required bool allowUnknownSize}) {
+      if (!rule.allowsChatType(chatType)) return false;
+      if (!allowUnknownSize && (fileSize == null || size <= 0)) return false;
+      if (rule.maxSizeMb <= 0) return true; // 0 = unlimited
+      if (fileSize == null || size <= 0) return allowUnknownSize;
+      return size <= rule.maxSizeMb * 1024 * 1024;
+    }
+
     if (messageType == 'photo' || messageType == 'image') {
-      final allowed = wifi
-          ? settings.autoDownloadPhotosOnWifi
-          : (roaming
-              ? settings.autoDownloadPhotosOnRoaming
-              : settings.autoDownloadPhotosOnCellular);
-      if (!allowed) return false;
-      return fileSize == null || size <= 0 || size <= 10 * 1024 * 1024;
+      return checkSize(profile.photos, allowUnknownSize: true);
     }
 
     if (messageType == 'video') {
-      final allowed = wifi
-          ? settings.autoDownloadVideosOnWifi
-          : (roaming
-              ? settings.autoDownloadVideosOnRoaming
-              : settings.autoDownloadVideosOnCellular);
-      if (!allowed) return false;
-      if (fileSize == null || size <= 0) return false;
-      return wifi ? size <= 15 * 1024 * 1024 : size <= 5 * 1024 * 1024;
+      return checkSize(profile.videos, allowUnknownSize: false);
     }
 
     if (messageType == 'file' || messageType == 'document') {
-      final allowed = wifi
-          ? settings.autoDownloadFilesOnWifi
-          : (roaming
-              ? settings.autoDownloadFilesOnRoaming
-              : settings.autoDownloadFilesOnCellular);
-      if (!allowed) return false;
-      if (fileSize == null || size <= 0) return false;
-      return size <= 3 * 1024 * 1024;
+      return checkSize(profile.files, allowUnknownSize: false);
     }
 
     if (messageType == 'voice') {
-      final allowed = wifi
-          ? settings.autoDownloadAudioOnWifi
-          : (roaming
-              ? settings.autoDownloadAudioOnRoaming
-              : settings.autoDownloadAudioOnCellular);
-      if (!allowed) return false;
-      return fileSize == null || size <= 0 || size <= 10 * 1024 * 1024;
+      return checkSize(profile.audio, allowUnknownSize: true);
     }
 
     if (messageType == 'audio') {
-      final allowed = wifi
-          ? settings.autoDownloadAudioOnWifi
-          : (roaming
-              ? settings.autoDownloadAudioOnRoaming
-              : settings.autoDownloadAudioOnCellular);
-      if (!allowed) return false;
-      if (fileSize == null || size <= 0) return false;
-      return size <= 10 * 1024 * 1024;
+      return checkSize(profile.audio, allowUnknownSize: false);
     }
 
     return false;

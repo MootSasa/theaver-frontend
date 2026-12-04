@@ -4,13 +4,16 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:http_parser/http_parser.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:open_file/open_file.dart';
 import '../config/app_config.dart';
 import 'auth_service.dart';
+import 'cache_service.dart';
 import 'media_cache_manager.dart';
+import 'network_usage_service.dart';
 import 'settings_service.dart';
 import 'video_note_recorder_service.dart';
 
@@ -61,6 +64,79 @@ class FileService {
     };
   }
 
+  static const Set<String> _compressibleImageExts = {
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.heic',
+    '.heif',
+    '.webp',
+  };
+
+  /// Compresses outgoing raster images according to the user's device-local
+  /// `StorageSettings.compressImages` & `imageCompressionQuality` settings,
+  /// recording saved bytes in [NetworkUsageService].
+  Future<({File file, bool isTemp})> _maybeCompressImageForUpload(
+    File source, {
+    required bool compressImage,
+  }) async {
+    if (!compressImage || kIsWeb) {
+      return (file: source, isTemp: false);
+    }
+    if (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS) {
+      return (file: source, isTemp: false);
+    }
+    final storageSettings = SettingsService().storageSettings;
+    if (!storageSettings.compressImages) {
+      return (file: source, isTemp: false);
+    }
+    final ext = path.extension(source.path).toLowerCase();
+    if (!_compressibleImageExts.contains(ext)) {
+      return (file: source, isTemp: false);
+    }
+    try {
+      final originalLen = await source.length();
+      if (originalLen <= 150 * 1024) {
+        return (file: source, isTemp: false);
+      }
+      final quality = storageSettings.imageCompressionQuality.clamp(20, 95);
+      final tempDir = await getTemporaryDirectory();
+      final outPath = path.join(
+        tempDir.path,
+        'theav_cmp_${DateTime.now().microsecondsSinceEpoch}.jpg',
+      );
+      final compressedXFile = await FlutterImageCompress.compressAndGetFile(
+        source.path,
+        outPath,
+        quality: quality,
+        minWidth: 2048,
+        minHeight: 2048,
+        format: CompressFormat.jpeg,
+      );
+      if (compressedXFile == null) {
+        return (file: source, isTemp: false);
+      }
+      final compressedFile = File(compressedXFile.path);
+      if (!await compressedFile.exists()) {
+        return (file: source, isTemp: false);
+      }
+      final compressedLen = await compressedFile.length();
+      if (compressedLen > 0 && compressedLen < originalLen) {
+        NetworkUsageService.instance.recordCompressionSavings(
+          originalBytes: originalLen,
+          compressedBytes: compressedLen,
+        );
+        return (file: compressedFile, isTemp: true);
+      }
+      try {
+        await compressedFile.delete();
+      } catch (_) {}
+    } catch (_) {
+      // Headless tests or unsupported platform codec — upload original cleanly.
+    }
+    return (file: source, isTemp: false);
+  }
+
   /// Upload a file to the server
   ///
   /// [file] - The file to upload
@@ -73,6 +149,7 @@ class FileService {
     CancelToken? cancelToken,
     bool seedCache = true,
     bool allowDeleteTempSource = false,
+    bool compressImage = true,
   }) async {
     if (cancelToken?.isCancelled == true) {
       throw const FileUploadCancelledException();
@@ -88,20 +165,33 @@ class FileService {
       );
     }
 
-    final fileName = path.basename(file.path);
-    final fileLength = await file.length();
+    final prepared = await _maybeCompressImageForUpload(
+      file,
+      compressImage: compressImage,
+    );
+    final uploadSource = prepared.file;
+    final fileName = path.basename(uploadSource.path);
+    final fileLength = await uploadSource.length();
 
     // Automatically use 4 MB+ chunked upload for files > 8 MB so unlimited size
     // works reliably without choking Nginx rate limits.
     if (fileLength > 8 * 1024 * 1024) {
-      return _uploadSingleFileChunked(
-        file,
-        onProgress: onProgress,
-        onSendBytes: onSendBytes,
-        cancelToken: cancelToken,
-        seedCache: seedCache,
-        allowDeleteTempSource: allowDeleteTempSource,
-      );
+      try {
+        return await _uploadSingleFileChunked(
+          uploadSource,
+          onProgress: onProgress,
+          onSendBytes: onSendBytes,
+          cancelToken: cancelToken,
+          seedCache: seedCache,
+          allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
+        );
+      } finally {
+        if (prepared.isTemp && await uploadSource.exists()) {
+          try {
+            await uploadSource.delete();
+          } catch (_) {}
+        }
+      }
     }
 
     // Determine mime type from file extension
@@ -109,7 +199,7 @@ class FileService {
 
     final formData = FormData.fromMap({
       'file': MultipartFile.fromStream(
-        () => file.openRead(),
+        () => uploadSource.openRead(),
         fileLength,
         filename: fileName,
         contentType: MediaType.parse(mimeType),
@@ -142,12 +232,17 @@ class FileService {
         final result = UploadResult.fromJson(response.data);
         onSendBytes?.call(fileLength, fileLength);
         onProgress?.call(1.0);
+        NetworkUsageService.instance.recordMediaTransfer(
+          networkType: MediaCacheManager.instance.currentNetworkType,
+          mediaCategory: CacheService.categorizeFile(uploadSource.path),
+          sentBytes: fileLength,
+        );
         if (seedCache) {
           await MediaCacheManager.instance.seedCacheFromFile(
             result.url,
-            file,
-            deleteSourceIfTemp: allowDeleteTempSource,
-            preserveSourceExtension: !shouldSeedUploadedFile(file, result),
+            uploadSource,
+            deleteSourceIfTemp: allowDeleteTempSource || prepared.isTemp,
+            preserveSourceExtension: !shouldSeedUploadedFile(uploadSource, result),
           );
         }
         return result;
@@ -165,6 +260,12 @@ class FileService {
       throw FileUploadException(
         serverMsg ?? 'Upload failed: ${e.message}',
       );
+    } finally {
+      if (prepared.isTemp && await uploadSource.exists()) {
+        try {
+          await uploadSource.delete();
+        } catch (_) {}
+      }
     }
   }
 
@@ -486,6 +587,11 @@ class FileService {
         final result = UploadResult.fromJson(completeResponse.data);
         onSendBytes?.call(totalSize, totalSize);
         onProgress?.call(1.0);
+        NetworkUsageService.instance.recordMediaTransfer(
+          networkType: MediaCacheManager.instance.currentNetworkType,
+          mediaCategory: CacheService.categorizeFile(file.path),
+          sentBytes: totalSize,
+        );
         if (seedCache) {
           await MediaCacheManager.instance.seedCacheFromFile(
             result.url,

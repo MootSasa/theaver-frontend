@@ -3,6 +3,7 @@ import UIKit
 import AudioToolbox
 import AVFoundation
 import MediaPlayer
+import Network
 import ObjectiveC
 import UserNotifications
 import WebKit
@@ -64,6 +65,9 @@ private final class WebViewPullToRefreshHandler: NSObject {
   private var remoteCommandsConfigured = false
   private var blockAllCookiesRuleList: WKContentRuleList?
   private var blockThirdPartyCookiesRuleList: WKContentRuleList?
+  private var cachedNetworkType: String = "wifi"
+  private var networkMonitorStarted = false
+  private var networkPathMonitor: AnyObject?
 
   override func application(
     _ application: UIApplication,
@@ -84,6 +88,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       setupWebViewSnapshotChannel(messenger: messenger)
       setupDisplayCutoutChannel(messenger: messenger)
       setupAppIconChannel(messenger: messenger)
+      setupDeviceSystemChannels(messenger: messenger)
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -98,6 +103,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     setupWebViewSnapshotChannel(messenger: messenger)
     setupDisplayCutoutChannel(messenger: messenger)
     setupAppIconChannel(messenger: messenger)
+    setupDeviceSystemChannels(messenger: messenger)
   }
 
   private func setupProximityAndMediaSession(messenger: FlutterBinaryMessenger) {
@@ -1644,6 +1650,78 @@ private final class WebViewPullToRefreshHandler: NSObject {
       case "getCurrentAppIcon":
         DispatchQueue.main.async {
           result(UIApplication.shared.alternateIconName)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func setupDeviceSystemChannels(messenger: FlutterBinaryMessenger) {
+    if !networkMonitorStarted {
+      networkMonitorStarted = true
+      if #available(iOS 12.0, *) {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+          let nextType: String
+          if path.status != .satisfied {
+            nextType = "none"
+          } else if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) {
+            nextType = "wifi"
+          } else if path.usesInterfaceType(.cellular) {
+            nextType = "cellular"
+          } else {
+            nextType = "wifi"
+          }
+          self?.cachedNetworkType = nextType
+        }
+        monitor.start(queue: DispatchQueue.global(qos: .utility))
+        networkPathMonitor = monitor
+      }
+    }
+
+    let networkChannel = FlutterMethodChannel(
+      name: "app.theaver.messenger/network",
+      binaryMessenger: messenger
+    )
+    networkChannel.setMethodCallHandler { [weak self] (call, result) in
+      switch call.method {
+      case "getNetworkType":
+        result(self?.cachedNetworkType ?? "wifi")
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
+    let storageChannel = FlutterMethodChannel(
+      name: "app.theaver.messenger/storage",
+      binaryMessenger: messenger
+    )
+    storageChannel.setMethodCallHandler { (call, result) in
+      switch call.method {
+      case "getDiskSpace":
+        do {
+          let homeUrl = URL(fileURLWithPath: NSHomeDirectory())
+          let values = try homeUrl.resourceValues(forKeys: [
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+          ])
+          let totalBytes = Int64(values.volumeTotalCapacity ?? 0)
+          let availableBytes = values.volumeAvailableCapacityForImportantUsage
+            ?? Int64(values.volumeAvailableCapacity ?? 0)
+          let freeBytes = Int64(values.volumeAvailableCapacity ?? 0)
+          result([
+            "totalBytes": totalBytes,
+            "availableBytes": availableBytes,
+            "freeBytes": freeBytes
+          ])
+        } catch {
+          result(FlutterError(
+            code: "DISK_SPACE_ERROR",
+            message: error.localizedDescription,
+            details: nil
+          ))
         }
       default:
         result(FlutterMethodNotImplemented)

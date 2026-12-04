@@ -464,3 +464,124 @@ class TheavNotificationsHubSkeleton extends StatelessWidget {
     );
   }
 }
+
+/// Skeleton mirroring [StorageScreen] (Data & Storage hub): compact status card
+/// + Disk & Network, Auto-Download, and Media groups.
+class TheavStorageHubSkeleton extends StatelessWidget {
+  final double topPadding;
+
+  const TheavStorageHubSkeleton({
+    super.key,
+    this.topPadding = 0.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TheavSurfaceStyle.of(context);
+    final palette = style.palette;
+    final headerCardFill = style.isGlass
+        ? palette.surface.withValues(alpha: style.isDark ? 0.72 : 0.84)
+        : Color.alphaBlend(
+            palette.primary.withValues(alpha: style.isDark ? 0.06 : 0.04),
+            palette.surface,
+          );
+
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: topPadding, bottom: 32),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: Container(
+            decoration: BoxDecoration(
+              color: headerCardFill,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            padding: const EdgeInsets.all(16),
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    SkeletonCircle(size: 44),
+                    SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SkeletonBox(width: 140, height: 15, borderRadius: 7),
+                          SizedBox(height: 8),
+                          SkeletonBox(width: 96, height: 12, borderRadius: 6),
+                        ],
+                      ),
+                    ),
+                    SkeletonPill(width: 78, height: 30),
+                  ],
+                ),
+                SizedBox(height: 14),
+                SkeletonBox(height: 8, borderRadius: 4),
+              ],
+            ),
+          ),
+        ),
+        const TheavSettingsGroupSkeleton(
+          itemCount: 3,
+          headerWidth: 112,
+          showSubtitle: true,
+        ),
+        const TheavSettingsGroupSkeleton(
+          itemCount: 4,
+          headerWidth: 132,
+          showSubtitle: true,
+        ),
+        const TheavSettingsGroupSkeleton(
+          itemCount: 4,
+          headerWidth: 120,
+        ),
+      ],
+    );
+  }
+}
+
+/// Skeleton mirroring [StorageUsageScreen]: segmented switch, circular donut,
+/// disk bar, category rows, and tabbed chat/media list.
+class TheavStorageUsageSkeleton extends StatelessWidget {
+  final double topPadding;
+
+  const TheavStorageUsageSkeleton({
+    super.key,
+    this.topPadding = 0.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: topPadding, bottom: 32),
+      children: const [
+        Padding(
+          padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: SkeletonPill(height: 38),
+        ),
+        Center(child: SkeletonCircle(size: 184)),
+        SizedBox(height: 18),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: 24),
+          child: SkeletonBox(height: 8, borderRadius: 4),
+        ),
+        SizedBox(height: 18),
+        TheavSettingsGroupSkeleton(
+          itemCount: 5,
+          headerWidth: 104,
+          showSubtitle: true,
+          showTrailingValue: true,
+        ),
+        TheavSettingsGroupSkeleton(
+          itemCount: 3,
+          headerWidth: 136,
+          showTrailingValue: true,
+        ),
+      ],
+    );
+  }
+}

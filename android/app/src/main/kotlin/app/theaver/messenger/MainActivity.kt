@@ -161,6 +161,7 @@ class MainActivity : FlutterFragmentActivity() {
         BrowserOtpChannel.register(flutterEngine, this)
         DisplayCutoutChannel.register(flutterEngine, this)
         AppIconChannel.register(flutterEngine, applicationContext)
+        DeviceSystemChannel.register(flutterEngine, applicationContext)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "app.theaver.messenger/screen_security"

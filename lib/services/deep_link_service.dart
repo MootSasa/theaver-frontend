@@ -5,10 +5,12 @@ import 'package:provider/provider.dart';
 
 import 'auth_service.dart';
 import 'chat_service.dart';
+import 'network_usage_service.dart';
 import 'notification_settings_provider.dart';
 import 'privacy_settings_provider.dart';
 import 'search_service.dart';
 import 'settings_service.dart';
+import 'storage_settings_provider.dart';
 import 'account_manager.dart';
 import 'bot_service.dart';
 import 'draft_service.dart';
@@ -1224,6 +1226,12 @@ class DeepLinkService with WidgetsBindingObserver {
         context: context,
       );
       await SettingsService().reloadForUser(userId);
+      await NetworkUsageService.instance.reloadForUser(userId);
+      if (context.mounted) {
+        try {
+          context.read<StorageSettingsProvider>().clearForAccountSwitch();
+        } catch (_) {}
+      }
       if (context.mounted) {
         try {
           await context.read<PrivacySettingsProvider>().reloadForUser();

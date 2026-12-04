@@ -21,6 +21,8 @@ import 'widgets/security/app_lock_gate.dart';
 import 'services/chat_folder_service.dart';
 import 'services/chat_swipe_service.dart';
 import 'services/cache_service.dart';
+import 'services/network_usage_service.dart';
+import 'services/storage_settings_provider.dart';
 import 'services/draft_service.dart';
 import 'services/emoji_haptic_service.dart';
 import 'services/chat_realtime_manager.dart';
@@ -181,6 +183,7 @@ void main() async {
   await ChatFolderService().init();
   await ChatSwipeService().init();
   await CacheService().init();
+  await NetworkUsageService.instance.init();
   await DraftService().init();
   await EmojiHapticService.instance.init();
   await CommunityService.warmCache();
@@ -219,6 +222,10 @@ class TheaverApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => UnreadCountProvider()..initialize()),
         ChangeNotifierProvider(create: (_) => NotificationSettingsProvider()..init(), lazy: false),
         ChangeNotifierProvider(create: (_) => PrivacySettingsProvider()..loadAll()),
+        ChangeNotifierProvider(create: (_) => StorageSettingsProvider()),
+        ChangeNotifierProvider<NetworkUsageService>.value(
+          value: NetworkUsageService.instance,
+        ),
         ChangeNotifierProvider(create: (_) => WallpaperProvider()..init()),
         ChangeNotifierProvider.value(value: PeerCustomizationCache.instance..init()),
         ChangeNotifierProvider<PresenceStore>.value(
