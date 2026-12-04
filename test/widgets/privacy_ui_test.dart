@@ -68,8 +68,9 @@ const Map<String, String> _kTranslations = {
   'privacy_phone_number': 'Номер телефона',
   'privacy_preview_bio_sample': 'Дизайн и музыка',
   'privacy_preview_bio_hidden': 'Раздел «О себе» скрыт',
-  'privacy_preview_birthday_sample': '14 мая',
+  'privacy_preview_birthday_sample': '30 февраля',
   'privacy_preview_birthday_hidden': 'Дата рождения скрыта',
+  'profile_month_5': 'мая',
 };
 
 Widget _wrap(Widget child, {Brightness brightness = Brightness.light}) {
@@ -232,6 +233,79 @@ void main() {
         expect(find.text('Скрыто'), findsOneWidget);
       });
     }
+
+    testWidgets(
+      'displays real bio, birthday, and phone or fun placeholders when empty',
+      (tester) async {
+        // Real bio
+        await tester.pumpWidget(
+          _wrap(
+            const PrivacyLivePreviewCard(
+              ruleType: 'bio',
+              visibility: PrivacyVisibility.everybody,
+              displayName: 'Alex',
+              bio: 'Строю мессенджер мечты',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Строю мессенджер мечты'), findsOneWidget);
+
+        // Empty bio -> sample fallback
+        await tester.pumpWidget(
+          _wrap(
+            const PrivacyLivePreviewCard(
+              ruleType: 'bio',
+              visibility: PrivacyVisibility.everybody,
+              displayName: 'Alex',
+              bio: '   ',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Дизайн и музыка'), findsOneWidget);
+
+        // Empty phone -> +888 anonymous placeholder
+        await tester.pumpWidget(
+          _wrap(
+            const PrivacyLivePreviewCard(
+              ruleType: 'phone_number',
+              visibility: PrivacyVisibility.everybody,
+              displayName: 'Alex',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('+888 0000 4242'), findsOneWidget);
+
+        // Real birthday -> formatted date
+        await tester.pumpWidget(
+          _wrap(
+            PrivacyLivePreviewCard(
+              ruleType: 'birthday',
+              visibility: PrivacyVisibility.everybody,
+              displayName: 'Alex',
+              birthday: DateTime(1998, 5, 14),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('14 мая 1998'), findsOneWidget);
+
+        // Empty birthday -> Feb 30 placeholder
+        await tester.pumpWidget(
+          _wrap(
+            const PrivacyLivePreviewCard(
+              ruleType: 'birthday',
+              visibility: PrivacyVisibility.everybody,
+              displayName: 'Alex',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('30 февраля'), findsOneWidget);
+      },
+    );
 
     testWidgets('renders all PrivacyStateEmblem variants without errors',
         (tester) async {

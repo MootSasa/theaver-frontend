@@ -7,6 +7,7 @@ import '../../services/account_manager.dart';
 import '../../services/contacts_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/privacy_settings_provider.dart';
+import '../../services/profile_instant_cache.dart';
 import '../../services/settings_service.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/privacy/privacy_live_preview_card.dart';
@@ -76,7 +77,27 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       context.read<PrivacySettingsProvider>().loadExceptions(widget.ruleType);
+      _refreshSelfProfileIfNeeded();
     });
+  }
+
+  void _refreshSelfProfileIfNeeded() {
+    final acc = AccountManager().currentAccount;
+    if (acc == null) return;
+    final snap = ProfileInstantCache.instance.getSelfSnapshotSync();
+    final needsRefresh = switch (widget.ruleType) {
+      'bio' => (acc.bio == null || acc.bio!.trim().isEmpty) &&
+          (snap?.bio == null || snap!.bio!.trim().isEmpty),
+      'birthday' => acc.birthday == null && snap?.birthday == null,
+      'phone_number' => (acc.phone == null || acc.phone!.trim().isEmpty) &&
+          (snap == null || snap.phone.trim().isEmpty),
+      _ => false,
+    };
+    if (needsRefresh) {
+      ProfileInstantCache.instance.warmupSelf().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
   }
 
   void _onContactsRevisionChanged() {
@@ -237,6 +258,7 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
     final l10n = context.l10n;
     final palette = context.theav;
     final acc = AccountManager().currentAccount;
+    final selfSnap = ProfileInstantCache.instance.getSelfSnapshotSync();
     final profile = SettingsService().userProfile;
     final accDisplayName = acc?.displayName ?? '';
     final displayName = accDisplayName.isNotEmpty
@@ -244,9 +266,22 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
         : [profile?.name ?? '', profile?.surname ?? '']
             .where((s) => s.trim().isNotEmpty)
             .join(' ');
-    final rawAvatar = acc?.avatarUrl ?? profile?.avatarUrl;
+    final rawAvatar = acc?.avatarUrl ?? selfSnap?.avatarUrl ?? profile?.avatarUrl;
     final avatarUrl =
         (rawAvatar != null && rawAvatar.isNotEmpty) ? rawAvatar : null;
+    final rawBio = (acc?.bio != null && acc!.bio!.trim().isNotEmpty)
+        ? acc.bio!.trim()
+        : (selfSnap?.bio != null && selfSnap!.bio!.trim().isNotEmpty
+            ? selfSnap.bio!.trim()
+            : null);
+    final rawPhone = (acc?.phone != null && acc!.phone!.trim().isNotEmpty)
+        ? acc.phone!.trim()
+        : (selfSnap != null && selfSnap.phone.trim().isNotEmpty
+            ? selfSnap.phone.trim()
+            : (profile != null && profile.phone.trim().isNotEmpty
+                ? profile.phone.trim()
+                : null));
+    final realBirthday = acc?.birthday ?? selfSnap?.birthday;
     final motionDuration =
         PrivacyPastelPalette.motionDuration(context, milliseconds: 260);
 
@@ -283,7 +318,9 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
                   phoneDiscovery: provider.privacy.phoneDiscovery,
                   displayName: displayName,
                   avatarUrl: avatarUrl,
-                  phone: profile?.phone,
+                  phone: rawPhone,
+                  bio: rawBio,
+                  birthday: realBirthday,
                 ),
               TheavInsetGroup(
                 header: _sectionHeader(l10n),

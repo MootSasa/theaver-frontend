@@ -18,6 +18,7 @@ class PrivacyLivePreviewCard extends StatelessWidget {
   final String? avatarUrl;
   final String? phone;
   final String? bio;
+  final DateTime? birthday;
 
   const PrivacyLivePreviewCard({
     super.key,
@@ -28,6 +29,7 @@ class PrivacyLivePreviewCard extends StatelessWidget {
     this.avatarUrl,
     this.phone,
     this.bio,
+    this.birthday,
   });
 
   static bool supportsRule(String ruleType) => const {
@@ -342,7 +344,7 @@ class PrivacyLivePreviewCard extends StatelessWidget {
         final showPhone = !_isHiddenForStranger;
         final displayPhone = (phone != null && phone!.trim().isNotEmpty)
             ? phone!.trim()
-            : '+7 900 123-45-67';
+            : '+888 0000 4242';
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           decoration: BoxDecoration(
@@ -399,7 +401,7 @@ class PrivacyLivePreviewCard extends StatelessWidget {
 
       case 'bio':
         final showBio = !_isHiddenForStranger;
-        final sampleBio = (bio != null && bio!.trim().isNotEmpty)
+        final resolvedBio = (bio != null && bio!.trim().isNotEmpty)
             ? bio!.trim()
             : l10n.translate('privacy_preview_bio_sample');
         return Container(
@@ -422,9 +424,9 @@ class PrivacyLivePreviewCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   showBio
-                      ? sampleBio
+                      ? resolvedBio
                       : l10n.translate('privacy_preview_bio_hidden'),
-                  maxLines: 2,
+                  maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: showBio ? palette.onSurface : palette.subtext,
@@ -439,6 +441,9 @@ class PrivacyLivePreviewCard extends StatelessWidget {
 
       case 'birthday':
         final showBirthday = !_isHiddenForStranger;
+        final resolvedBirthday = birthday != null
+            ? _formatBirthday(birthday!, l10n)
+            : l10n.translate('privacy_preview_birthday_sample');
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           decoration: BoxDecoration(
@@ -459,7 +464,7 @@ class PrivacyLivePreviewCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   showBirthday
-                      ? l10n.translate('privacy_preview_birthday_sample')
+                      ? resolvedBirthday
                       : l10n.translate('privacy_preview_birthday_hidden'),
                   style: TextStyle(
                     color: showBirthday ? palette.onSurface : palette.subtext,
@@ -474,5 +479,14 @@ class PrivacyLivePreviewCard extends StatelessWidget {
       default:
         return const SizedBox.shrink();
     }
+  }
+
+  String _formatBirthday(DateTime date, AppLocalizations l10n) {
+    final monthKey = 'profile_month_${date.month.clamp(1, 12)}';
+    final monthName = l10n.translate(monthKey);
+    if (monthName == monthKey) {
+      return '${date.day.toString().padLeft(2, '0')}.${date.month.toString().padLeft(2, '0')}.${date.year}';
+    }
+    return '${date.day} $monthName ${date.year}';
   }
 }
