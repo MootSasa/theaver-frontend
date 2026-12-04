@@ -36,12 +36,19 @@ class PrivacyScreen extends StatefulWidget {
 }
 
 class _PrivacyScreenState extends State<PrivacyScreen> {
+  bool _initialLoadPending = false;
+
   @override
   void initState() {
     super.initState();
+    _initialLoadPending = !context.read<PrivacySettingsProvider>().hasLoadedPrivacy;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<PrivacySettingsProvider>().loadAll();
+      context.read<PrivacySettingsProvider>().loadAll().whenComplete(() {
+        if (mounted && _initialLoadPending) {
+          setState(() => _initialLoadPending = false);
+        }
+      });
     });
   }
 
@@ -200,9 +207,8 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
       title: l10n.translate('privacy_and_security_title'),
       body: Consumer2<PrivacySettingsProvider, AppLockService>(
         builder: (context, provider, appLock, _) {
-          if (!provider.hasLoadedPrivacy && provider.isLoading) {
-            return const Center(child: CircularProgressIndicator());
-          }
+          final showSkeleton = !provider.hasLoadedPrivacy &&
+              (provider.isLoading || _initialLoadPending);
           final p = provider.privacy;
           final tfa = provider.twoFactor;
           final counts = p.exceptionCounts;
@@ -219,7 +225,11 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                   ? _maskEmail(email)
                   : l10n.translate('email_status_unverified'));
 
-          return ListView(
+          return TheavSkeleton(
+            loading: showSkeleton,
+            showDelay: Duration.zero,
+            skeleton: TheavPrivacyHubSkeleton(topPadding: topClearance),
+            child: ListView(
             padding: EdgeInsets.only(
               top: topClearance,
               bottom: 36,
@@ -566,6 +576,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                 ],
               ),
             ],
+            ),
           );
         },
       ),

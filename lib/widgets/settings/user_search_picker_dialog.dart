@@ -229,64 +229,72 @@ class _UserSearchPickerBodyState extends State<_UserSearchPickerBody> {
             ),
           const SizedBox(height: 10),
           Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _results.isEmpty
-                    ? Center(
-                        child: Text(
-                          l10n.translate('privacy_no_users_found'),
-                          style: TextStyle(
-                            color: palette.subtext,
-                            fontSize: 14.5,
-                          ),
+            child: TheavSkeleton(
+              loading: _loading,
+              skipInitialDelay: true,
+              showDelay: const Duration(milliseconds: 120),
+              skeleton: const SingleChildScrollView(
+                physics: NeverScrollableScrollPhysics(),
+                child: TheavUserListSkeleton(
+                  itemCount: 6,
+                  inInsetGroup: false,
+                ),
+              ),
+              child: _results.isEmpty
+                  ? Center(
+                      child: Text(
+                        l10n.translate('privacy_no_users_found'),
+                        style: TextStyle(
+                          color: palette.subtext,
+                          fontSize: 14.5,
                         ),
-                      )
-                    : ListView.builder(
-                        itemCount: _results.length,
-                        itemBuilder: (ctx, index) {
-                          final u = _results[index];
-                          final resolvedName =
-                              ContactsService.resolvePeerName(
-                            u.id,
-                            u.name.isNotEmpty ? u.name : u.username,
-                          );
-                          final avatarUrl =
-                              ContactsService.resolvePeerAvatarUrl(
-                            u.id,
-                            u.avatarUrl,
-                          );
-                          final isSelected = _selected.containsKey(u.id);
-
-                          return TheavListRow(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 9,
-                            ),
-                            leading: AvatarWithStatus(
-                              name: resolvedName,
-                              avatarUrl: avatarUrl,
-                              isOnline: u.isOnline,
-                              radius: 20,
-                            ),
-                            title: resolvedName,
-                            subtitle:
-                                u.username.isNotEmpty ? '@${u.username}' : null,
-                            trailing: widget.multiSelect
-                                ? TheavCheckCircle(
-                                    selected: isSelected,
-                                    size: 22,
-                                  )
-                                : null,
-                            onTap: () {
-                              if (widget.multiSelect) {
-                                _toggleSelection(u);
-                              } else {
-                                Navigator.of(context).pop(u);
-                              }
-                            },
-                          );
-                        },
                       ),
+                    )
+                  : ListView.builder(
+                      itemCount: _results.length,
+                      itemBuilder: (ctx, index) {
+                        final u = _results[index];
+                        final resolvedName = ContactsService.resolvePeerName(
+                          u.id,
+                          u.name.isNotEmpty ? u.name : u.username,
+                        );
+                        final avatarUrl = ContactsService.resolvePeerAvatarUrl(
+                          u.id,
+                          u.avatarUrl,
+                        );
+                        final isSelected = _selected.containsKey(u.id);
+
+                        return TheavListRow(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 9,
+                          ),
+                          leading: AvatarWithStatus(
+                            name: resolvedName,
+                            avatarUrl: avatarUrl,
+                            isOnline: u.isOnline,
+                            radius: 20,
+                          ),
+                          title: resolvedName,
+                          subtitle:
+                              u.username.isNotEmpty ? '@${u.username}' : null,
+                          trailing: widget.multiSelect
+                              ? TheavCheckCircle(
+                                  selected: isSelected,
+                                  size: 22,
+                                )
+                              : null,
+                          onTap: () {
+                            if (widget.multiSelect) {
+                              _toggleSelection(u);
+                            } else {
+                              Navigator.of(context).pop(u);
+                            }
+                          },
+                        );
+                      },
+                    ),
+            ),
           ),
           if (widget.multiSelect) ...[
             const SizedBox(height: 12),

@@ -436,15 +436,17 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
           onTap: () => _addExceptions(exceptionType),
         ),
         if (loading)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 14),
-            child: Center(
-              child: SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
+          const TheavSkeleton(
+            loading: true,
+            skeleton: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+              child: TheavUserListSkeleton(
+                itemCount: 2,
+                inInsetGroup: false,
+                avatarSize: 34,
               ),
             ),
+            child: SizedBox.shrink(),
           )
         else
           for (final ex in items) _buildExceptionRow(context, ex, palette),

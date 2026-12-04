@@ -2096,6 +2096,13 @@ packages:
       relative: true
     source: path
     version: "1.0.0"
+  theav_skeleton:
+    dependency: "direct main"
+    description:
+      path: "packages/theav_skeleton"
+      relative: true
+    source: path
+    version: "1.0.0"
   timezone:
     dependency: transitive
     description:

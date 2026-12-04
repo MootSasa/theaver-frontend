@@ -46,6 +46,7 @@ import 'utils/emoji_utils.dart';
 import 'l10n/app_localizations.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:theav_blur/theav_blur.dart';
+import 'widgets/design_system/theav_skeleton_adapter.dart';
 import 'screens/call/voice_call_screen.dart';
 import 'screens/call/video_call_screen.dart';
 import 'services/call_state_provider.dart';
@@ -265,34 +266,36 @@ class TheaverApp extends StatelessWidget {
             navigatorObservers: [TilingBackGuardNavigatorObserver()],
             home: const SplashScreen(),
             builder: (context, child) {
-              return _DesktopIdlePresenceWrapper(
-                child: Stack(
-                  children: [
-                    AppLockGate(
-                      child: Stack(
-                        children: [
-                          ActiveCallTopBanner(
-                            onRestoreCall: () => _restoreActiveCall(context),
-                            child: MinimizedMiniAppHost(
-                              navigatorKey: DeepLinkService().navigatorKey,
-                              child: child ?? const SizedBox.shrink(),
+              return TheavSkeletonThemeAdapter(
+                child: _DesktopIdlePresenceWrapper(
+                  child: Stack(
+                    children: [
+                      AppLockGate(
+                        child: Stack(
+                          children: [
+                            ActiveCallTopBanner(
+                              onRestoreCall: () => _restoreActiveCall(context),
+                              child: MinimizedMiniAppHost(
+                                navigatorKey: DeepLinkService().navigatorKey,
+                                child: child ?? const SizedBox.shrink(),
+                              ),
                             ),
-                          ),
-                          CallPipOverlay(
-                            onRestoreCall: () => _restoreActiveCall(context),
-                          ),
-                          const InAppNotificationBannerOverlay(),
-                          const FloatingVideoNoteOverlay(),
-                          const FloatingVideoPipOverlay(),
-                        ],
+                            CallPipOverlay(
+                              onRestoreCall: () => _restoreActiveCall(context),
+                            ),
+                            const InAppNotificationBannerOverlay(),
+                            const FloatingVideoNoteOverlay(),
+                            const FloatingVideoPipOverlay(),
+                          ],
+                        ),
                       ),
-                    ),
-                    // Mounted above AppLockGate so users can answer or decline
-                    // incoming calls even while the PIN/biometric lock screen is up.
-                    IncomingCallOverlay(
-                      onCallAccepted: () => _restoreActiveCall(context),
-                    ),
-                  ],
+                      // Mounted above AppLockGate so users can answer or decline
+                      // incoming calls even while the PIN/biometric lock screen is up.
+                      IncomingCallOverlay(
+                        onCallAccepted: () => _restoreActiveCall(context),
+                      ),
+                    ],
+                  ),
                 ),
               );
             },

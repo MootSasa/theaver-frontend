@@ -29,14 +29,20 @@ class BlockedUsersScreen extends StatefulWidget {
 class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
   final _searchCtrl = TextEditingController();
   String _query = '';
+  bool _initialLoadPending = false;
 
   @override
   void initState() {
     super.initState();
+    _initialLoadPending = !context.read<PrivacySettingsProvider>().hasLoadedBlocked;
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<PrivacySettingsProvider>().loadBlockedUsers();
+      context.read<PrivacySettingsProvider>().loadBlockedUsers().whenComplete(() {
+        if (mounted && _initialLoadPending) {
+          setState(() => _initialLoadPending = false);
+        }
+      });
     });
   }
 
@@ -151,13 +157,13 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
       ],
       body: Consumer<PrivacySettingsProvider>(
         builder: (context, provider, _) {
-          if (provider.isLoadingBlocked && !provider.hasLoadedBlocked) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
+          final showSkeleton = !provider.hasLoadedBlocked &&
+              (provider.isLoadingBlocked || _initialLoadPending);
           final allBlocked = provider.blockedUsers;
+
+          final Widget content;
           if (allBlocked.isEmpty) {
-            return Center(
+            content = Center(
               child: Padding(
                 padding: EdgeInsets.only(
                   top: topClearance,
@@ -206,74 +212,85 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
                 ),
               ),
             );
-          }
+          } else {
+            final q = _query.trim().toLowerCase();
+            final filtered = q.isEmpty
+                ? allBlocked
+                : allBlocked.where((u) {
+                    final name = ContactsService.resolvePeerName(
+                      u.userId,
+                      u.displayName.isNotEmpty ? u.displayName : u.username,
+                    ).toLowerCase();
+                    return name.contains(q) ||
+                        u.username.toLowerCase().contains(q);
+                  }).toList();
 
-          final q = _query.trim().toLowerCase();
-          final filtered = q.isEmpty
-              ? allBlocked
-              : allBlocked.where((u) {
-                  final name = ContactsService.resolvePeerName(
-                    u.userId,
-                    u.displayName.isNotEmpty ? u.displayName : u.username,
-                  ).toLowerCase();
-                  return name.contains(q) ||
-                      u.username.toLowerCase().contains(q);
-                }).toList();
-
-          return ListView(
-            padding: EdgeInsets.only(
-              top: topClearance,
-              bottom: 32,
-            ),
-            children: [
-              if (allBlocked.length > 5)
-                TheavInsetGroup(
-                  showBorder: false,
-                  showShadow: false,
-                  children: [
-                    TheavInlineTextField(
-                      controller: _searchCtrl,
-                      placeholder: l10n.translate('privacy_search_user_hint'),
-                      prefix: iconoir.Search(
-                        width: 18,
-                        height: 18,
-                        color: palette.subtext,
+            content = ListView(
+              padding: EdgeInsets.only(
+                top: topClearance,
+                bottom: 32,
+              ),
+              children: [
+                if (allBlocked.length > 5)
+                  TheavInsetGroup(
+                    showBorder: false,
+                    showShadow: false,
+                    children: [
+                      TheavInlineTextField(
+                        controller: _searchCtrl,
+                        placeholder: l10n.translate('privacy_search_user_hint'),
+                        prefix: iconoir.Search(
+                          width: 18,
+                          height: 18,
+                          color: palette.subtext,
+                        ),
+                        suffix: _query.isNotEmpty
+                            ? GestureDetector(
+                                onTap: () {
+                                  _searchCtrl.clear();
+                                  setState(() => _query = '');
+                                },
+                                child: iconoir.Xmark(
+                                  width: 18,
+                                  height: 18,
+                                  color: palette.subtext,
+                                ),
+                              )
+                            : null,
+                        onChanged: (v) => setState(() => _query = v),
                       ),
-                      suffix: _query.isNotEmpty
-                          ? GestureDetector(
-                              onTap: () {
-                                _searchCtrl.clear();
-                                setState(() => _query = '');
-                              },
-                              child: iconoir.Xmark(
-                                width: 18,
-                                height: 18,
-                                color: palette.subtext,
-                              ),
-                            )
-                          : null,
-                      onChanged: (v) => setState(() => _query = v),
+                    ],
+                  ),
+                TheavInsetGroup(
+                  header:
+                      '${l10n.translate('security_blocked_users')} (${filtered.length})',
+                  footer: l10n.translate('blocked_list_footer'),
+                  children: [
+                    TheavListRow(
+                      leading: const PrivacyIconBadge(
+                        icon: iconoir.UserPlus(),
+                        tone: PrivacyTone.rose,
+                      ),
+                      title: l10n.translate('blocked_add_user'),
+                      showChevron: true,
+                      onTap: _addBlockedUsers,
                     ),
+                    for (final user in filtered) _buildBlockedRow(context, user),
                   ],
                 ),
-              TheavInsetGroup(
-                header:
-                    '${l10n.translate('security_blocked_users')} (${filtered.length})',
-                footer: l10n.translate('blocked_list_footer'),
-                children: [
-                  TheavListRow(
-                    leading: const PrivacyIconBadge(
-                      icon: iconoir.UserPlus(),
-                      tone: PrivacyTone.rose,
-                    ),
-                    title: l10n.translate('blocked_add_user'),
-                    showChevron: true,
-                    onTap: _addBlockedUsers,
-                  ),
-                  for (final user in filtered) _buildBlockedRow(context, user),
-                ],
-              ),
-            ],
+              ],
+            );
+          }
+
+          return TheavSkeleton(
+            loading: showSkeleton,
+            showDelay: Duration.zero,
+            skeleton: TheavUserListSkeleton(
+              itemCount: 5,
+              topPadding: topClearance,
+              showTrailingPill: true,
+            ),
+            child: content,
           );
         },
       ),

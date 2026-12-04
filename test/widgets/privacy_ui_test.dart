@@ -7,7 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/services/app_lock_service.dart';
+import 'package:theaver/services/power_saving_provider.dart';
 import 'package:theaver/services/settings_service.dart';
+import 'package:theaver/widgets/design_system/theav_design_system.dart';
 import 'package:theaver/widgets/privacy/passcode_pin_pad.dart';
 import 'package:theaver/widgets/privacy/privacy_live_preview_card.dart';
 import 'package:theaver/widgets/privacy/privacy_protection_header.dart';
@@ -355,5 +357,150 @@ void main() {
         }
       }
     });
+  });
+
+  group('TheavSkeleton adapter & Privacy/Security presets', () {
+    testWidgets(
+      'renders PrivacyHub, Devices, UserList, and ChatList skeletons in light & dark themes',
+      (tester) async {
+        for (final brightness in [Brightness.light, Brightness.dark]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: brightness == Brightness.dark
+                  ? ThemeData.dark()
+                  : ThemeData.light(),
+              supportedLocales: const [Locale('en')],
+              home: const TheavSkeletonThemeAdapter(
+                child: Scaffold(
+                  body: TheavSkeleton(
+                    loading: true,
+                    skeleton: TheavPrivacyHubSkeleton(topPadding: 12),
+                    child: SizedBox.shrink(),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byType(TheavPrivacyHubSkeleton), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: brightness == Brightness.dark
+                  ? ThemeData.dark()
+                  : ThemeData.light(),
+              supportedLocales: const [Locale('en')],
+              home: const TheavSkeletonThemeAdapter(
+                child: Scaffold(
+                  body: TheavSkeleton(
+                    loading: true,
+                    skeleton: TheavDevicesSkeleton(topPadding: 12),
+                    child: SizedBox.shrink(),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byType(TheavDevicesSkeleton), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: brightness == Brightness.dark
+                  ? ThemeData.dark()
+                  : ThemeData.light(),
+              supportedLocales: const [Locale('en')],
+              home: const TheavSkeletonThemeAdapter(
+                child: Scaffold(
+                  body: Column(
+                    children: [
+                      Expanded(
+                        child: TheavSkeleton(
+                          loading: true,
+                          skeleton: TheavUserListSkeleton(
+                            itemCount: 3,
+                            showTrailingPill: true,
+                          ),
+                          child: SizedBox.shrink(),
+                        ),
+                      ),
+                      Expanded(
+                        child: TheavSkeleton(
+                          loading: true,
+                          skeleton: TheavChatListSkeleton(itemCount: 3),
+                          child: SizedBox.shrink(),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byType(TheavUserListSkeleton), findsOneWidget);
+          expect(find.byType(TheavChatListSkeleton), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+
+    testWidgets(
+      'TheavSkeletonThemeAdapter switches skeletons to static mode under PowerSavingProvider',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        await SettingsService().init();
+        await PowerSavingProvider.instance.updateSettings(
+          powerSavingEnabled: false,
+          limitFrameRate: false,
+        );
+        addTearDown(() async {
+          await PowerSavingProvider.instance.updateSettings(
+            powerSavingEnabled: false,
+            limitFrameRate: false,
+          );
+        });
+
+        SkeletonThemeData? capturedTheme;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            supportedLocales: const [Locale('en')],
+            home: TheavSkeletonThemeAdapter(
+              child: Scaffold(
+                body: Builder(
+                  builder: (ctx) {
+                    capturedTheme = SkeletonTheme.of(ctx);
+                    return const TheavSkeleton(
+                      loading: true,
+                      skeleton: TheavUserListSkeleton(
+                        itemCount: 2,
+                        inInsetGroup: false,
+                      ),
+                      child: SizedBox.shrink(),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(capturedTheme?.animate, isTrue);
+
+        await PowerSavingProvider.instance.updateSettings(
+          powerSavingEnabled: true,
+          limitFrameRate: true,
+        );
+        await tester.pump();
+        expect(capturedTheme?.animate, isFalse);
+
+        // Drain any remaining scheduled frame; static mode must hold zero tickers.
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(tester.binding.hasScheduledFrame, isFalse);
+      },
+    );
   });
 }

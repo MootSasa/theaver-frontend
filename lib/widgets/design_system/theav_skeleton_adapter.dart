@@ -1,0 +1,394 @@
+import 'package:flutter/material.dart';
+
+import '../../services/power_saving_provider.dart';
+import 'theav_design_system.dart';
+
+/// Mounts [SkeletonTheme] driven automatically by Theaver's active [TheavPalette],
+/// brightness, glass/matte mode, and [PowerSavingProvider].
+class TheavSkeletonThemeAdapter extends StatelessWidget {
+  final Widget child;
+  final SkeletonEffect effect;
+
+  const TheavSkeletonThemeAdapter({
+    super.key,
+    required this.child,
+    this.effect = SkeletonEffect.shimmer,
+  });
+
+  static SkeletonThemeData resolveData(
+    BuildContext context, {
+    SkeletonEffect effect = SkeletonEffect.shimmer,
+  }) {
+    final palette = context.theav;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final allowMotion = PowerSavingProvider.instance.allowAnimations;
+
+    final base = isDark
+        ? Color.alphaBlend(
+            palette.primary.withValues(alpha: 0.045),
+            palette.onSurface.withValues(alpha: 0.085),
+          )
+        : Color.alphaBlend(
+            palette.primary.withValues(alpha: 0.03),
+            palette.onSurface.withValues(alpha: 0.075),
+          );
+    final highlight = isDark
+        ? Color.alphaBlend(
+            palette.primary.withValues(alpha: 0.08),
+            palette.onSurface.withValues(alpha: 0.17),
+          )
+        : Color.alphaBlend(
+            palette.primary.withValues(alpha: 0.045),
+            palette.onSurface.withValues(alpha: 0.15),
+          );
+
+    return SkeletonThemeData(
+      baseColor: base,
+      highlightColor: highlight,
+      effect: effect,
+      animate: allowMotion,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: PowerSavingProvider.instance,
+      builder: (context, _) {
+        return SkeletonTheme(
+          data: resolveData(context, effect: effect),
+          child: child,
+        );
+      },
+    );
+  }
+}
+
+/// Theaver-native inset card group skeleton matching [TheavInsetGroup] + [TheavListRow].
+class TheavSettingsGroupSkeleton extends StatelessWidget {
+  final int itemCount;
+  final bool showHeader;
+  final double headerWidth;
+  final SkeletonLeadingStyle leadingStyle;
+  final double leadingSize;
+  final bool showSubtitle;
+  final bool showTrailingValue;
+  final EdgeInsetsGeometry margin;
+
+  const TheavSettingsGroupSkeleton({
+    super.key,
+    this.itemCount = 4,
+    this.showHeader = true,
+    this.headerWidth = 106.0,
+    this.leadingStyle = SkeletonLeadingStyle.iconBox,
+    this.leadingSize = 22.0,
+    this.showSubtitle = false,
+    this.showTrailingValue = true,
+    this.margin = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+  });
+
+  static const List<double> _titleFactors = [0.56, 0.44, 0.64, 0.50, 0.66, 0.42];
+  static const List<double> _subFactors = [0.36, 0.44, 0.30, 0.38, 0.34, 0.40];
+  static const List<double> _trailingWidths = [42.0, 56.0, 36.0, 48.0, 52.0, 38.0];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showHeader)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(32, 12, 32, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SkeletonBox(
+                width: headerWidth,
+                height: 12.0,
+                borderRadius: 6.0,
+              ),
+            ),
+          ),
+        TheavInsetGroup(
+          margin: margin,
+          dividerIndent:
+              leadingStyle == SkeletonLeadingStyle.none ? 16.0 : 54.0,
+          children: [
+            for (int i = 0; i < itemCount; i++)
+              SkeletonListTile(
+                leadingStyle: leadingStyle,
+                leadingSize: leadingSize,
+                titleWidthFactor: _titleFactors[i % _titleFactors.length],
+                showSubtitle: showSubtitle,
+                subtitleWidthFactor: _subFactors[i % _subFactors.length],
+                showTrailingValue: showTrailingValue,
+                trailingWidth: _trailingWidths[i % _trailingWidths.length],
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Reusable user list skeleton (avatar + name + `@username`), supporting both
+/// full-screen [TheavInsetGroup] lists and flat modal/search lists.
+class TheavUserListSkeleton extends StatelessWidget {
+  final int itemCount;
+  final bool inInsetGroup;
+  final bool showHeader;
+  final bool showTrailingPill;
+  final double topPadding;
+  final double avatarSize;
+
+  const TheavUserListSkeleton({
+    super.key,
+    this.itemCount = 5,
+    this.inInsetGroup = true,
+    this.showHeader = true,
+    this.showTrailingPill = false,
+    this.topPadding = 0.0,
+    this.avatarSize = 38.0,
+  });
+
+  static const List<double> _nameFactors = [0.52, 0.64, 0.44, 0.58, 0.48, 0.60];
+  static const List<double> _handleFactors = [0.34, 0.28, 0.38, 0.30, 0.36, 0.32];
+
+  List<Widget> _buildRows() {
+    return List.generate(
+      itemCount,
+      (i) => SkeletonListTile(
+        leadingStyle: SkeletonLeadingStyle.circle,
+        leadingSize: avatarSize,
+        titleWidthFactor: _nameFactors[i % _nameFactors.length],
+        showSubtitle: true,
+        subtitleWidthFactor: _handleFactors[i % _handleFactors.length],
+        showTrailingValue: showTrailingPill,
+        trailingWidth: 74.0,
+        padding: EdgeInsets.symmetric(
+          horizontal: inInsetGroup ? 16 : 6,
+          vertical: 10,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!inInsetGroup) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: _buildRows(),
+      );
+    }
+
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: topPadding, bottom: 24),
+      children: [
+        if (showHeader)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(32, 10, 32, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SkeletonBox(width: 120, height: 12, borderRadius: 6),
+            ),
+          ),
+        TheavInsetGroup(
+          dividerIndent: 68,
+          children: _buildRows(),
+        ),
+      ],
+    );
+  }
+}
+
+/// Ready-to-use chat list skeleton for MainScreen / folder views.
+class TheavChatListSkeleton extends StatelessWidget {
+  final int itemCount;
+  final double topPadding;
+
+  const TheavChatListSkeleton({
+    super.key,
+    this.itemCount = 9,
+    this.topPadding = 0.0,
+  });
+
+  static const List<double> _titleFactors = [0.46, 0.58, 0.38, 0.54, 0.62, 0.44];
+  static const List<double> _previewFactors = [0.76, 0.64, 0.82, 0.58, 0.70, 0.68];
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.builder(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: topPadding, bottom: 24),
+      itemCount: itemCount,
+      itemBuilder: (context, i) {
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(
+            children: [
+              const SkeletonCircle(size: 52),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: FractionallySizedBox(
+                              widthFactor: _titleFactors[i % _titleFactors.length],
+                              child: const SkeletonBox(height: 14.5, borderRadius: 6.5),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const SkeletonBox(width: 34, height: 11, borderRadius: 5),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    FractionallySizedBox(
+                      widthFactor: _previewFactors[i % _previewFactors.length],
+                      child: const SkeletonBox(height: 12.5, borderRadius: 6),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Skeleton mirroring the exact geometry of the unified Privacy & Security hub:
+/// interactive protection card + Security group + Privacy rules group.
+class TheavPrivacyHubSkeleton extends StatelessWidget {
+  final double topPadding;
+
+  const TheavPrivacyHubSkeleton({
+    super.key,
+    this.topPadding = 0.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TheavSurfaceStyle.of(context);
+    final palette = style.palette;
+    final headerCardFill = style.isGlass
+        ? palette.surface.withValues(alpha: style.isDark ? 0.72 : 0.84)
+        : Color.alphaBlend(
+            palette.primary.withValues(alpha: style.isDark ? 0.06 : 0.04),
+            palette.surface,
+          );
+
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: topPadding, bottom: 32),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: Container(
+            decoration: BoxDecoration(
+              color: headerCardFill,
+              borderRadius: BorderRadius.circular(22),
+            ),
+            padding: const EdgeInsets.all(16),
+            child: const Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    SkeletonCircle(size: 60),
+                    SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SkeletonBox(width: 132, height: 15.5, borderRadius: 7),
+                          SizedBox(height: 8),
+                          SkeletonText(lines: 2, lineHeight: 11.5, spacing: 6),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(child: SkeletonPill(height: 30)),
+                    SizedBox(width: 7),
+                    Expanded(child: SkeletonPill(height: 30)),
+                    SizedBox(width: 7),
+                    Expanded(child: SkeletonPill(height: 30)),
+                  ],
+                ),
+                SizedBox(height: 12),
+                SkeletonBox(height: 40, borderRadius: 14),
+              ],
+            ),
+          ),
+        ),
+        const TheavSettingsGroupSkeleton(
+          itemCount: 6,
+          headerWidth: 96,
+        ),
+        const TheavSettingsGroupSkeleton(
+          itemCount: 5,
+          headerWidth: 110,
+        ),
+      ],
+    );
+  }
+}
+
+/// Skeleton mirroring [DevicesScreen]: Current device card + Link/TTL group +
+/// Other sessions list.
+class TheavDevicesSkeleton extends StatelessWidget {
+  final double topPadding;
+
+  const TheavDevicesSkeleton({
+    super.key,
+    this.topPadding = 0.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: topPadding, bottom: 32),
+      children: const [
+        TheavSettingsGroupSkeleton(
+          itemCount: 1,
+          headerWidth: 118,
+          leadingStyle: SkeletonLeadingStyle.iconBox,
+          leadingSize: 26,
+          showSubtitle: true,
+          showTrailingValue: true,
+        ),
+        TheavSettingsGroupSkeleton(
+          itemCount: 2,
+          headerWidth: 134,
+          leadingStyle: SkeletonLeadingStyle.iconBox,
+          leadingSize: 22,
+          showSubtitle: false,
+          showTrailingValue: true,
+        ),
+        TheavSettingsGroupSkeleton(
+          itemCount: 4,
+          headerWidth: 124,
+          leadingStyle: SkeletonLeadingStyle.iconBox,
+          leadingSize: 26,
+          showSubtitle: true,
+          showTrailingValue: false,
+        ),
+      ],
+    );
+  }
+}

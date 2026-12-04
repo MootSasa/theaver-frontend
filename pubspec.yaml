@@ -46,6 +46,8 @@ dependencies:
   liquid_glass_easy: ^5.2.0
   theav_blur:
     path: packages/theav_blur
+  theav_skeleton:
+    path: packages/theav_skeleton
   motor: ^1.1.0
   visibility_detector: ^0.4.0+2
   drift: ^2.22.1
