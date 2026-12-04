@@ -296,12 +296,53 @@ class NotificationService: UNNotificationServiceExtension {
     interaction.donate { [self] _ in
       // The donation result does not matter: updating(from:) is what turns
       // the push into a Communication Notification.
+      let finalContent: UNNotificationContent
       do {
-        let updated = try content.updating(from: intent)
-        self.deliver(updated)
+        finalContent = try content.updating(from: intent)
       } catch {
-        self.deliver(content)
+        finalContent = content
       }
+      self.scheduleRepeatRemindersIfNeeded(from: finalContent, chatId: chatId)
+      self.deliver(finalContent)
+    }
+  }
+
+  /// Schedules up to 5 background repeat local notifications for unread chats when
+  /// `repeat_notifications` (minutes) is enabled on the user's account.
+  private func scheduleRepeatRemindersIfNeeded(from content: UNNotificationContent, chatId: String) {
+    let userInfo = content.userInfo
+    let pushType = NotificationService.string(userInfo, "type") ?? ""
+    let isTest = NotificationService.string(userInfo, "is_test")?.lowercased() == "true"
+    let isSilent = NotificationService.string(userInfo, "silent")?.lowercased() == "true"
+    let isReaction = pushType == "reaction" || NotificationService.string(userInfo, "is_reaction")?.lowercased() == "true"
+    if isTest || isSilent || isReaction || chatId.isEmpty { return }
+    guard let rawMins = NotificationService.string(userInfo, "repeat_notifications"),
+          let intervalMins = Int(rawMins),
+          intervalMins > 0 else {
+      return
+    }
+    let center = UNUserNotificationCenter.current()
+    let maxAttempts = 5
+    let idsToReplace = (1...maxAttempts).map { "theaver_repeat_\(chatId)_\($0)" }
+    center.removePendingNotificationRequests(withIdentifiers: idsToReplace)
+
+    for attempt in 1...maxAttempts {
+      guard let repeatContent = content.mutableCopy() as? UNMutableNotificationContent else { break }
+      repeatContent.threadIdentifier = "chat_\(chatId)"
+      repeatContent.badge = nil
+      var info = repeatContent.userInfo
+      info["is_repeat"] = "true"
+      repeatContent.userInfo = info
+      let trigger = UNTimeIntervalNotificationTrigger(
+        timeInterval: TimeInterval(intervalMins * 60 * attempt),
+        repeats: false
+      )
+      let req = UNNotificationRequest(
+        identifier: "theaver_repeat_\(chatId)_\(attempt)",
+        content: repeatContent,
+        trigger: trigger
+      )
+      center.add(req, withCompletionHandler: nil)
     }
   }
 

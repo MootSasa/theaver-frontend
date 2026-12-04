@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import AudioToolbox
 import AVFoundation
 import MediaPlayer
 import ObjectiveC
@@ -412,6 +413,15 @@ private final class WebViewPullToRefreshHandler: NSObject {
         let count = (args?["count"] as? NSNumber)?.intValue ?? 0
         AppDelegate.setAppBadgeCount(max(0, count))
         result(nil)
+      case "playInAppSound":
+        let soundId = NativeNotifications.string(args?["sound"]) ?? ""
+        AppDelegate.playInAppNotificationSound(soundId)
+        result(nil)
+      case "setState":
+        if let repeatMins = (args?["repeat_notifications"] as? NSNumber)?.intValue, repeatMins <= 0 {
+          AppDelegate.cancelAllPendingRepeatNotifications()
+        }
+        result(nil)
       case "onMessageDeleted":
         if let chatId = NativeNotifications.string(args?["chat_id"]) {
           let rawIds = (args?["message_ids"] as? [Any]) ?? []
@@ -447,12 +457,58 @@ private final class WebViewPullToRefreshHandler: NSObject {
         result(nil)
       case "cancelAll":
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        AppDelegate.cancelAllPendingRepeatNotifications()
         AppDelegate.setAppBadgeCount(0)
         result(nil)
       default:
         // setState, showChatNotification, getInitialTap, ...: no-op on iOS
         // (pushes are rendered by the NotificationService extension).
         result(nil)
+      }
+    }
+  }
+
+  private static var cachedSystemSounds: [String: SystemSoundID] = [:]
+
+  /// Plays a bundled notification sound via AudioServicesPlaySystemSound so in-app
+  /// banners respect the iPhone hardware Silent/Ringer switch and never interrupt music.
+  private static func playInAppNotificationSound(_ rawSound: String) {
+    let key = rawSound.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if key == "none" { return }
+    let allowed: Set<String> = ["aurora", "bamboo", "chime", "crystal", "pulse", "ringtone_classic"]
+    let resource = allowed.contains(key) ? key : "crystal"
+    DispatchQueue.main.async {
+      if let existing = cachedSystemSounds[resource] {
+        AudioServicesPlaySystemSound(existing)
+        return
+      }
+      if let url = Bundle.main.url(forResource: resource, withExtension: "wav") {
+        var soundId: SystemSoundID = 0
+        let status = AudioServicesCreateSystemSoundID(url as CFURL, &soundId)
+        if status == kAudioServicesNoError, soundId != 0 {
+          cachedSystemSounds[resource] = soundId
+          AudioServicesPlaySystemSound(soundId)
+          return
+        }
+      }
+      AudioServicesPlaySystemSound(1007)
+    }
+  }
+
+  private static func cancelPendingRepeatNotifications(chatId: String) {
+    guard !chatId.isEmpty else { return }
+    let ids = (1...5).map { "theaver_repeat_\(chatId)_\($0)" }
+    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+  }
+
+  private static func cancelAllPendingRepeatNotifications() {
+    let center = UNUserNotificationCenter.current()
+    center.getPendingNotificationRequests { requests in
+      let repeatIds = requests
+        .map { $0.identifier }
+        .filter { $0.hasPrefix("theaver_repeat_") }
+      if !repeatIds.isEmpty {
+        center.removePendingNotificationRequests(withIdentifiers: repeatIds)
       }
     }
   }
@@ -547,8 +603,9 @@ private final class WebViewPullToRefreshHandler: NSObject {
     }
   }
 
-  /// Removes delivered notifications of a chat (thread "chat_<id>" or userInfo chat_id).
+  /// Removes delivered and pending repeat notifications of a chat (thread "chat_<id>" or userInfo chat_id).
   private static func removeDeliveredChatNotifications(chatId: String, completion: (() -> Void)?) {
+    cancelPendingRepeatNotifications(chatId: chatId)
     let threadId = "chat_\(chatId)"
     let center = UNUserNotificationCenter.current()
     center.getDeliveredNotifications { notifications in

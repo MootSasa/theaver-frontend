@@ -7,7 +7,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart'
     show Color, Widget, WidgetsBindingObserver, AppLifecycleState, WidgetsBinding;
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show HapticFeedback, MethodChannel;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:local_notifier/local_notifier.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -231,8 +231,16 @@ class NotificationService with WidgetsBindingObserver {
   }
 
   /// Synchronizes foreground state, active chat IDs, and foreground/badge settings
-  /// with both WebSocket and native Android notification layer.
+  /// with both WebSocket and native notification layers.
   void syncClientState() => _syncClientState();
+
+  /// Removes stale unused Android dynamic sound/vibration channels.
+  Future<void> pruneAndroidDynamicChannels() async {
+    if (!_isAndroid) return;
+    try {
+      await _nativeNotifications.invokeMethod('pruneNotificationChannels');
+    } catch (_) {}
+  }
 
   void _syncClientState() {
     final active = <String>{
@@ -246,12 +254,20 @@ class NotificationService with WidgetsBindingObserver {
       activeChatIds: _isAppInForeground ? active : const <String>[],
       pushAvailable: _pushAvailable && _tokenSyncedWithServer,
     );
+    final gs = _settingsProvider?.globalSettings ??
+        SettingsService().notificationSettings;
     if (_isAndroid) {
       _nativeNotifications.invokeMethod('setState', <String, dynamic>{
         'foreground': _isAppInForeground,
         'foreground_enabled': foregroundNotificationsEnabled,
         'active_chat_ids': _isAppInForeground ? active : <String>[],
-        'badge_enabled': _settingsProvider?.globalSettings.badgeEnabled ?? true,
+        'badge_enabled': gs.badgeEnabled,
+        'badge_mode': gs.badgeMode == BadgeMode.chats ? 'chats' : 'messages',
+        'repeat_notifications': gs.repeatNotifications,
+      }).catchError((_) {});
+    } else if (!kIsWeb && Platform.isIOS) {
+      _nativeNotifications.invokeMethod('setState', <String, dynamic>{
+        'repeat_notifications': gs.repeatNotifications,
       }).catchError((_) {});
     }
   }
@@ -533,7 +549,10 @@ class NotificationService with WidgetsBindingObserver {
       _pushToken = token;
       _pushAvailable = token.isNotEmpty;
       _tokenSyncedWithServer = false;
-      _registerPushTokenOnServer(token, 'fcm').whenComplete(_syncClientState);
+      _registerPushTokenOnServer(token, 'fcm').whenComplete(() {
+        _syncClientState();
+        unawaited(_refreshOtherAccountTokensIfEnabled(token, 'fcm'));
+      });
     });
 
     if (!kIsWeb && Platform.isIOS) {
@@ -572,7 +591,10 @@ class NotificationService with WidgetsBindingObserver {
       _pushToken = token;
       _pushAvailable = token.isNotEmpty;
       _tokenSyncedWithServer = false;
-      _registerPushTokenOnServer(token, 'hms').whenComplete(_syncClientState);
+      _registerPushTokenOnServer(token, 'hms').whenComplete(() {
+        _syncClientState();
+        unawaited(_refreshOtherAccountTokensIfEnabled(token, 'hms'));
+      });
     });
     await _hmsPushService!.registerBackgroundMessageHandler(hmsMessagingBackgroundHandler);
     await _hmsPushService!.requestPermission();
@@ -698,6 +720,32 @@ class NotificationService with WidgetsBindingObserver {
       _detector.serviceType == PushServiceType.hms ? 'hms' : 'fcm',
       authTokenOverride: authToken,
     );
+  }
+
+  /// Re-registers a rotated FCM/HMS token for all secondary saved accounts
+  /// when `accountNotifications` is enabled so background accounts never keep stale tokens.
+  Future<void> _refreshOtherAccountTokensIfEnabled(
+    String token,
+    String type,
+  ) async {
+    if (token.isEmpty) return;
+    final gs = _settingsProvider?.globalSettings ??
+        SettingsService().notificationSettings;
+    if (!gs.accountNotifications) return;
+    try {
+      final manager = AccountManager();
+      final currentId = manager.currentAccount?.userId;
+      for (final acct in manager.accounts) {
+        if (acct.userId == currentId || acct.token.isEmpty) continue;
+        await _registerPushTokenOnServer(
+          token,
+          type,
+          authTokenOverride: acct.token,
+        );
+      }
+    } catch (e) {
+      debugPrint('NotificationService: refresh secondary tokens warning: $e');
+    }
   }
 
   Future<void> registerCurrentToken() async {
@@ -1282,7 +1330,7 @@ class NotificationService with WidgetsBindingObserver {
             : m.text)
         : hiddenBody;
 
-    void showInAppFallback() {
+    void showInAppBanner({bool playFeedback = false}) {
       if (!_isAppInForeground ||
           !foregroundNotificationsEnabled ||
           !SettingsService().notificationSettings.popupEnabled) {
@@ -1299,6 +1347,42 @@ class NotificationService with WidgetsBindingObserver {
           onDismiss: () => _repeatTimers.remove(m.chatId)?.cancel(),
         ),
       );
+      if (!playFeedback) return;
+      if (soundWithCooldown) {
+        if (kIsWeb) {
+          if (isCustomBundledSound) {
+            unawaited(SoundPreviewService.instance.preview(rawSoundUri));
+          } else {
+            WebNotificationHelper.playNotificationSound();
+          }
+        } else if (Platform.isIOS) {
+          // AudioServicesPlaySystemSound respects the iPhone hardware mute switch
+          // and never interrupts or ducks music playback.
+          _nativeNotifications.invokeMethod('playInAppSound', <String, dynamic>{
+            'sound': isCustomBundledSound ? rawSoundUri : '',
+          }).catchError((_) {});
+        } else {
+          unawaited(
+            SoundPreviewService.instance.preview(
+              isCustomBundledSound ? rawSoundUri : 'crystal',
+            ),
+          );
+        }
+      }
+      if (vibWithCooldown && !kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+        unawaited(HapticFeedback.lightImpact());
+      }
+    }
+
+    // Telegram-style foreground in-app floating banner across ALL platforms:
+    // when the user is actively using Theaver and has both foreground notifications
+    // and popup banners enabled, present the sleek in-app banner instead of spawning
+    // a redundant OS heads-up notification on top of the app.
+    if (_isAppInForeground &&
+        foregroundNotificationsEnabled &&
+        SettingsService().notificationSettings.popupEnabled) {
+      showInAppBanner(playFeedback: true);
+      return;
     }
 
     if (kIsWeb) {
@@ -1321,14 +1405,7 @@ class NotificationService with WidgetsBindingObserver {
           }
         }
       } else {
-        showInAppFallback();
-        if (soundWithCooldown && _isAppInForeground && foregroundNotificationsEnabled) {
-          if (isCustomBundledSound) {
-            unawaited(SoundPreviewService.instance.preview(rawSoundUri));
-          } else {
-            WebNotificationHelper.playNotificationSound();
-          }
-        }
+        showInAppBanner(playFeedback: true);
       }
       return;
     }
@@ -1349,6 +1426,7 @@ class NotificationService with WidgetsBindingObserver {
             ? 'none'
             : (isCustomBundledSound ? rawSoundUri : '');
         final androidVib = m.isSilent ? 'none' : _vibrationKey(effective?.vibration);
+        final repeatMins = _settingsProvider?.globalSettings.repeatNotifications ?? 0;
         final shown = await _nativeNotifications.invokeMethod<bool>('showChatNotification', <String, dynamic>{
           'type': m.notificationType,
           'chat_id': m.chatId,
@@ -1360,6 +1438,7 @@ class NotificationService with WidgetsBindingObserver {
           'is_keyword_match': '${m.isKeywordMatch}',
           'is_reaction': '${m.isReaction}',
           if (isRepeat) 'is_repeat': 'true',
+          if (repeatMins > 0) 'repeat_notifications': '$repeatMins',
           'sender_id': showPreview ? m.senderId : '',
           'sender_name': showPreview ? m.senderName : '',
           'message_text': showPreview ? m.text : hiddenBody,
@@ -1378,11 +1457,11 @@ class NotificationService with WidgetsBindingObserver {
           if (androidVib != 'default') 'vibration': androidVib,
         });
         if (shown == false) {
-          showInAppFallback();
+          showInAppBanner(playFeedback: true);
         }
       } catch (e) {
         debugPrint('NotificationService: native chat notification failed: $e');
-        showInAppFallback();
+        showInAppBanner(playFeedback: true);
       }
       return;
     }
@@ -1392,16 +1471,16 @@ class NotificationService with WidgetsBindingObserver {
       m,
       options: MessagePresentationOptions(
         showPreview: showPreview,
-        soundEnabled: soundWithCooldown && !isCustomBundledSound,
+        soundEnabled: soundWithCooldown,
+        darwinSound: (soundWithCooldown && isCustomBundledSound)
+            ? '$rawSoundUri.wav'
+            : null,
         vibrationEnabled: vibWithCooldown,
         vibrationPattern: vibWithCooldown
             ? _vibrationPattern(effective?.vibration)
             : null,
       ),
     );
-    if (soundWithCooldown && isCustomBundledSound) {
-      unawaited(SoundPreviewService.instance.preview(rawSoundUri));
-    }
   }
 
   bool get _isEnglishLocale =>
@@ -1767,6 +1846,12 @@ class NotificationService with WidgetsBindingObserver {
     }
 
     if (!_isAndroid && !_localNotificationsReady) return;
+    final cleanRingtone = effectiveSound.trim().toLowerCase();
+    final darwinRingtoneFile = callSoundEnabled
+        ? ((cleanRingtone.isEmpty || cleanRingtone == 'default')
+            ? 'ringtone_classic.wav'
+            : '$cleanRingtone.wav')
+        : null;
     await CallNotifications.showIncoming(
       _localNotifications,
       payload: payload,
@@ -1775,6 +1860,7 @@ class NotificationService with WidgetsBindingObserver {
       isVideo: isVideo,
       isGroup: isGroup,
       soundEnabled: callSoundEnabled,
+      soundFile: darwinRingtoneFile,
     );
     if (Platform.isMacOS) {
       try {
@@ -2125,10 +2211,10 @@ class NotificationService with WidgetsBindingObserver {
 
   // ======================= Cancellation =======================
 
-  void updateUnreadCount(int count) {
+  void updateUnreadCount(int count, {bool force = false}) {
     final normalized = count < 0 ? 0 : count;
     _unreadCount = normalized;
-    if (_lastSyncedBadgeCount == normalized) return;
+    if (!force && _lastSyncedBadgeCount == normalized) return;
     _lastSyncedBadgeCount = normalized;
 
     if (kIsWeb) {
@@ -2136,9 +2222,11 @@ class NotificationService with WidgetsBindingObserver {
       return;
     }
     if (_isDesktop) {
-      unawaited(DesktopTrayService().updateUnreadBadge(normalized));
+      unawaited(
+        DesktopTrayService().updateUnreadBadge(normalized, force: force),
+      );
     }
-    if (Platform.isIOS || Platform.isMacOS) {
+    if (_isAndroid || Platform.isIOS || Platform.isMacOS) {
       _nativeNotifications
           .invokeMethod('setBadgeCount', <String, dynamic>{'count': normalized})
           .catchError((_) {});

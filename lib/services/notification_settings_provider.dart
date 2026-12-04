@@ -168,6 +168,17 @@ class NotificationSettingsProvider extends ChangeNotifier {
         _globalSettings = serverSettings;
         await _settingsService.saveNotificationSettings(serverSettings);
         NotificationService().syncClientState();
+        // If Quiet Hours (DND) is enabled and the device moved to a new timezone,
+        // keep the server's DND timezone offset aligned automatically.
+        final localTzOffset = DateTime.now().timeZoneOffset.inMinutes;
+        if (serverSettings.dndEnabled &&
+            serverSettings.dndTimezoneOffsetMinutes != localTzOffset) {
+          unawaited(
+            saveGlobalSettings(
+              serverSettings.copyWith(dndTimezoneOffsetMinutes: localTzOffset),
+            ),
+          );
+        }
       }
     } catch (e) {
       debugPrint('NotificationSettingsProvider: loadSettingsFromServer error: $e');
@@ -231,8 +242,19 @@ class NotificationSettingsProvider extends ChangeNotifier {
     notifyListeners();
 
     if (prev.foregroundNotifications != settings.foregroundNotifications ||
-        prev.badgeEnabled != settings.badgeEnabled) {
+        prev.badgeEnabled != settings.badgeEnabled ||
+        prev.badgeMode != settings.badgeMode ||
+        prev.includeMutedChats != settings.includeMutedChats ||
+        prev.repeatNotifications != settings.repeatNotifications) {
       NotificationService().syncClientState();
+    }
+    if (prev.privateChatSoundUri != settings.privateChatSoundUri ||
+        prev.privateChatVibration != settings.privateChatVibration ||
+        prev.groupChatSoundUri != settings.groupChatSoundUri ||
+        prev.groupChatVibration != settings.groupChatVibration ||
+        prev.channelSoundUri != settings.channelSoundUri ||
+        prev.channelVibration != settings.channelVibration) {
+      unawaited(NotificationService().pruneAndroidDynamicChannels());
     }
     if (prev.accountNotifications && !settings.accountNotifications) {
       unawaited(_unregisterNonActiveAccountTokens());

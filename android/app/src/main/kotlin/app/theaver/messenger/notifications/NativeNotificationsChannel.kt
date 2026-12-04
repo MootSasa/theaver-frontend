@@ -79,10 +79,30 @@ object NativeNotificationsChannel {
                     }
                 }
                 "setState" -> {
+                    val prevBadgeEnabled = store.badgeEnabled
+                    val prevRepeatMinutes = store.repeatIntervalMinutes
                     store.appInForeground = call.argument<Boolean>("foreground") ?: false
                     store.foregroundNotificationsEnabled = call.argument<Boolean>("foreground_enabled") ?: true
                     store.activeChatIds = (call.argument<List<String>>("active_chat_ids") ?: emptyList()).toSet()
                     call.argument<Boolean>("badge_enabled")?.let { store.badgeEnabled = it }
+                    call.argument<String>("badge_mode")?.let { store.badgeMode = it }
+                    call.argument<Number>("repeat_notifications")?.toInt()?.let { store.repeatIntervalMinutes = it }
+
+                    if (prevRepeatMinutes > 0 && store.repeatIntervalMinutes <= 0) {
+                        NotificationRepeatScheduler.cancelAll(appContext, store.activeNotificationChats)
+                    }
+                    if (prevBadgeEnabled != store.badgeEnabled) {
+                        ChatNotificationRenderer.onBadgeSettingChanged(appContext, store.badgeEnabled)
+                    }
+                    result.success(null)
+                }
+                "setBadgeCount" -> {
+                    val count = (call.argument<Number>("count")?.toInt() ?: 0).coerceAtLeast(0)
+                    ChatNotificationRenderer.applyBadgeCountFromApp(appContext, count)
+                    result.success(null)
+                }
+                "pruneNotificationChannels" -> {
+                    ChatNotificationRenderer.pruneUnusedDynamicChannels(appContext)
                     result.success(null)
                 }
                 "showChatNotification" -> {

@@ -58,6 +58,9 @@ class UnreadCountProvider extends ChangeNotifier {
     }
   }
 
+  /// Whether initial chat unread counts have been hydrated from Drift/server.
+  bool get hasLoadedInitialChats => _hasLoadedInitialChats;
+
   /// Whether the provider has authoritative count data for [chatId]
   bool hasAuthoritativeCount(String chatId) => chatId.startsWith('community_')
       ? _knownChatIds.contains(chatId)

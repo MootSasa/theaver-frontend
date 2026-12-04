@@ -68,6 +68,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val chatId = intent.getStringExtra(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()
         if (chatId.isEmpty()) return
         when (intent.action) {
+            NotificationRepeatScheduler.ACTION_REPEAT -> {
+                val attempt = intent.getIntExtra(NotificationRepeatScheduler.EXTRA_ATTEMPT, 1)
+                val pendingRepeat = goAsync()
+                Thread {
+                    try {
+                        ChatNotificationRenderer.onRepeatReminderFired(appContext, chatId, attempt)
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "repeat reminder failed for chat $chatId: ${e.message}")
+                    } finally {
+                        pendingRepeat.finish()
+                    }
+                }.start()
+                return
+            }
             ACTION_DISMISSED -> {
                 // User swiped the conversation away: clear history, refresh summary,
                 // and inform Dart so any scheduled repeat reminder for this chat is cancelled.

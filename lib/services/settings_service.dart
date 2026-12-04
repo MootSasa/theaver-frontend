@@ -988,7 +988,7 @@ class GlobalNotificationSettings {
   // Режим «Не беспокоить» (тихие часы)
   final bool dndEnabled;
   final int dndStartMinute; // минуты от 00:00 (по умолчанию 23:00 = 1380)
-  final int dndEndMinute; // минуты от 00:00 (по умолчанию 08:00 = 480)
+  final int dndEndMinute; // минуты от 00:00 (по умолчанию 07:00 = 420)
   final int dndTimezoneOffsetMinutes;
 
   GlobalNotificationSettings({
@@ -1027,7 +1027,7 @@ class GlobalNotificationSettings {
     this.globalKeywords = const [],
     this.dndEnabled = false,
     this.dndStartMinute = 1380,
-    this.dndEndMinute = 480,
+    this.dndEndMinute = 420,
     this.dndTimezoneOffsetMinutes = 0,
   });
 
@@ -1168,7 +1168,7 @@ class GlobalNotificationSettings {
           : const [],
       dndEnabled: json['dndEnabled'] ?? json['dnd_enabled'] ?? false,
       dndStartMinute: (json['dndStartMinute'] ?? json['dnd_start_minute'] ?? 1380) as int,
-      dndEndMinute: (json['dndEndMinute'] ?? json['dnd_end_minute'] ?? 480) as int,
+      dndEndMinute: (json['dndEndMinute'] ?? json['dnd_end_minute'] ?? 420) as int,
       dndTimezoneOffsetMinutes:
           (json['dndTimezoneOffsetMinutes'] ?? json['dnd_timezone_offset_minutes'] ?? 0) as int,
     );

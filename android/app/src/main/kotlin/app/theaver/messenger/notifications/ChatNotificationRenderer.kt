@@ -111,7 +111,16 @@ object ChatNotificationRenderer {
                 val chatId = data["chat_id"].orEmpty()
                 val badgeOnly = data["badge_only"].equals("true", ignoreCase = true) ||
                     data["badge_only"] == "1"
-                if (chatId.isNotEmpty() && !badgeOnly) cancelChat(context, chatId)
+                val badgeCount = data["badge_count"]?.trim()?.toIntOrNull()
+                runBlockingIfPossible {
+                    val store = NotificationStore(context)
+                    if (chatId.isNotEmpty() && chatId != "0" && !badgeOnly) {
+                        cancelChat(context, chatId)
+                    }
+                    if (badgeCount != null) {
+                        applyBadgeCountLocked(context, store, badgeCount)
+                    }
+                }
                 true
             }
             "app_update" -> {
@@ -182,6 +191,145 @@ object ChatNotificationRenderer {
     /** Called from Flutter so foreground/WS/timer update alerts match background push UI and dedup. */
     fun showAppUpdateFromApp(context: Context, data: Map<String, String>) {
         executor.execute { showAppUpdate(context, data, fromPush = false) }
+    }
+
+    /** Called from Flutter when the authoritative unread badge count changes. */
+    fun applyBadgeCountFromApp(context: Context, count: Int) {
+        executor.execute {
+            try {
+                val store = NotificationStore(context)
+                applyBadgeCountLocked(context, store, count)
+            } catch (e: Throwable) {
+                Log.w(TAG, "applyBadgeCountFromApp failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Called when user toggles badgeEnabled on/off so OEM badges and active shade channels update immediately. */
+    fun onBadgeSettingChanged(context: Context, enabled: Boolean) {
+        executor.execute {
+            try {
+                val store = NotificationStore(context)
+                val effectiveCount = if (enabled) store.lastBadgeCount else 0
+                AppBadgeUpdater.applyCount(context, effectiveCount)
+                val chats = store.activeNotificationChats.toList()
+                for (chatId in chats) {
+                    val meta = store.readChatMeta(chatId) ?: continue
+                    val history = store.readHistory(chatId)
+                    if (history.isEmpty()) continue
+                    val chatType = meta["chat_type"].orEmpty()
+                    val isChannel = chatType == "channel" || meta["is_channel"] == "true"
+                    val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
+                    val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
+                    post(
+                        context,
+                        store,
+                        meta,
+                        chatId,
+                        chatName,
+                        isGroup,
+                        isChannel,
+                        history,
+                        silentUpdate = true,
+                    )
+                }
+                updateSummary(context, store, isEnglish(null, store))
+            } catch (e: Throwable) {
+                Log.w(TAG, "onBadgeSettingChanged failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Called by [NotificationActionReceiver] when a background repeat alarm fires. */
+    fun onRepeatReminderFired(context: Context, chatId: String, attempt: Int) {
+        if (chatId.isEmpty() || attempt > NotificationRepeatScheduler.MAX_ATTEMPTS) return
+        val store = NotificationStore(context)
+        val intervalMinutes = store.repeatIntervalMinutes
+        if (intervalMinutes <= 0) {
+            NotificationRepeatScheduler.cancel(context, chatId)
+            return
+        }
+        if (store.authToken.isEmpty() || store.userId.isEmpty()) {
+            NotificationRepeatScheduler.cancel(context, chatId)
+            return
+        }
+        if (!store.activeNotificationChats.contains(chatId)) {
+            NotificationRepeatScheduler.cancel(context, chatId)
+            return
+        }
+        if (store.appInForeground && isProcessForeground()) {
+            if (store.activeChatIds.contains(chatId) || !store.foregroundNotificationsEnabled) {
+                NotificationRepeatScheduler.cancel(context, chatId)
+                return
+            }
+        }
+        val meta = store.readChatMeta(chatId) ?: return
+        val history = store.readHistory(chatId)
+        if (history.none { !it.isOwn }) {
+            NotificationRepeatScheduler.cancel(context, chatId)
+            return
+        }
+        val repeatData = HashMap(meta).apply {
+            put("is_repeat", "true")
+        }
+        val chatType = repeatData["chat_type"].orEmpty()
+        val isChannel = chatType == "channel" || repeatData["is_channel"] == "true"
+        val isGroup = !isChannel && (repeatData["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
+        val chatName = repeatData["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
+        post(
+            context,
+            store,
+            repeatData,
+            chatId,
+            chatName,
+            isGroup,
+            isChannel,
+            history,
+            silentUpdate = false,
+        )
+        if (attempt < NotificationRepeatScheduler.MAX_ATTEMPTS) {
+            NotificationRepeatScheduler.schedule(context, chatId, intervalMinutes, attempt + 1)
+        }
+    }
+
+    /** Deletes stale dynamic sound/vibration variant channels not referenced by active notifications. */
+    fun pruneUnusedDynamicChannels(context: Context, keepChannelId: String? = null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val activeChannelIds = HashSet<String>()
+            nm.activeNotifications?.forEach { sbn ->
+                sbn.notification?.channelId?.let { activeChannelIds.add(it) }
+            }
+            if (!keepChannelId.isNullOrEmpty()) activeChannelIds.add(keepChannelId)
+            val prefixes = listOf(
+                "${CHANNEL_PRIVATE}_s_",
+                "${CHANNEL_GROUP}_s_",
+                "${CHANNEL_CHANNELS}_s_",
+                "${CHANNEL_MENTIONS}_s_",
+                "${CHANNEL_REACTIONS}_s_",
+            )
+            nm.notificationChannels.forEach { ch ->
+                val id = ch.id ?: return@forEach
+                val isDynamicVariant = prefixes.any { id.startsWith(it) } && id.contains("_v_")
+                if (isDynamicVariant && id !in activeChannelIds) {
+                    try {
+                        nm.deleteNotificationChannel(id)
+                    } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun applyBadgeCountLocked(context: Context, store: NotificationStore, rawCount: Int) {
+        val safe = rawCount.coerceAtLeast(0)
+        store.lastBadgeCount = safe
+        val effective = if (store.badgeEnabled) safe else 0
+        AppBadgeUpdater.applyCount(context, effective)
+        // Refresh active summary notification number so AOSP / One UI / MIUI reflect the authoritative total.
+        if (store.activeNotificationChats.size >= 2) {
+            updateSummary(context, store, isEnglish(null, store))
+        }
     }
 
     /**
@@ -364,6 +512,13 @@ object ChatNotificationRenderer {
                     )
                 )
             }
+            // Persist authoritative server badge count before posting so MIUI ExtraNotification
+            // and the summary notification immediately reflect the up-to-date total.
+            val payloadBadge = resolved["badge_count"]?.trim()?.toIntOrNull()
+            if (payloadBadge != null) {
+                store.lastBadgeCount = payloadBadge
+            }
+
             post(
                 context,
                 store,
@@ -377,6 +532,34 @@ object ChatNotificationRenderer {
                 expectedGlobalGen = expectedGlobalGen,
                 expectedChatGen = expectedChatGen,
             )
+
+            // Sync OEM launcher app icon badge (Huawei/Honor, Samsung, Sony, OPPO/Realme/OnePlus, Vivo, etc.).
+            val effectiveBadge = if (!store.badgeEnabled) {
+                0
+            } else if (payloadBadge != null) {
+                payloadBadge
+            } else {
+                val activeChats = store.activeNotificationChats
+                val shadeFallback = if (store.badgeMode == "chats") {
+                    activeChats.size
+                } else {
+                    activeChats.sumOf { cid -> store.readHistory(cid).count { !it.isOwn } }
+                }
+                maxOf(store.lastBadgeCount, shadeFallback)
+            }
+            AppBadgeUpdater.applyCount(context, effectiveBadge)
+
+            // Schedule native background repeat reminders (survives app eviction on Android).
+            val payloadRepeat = resolved["repeat_notifications"]?.trim()?.toIntOrNull()
+            if (payloadRepeat != null && payloadRepeat >= 0) {
+                store.repeatIntervalMinutes = payloadRepeat
+            }
+            val repeatMins = payloadRepeat ?: store.repeatIntervalMinutes
+            val isReaction = pushType == "reaction" || resolved["is_reaction"] == "true"
+            val isSilentPush = resolved["silent"] == "true"
+            if (!isRepeat && !isTest && !isSilentPush && !isReaction && repeatMins > 0) {
+                NotificationRepeatScheduler.schedule(context, chatId, repeatMins, attempt = 1)
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "show failed", e)
         }
@@ -578,7 +761,13 @@ object ChatNotificationRenderer {
             data["type"] != "security_alert" &&
             store.shouldThrottleAlert(chatId)
         val isSilentMessage = silentUpdate || data["silent"] == "true" || throttled
-        val unreadInNotif = if (store.badgeEnabled) history.count { !it.isOwn } else 0
+        val unreadInNotif = if (!store.badgeEnabled) {
+            0
+        } else if (store.badgeMode == "chats") {
+            1
+        } else {
+            history.count { !it.isOwn }.coerceAtLeast(1)
+        }
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
@@ -644,7 +833,16 @@ object ChatNotificationRenderer {
         }
 
         try {
-            nm.notify(tagFor(chatId), 0, builder.build())
+            val built = builder.build()
+            val miuiCount = if (!store.badgeEnabled) {
+                0
+            } else if (store.lastBadgeCount > 0) {
+                store.lastBadgeCount
+            } else {
+                unreadInNotif
+            }
+            AppBadgeUpdater.applyToMiuiNotification(built, miuiCount)
+            nm.notify(tagFor(chatId), 0, built)
         } catch (e: SecurityException) {
             Log.w(TAG, "POST_NOTIFICATIONS not granted: ${e.message}")
             return
@@ -664,7 +862,12 @@ object ChatNotificationRenderer {
         val chatHistories = chats.map { chatId ->
             chatId to store.readHistory(chatId)
         }
-        val total = chatHistories.sumOf { (_, h) -> h.count { !it.isOwn } }
+        val shadeTotal = if (store.badgeMode == "chats") {
+            chats.size
+        } else {
+            chatHistories.sumOf { (_, h) -> h.count { !it.isOwn } }
+        }
+        val total = if (store.lastBadgeCount > 0) store.lastBadgeCount else shadeTotal
         val sortedRecent = chatHistories.sortedByDescending { (_, h) ->
             h.lastOrNull()?.timestamp ?: 0L
         }
@@ -688,13 +891,14 @@ object ChatNotificationRenderer {
             ensureBaseChannel(context, noBadgeId, baseId = CHANNEL_PRIVATE, showBadge = false)
             noBadgeId
         }
+        val summaryCount = if (store.badgeEnabled) total else 0
         val summary = NotificationCompat.Builder(context, summaryChannel)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
             .setContentTitle("Theaver")
             .setContentText(summaryText)
             .setStyle(inbox)
-            .setNumber(if (store.badgeEnabled) total else 0)
+            .setNumber(summaryCount)
             .setGroup(GROUP_KEY)
             .setGroupSummary(true)
             .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
@@ -702,6 +906,7 @@ object ChatNotificationRenderer {
             .setSilent(true)
             .setAutoCancel(true)
             .build()
+        AppBadgeUpdater.applyToMiuiNotification(summary, summaryCount)
         try {
             nm.notify(SUMMARY_TAG, SUMMARY_ID, summary)
         } catch (_: SecurityException) {
@@ -753,6 +958,7 @@ object ChatNotificationRenderer {
     /** Called when user swipes away a single chat notification. */
     fun onChatDismissed(context: Context, chatId: String) {
         chatGen(chatId).incrementAndGet()
+        NotificationRepeatScheduler.cancel(context, chatId)
         val store = NotificationStore(context)
         store.clearChat(chatId)
         updateSummary(context, store, isEnglish(null, store))
@@ -760,6 +966,7 @@ object ChatNotificationRenderer {
 
     fun cancelChat(context: Context, chatId: String) {
         chatGen(chatId).incrementAndGet()
+        NotificationRepeatScheduler.cancel(context, chatId)
         val store = NotificationStore(context)
         store.clearChat(chatId)
         val tag = tagFor(chatId)
@@ -782,8 +989,10 @@ object ChatNotificationRenderer {
     fun cancelAll(context: Context) {
         globalGeneration.incrementAndGet()
         val store = NotificationStore(context)
+        val activeChats = store.activeNotificationChats
+        NotificationRepeatScheduler.cancelAll(context, activeChats)
         val nm = NotificationManagerCompat.from(context)
-        store.activeNotificationChats.forEach { tag ->
+        activeChats.forEach { tag ->
             val chatTag = tagFor(tag)
             nm.cancel(chatTag, 0)
             cancelHmsOsNotification(context, nm, chatTag)
@@ -811,6 +1020,8 @@ object ChatNotificationRenderer {
             } catch (_: Throwable) {}
         }
         store.clearAll()
+        store.lastBadgeCount = 0
+        AppBadgeUpdater.applyCount(context, 0)
         nm.cancel(SUMMARY_TAG, SUMMARY_ID)
     }
 
@@ -1181,6 +1392,7 @@ object ChatNotificationRenderer {
             else -> channel.enableVibration(true)
         }
         nm.createNotificationChannel(channel)
+        pruneUnusedDynamicChannels(context, keepChannelId = id)
     }
 
     /** Creates a base channel if Flutter has not created it yet (cold start from push). */
@@ -1202,6 +1414,7 @@ object ChatNotificationRenderer {
             channel.enableVibration(false)
         }
         nm.createNotificationChannel(channel)
+        pruneUnusedDynamicChannels(context, keepChannelId = id)
     }
 
     // ======================= Avatars =======================

@@ -1339,7 +1339,7 @@
   "notifications_other_accounts": "Другие аккаунты",
   "notifications_other_accounts_desc": "Получать уведомления для всех добавленных аккаунтов",
   "notifications_popup": "Всплывающий баннер",
-  "notifications_popup_desc": "Показывать компактную карточку сверху, если системные уведомления недоступны",
+  "notifications_popup_desc": "Показывать компактную карточку поверх экрана, пока вы в приложении",
   "notifications_preview": "Предпросмотр",
   "notifications_preview_desc": "Показывать текст сообщения в уведомлении",
   "notifications_private_chats": "Личные чаты",

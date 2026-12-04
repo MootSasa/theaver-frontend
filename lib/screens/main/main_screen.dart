@@ -1392,13 +1392,13 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onNotifSettingsChanged() {
-    _syncOsUnreadBadge();
+    _syncOsUnreadBadge(force: true);
   }
 
   /// Sync OS / Tray / Taskbar / Dock / Web unread badge directly from providers
   /// without relying on build() / addPostFrameCallback (which pause when hidden
   /// to tray or in a background browser tab).
-  void _syncOsUnreadBadge() {
+  void _syncOsUnreadBadge({bool force = false}) {
     if (!mounted) return;
     try {
       final unreadProvider =
@@ -1414,9 +1414,15 @@ class _MainScreenState extends State<MainScreen>
         isMutedResolver: (chatId, chatType) =>
             notifProvider.isChatMuted(chatId, chatType: chatType),
       );
-      if (_lastReportedBadgeCount != totalUnread) {
+      if (!force &&
+          notifGlobal.badgeEnabled &&
+          totalUnread == 0 &&
+          !unreadProvider.hasLoadedInitialChats) {
+        return;
+      }
+      if (force || _lastReportedBadgeCount != totalUnread) {
         _lastReportedBadgeCount = totalUnread;
-        NotificationService().updateUnreadCount(totalUnread);
+        NotificationService().updateUnreadCount(totalUnread, force: force);
       }
     } catch (_) {}
   }
@@ -4530,7 +4536,10 @@ class _MainScreenState extends State<MainScreen>
               isMutedResolver: (chatId, chatType) =>
                   notifProvider.isChatMuted(chatId, chatType: chatType),
             );
-            if (_lastReportedBadgeCount != totalUnread) {
+            if ((!notifGlobal.badgeEnabled ||
+                    totalUnread > 0 ||
+                    unreadProvider.hasLoadedInitialChats) &&
+                _lastReportedBadgeCount != totalUnread) {
               _lastReportedBadgeCount = totalUnread;
               NotificationService().updateUnreadCount(totalUnread);
             }

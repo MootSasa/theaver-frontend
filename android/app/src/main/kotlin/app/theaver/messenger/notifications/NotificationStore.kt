@@ -60,6 +60,18 @@ internal class NotificationStore(context: Context) {
         get() = prefs.getBoolean(KEY_BADGE_ENABLED, true)
         set(v) = prefs.edit().putBoolean(KEY_BADGE_ENABLED, v).apply()
 
+    var badgeMode: String
+        get() = prefs.getString(KEY_BADGE_MODE, "messages") ?: "messages"
+        set(v) = prefs.edit().putString(KEY_BADGE_MODE, v.ifBlank { "messages" }).apply()
+
+    var lastBadgeCount: Int
+        get() = prefs.getInt(KEY_LAST_BADGE_COUNT, 0).coerceAtLeast(0)
+        set(v) = prefs.edit().putInt(KEY_LAST_BADGE_COUNT, v.coerceAtLeast(0)).apply()
+
+    var repeatIntervalMinutes: Int
+        get() = prefs.getInt(KEY_REPEAT_MINUTES, 0).coerceAtLeast(0)
+        set(v) = prefs.edit().putInt(KEY_REPEAT_MINUTES, v.coerceAtLeast(0)).apply()
+
     /**
      * Atomically updates native notification configuration and purges per-account
      * caches, histories, and Android conversation shortcuts on account switch or logout.
@@ -502,6 +514,9 @@ internal class NotificationStore(context: Context) {
         private const val KEY_APP_BUILD = "app_build"
         private const val KEY_NOTIFIED_UPDATE_BUILD = "notified_update_build"
         private const val KEY_BADGE_ENABLED = "badge_enabled"
+        private const val KEY_BADGE_MODE = "badge_mode"
+        private const val KEY_LAST_BADGE_COUNT = "last_badge_count"
+        private const val KEY_REPEAT_MINUTES = "repeat_minutes"
         private const val KEY_FOREGROUND = "app_foreground"
         private const val KEY_FOREGROUND_ENABLED = "foreground_enabled"
         private const val KEY_ACTIVE_CHATS = "active_chats"

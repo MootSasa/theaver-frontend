@@ -7,6 +7,7 @@ import 'package:theaver/models/community_models.dart';
 import 'package:theaver/services/call_state_provider.dart';
 import 'package:theaver/services/community_service.dart';
 import 'package:theaver/services/notification_settings_provider.dart';
+import 'package:theaver/services/notifications/message_notification_presenter.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/unread_count_provider.dart';
 import 'package:theaver/widgets/call/incoming_call_overlay.dart';
@@ -379,6 +380,34 @@ void main() {
       InAppNotificationBannerController.instance.dismissForChat('chat-8');
       await tester.pump();
       expect(find.text('Carol'), findsNothing);
+    });
+  });
+
+  group('Badge sync, DND alignment, and platform options', () {
+    test('GlobalNotificationSettings defaults DND end minute to 420 (07:00) matching backend', () {
+      final defaults = GlobalNotificationSettings();
+      expect(defaults.dndStartMinute, 1380);
+      expect(defaults.dndEndMinute, 420);
+      final parsed = GlobalNotificationSettings.fromJson(const {});
+      expect(parsed.dndEndMinute, 420);
+    });
+
+    test('UnreadCountProvider exposes hasLoadedInitialChats to guard cold-start badge wipes', () {
+      final provider = UnreadCountProvider();
+      expect(provider.hasLoadedInitialChats, isFalse);
+      provider.loadFromChats(const []);
+      expect(provider.hasLoadedInitialChats, isTrue);
+      provider.clearForAccountSwitch();
+      expect(provider.hasLoadedInitialChats, isFalse);
+    });
+
+    test('MessagePresentationOptions carries darwinSound for bundled iOS/macOS audio', () {
+      const opts = MessagePresentationOptions(
+        soundEnabled: true,
+        darwinSound: 'aurora.wav',
+      );
+      expect(opts.soundEnabled, isTrue);
+      expect(opts.darwinSound, 'aurora.wav');
     });
   });
 }

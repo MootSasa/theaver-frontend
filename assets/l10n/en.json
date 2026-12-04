@@ -1339,7 +1339,7 @@
   "notifications_other_accounts": "Other accounts",
   "notifications_other_accounts_desc": "Receive notifications for all signed-in accounts",
   "notifications_popup": "In-app banner",
-  "notifications_popup_desc": "Show a compact banner at the top when system notifications are unavailable",
+  "notifications_popup_desc": "Show a compact floating banner at the top while using the app",
   "notifications_preview": "Message Preview",
   "notifications_preview_desc": "Show message content in notification",
   "notifications_private_chats": "Private Chats",

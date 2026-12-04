@@ -16,12 +16,14 @@ class MessagePresentationOptions {
   const MessagePresentationOptions({
     this.showPreview = true,
     this.soundEnabled = true,
+    this.darwinSound,
     this.vibrationPattern,
     this.vibrationEnabled = true,
   });
 
   final bool showPreview;
   final bool soundEnabled;
+  final String? darwinSound;
   final Int64List? vibrationPattern;
   final bool vibrationEnabled;
 }
@@ -219,6 +221,9 @@ class MessageNotificationPresenter {
         presentList: true,
         presentBadge: true,
         presentSound: options.soundEnabled && !silentUpdate,
+        sound: (options.soundEnabled && !silentUpdate)
+            ? options.darwinSound
+            : null,
         threadIdentifier: tagFor(m.chatId),
         categoryIdentifier:
             isReadOnly ? darwinChannelMessageCategory : darwinMessageCategory,
@@ -378,8 +383,20 @@ class MessageNotificationPresenter {
                 groupKey: groupKey,
               )
             : null,
-        iOS: _isDarwin ? DarwinNotificationDetails(threadIdentifier: tagFor(m.chatId)) : null,
-        macOS: _isDarwin ? DarwinNotificationDetails(threadIdentifier: tagFor(m.chatId)) : null,
+        iOS: _isDarwin
+            ? DarwinNotificationDetails(
+                presentSound: options.soundEnabled,
+                sound: options.soundEnabled ? options.darwinSound : null,
+                threadIdentifier: tagFor(m.chatId),
+              )
+            : null,
+        macOS: _isDarwin
+            ? DarwinNotificationDetails(
+                presentSound: options.soundEnabled,
+                sound: options.soundEnabled ? options.darwinSound : null,
+                threadIdentifier: tagFor(m.chatId),
+              )
+            : null,
       ),
       payload: jsonEncode(m.toTapPayload()),
     );

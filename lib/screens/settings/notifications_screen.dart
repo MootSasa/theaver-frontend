@@ -1,6 +1,6 @@
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:permission_handler/permission_handler.dart';
@@ -847,17 +847,20 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                         onTap:
                             _isSendingTest ? null : _handleSendTestNotification,
                       ),
-                      TheavListRow(
-                        leading: const PrivacyIconBadge(icon: iconoir.Wifi()),
-                        title: l10n.translate('notif_bg_connection_title'),
-                        subtitle: l10n.translate('notif_bg_connection_desc'),
-                        trailing: TheavSwitch(
-                          value: provider.backgroundConnection,
-                          onChanged: (val) {
-                            provider.updateBackgroundConnection(val);
-                          },
+                      if (!kIsWeb &&
+                          defaultTargetPlatform == TargetPlatform.android)
+                        TheavListRow(
+                          leading:
+                              const PrivacyIconBadge(icon: iconoir.Wifi()),
+                          title: l10n.translate('notif_bg_connection_title'),
+                          subtitle: l10n.translate('notif_bg_connection_desc'),
+                          trailing: TheavSwitch(
+                            value: provider.backgroundConnection,
+                            onChanged: (val) {
+                              provider.updateBackgroundConnection(val);
+                            },
+                          ),
                         ),
-                      ),
                       if (NotificationSettingsLauncher
                           .supportsSystemNotificationSettings)
                         TheavListRow(
