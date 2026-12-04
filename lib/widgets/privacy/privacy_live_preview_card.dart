@@ -344,7 +344,7 @@ class PrivacyLivePreviewCard extends StatelessWidget {
         final showPhone = !_isHiddenForStranger;
         final displayPhone = (phone != null && phone!.trim().isNotEmpty)
             ? phone!.trim()
-            : '+888 0000 4242';
+            : '+888 000 000 000';
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
           decoration: BoxDecoration(

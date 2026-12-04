@@ -265,7 +265,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Дизайн и музыка'), findsOneWidget);
 
-        // Empty phone -> +888 anonymous placeholder
+        // Empty phone -> non-existent +888 placeholder
         await tester.pumpWidget(
           _wrap(
             const PrivacyLivePreviewCard(
@@ -276,7 +276,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('+888 0000 4242'), findsOneWidget);
+        expect(find.text('+888 000 000 000'), findsOneWidget);
 
         // Real birthday -> formatted date
         await tester.pumpWidget(
