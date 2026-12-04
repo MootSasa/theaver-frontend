@@ -132,7 +132,13 @@ Widget buildLiquidGlassNavLabel(
     underGlass: underGlass,
   );
   if (builder == null) {
-    return Text(item.label!, style: label.textStyle);
+    return Text(
+      item.label!,
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.ellipsis,
+      style: label.textStyle,
+    );
   }
   return builder(context, label);
 }

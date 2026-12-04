@@ -15,6 +15,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/emoji_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
+import '../design_system/theav_controls.dart';
 import 'rich_text_editing_controller.dart';
 import 'sticker_item_widget.dart';
 
@@ -705,12 +706,37 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
                   refractionWidth: 24.0,
                 );
 
+                const double itemPad = 3.0;
+                final List<String> tabLabels = [
+                  for (final tab in PanelTab.values) _getTabLabel(tab),
+                ];
+                final double innerW = math.max(12.0, barWidth - itemPad * 2);
+                final List<double> slotWidths = computeAdaptiveTabSlotWidths(
+                  context,
+                  tabLabels,
+                  innerW,
+                  fontSize: 14.0,
+                  horizontalPadding: 16.0,
+                  minSlotWidth: 42.0,
+                );
+                final bool isLiteGlass = glassProvider.isLite;
+
                 final tabBar = LiquidGlassTabBar(
                   items: [
-                    for (final tab in PanelTab.values)
+                    for (final label in tabLabels)
                       LiquidGlassTabBarItem(
-                        label: _getTabLabel(tab),
+                        label: label,
                         iconBuilder: (_, __) => const SizedBox.shrink(),
+                        labelBuilder: (_, meta) => Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: meta.textStyle,
+                          ),
+                        ),
                       ),
                   ],
                   selectedIndex: _currentTab.index,
@@ -719,7 +745,8 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
                   height: barHeight,
                   alignment: barAlignment,
                   margin: barMargin,
-                  itemPadding: 3,
+                  itemPadding: itemPad,
+                  itemWidths: slotWidths,
                   swell: null,
                   style: barStyle,
                   itemStyle: LiquidGlassTabItemStyle(
@@ -739,7 +766,9 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
                     mode: LiquidGlassPillMode.both,
                     show: true,
                     animated: true,
-                    growHeight: 7,
+                    widthFactor: 1.0,
+                    confineToBar: true,
+                    growHeight: isLiteGlass ? 0.0 : 5.0,
                     rest: LiquidGlassStyle(
                       shape: const LiquidGlassShape.continuousRoundedRectangle(
                         cornerRadius: 28,
@@ -748,6 +777,7 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
                       color: isDark
                           ? const Color(0x38FFFFFF)
                           : const Color(0x2EAEAEB2),
+                      liteGlass: isLiteGlass,
                     ),
                   ),
                 );
@@ -2811,6 +2841,11 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
         ? Colors.white.withValues(alpha: 0.15)
         : Colors.black.withValues(alpha: 0.08);
 
+    const double navPad = 4.0;
+    final List<String> tabLabels = [
+      for (final tab in PanelTab.values) _getTabLabel(tab),
+    ];
+
     final navContent = Container(
       height: 40,
       decoration: glassEnabled
@@ -2827,67 +2862,98 @@ class _EmojiStickerPanelState extends State<EmojiStickerPanel>
                 width: 0.5,
               ),
             ),
-      child: Stack(
-        children: [
-          AnimatedBuilder(
-            animation: _pageController,
-            builder: (context, child) {
-              double offset = 0;
-              try {
-                offset = _pageController.hasClients
-                    ? (_pageController.page ?? _currentTab.index.toDouble())
-                    : _currentTab.index.toDouble();
-              } catch (_) {
-                offset = _currentTab.index.toDouble();
-              }
-              return Align(
-                alignment: Alignment(
-                  (offset / (PanelTab.values.length - 1) * 2) - 1,
-                  0,
-                ),
-                child: child!,
-              );
-            },
-            child: FractionallySizedBox(
-              widthFactor: 1 / PanelTab.values.length,
-              child: Padding(
-                padding: const EdgeInsets.all(4),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: indicatorColor,
-                    borderRadius: BorderRadius.circular(64),
-                    border: Border.all(color: indicatorColor, width: 0.2),
-                  ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double contentW = constraints.maxWidth.isFinite &&
+                  constraints.maxWidth > 0
+              ? constraints.maxWidth
+              : 219.0;
+          final double innerW = math.max(12.0, contentW - navPad * 2);
+          final List<double> slotWidths = computeAdaptiveTabSlotWidths(
+            context,
+            tabLabels,
+            innerW,
+            fontSize: 13.0,
+            horizontalPadding: 16.0,
+            minSlotWidth: 42.0,
+          );
+          final Widget pill = Container(
+            decoration: BoxDecoration(
+              color: indicatorColor,
+              borderRadius: BorderRadius.circular(64),
+              border: Border.all(color: indicatorColor, width: 0.2),
+            ),
+          );
+
+          return Stack(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(navPad),
+                child: AnimatedBuilder(
+                  animation: _pageController,
+                  builder: (context, child) {
+                    double offset = 0;
+                    try {
+                      offset = _pageController.hasClients
+                          ? (_pageController.page ??
+                              _currentTab.index.toDouble())
+                          : _currentTab.index.toDouble();
+                    } catch (_) {
+                      offset = _currentTab.index.toDouble();
+                    }
+                    final rect = interpolateAdaptiveTabPill(
+                      slotWidths,
+                      innerW,
+                      offset,
+                    );
+                    return Stack(
+                      children: [
+                        Positioned(
+                          left: rect.left,
+                          top: 0,
+                          bottom: 0,
+                          width: rect.width,
+                          child: child!,
+                        ),
+                      ],
+                    );
+                  },
+                  child: pill,
                 ),
               ),
-            ),
-          ),
-          Row(
-            children: [
-              for (var tab in PanelTab.values)
-                Expanded(
-                  child: _NavTab(
-                    label: _getTabLabel(tab),
-                    selected: _currentTab == tab,
-                    onTap: () {
-                      if (_currentTab != tab) {
-                        HapticUtils.selection();
-                        _lastSelectedTab = tab;
-                        _pageController.animateToPage(
-                          tab.index,
-                          duration: const Duration(milliseconds: 300),
-                          curve: Curves.easeInOutCubic,
-                        );
-                      }
-                    },
-                    isDark: isDark,
-                    isGlass: false,
-                    theme: theme,
-                  ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: navPad),
+                child: Row(
+                  children: [
+                    for (int i = 0; i < PanelTab.values.length; i++)
+                      SizedBox(
+                        width: i < slotWidths.length ? slotWidths[i] : null,
+                        child: _NavTab(
+                          label: tabLabels[i],
+                          selected: _currentTab == PanelTab.values[i],
+                          onTap: () {
+                            final tab = PanelTab.values[i];
+                            if (_currentTab != tab) {
+                              HapticUtils.selection();
+                              _lastSelectedTab = tab;
+                              _pageController.animateToPage(
+                                tab.index,
+                                duration: const Duration(milliseconds: 300),
+                                curve: Curves.easeInOutCubic,
+                              );
+                            }
+                          },
+                          isDark: isDark,
+                          isGlass: false,
+                          theme: theme,
+                        ),
+                      ),
+                  ],
                 ),
+              ),
             ],
-          ),
-        ],
+          );
+        },
       ),
     );
 

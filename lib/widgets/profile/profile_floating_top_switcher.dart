@@ -7,6 +7,7 @@ import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
+import '../design_system/theav_controls.dart';
 import '../settings/settings_floating_header.dart';
 
 /// Компактная высота верхней плавающей шапки и переключателя вкладок (`38px`).
@@ -149,6 +150,7 @@ class ProfileClassicTopSwitcher extends StatelessWidget {
         ? Colors.white.withValues(alpha: 0.68)
         : const Color(0xFF1C1C1E).withValues(alpha: 0.58);
 
+    const double navPad = 3.5;
     final navContent = Container(
       width: width,
       height: height,
@@ -164,82 +166,113 @@ class ProfileClassicTopSwitcher extends StatelessWidget {
           width: 0.5,
         ),
       ),
-      child: Stack(
-        children: [
-          AnimatedBuilder(
-            animation: pageController,
-            builder: (context, child) {
-              double offset = selectedIndex.toDouble();
-              try {
-                if (pageController.hasClients) {
-                  offset = pageController.page ?? selectedIndex.toDouble();
-                }
-              } catch (_) {
-                offset = selectedIndex.toDouble();
-              }
-              final alignX = count <= 1
-                  ? 0.0
-                  : ((offset / (count - 1)) * 2.0 - 1.0).clamp(-1.0, 1.0);
-              return Align(
-                alignment: Alignment(alignX, 0),
-                child: child!,
-              );
-            },
-            child: FractionallySizedBox(
-              widthFactor: 1.0 / count,
-              heightFactor: 1.0,
-              child: Padding(
-                padding: const EdgeInsets.all(3.5),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: indicatorColor,
-                    borderRadius: BorderRadius.circular(height / 2),
-                  ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final double contentW = constraints.maxWidth.isFinite &&
+                  constraints.maxWidth > 0
+              ? constraints.maxWidth
+              : math.max(12.0, width - 1.0);
+          final double innerW = math.max(12.0, contentW - navPad * 2);
+          final List<double> slotWidths = computeAdaptiveTabSlotWidths(
+            context,
+            segments,
+            innerW,
+            fontSize: 13.0,
+            letterSpacing: -0.2,
+            horizontalPadding: 18.0,
+            minSlotWidth: 40.0,
+          );
+          final Widget pillWidget = DecoratedBox(
+            decoration: BoxDecoration(
+              color: indicatorColor,
+              borderRadius: BorderRadius.circular(height / 2),
+            ),
+          );
+
+          return Stack(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(navPad),
+                child: AnimatedBuilder(
+                  animation: pageController,
+                  builder: (context, child) {
+                    double offset = selectedIndex.toDouble();
+                    try {
+                      if (pageController.hasClients) {
+                        offset = pageController.page ?? selectedIndex.toDouble();
+                      }
+                    } catch (_) {
+                      offset = selectedIndex.toDouble();
+                    }
+                    final rect = interpolateAdaptiveTabPill(
+                      slotWidths,
+                      innerW,
+                      offset,
+                    );
+                    return Stack(
+                      children: [
+                        Positioned(
+                          left: rect.left,
+                          top: 0,
+                          bottom: 0,
+                          width: rect.width,
+                          child: child!,
+                        ),
+                      ],
+                    );
+                  },
+                  child: pillWidget,
                 ),
               ),
-            ),
-          ),
-          Row(
-            children: [
-              for (int i = 0; i < count; i++)
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => onTabSelected(i),
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: AnimatedDefaultTextStyle(
-                          duration: const Duration(milliseconds: 180),
-                          curve: Curves.easeOutCubic,
-                          style: TextStyle(
-                            fontFamily: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.fontFamily,
-                            fontSize: 13.0,
-                            letterSpacing: -0.2,
-                            fontWeight: i == selectedIndex
-                                ? FontWeight.w700
-                                : FontWeight.w600,
-                            color: i == selectedIndex
-                                ? selectedTextColor
-                                : unselectedTextColor,
-                          ),
-                          child: Text(
-                            segments[i],
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: navPad),
+                child: Row(
+                  children: [
+                    for (int i = 0; i < count; i++)
+                      SizedBox(
+                        width: i < slotWidths.length ? slotWidths[i] : null,
+                        height: height,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onTabSelected(i),
+                          child: Center(
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 6),
+                              child: AnimatedDefaultTextStyle(
+                                duration: const Duration(milliseconds: 180),
+                                curve: Curves.easeOutCubic,
+                                style: TextStyle(
+                                  fontFamily: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium
+                                      ?.fontFamily,
+                                  fontSize: 13.0,
+                                  letterSpacing: -0.2,
+                                  fontWeight: i == selectedIndex
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: i == selectedIndex
+                                      ? selectedTextColor
+                                      : unselectedTextColor,
+                                ),
+                                child: Text(
+                                  segments[i],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
+                  ],
                 ),
+              ),
             ],
-          ),
-        ],
+          );
+        },
       ),
     );
 
@@ -303,7 +336,7 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
       letterSpacing: -0.2,
     );
 
-    double maxWordWidth = 0.0;
+    double totalNaturalWidth = 0.0;
     for (final word in segments) {
       final painter = TextPainter(
         text: TextSpan(text: word, style: measureStyle),
@@ -311,14 +344,12 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
         textDirection: textDirection,
         textScaler: textScaler,
       )..layout();
-      if (painter.width > maxWordWidth) {
-        maxWordWidth = painter.width;
-      }
+      // По 11px компактного внутреннего отступа слева и справа от каждого слова
+      totalNaturalWidth += math.max(44.0, painter.width.ceilToDouble() + 22.0);
     }
 
-    // По 8px компактного внутреннего отступа слева и справа от слова + 3px отступа капсулы с краёв
-    final idealWidth =
-        ((maxWordWidth.ceilToDouble() + 16.0) * segments.length) + 6.0;
+    // + 6px отступов капсулы по краям (itemPadding = 3 с каждой стороны)
+    final idealWidth = totalNaturalWidth + 6.0;
     final minCompact = math.min(108.0, maxWidth);
     return idealWidth.clamp(minCompact, maxWidth).toDouble();
   }
@@ -365,12 +396,34 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
             refractionWidth: 24.0,
           );
 
+          const double itemPad = 3.0;
+          final double innerW = math.max(12.0, barWidth - itemPad * 2);
+          final List<double> slotWidths = computeAdaptiveTabSlotWidths(
+            context,
+            segments,
+            innerW,
+            fontSize: 13.5,
+            letterSpacing: -0.2,
+            horizontalPadding: 18.0,
+            minSlotWidth: 42.0,
+          );
+
           final tabBar = LiquidGlassTabBar(
             items: [
               for (final label in segments)
                 LiquidGlassTabBarItem(
                   label: label,
                   iconBuilder: (_, __) => const SizedBox.shrink(),
+                  labelBuilder: (_, meta) => Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: meta.textStyle,
+                    ),
+                  ),
                 ),
             ],
             selectedIndex: selectedIndex,
@@ -379,7 +432,8 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
             height: barHeight,
             alignment: barAlignment,
             margin: barMargin,
-            itemPadding: 3,
+            itemPadding: itemPad,
+            itemWidths: slotWidths,
             swell: null,
             style: barStyle,
             itemStyle: LiquidGlassTabItemStyle(
@@ -400,7 +454,9 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
               mode: LiquidGlassPillMode.both,
               show: true,
               animated: true,
-              growHeight: 7,
+              widthFactor: 1.0,
+              confineToBar: true,
+              growHeight: isLite ? 0.0 : 5.0,
               rest: LiquidGlassStyle(
                 shape: const LiquidGlassShape.continuousRoundedRectangle(
                   cornerRadius: 28,
@@ -409,6 +465,7 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
                 color: isDarkBackdrop
                     ? const Color(0x38FFFFFF)
                     : const Color(0x2EAEAEB2),
+                liteGlass: isLite,
               ),
             ),
           );

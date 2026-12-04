@@ -22,7 +22,9 @@ import 'package:theaver/services/media_cache_manager.dart';
 import 'package:theaver/services/network_usage_service.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/storage_settings_provider.dart';
+import 'package:theaver/widgets/chat/emoji_sticker_panel.dart';
 import 'package:theaver/widgets/design_system/theav_design_system.dart';
+import 'package:theaver/widgets/profile/profile_floating_top_switcher.dart';
 import 'package:theaver/widgets/storage/device_disk_bar.dart';
 import 'package:theaver/widgets/storage/smart_cleanup_widgets.dart';
 
@@ -1188,6 +1190,141 @@ void main() {
       await tester.tap(find.text('Wi-Fi'));
       await tester.pumpAndSettle();
       expect(current, equals('wifi'));
+    });
+
+    testWidgets(
+        'ProfileFloatingSwitcherScaffold gives wider slot to Имя в чатах than Профиль in Glass & Classic',
+        (WidgetTester tester) async {
+      final glass = LiquidGlassProvider();
+      await glass.setMode(GlassMode.full);
+      final pageController = PageController();
+      addTearDown(pageController.dispose);
+
+      int selected = 0;
+      Widget buildSwitcher(bool glassEnabled) {
+        return MultiProvider(
+          providers: [
+            ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 390,
+                height: 600,
+                child: StatefulBuilder(
+                  builder: (context, setState) =>
+                      ProfileFloatingSwitcherScaffold(
+                    segments: const ['Профиль', 'Имя в чатах'],
+                    selectedIndex: selected,
+                    pageController: pageController,
+                    onTabSelected: (i) => setState(() => selected = i),
+                    onBack: () {},
+                    glassEnabled: glassEnabled,
+                    topMargin: 12,
+                    body: PageView(
+                      controller: pageController,
+                      children: const [SizedBox(), SizedBox()],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(buildSwitcher(true));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final animNav = tester.widget<LiquidGlassAnimatedNavBar>(
+        find.byType(LiquidGlassAnimatedNavBar),
+      );
+      expect(animNav.layout.hasVariableWidths, isTrue);
+      expect(animNav.confineToBar, isTrue);
+      expect(
+        animNav.layout.itemWidth(1),
+        greaterThan(animNav.layout.itemWidth(0)),
+      );
+      expect(
+        animNav.layout.pillOffset(0) + animNav.layout.pillWidthAt(0),
+        lessThanOrEqualTo(animNav.layout.itemLeft(1) + 0.01),
+      );
+      expect(tester.takeException(), isNull);
+
+      // Classic mode renders cleanly without overflow and switches tabs
+      await glass.setMode(GlassMode.disabled);
+      await tester.pumpWidget(buildSwitcher(false));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('Имя в чатах'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(selected, equals(1));
+    });
+
+    testWidgets(
+        'EmojiStickerPanel gives proportional widths to Эмодзи / GIF / Стикеры without pill overlap',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final glass = LiquidGlassProvider();
+      await glass.setMode(GlassMode.full);
+
+      Widget buildPanel() {
+        return MultiProvider(
+          providers: [
+            ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 390,
+                height: 360,
+                child: EmojiStickerPanel(
+                  expandToAvailableHeight: true,
+                  onEmojiSelected: (_) {},
+                  onStickerSelected: (_) {},
+                  onGifSelected: (_) {},
+                  onBackspace: () {},
+                  onClose: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(buildPanel());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final animNav = tester.widget<LiquidGlassAnimatedNavBar>(
+        find.byType(LiquidGlassAnimatedNavBar),
+      );
+      expect(animNav.layout.hasVariableWidths, isTrue);
+      expect(animNav.confineToBar, isTrue);
+      // PanelTab order: emoji ('Эмодзи'), gif ('GIF'), sticker ('Стикеры')
+      expect(
+        animNav.layout.itemWidth(PanelTab.emoji.index),
+        greaterThan(animNav.layout.itemWidth(PanelTab.gif.index)),
+      );
+      expect(
+        animNav.layout.itemWidth(PanelTab.sticker.index),
+        greaterThan(animNav.layout.itemWidth(PanelTab.gif.index)),
+      );
+      expect(
+        animNav.layout.pillOffset(0) + animNav.layout.pillWidthAt(0),
+        lessThanOrEqualTo(animNav.layout.itemLeft(1) + 0.01),
+      );
+
+      // Classic mode renders cleanly with proportional slots and no overflow
+      await glass.setMode(GlassMode.disabled);
+      await tester.pumpWidget(buildPanel());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull);
     });
   });
 

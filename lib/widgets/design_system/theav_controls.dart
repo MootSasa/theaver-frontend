@@ -9,6 +9,104 @@ import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import 'theav_design_system.dart';
 
+/// Measures each tab's natural label (+ optional extra width such as an icon)
+/// and computes proportional slot widths summing to [innerWidth], giving equal
+/// visual breathing room around every label so the selection pill hugs the
+/// active option cleanly without overlapping adjacent labels.
+List<double> computeAdaptiveTabSlotWidths(
+  BuildContext context,
+  List<String> labels,
+  double innerWidth, {
+  double fontSize = 13.5,
+  FontWeight fontWeight = FontWeight.w700,
+  double letterSpacing = 0.0,
+  double? horizontalPadding,
+  double minSlotWidth = 36.0,
+  List<double>? extraItemWidths,
+}) {
+  final int n = labels.length;
+  if (n == 0 || innerWidth <= 0) return const <double>[];
+  if (n == 1) return <double>[innerWidth];
+
+  final TextDirection textDirection = Directionality.of(context);
+  final TextScaler textScaler = MediaQuery.textScalerOf(context);
+  final String? fontFamily = Theme.of(context).textTheme.titleMedium?.fontFamily;
+  final TextStyle measureStyle = TextStyle(
+    fontFamily: fontFamily,
+    fontSize: fontSize,
+    fontWeight: fontWeight,
+    letterSpacing: letterSpacing,
+  );
+
+  final double basePad = horizontalPadding ?? (n >= 4 ? 14.0 : 20.0);
+  final natural = <double>[];
+  double totalNatural = 0.0;
+  for (int i = 0; i < n; i++) {
+    final painter = TextPainter(
+      text: TextSpan(text: labels[i], style: measureStyle),
+      maxLines: 1,
+      textDirection: textDirection,
+      textScaler: textScaler,
+    )..layout();
+    final double extraW =
+        (extraItemWidths != null && i < extraItemWidths.length)
+            ? extraItemWidths[i]
+            : 0.0;
+    final double w = math.max(
+      minSlotWidth,
+      painter.width.ceilToDouble() + extraW + basePad,
+    );
+    natural.add(w);
+    totalNatural += w;
+  }
+
+  if (totalNatural <= 0) {
+    return List<double>.filled(n, innerWidth / n);
+  }
+
+  if (totalNatural <= innerWidth) {
+    final double extraPerTab = (innerWidth - totalNatural) / n;
+    return [for (final w in natural) w + extraPerTab];
+  }
+
+  final double scale = innerWidth / totalNatural;
+  return [for (final w in natural) w * scale];
+}
+
+/// Interpolates the horizontal `left` and `width` of a sliding selection pill
+/// across variable-width [slotWidths] inside [innerWidth] at fractional tab
+/// position [frac].
+({double left, double width}) interpolateAdaptiveTabPill(
+  List<double> slotWidths,
+  double innerWidth,
+  double frac,
+) {
+  if (slotWidths.isEmpty) {
+    return (left: 0.0, width: innerWidth);
+  }
+  if (slotWidths.length == 1) {
+    return (left: 0.0, width: slotWidths.first);
+  }
+  final last = slotWidths.length - 1;
+  final clamped = frac.clamp(0.0, last.toDouble());
+  final i0 = clamped.floor().clamp(0, last);
+  final i1 = (i0 + 1).clamp(0, last);
+  final t = clamped - i0;
+  final w = slotWidths[i0] + (slotWidths[i1] - slotWidths[i0]) * t;
+  double left0 = 0.0;
+  for (int k = 0; k < i0; k++) {
+    left0 += slotWidths[k];
+  }
+  final double left1 = i1 == i0 ? left0 : left0 + slotWidths[i0];
+  final c0 = left0 + slotWidths[i0] / 2;
+  final c1 = left1 + slotWidths[i1] / 2;
+  final center = c0 + (c1 - c0) * t;
+  return (
+    left: (center - w / 2).clamp(0.0, math.max(0.0, innerWidth - w)),
+    width: w.clamp(12.0, innerWidth),
+  );
+}
+
 /// Descriptor for one option inside [TheavSegmentedControl].
 class TheavSegmentOption<T> {
   final T value;
@@ -88,58 +186,20 @@ class TheavSegmentedControl<T> extends StatelessWidget {
     return idealWidth.clamp(minCompact, usableMax).toDouble();
   }
 
-  /// Measures each option's natural label+icon width and computes proportional
-  /// slot widths summing to [innerWidth], giving equal visual breathing room
-  /// around every label so the selection pill hugs the active option cleanly
-  /// without overlapping adjacent labels.
   List<double> _computeSlotWidths(
     BuildContext context,
     double innerWidth, {
     required double fontSize,
   }) {
-    final int n = options.length;
-    if (n == 0 || innerWidth <= 0) return const <double>[];
-    if (n == 1) return <double>[innerWidth];
-
-    final TextDirection textDirection = Directionality.of(context);
-    final TextScaler textScaler = MediaQuery.textScalerOf(context);
-    final String? fontFamily = Theme.of(context).textTheme.titleMedium?.fontFamily;
-    final TextStyle measureStyle = TextStyle(
-      fontFamily: fontFamily,
+    return computeAdaptiveTabSlotWidths(
+      context,
+      [for (final opt in options) opt.label],
+      innerWidth,
       fontSize: fontSize,
-      fontWeight: FontWeight.w700,
+      extraItemWidths: [
+        for (final opt in options) opt.icon != null ? 21.0 : 0.0,
+      ],
     );
-
-    final double basePad = n >= 4 ? 14.0 : 20.0;
-    final natural = <double>[];
-    double totalNatural = 0.0;
-    for (final opt in options) {
-      final painter = TextPainter(
-        text: TextSpan(text: opt.label, style: measureStyle),
-        maxLines: 1,
-        textDirection: textDirection,
-        textScaler: textScaler,
-      )..layout();
-      final double iconW = opt.icon != null ? 21.0 : 0.0;
-      final double w = math.max(
-        36.0,
-        painter.width.ceilToDouble() + iconW + basePad,
-      );
-      natural.add(w);
-      totalNatural += w;
-    }
-
-    if (totalNatural <= 0) {
-      return List<double>.filled(n, innerWidth / n);
-    }
-
-    if (totalNatural <= innerWidth) {
-      final double extraPerTab = (innerWidth - totalNatural) / n;
-      return [for (final w in natural) w + extraPerTab];
-    }
-
-    final double scale = innerWidth / totalNatural;
-    return [for (final w in natural) w * scale];
   }
 
   Widget _buildSegmentRow(
@@ -418,33 +478,6 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                 innerW,
                 fontSize: denseSegments ? 12.5 : 13.5,
               );
-              final slotLefts = <double>[];
-              double cursorX = 0.0;
-              for (final w in slotWidths) {
-                slotLefts.add(cursorX);
-                cursorX += w;
-              }
-              ({double left, double width}) interpolatePill(double frac) {
-                if (slotWidths.isEmpty) {
-                  return (left: 0.0, width: innerW);
-                }
-                if (slotWidths.length == 1) {
-                  return (left: 0.0, width: slotWidths.first);
-                }
-                final last = slotWidths.length - 1;
-                final clamped = frac.clamp(0.0, last.toDouble());
-                final i0 = clamped.floor().clamp(0, last);
-                final i1 = (i0 + 1).clamp(0, last);
-                final t = clamped - i0;
-                final w = slotWidths[i0] + (slotWidths[i1] - slotWidths[i0]) * t;
-                final c0 = slotLefts[i0] + slotWidths[i0] / 2;
-                final c1 = slotLefts[i1] + slotWidths[i1] / 2;
-                final center = c0 + (c1 - c0) * t;
-                return (
-                  left: (center - w / 2).clamp(0.0, math.max(0.0, innerW - w)),
-                  width: w.clamp(12.0, innerW),
-                );
-              }
 
               return Center(
                 child: SizedBox(
@@ -463,7 +496,11 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                             value: activeIdx.toDouble(),
                             motion: const Motion.snappySpring(snapToEnd: true),
                             builder: (context, animFrac, pill) {
-                              final rect = interpolatePill(animFrac);
+                              final rect = interpolateAdaptiveTabPill(
+                                slotWidths,
+                                innerW,
+                                animFrac,
+                              );
                               return Stack(
                                 children: [
                                   Positioned(
