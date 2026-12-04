@@ -1861,7 +1861,7 @@
   "storage_cloud_note": "All media will remain in the Theaver cloud and can be re-downloaded at any time.",
   "storage_compress_images": "Compress images",
   "storage_compress_images_desc": "Reduce image quality before sending",
-  "storage_deselect_all": "Deselect all",
+  "storage_deselect_all": "Deselect",
   "storage_device_cache": "Device Cache",
   "storage_device_cache_desc": "Temporary media files saved on your device",
   "storage_download_path": "Download path",
@@ -2547,5 +2547,12 @@
   "storage_network_reset_title": "Reset statistics?",
   "storage_network_reset_confirm": "All network traffic and compression savings counters on this device will be reset to zero.",
   "storage_network_reset_btn": "Reset",
-  "storage_network_reset_done": "Network statistics reset"
+  "storage_network_reset_done": "Network statistics reset",
+  "storage_sort_by_size": "By size",
+  "storage_sort_by_date": "By date",
+  "storage_voice_message": "Voice message",
+  "storage_no_cached_audio": "No cached audio or voice notes",
+  "storage_chat_cache_empty": "This chat's cache is empty",
+  "storage_file_not_found": "File already removed",
+  "storage_open_file_error": "Couldn't open file"
 }

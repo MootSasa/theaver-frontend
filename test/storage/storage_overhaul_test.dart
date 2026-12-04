@@ -12,6 +12,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/screens/settings/auto_download_settings_screen.dart';
+import 'package:theaver/screens/settings/chat_storage_detail_screen.dart';
 import 'package:theaver/screens/settings/network_usage_screen.dart';
 import 'package:theaver/screens/settings/settings_search_index.dart';
 import 'package:theaver/screens/settings/storage_usage_screen.dart';
@@ -907,6 +908,15 @@ void main() {
       'storage_network_reset_confirm',
       'storage_network_reset_btn',
       'storage_network_reset_done',
+      'storage_sort_by_size',
+      'storage_sort_by_date',
+      'storage_select_all',
+      'storage_deselect_all',
+      'storage_voice_message',
+      'storage_no_cached_audio',
+      'storage_chat_cache_empty',
+      'storage_file_not_found',
+      'storage_open_file_error',
     ];
 
     final placeholderRe = RegExp(r'\{[a-z_]+\}');
@@ -1376,6 +1386,260 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(StretchingOverscrollIndicator), findsOneWidget);
         expect(capturedPhysics, isA<ClampingScrollPhysics>());
+      },
+    );
+  });
+
+  group('Animated TheavCheckCircle & Per-Chat Storage Explorer Tests', () {
+    testWidgets(
+      'TheavCheckCircle animates smoothly on check/uncheck via CustomPaint and supports numbered badges',
+      (WidgetTester tester) async {
+        bool selected = false;
+        int? badgeIndex;
+
+        Widget buildCheck() {
+          return MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: TheavCheckCircle(
+                  selected: selected,
+                  index: badgeIndex,
+                  size: 24,
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildCheck());
+        expect(
+          find.descendant(
+            of: find.byType(TheavCheckCircle),
+            matching: find.byType(CustomPaint),
+          ),
+          findsOneWidget,
+        );
+
+        // Toggle selected -> animation runs smoothly over 260ms
+        selected = true;
+        await tester.pumpWidget(buildCheck());
+        await tester.pump(const Duration(milliseconds: 110));
+        expect(tester.binding.hasScheduledFrame, isTrue);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Numbered multi-select badge renders cleanly
+        badgeIndex = 3;
+        await tester.pumpWidget(buildCheck());
+        await tester.pumpAndSettle();
+        expect(find.text('3'), findsOneWidget);
+
+        // Reverse animation on uncheck settles cleanly with zero exceptions
+        selected = false;
+        await tester.pumpWidget(buildCheck());
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(tester.binding.hasScheduledFrame, isTrue);
+        await tester.pumpAndSettle();
+        expect(find.text('3'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'ChatStorageDetailScreen browses per-chat media/files/audio, sorts, and multi-selects cleanly',
+      (WidgetTester tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        await SettingsService().init();
+        final provider = StorageSettingsProvider();
+        final now = DateTime.now();
+
+        final photoEntry = CachedFileEntry(
+          path: '/tmp/chat_photo_1.jpg',
+          fileName: 'a91f0c.jpg',
+          displayName: 'Отпуск.jpg',
+          category: 'photos',
+          sizeBytes: 3 * 1024 * 1024,
+          modifiedAt: now.subtract(const Duration(hours: 2)),
+          chatId: 'chat_1',
+          chatName: 'Дизайн-команда',
+          messageType: 'image',
+        );
+        final videoEntry = CachedFileEntry(
+          path: '/tmp/chat_video_1.mp4',
+          fileName: 'b22d1a.mp4',
+          displayName: 'Демо.mp4',
+          category: 'videos',
+          sizeBytes: 8 * 1024 * 1024,
+          modifiedAt: now.subtract(const Duration(days: 1)),
+          chatId: 'chat_1',
+          chatName: 'Дизайн-команда',
+          messageType: 'video',
+          durationSeconds: 42,
+        );
+        final docEntry = CachedFileEntry(
+          path: '/tmp/chat_doc_1.pdf',
+          fileName: 'c33e2b.pdf',
+          displayName: 'Отчёт_2026.pdf',
+          category: 'files',
+          sizeBytes: 5 * 1024 * 1024,
+          modifiedAt: now.subtract(const Duration(hours: 5)),
+          chatId: 'chat_1',
+          chatName: 'Дизайн-команда',
+          messageType: 'file',
+        );
+        final audioEntry = CachedFileEntry(
+          path: '/tmp/chat_voice_1.ogg',
+          fileName: 'd44f3c.ogg',
+          category: 'audio',
+          sizeBytes: 512 * 1024,
+          modifiedAt: now.subtract(const Duration(minutes: 30)),
+          chatId: 'chat_1',
+          chatName: 'Дизайн-команда',
+          messageType: 'voice',
+          durationSeconds: 18,
+        );
+
+        final detail = ChatCacheDetail(
+          chatId: 'chat_1',
+          chatName: 'Дизайн-команда',
+          chatType: 'group',
+          totalBytes: 16 * 1024 * 1024 + 512 * 1024,
+          fileCount: 4,
+          photosBytes: 3 * 1024 * 1024,
+          photosCount: 1,
+          videosBytes: 8 * 1024 * 1024,
+          videosCount: 1,
+          filesBytes: 5 * 1024 * 1024,
+          filesCount: 1,
+          audioBytes: 512 * 1024,
+          audioCount: 1,
+          files: [videoEntry, docEntry, photoEntry, audioEntry],
+        );
+
+        provider.seedForTesting(
+          breakdown: const CacheBreakdown(
+            totalBytes: 16 * 1024 * 1024 + 512 * 1024,
+            photos: CacheCategoryInfo(
+              key: 'photos',
+              sizeBytes: 3 * 1024 * 1024,
+              fileCount: 1,
+            ),
+            videos: CacheCategoryInfo(
+              key: 'videos',
+              sizeBytes: 8 * 1024 * 1024,
+              fileCount: 1,
+            ),
+            audio: CacheCategoryInfo(
+              key: 'audio',
+              sizeBytes: 512 * 1024,
+              fileCount: 1,
+            ),
+            files: CacheCategoryInfo(
+              key: 'files',
+              sizeBytes: 5 * 1024 * 1024,
+              fileCount: 1,
+            ),
+            other: CacheCategoryInfo(key: 'other', sizeBytes: 0, fileCount: 0),
+          ),
+          extendedStats: ExtendedStorageStats(
+            breakdown: const CacheBreakdown(
+              totalBytes: 16 * 1024 * 1024 + 512 * 1024,
+              photos: CacheCategoryInfo(
+                key: 'photos',
+                sizeBytes: 3 * 1024 * 1024,
+                fileCount: 1,
+              ),
+              videos: CacheCategoryInfo(
+                key: 'videos',
+                sizeBytes: 8 * 1024 * 1024,
+                fileCount: 1,
+              ),
+              audio: CacheCategoryInfo(
+                key: 'audio',
+                sizeBytes: 512 * 1024,
+                fileCount: 1,
+              ),
+              files: CacheCategoryInfo(
+                key: 'files',
+                sizeBytes: 5 * 1024 * 1024,
+                fileCount: 1,
+              ),
+              other: CacheCategoryInfo(key: 'other', sizeBytes: 0, fileCount: 0),
+            ),
+            allFiles: [videoEntry, docEntry, photoEntry, audioEntry],
+          ),
+          chatDetails: [detail],
+        );
+
+        final glass = LiquidGlassProvider();
+        await glass.setMode(GlassMode.disabled);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<StorageSettingsProvider>.value(
+                value: provider,
+              ),
+            ],
+            child: MaterialApp(
+              locale: const Locale('ru'),
+              localizationsDelegates: [
+                _MapLocalizationsDelegate(ruMap),
+              ],
+              home: ChatStorageDetailScreen(
+                provider: provider,
+                initialChat: detail,
+                resolvedName: 'Дизайн-команда',
+                isPrivate: false,
+                isPrivateHuman: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Media tab is active by default; scroll down to the explorer grid
+        expect(find.text('Дизайн-команда'), findsWidgets);
+        await tester.drag(find.byType(ListView), const Offset(0, -450));
+        await tester.pumpAndSettle();
+        expect(find.text('0:42'), findsOneWidget);
+        expect(find.text('По размеру'), findsOneWidget);
+
+        // Toggle sort to By Date
+        await tester.ensureVisible(find.text('По размеру'));
+        await tester.tap(find.text('По размеру'));
+        await tester.pumpAndSettle();
+        expect(find.text('По дате'), findsOneWidget);
+
+        // Switch to Files tab and verify original displayName is shown
+        final filesTab = find.descendant(
+          of: find.byType(TheavSegmentedControl<String>),
+          matching: find.text('Файлы'),
+        );
+        await tester.ensureVisible(filesTab);
+        await tester.tap(filesTab);
+        await tester.pumpAndSettle();
+        expect(find.text('Отчёт_2026.pdf'), findsOneWidget);
+        expect(find.text('PDF'), findsOneWidget);
+
+        // Select all files -> floating delete button shows count + size
+        await tester.ensureVisible(find.text('Выбрать все'));
+        await tester.tap(find.text('Выбрать все'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Удалить выбранные (1)'), findsOneWidget);
+        expect(find.text('Снять'), findsOneWidget);
+
+        // Switch to Audio tab and verify voice message row renders cleanly
+        final audioTab = find.descendant(
+          of: find.byType(TheavSegmentedControl<String>),
+          matching: find.text('Аудио'),
+        );
+        await tester.ensureVisible(audioTab);
+        await tester.tap(audioTab);
+        await tester.pumpAndSettle();
+        expect(find.text('Голосовое сообщение'), findsOneWidget);
+        expect(tester.takeException(), isNull);
       },
     );
   });

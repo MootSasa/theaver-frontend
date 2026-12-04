@@ -2544,5 +2544,12 @@
   "storage_network_reset_title": "Réinitialiser les statistiques ?",
   "storage_network_reset_confirm": "Tous les compteurs de trafic réseau et d’économies sur cet appareil seront remis à zéro.",
   "storage_network_reset_btn": "Réinitialiser",
-  "storage_network_reset_done": "Statistiques réseau réinitialisées"
+  "storage_network_reset_done": "Statistiques réseau réinitialisées",
+  "storage_sort_by_size": "Par taille",
+  "storage_sort_by_date": "Par date",
+  "storage_voice_message": "Message vocal",
+  "storage_no_cached_audio": "Aucun audio ni vocal en cache",
+  "storage_chat_cache_empty": "Le cache de cette discussion est vide",
+  "storage_file_not_found": "Fichier déjà supprimé",
+  "storage_open_file_error": "Impossible d'ouvrir le fichier"
 }

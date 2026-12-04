@@ -2544,5 +2544,12 @@
   "storage_network_reset_title": "重置统计数据？",
   "storage_network_reset_confirm": "此设备上的所有流量统计和压缩节省计数都将被清零。",
   "storage_network_reset_btn": "重置",
-  "storage_network_reset_done": "网络统计已重置"
+  "storage_network_reset_done": "网络统计已重置",
+  "storage_sort_by_size": "按大小",
+  "storage_sort_by_date": "按日期",
+  "storage_voice_message": "语音消息",
+  "storage_no_cached_audio": "暂无缓存的音频或语音",
+  "storage_chat_cache_empty": "此聊天的缓存为空",
+  "storage_file_not_found": "文件已被删除",
+  "storage_open_file_error": "无法打开文件"
 }

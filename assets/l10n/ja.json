@@ -1849,7 +1849,7 @@
   "storage_cloud_note": "すべてのメディアはTheaverクラウドに保存され、いつでも再ダウンロードできます。",
   "storage_compress_images": "画像を圧縮",
   "storage_compress_images_desc": "送信前に画質を圧縮してサイズを抑える",
-  "storage_deselect_all": "選択を解除",
+  "storage_deselect_all": "選択解除",
   "storage_device_cache": "デバイスのキャッシュ",
   "storage_device_cache_desc": "端末に保存された一時メディアファイル",
   "storage_download_path": "ダウンロード先",
@@ -2544,5 +2544,12 @@
   "storage_network_reset_title": "統計をリセットしますか？",
   "storage_network_reset_confirm": "このデバイスのネットワーク使用量と圧縮節約カウンターがすべてリセットされます。",
   "storage_network_reset_btn": "リセット",
-  "storage_network_reset_done": "ネットワーク統計をリセットしました"
+  "storage_network_reset_done": "ネットワーク統計をリセットしました",
+  "storage_sort_by_size": "サイズ順",
+  "storage_sort_by_date": "日付順",
+  "storage_voice_message": "ボイスメッセージ",
+  "storage_no_cached_audio": "キャッシュされた音声はありません",
+  "storage_chat_cache_empty": "このチャットのキャッシュは空です",
+  "storage_file_not_found": "ファイルは既に削除されています",
+  "storage_open_file_error": "ファイルを開けませんでした"
 }

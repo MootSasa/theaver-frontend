@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:motor/motor.dart';
 
@@ -699,9 +698,10 @@ class TheavSwitch extends StatelessWidget {
   }
 }
 
-/// Animated circular multi-select badge supporting checkmark or numbered (`1..N`)
-/// selection badges for chats and media pickers.
-class TheavCheckCircle extends StatelessWidget {
+/// Animated circular multi-select / radio-check badge supporting a smooth
+/// Telegram-style spring pop + stroke-drawn checkmark or numbered (`1..N`)
+/// selection badge for chats, settings, and media pickers.
+class TheavCheckCircle extends StatefulWidget {
   final bool selected;
   final int? index;
   final double size;
@@ -720,63 +720,222 @@ class TheavCheckCircle extends StatelessWidget {
   });
 
   @override
+  State<TheavCheckCircle> createState() => _TheavCheckCircleState();
+}
+
+class _TheavCheckCircleState extends State<TheavCheckCircle>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _fillAnim;
+  late final Animation<double> _checkAnim;
+  late final Animation<double> _bounceAnim;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      reverseDuration: const Duration(milliseconds: 190),
+      value: widget.selected ? 1.0 : 0.0,
+    );
+    _fillAnim = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.0, 0.58, curve: Curves.easeOutCubic),
+      reverseCurve: const Interval(0.22, 1.0, curve: Curves.easeInCubic),
+    );
+    _checkAnim = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.28, 1.0, curve: Curves.easeOutCubic),
+      reverseCurve: const Interval(0.0, 0.55, curve: Curves.easeInCubic),
+    );
+    _bounceAnim = TweenSequence<double>([
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 1.0, end: 0.86)
+            .chain(CurveTween(curve: Curves.easeOut)),
+        weight: 22,
+      ),
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 0.86, end: 1.12)
+            .chain(CurveTween(curve: Curves.easeOutCubic)),
+        weight: 42,
+      ),
+      TweenSequenceItem(
+        tween: Tween<double>(begin: 1.12, end: 1.0)
+            .chain(CurveTween(curve: Curves.easeInOut)),
+        weight: 36,
+      ),
+    ]).animate(_controller);
+  }
+
+  @override
+  void didUpdateWidget(covariant TheavCheckCircle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selected != widget.selected) {
+      if (widget.selected) {
+        _controller.forward();
+      } else {
+        _controller.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = context.theav;
-    final fillColor = activeColor ?? palette.primary;
-    final borderColor =
-        inactiveBorderColor ?? palette.onSurface.withValues(alpha: 0.34);
+    final fillColor = widget.activeColor ?? palette.primary;
+    final borderColor = widget.inactiveBorderColor ??
+        palette.onSurface.withValues(alpha: 0.34);
+    final checkColor = palette.onPrimary;
+    final size = widget.size;
 
-    final badge = AnimatedContainer(
-      duration: const Duration(milliseconds: 170),
-      curve: Curves.easeOutCubic,
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: selected ? fillColor : Colors.transparent,
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: selected ? fillColor : borderColor,
-          width: selected ? 1.5 : 1.5,
-        ),
-      ),
-      child: AnimatedScale(
-        scale: selected ? 1.0 : 0.5,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutBack,
-        child: selected
-            ? Center(
-                child: index != null
-                    ? Text(
-                        '${index!}',
+    final badge = AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final double fillT = _fillAnim.value.clamp(0.0, 1.0);
+        final double checkT = _checkAnim.value.clamp(0.0, 1.0);
+        final double scale = _controller.status == AnimationStatus.forward
+            ? _bounceAnim.value
+            : (1.0 - 0.06 * math.sin(_controller.value * math.pi));
+
+        return Transform.scale(
+          scale: scale,
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                CustomPaint(
+                  size: Size.square(size),
+                  painter: _TheavCheckCirclePainter(
+                    fillProgress: fillT,
+                    checkProgress: widget.index == null ? checkT : 0.0,
+                    fillColor: fillColor,
+                    borderColor: borderColor,
+                    checkColor: checkColor,
+                  ),
+                ),
+                if (widget.index != null && checkT > 0.01)
+                  Opacity(
+                    opacity: checkT,
+                    child: Transform.scale(
+                      scale: 0.55 + 0.45 * checkT,
+                      child: Text(
+                        '${widget.index!}',
                         style: TextStyle(
-                          color: palette.onPrimary,
+                          color: checkColor,
                           fontSize: size * 0.54,
                           fontWeight: FontWeight.w700,
                           height: 1.0,
                         ),
-                      )
-                    : iconoir.Check(
-                        width: size * 0.62,
-                        height: size * 0.62,
-                        color: palette.onPrimary,
                       ),
-              )
-            : const SizedBox.shrink(),
-      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
 
-    if (onTap == null) return badge;
+    if (widget.onTap == null) return badge;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
         HapticUtils.selection();
-        onTap!();
+        widget.onTap!();
       },
       child: Padding(
         padding: const EdgeInsets.all(4),
         child: badge,
       ),
     );
+  }
+}
+
+class _TheavCheckCirclePainter extends CustomPainter {
+  final double fillProgress;
+  final double checkProgress;
+  final Color fillColor;
+  final Color borderColor;
+  final Color checkColor;
+
+  const _TheavCheckCirclePainter({
+    required this.fillProgress,
+    required this.checkProgress,
+    required this.fillColor,
+    required this.borderColor,
+    required this.checkColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double w = size.width;
+    final double h = size.height;
+    final Offset center = Offset(w / 2, h / 2);
+    final double strokeWidth = (w * 0.072).clamp(1.4, 2.0);
+    final double outerRadius = (w / 2) - strokeWidth / 2;
+
+    // Outer ring (smoothly blends from inactive border -> fillColor)
+    final Color ringColor =
+        Color.lerp(borderColor, fillColor, fillProgress) ?? fillColor;
+    final Paint ringPaint = Paint()
+      ..color = ringColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth;
+    canvas.drawCircle(center, outerRadius, ringPaint);
+
+    // Expanding radial fill circle from center
+    if (fillProgress > 0.001) {
+      final Paint fillPaint = Paint()
+        ..color = fillColor.withValues(
+          alpha: (fillColor.a * fillProgress.clamp(0.0, 1.0)).clamp(0.0, 1.0),
+        )
+        ..style = PaintingStyle.fill;
+      canvas.drawCircle(center, (w / 2) * fillProgress, fillPaint);
+    }
+
+    // Animated stroke-drawn checkmark (PathMetric extractPath)
+    if (checkProgress > 0.001) {
+      final Path fullPath = Path()
+        ..moveTo(w * 0.275, h * 0.515)
+        ..lineTo(w * 0.435, h * 0.675)
+        ..lineTo(w * 0.735, h * 0.355);
+
+      final Paint checkPaint = Paint()
+        ..color = checkColor.withValues(
+          alpha: (checkColor.a * (checkProgress * 2.2).clamp(0.0, 1.0))
+              .clamp(0.0, 1.0),
+        )
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (w * 0.105).clamp(1.8, 2.8)
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+
+      final metrics = fullPath.computeMetrics();
+      for (final metric in metrics) {
+        final double drawLen = metric.length * checkProgress;
+        if (drawLen > 0) {
+          canvas.drawPath(metric.extractPath(0.0, drawLen), checkPaint);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TheavCheckCirclePainter oldDelegate) {
+    return oldDelegate.fillProgress != fillProgress ||
+        oldDelegate.checkProgress != checkProgress ||
+        oldDelegate.fillColor != fillColor ||
+        oldDelegate.borderColor != borderColor ||
+        oldDelegate.checkColor != checkColor;
   }
 }
 

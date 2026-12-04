@@ -1849,7 +1849,7 @@
   "storage_cloud_note": "Alle Medien verbleiben in der Theaver-Cloud und können jederzeit erneut heruntergeladen werden.",
   "storage_compress_images": "Bilder komprimieren",
   "storage_compress_images_desc": "Bildqualität vor dem Senden reduzieren",
-  "storage_deselect_all": "Auswahl aufheben",
+  "storage_deselect_all": "Aufheben",
   "storage_device_cache": "Geräte-Cache",
   "storage_device_cache_desc": "Temporäre Mediendateien auf Ihrem Gerät",
   "storage_download_path": "Download-Pfad",
@@ -2544,5 +2544,12 @@
   "storage_network_reset_title": "Statistik zurücksetzen?",
   "storage_network_reset_confirm": "Alle Datennutzungs- und Komprimierungszähler auf diesem Gerät werden auf Null zurückgesetzt.",
   "storage_network_reset_btn": "Zurücksetzen",
-  "storage_network_reset_done": "Netzwerkstatistik zurückgesetzt"
+  "storage_network_reset_done": "Netzwerkstatistik zurückgesetzt",
+  "storage_sort_by_size": "Nach Größe",
+  "storage_sort_by_date": "Nach Datum",
+  "storage_voice_message": "Sprachnachricht",
+  "storage_no_cached_audio": "Keine zwischengespeicherten Audios",
+  "storage_chat_cache_empty": "Cache dieses Chats ist leer",
+  "storage_file_not_found": "Datei bereits gelöscht",
+  "storage_open_file_error": "Datei konnte nicht geöffnet werden"
 }

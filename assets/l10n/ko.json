@@ -1876,7 +1876,7 @@
   "storage_on_wifi": "Wi-Fi 연결 시",
   "storage_other": "기타",
   "storage_photos": "사진",
-  "storage_select_all": "전체 선택",
+  "storage_select_all": "모두 선택",
   "storage_stickers": "스티커",
   "storage_storage": "저장소",
   "storage_suggest_emoji": "이모지 추천",
@@ -2544,5 +2544,12 @@
   "storage_network_reset_title": "통계를 초기화할까요?",
   "storage_network_reset_confirm": "이 기기의 모든 네트워크 트래픽 및 압축 절약 카운터가 0으로 초기화됩니다.",
   "storage_network_reset_btn": "초기화",
-  "storage_network_reset_done": "네트워크 통계가 초기화되었습니다"
+  "storage_network_reset_done": "네트워크 통계가 초기화되었습니다",
+  "storage_sort_by_size": "크기순",
+  "storage_sort_by_date": "날짜순",
+  "storage_voice_message": "음성 메시지",
+  "storage_no_cached_audio": "캐시된 오디오 및 음성 메시지가 없습니다",
+  "storage_chat_cache_empty": "이 채팅의 캐시가 비어 있습니다",
+  "storage_file_not_found": "파일이 이미 삭제되었습니다",
+  "storage_open_file_error": "파일을 열 수 없습니다"
 }

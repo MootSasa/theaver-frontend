@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
@@ -12,6 +10,7 @@ import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/storage_settings_provider.dart';
+import '../../services/voice_playback_service.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/image_utils.dart';
 import '../../widgets/design_system/theav_design_system.dart';
@@ -21,6 +20,7 @@ import '../../widgets/storage/chat_cache_detail_sheet.dart';
 import '../../widgets/storage/device_disk_bar.dart';
 import '../../widgets/storage/smart_cleanup_widgets.dart';
 import '../../widgets/storage/storage_donut_chart.dart';
+import '../../widgets/storage/storage_media_explorer.dart';
 import '../../widgets/storage/storage_visual_tokens.dart';
 import '../../widgets/user/avatar_with_status.dart';
 
@@ -60,8 +60,9 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
   bool _selFiles = true;
   bool _selOther = true;
 
-  // Multi-select paths in Large / Media / Docs tabs
+  // Multi-select paths & sort order in Large / Media / Docs tabs
   final Set<String> _selectedFilePaths = <String>{};
+  StorageFileSort _fileSort = StorageFileSort.largest;
 
   StorageSettingsProvider _resolveProvider(BuildContext context) {
     if (widget.provider != null) return widget.provider!;
@@ -475,6 +476,13 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
     final l10n = context.l10n;
     HapticUtils.tap();
     final paths = _selectedFilePaths.toList();
+    final voiceSvc = VoicePlaybackService();
+    for (final p in paths) {
+      if (voiceSvc.activeMessageId == 'storage_audio_$p') {
+        await voiceSvc.stopVoice();
+        break;
+      }
+    }
     final freed = await provider.deleteFiles(paths);
     if (!mounted) return;
     setState(() => _selectedFilePaths.clear());
@@ -949,19 +957,30 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                     left: 16,
                     right: 16,
                     bottom: MediaQuery.of(context).padding.bottom + 14,
-                    child: PrivacyActionButton(
-                      label: l10n
-                          .trOr(
-                            'storage_delete_selected_files',
-                            'Удалить выбранные ({count})',
-                          )
-                          .replaceAll(
-                            '{count}',
-                            '${_selectedFilePaths.length}',
-                          ),
-                      isDestructive: true,
-                      isLoading: provider.isClearing,
-                      onPressed: () => _handleDeleteSelectedFiles(provider),
+                    child: Builder(
+                      builder: (ctx) {
+                        final selectedBytes = provider
+                            .localStats.userVisibleFiles
+                            .where((f) => _selectedFilePaths.contains(f.path))
+                            .fold<int>(0, (acc, f) => acc + f.sizeBytes);
+                        final baseLabel = l10n
+                            .trOr(
+                              'storage_delete_selected_files',
+                              'Удалить выбранные ({count})',
+                            )
+                            .replaceAll(
+                              '{count}',
+                              '${_selectedFilePaths.length}',
+                            );
+                        return PrivacyActionButton(
+                          label: selectedBytes > 0
+                              ? '$baseLabel • ${CacheService.formatBytes(selectedBytes)}'
+                              : baseLabel,
+                          isDestructive: true,
+                          isLoading: provider.isClearing,
+                          onPressed: () => _handleDeleteSelectedFiles(provider),
+                        );
+                      },
                     ),
                   ),
               ],
@@ -1074,26 +1093,40 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
           ),
         ),
         switch (_bottomTab) {
-          'large' => _buildFilesListGroup(
+          'large' => _buildFilesTabSection(
               context,
-              provider.localStats.userVisibleFiles.take(40).toList(),
+              StorageMediaActions.sortEntries(
+                provider.localStats.userVisibleFiles,
+                _fileSort,
+              ).take(60).toList(),
               l10n,
+              isMediaGrid: false,
             ),
-          'media' => _buildMediaGrid(
+          'media' => _buildFilesTabSection(
               context,
-              provider.localStats.userVisibleFiles
-                  .where((f) => f.category == 'photos' || f.category == 'videos')
-                  .take(60)
-                  .toList(),
+              StorageMediaActions.sortEntries(
+                provider.localStats.userVisibleFiles
+                    .where(
+                      (f) => f.category == 'photos' || f.category == 'videos',
+                    )
+                    .toList(),
+                _fileSort,
+              ).take(90).toList(),
               l10n,
+              isMediaGrid: true,
             ),
-          'docs' => _buildFilesListGroup(
+          'docs' => _buildFilesTabSection(
               context,
-              provider.localStats.userVisibleFiles
-                  .where((f) => f.category == 'files' || f.category == 'audio')
-                  .take(40)
-                  .toList(),
+              StorageMediaActions.sortEntries(
+                provider.localStats.userVisibleFiles
+                    .where(
+                      (f) => f.category == 'files' || f.category == 'audio',
+                    )
+                    .toList(),
+                _fileSort,
+              ).take(60).toList(),
               l10n,
+              isMediaGrid: false,
             ),
           _ => _buildLocalChatsGroup(context, provider, l10n),
         },
@@ -1150,162 +1183,73 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
     );
   }
 
-  Widget _buildFilesListGroup(
+  void _toggleBottomFileSelection(CachedFileEntry entry) {
+    setState(() {
+      if (_selectedFilePaths.contains(entry.path)) {
+        _selectedFilePaths.remove(entry.path);
+      } else {
+        _selectedFilePaths.add(entry.path);
+      }
+    });
+  }
+
+  Widget _buildFilesTabSection(
     BuildContext context,
     List<CachedFileEntry> files,
-    AppLocalizations l10n,
-  ) {
-    if (files.isEmpty) {
-      return _emptyTabPlaceholder(
-        context,
-        l10n.trOr('storage_no_cached_files', 'Нет файлов в этой категории'),
-      );
-    }
-    return TheavInsetGroup(
+    AppLocalizations l10n, {
+    required bool isMediaGrid,
+  }) {
+    final totalBytes = files.fold<int>(0, (acc, f) => acc + f.sizeBytes);
+    final allSelected = files.isNotEmpty &&
+        files.every((f) => _selectedFilePaths.contains(f.path));
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final entry in files)
-          Builder(
-            builder: (c) {
-              final selected = _selectedFilePaths.contains(entry.path);
-              final color = StorageVisualTokens.categoryColor(c, entry.category);
-              return TheavListRow(
-                leading: Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Center(
-                    child: _iconForCategory(entry.category, color),
-                  ),
-                ),
-                title: entry.fileName,
-                subtitle: StorageVisualTokens.categoryLabel(l10n, entry.category),
-                valueText: entry.sizeHuman,
-                trailing: TheavCheckCircle(selected: selected, size: 20),
-                onTap: () {
-                  HapticUtils.selection();
+        StorageExplorerToolbar(
+          itemCount: files.length,
+          totalBytes: totalBytes,
+          sort: _fileSort,
+          onSortChanged: (s) => setState(() => _fileSort = s),
+          allSelected: allSelected,
+          onToggleSelectAll: files.isEmpty
+              ? null
+              : () {
                   setState(() {
-                    if (selected) {
-                      _selectedFilePaths.remove(entry.path);
+                    if (allSelected) {
+                      for (final f in files) {
+                        _selectedFilePaths.remove(f.path);
+                      }
                     } else {
-                      _selectedFilePaths.add(entry.path);
+                      for (final f in files) {
+                        _selectedFilePaths.add(f.path);
+                      }
                     }
                   });
                 },
-              );
-            },
+        ),
+        if (isMediaGrid)
+          CachedMediaThumbnailGrid(
+            files: files,
+            selectedPaths: _selectedFilePaths,
+            onToggleSelect: _toggleBottomFileSelection,
+            emptyMessage: l10n.trOr(
+              'storage_no_cached_media',
+              'Нет кэшированных фото и видео',
+            ),
+          )
+        else
+          CachedFilesListSection(
+            files: files,
+            selectedPaths: _selectedFilePaths,
+            onToggleSelect: _toggleBottomFileSelection,
+            showChatNameInSubtitle: true,
+            emptyMessage: l10n.trOr(
+              'storage_no_cached_files',
+              'Нет файлов в этой категории',
+            ),
           ),
       ],
-    );
-  }
-
-  Widget _buildMediaGrid(
-    BuildContext context,
-    List<CachedFileEntry> files,
-    AppLocalizations l10n,
-  ) {
-    if (files.isEmpty) {
-      return _emptyTabPlaceholder(
-        context,
-        l10n.trOr('storage_no_cached_media', 'Нет кэшированных фото и видео'),
-      );
-    }
-    final palette = context.theav;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: files.length,
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 3,
-          crossAxisSpacing: 6,
-          mainAxisSpacing: 6,
-        ),
-        itemBuilder: (ctx, index) {
-          final entry = files[index];
-          final selected = _selectedFilePaths.contains(entry.path);
-          final isVideo = entry.category == 'videos';
-          final color = StorageVisualTokens.categoryColor(ctx, entry.category);
-
-          return GestureDetector(
-            onTap: () {
-              HapticUtils.selection();
-              setState(() {
-                if (selected) {
-                  _selectedFilePaths.remove(entry.path);
-                } else {
-                  _selectedFilePaths.add(entry.path);
-                }
-              });
-            },
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (!isVideo && !kIsWeb)
-                    Image.file(
-                      File(entry.path),
-                      fit: BoxFit.cover,
-                      cacheWidth: 260,
-                      errorBuilder: (_, __, ___) => Container(
-                        color: color.withValues(alpha: 0.14),
-                        child: Center(
-                          child: _iconForCategory(entry.category, color),
-                        ),
-                      ),
-                    )
-                  else
-                    Container(
-                      color: color.withValues(alpha: 0.16),
-                      child: Center(
-                        child: iconoir.PlaySolid(
-                          width: 26,
-                          height: 26,
-                          color: color,
-                        ),
-                      ),
-                    ),
-                  if (selected)
-                    Container(
-                      color: palette.primary.withValues(alpha: 0.28),
-                    ),
-                  Positioned(
-                    top: 6,
-                    right: 6,
-                    child: TheavCheckCircle(selected: selected, size: 20),
-                  ),
-                  Positioned(
-                    left: 6,
-                    bottom: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.62),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        entry.sizeHuman,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
     );
   }
 
@@ -1321,21 +1265,6 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
         ),
       ),
     );
-  }
-
-  Widget _iconForCategory(String category, Color color) {
-    switch (category) {
-      case 'photos':
-        return iconoir.MediaImage(width: 18, height: 18, color: color);
-      case 'videos':
-        return iconoir.MediaVideo(width: 18, height: 18, color: color);
-      case 'audio':
-        return iconoir.Microphone(width: 18, height: 18, color: color);
-      case 'files':
-        return iconoir.Page(width: 18, height: 18, color: color);
-      default:
-        return iconoir.Folder(width: 18, height: 18, color: color);
-    }
   }
 
   Widget _buildChatAvatar(

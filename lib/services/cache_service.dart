@@ -84,7 +84,7 @@ class CacheBreakdown {
   List<CacheCategoryInfo> get categories => [photos, videos, audio, files, other];
 }
 
-/// Metadata for a single cached file on disk (used in Large/Media/Docs tabs).
+/// Metadata for a single cached file on disk (used in Large/Media/Docs & per-chat tabs).
 class CachedFileEntry {
   final String path;
   final String fileName;
@@ -93,6 +93,14 @@ class CachedFileEntry {
   final DateTime modifiedAt;
   final String? chatId;
   final String? chatName;
+  final String? displayName;
+  final String? messageId;
+  final String? messageType;
+  final String? mediaUrl;
+  final String? thumbBase64;
+  final int? durationSeconds;
+  final String? senderName;
+  final bool isThumbnail;
 
   const CachedFileEntry({
     required this.path,
@@ -102,9 +110,24 @@ class CachedFileEntry {
     required this.modifiedAt,
     this.chatId,
     this.chatName,
+    this.displayName,
+    this.messageId,
+    this.messageType,
+    this.mediaUrl,
+    this.thumbBase64,
+    this.durationSeconds,
+    this.senderName,
+    this.isThumbnail = false,
   });
 
   String get sizeHuman => CacheService.formatBytes(sizeBytes);
+
+  /// Human-friendly name prioritizing original message filename over hashed cache name.
+  String get effectiveName {
+    final trimmed = displayName?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    return fileName;
+  }
 
   CachedFileEntry withChat(String? chatId, String? chatName) => CachedFileEntry(
         path: path,
@@ -114,10 +137,19 @@ class CachedFileEntry {
         modifiedAt: modifiedAt,
         chatId: chatId,
         chatName: chatName,
+        displayName: displayName,
+        messageId: messageId,
+        messageType: messageType,
+        mediaUrl: mediaUrl,
+        thumbBase64: thumbBase64,
+        durationSeconds: durationSeconds,
+        senderName: senderName,
+        isThumbnail: isThumbnail,
       );
 }
 
-/// Detailed per-chat local cache breakdown across categories.
+/// Detailed per-chat local cache breakdown across categories, including
+/// the resolved cached [files] for Telegram-style per-chat browsing & cleanup.
 class ChatCacheDetail {
   final String chatId;
   final String chatName;
@@ -134,6 +166,7 @@ class ChatCacheDetail {
   final int filesCount;
   final int otherBytes;
   final int otherCount;
+  final List<CachedFileEntry> files;
 
   const ChatCacheDetail({
     required this.chatId,
@@ -151,9 +184,21 @@ class ChatCacheDetail {
     this.filesCount = 0,
     this.otherBytes = 0,
     this.otherCount = 0,
+    this.files = const [],
   });
 
   String get sizeHuman => CacheService.formatBytes(totalBytes);
+
+  /// Cached files meant for user browsing (omits auxiliary video/media preview
+  /// thumbnails and raw internal cache blobs while keeping exact byte totals).
+  List<CachedFileEntry> get userVisibleFiles => files
+      .where(
+        (f) =>
+            !f.isThumbnail &&
+            !CacheService.isBrowserCachePath(f.path) &&
+            !CacheService.isStickerOrEmojiPath(f.path),
+      )
+      .toList(growable: false);
 }
 
 /// A set of byte-identical cached files detected via size + SHA-256.
@@ -231,10 +276,12 @@ class ExtendedStorageStats {
       );
 
   /// Files suitable for user-facing Large / Media / Docs explorers
-  /// (excludes cryptic internal WebView HTTP chunks and sticker/emoji engine blobs).
+  /// (excludes cryptic internal WebView HTTP chunks, sticker/emoji engine blobs,
+  /// and auxiliary video preview thumbnails).
   List<CachedFileEntry> get userVisibleFiles => allFiles
       .where(
         (f) =>
+            !f.isThumbnail &&
             !CacheService.isBrowserCachePath(f.path) &&
             !CacheService.isStickerOrEmojiPath(f.path),
       )
@@ -242,6 +289,21 @@ class ExtendedStorageStats {
 
   int get totalWithDbBytes => breakdown.totalBytes + databaseBytes;
 }
+
+typedef _FileChatMeta = ({
+  String chatId,
+  String chatType,
+  String chatName,
+  String messageType,
+  String? displayName,
+  String? messageId,
+  String? mediaUrl,
+  String? thumbBase64,
+  int? durationSeconds,
+  String? senderName,
+  DateTime? timestamp,
+  bool isThumbnail,
+});
 
 /// Service for calculating, categorizing, clearing, and auto-purging local cache.
 class CacheService {
@@ -661,7 +723,7 @@ class CacheService {
     final dirs = await _getCacheDirectories();
     final dirPaths = dirs.map((d) => d.path).toList();
     final fileToChat = (photos && videos && audio && files && other)
-        ? const <String, ({String chatId, String chatType, String chatName, String messageType})>{}
+        ? const <String, _FileChatMeta>{}
         : await _buildFileToChatIndex(cacheRoots: dirPaths);
 
     // 1. Collect files BEFORE DefaultCacheManager.emptyCache() so freed bytes
@@ -901,11 +963,20 @@ class CacheService {
           fileName: item['name'] as String,
           category: effectiveCategory,
           sizeBytes: size,
-          modifiedAt: DateTime.fromMillisecondsSinceEpoch(
-            item['mtime'] as int,
-          ),
+          modifiedAt: chatInfo?.timestamp ??
+              DateTime.fromMillisecondsSinceEpoch(
+                item['mtime'] as int,
+              ),
           chatId: chatInfo?.chatId,
           chatName: chatInfo?.chatName,
+          displayName: chatInfo?.displayName,
+          messageId: chatInfo?.messageId,
+          messageType: chatInfo?.messageType,
+          mediaUrl: chatInfo?.mediaUrl,
+          thumbBase64: chatInfo?.thumbBase64,
+          durationSeconds: chatInfo?.durationSeconds,
+          senderName: chatInfo?.senderName,
+          isThumbnail: chatInfo?.isThumbnail ?? false,
         ),
       );
     }
@@ -949,24 +1020,60 @@ class CacheService {
     );
   }
 
-  /// Resolves a map of canonical file path -> `(chatId, chatType, chatName, messageType)`
-  /// from local Drift messages so per-chat stats, categories, and TTL rules map cleanly.
-  Future<
-      Map<
-          String,
-          ({
-            String chatId,
-            String chatType,
-            String chatName,
-            String messageType,
-          })>> _buildFileToChatIndex({List<String>? cacheRoots}) async {
-    final index = <String,
-        ({
-          String chatId,
-          String chatType,
-          String chatName,
-          String messageType,
-        })>{};
+  static ({
+    String? displayName,
+    String? thumbBase64,
+    int? durationSeconds,
+    DateTime? timestamp,
+  }) _extractMessageFileMeta(DbMessage msg, {required bool isPrimary}) {
+    String? displayName = isPrimary ? msg.fileName?.trim() : null;
+    String? thumbBase64;
+    int? durationSeconds;
+    final payload = msg.mediaPayload;
+    if (isPrimary && payload != null && payload.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) {
+          if (displayName == null || displayName.isEmpty) {
+            final pName = (decoded['file_name'] ?? decoded['fileName'])
+                ?.toString()
+                .trim();
+            if (pName != null && pName.isNotEmpty) {
+              displayName = pName;
+            }
+          }
+          final rawThumb =
+              (decoded['thumb_base64'] ?? decoded['thumbBase64'])?.toString().trim();
+          if (rawThumb != null && rawThumb.isNotEmpty) {
+            thumbBase64 = rawThumb;
+          }
+          final rawDur = decoded['duration'] ?? decoded['duration_seconds'];
+          if (rawDur is num && rawDur > 0) {
+            durationSeconds = rawDur.round();
+          }
+        }
+      } catch (_) {}
+    }
+    DateTime? timestamp;
+    if (msg.createdAt.isNotEmpty) {
+      timestamp = DateTime.tryParse(msg.createdAt);
+    }
+    return (
+      displayName: (displayName != null && displayName.isNotEmpty)
+          ? displayName
+          : null,
+      thumbBase64: thumbBase64,
+      durationSeconds: durationSeconds,
+      timestamp: timestamp,
+    );
+  }
+
+  /// Resolves a map of canonical file path -> [_FileChatMeta]
+  /// from local Drift messages so per-chat stats, categories, filenames, and TTL rules map cleanly.
+  Future<Map<String, _FileChatMeta>> _buildFileToChatIndex({
+    List<String>? cacheRoots,
+  }) async {
+    final index = <String, _FileChatMeta>{};
     if (kIsWeb) return index;
     try {
       final roots = cacheRoots ??
@@ -988,7 +1095,8 @@ class CacheService {
         final urls = _extractMessageMediaUrls(msg);
         for (int i = 0; i < urls.length; i++) {
           final url = urls[i];
-          final effectiveMsgType = i == 0 ? msg.messageType : 'image';
+          final isPrimary = i == 0;
+          final effectiveMsgType = isPrimary ? msg.messageType : 'image';
           final cachedFile = await _resolveCachedFileInsideRoots(
             url,
             effectiveMsgType,
@@ -997,6 +1105,7 @@ class CacheService {
           if (cachedFile != null) {
             final canonical = _resolveCanonicalPathSync(cachedFile.path);
             final meta = chatMeta[msg.chatId] ?? (type: 'private', name: 'Чат');
+            final fileMeta = _extractMessageFileMeta(msg, isPrimary: isPrimary);
             index.putIfAbsent(
               canonical,
               () => (
@@ -1004,6 +1113,14 @@ class CacheService {
                 chatType: meta.type,
                 chatName: meta.name,
                 messageType: effectiveMsgType,
+                displayName: fileMeta.displayName,
+                messageId: msg.serverId ?? msg.localId,
+                mediaUrl: url,
+                thumbBase64: fileMeta.thumbBase64,
+                durationSeconds: fileMeta.durationSeconds,
+                senderName: msg.senderName,
+                timestamp: fileMeta.timestamp,
+                isThumbnail: !isPrimary,
               ),
             );
           }
@@ -1015,7 +1132,8 @@ class CacheService {
     return index;
   }
 
-  /// Per-chat local cache breakdown across all 5 categories.
+  /// Per-chat local cache breakdown across all 5 categories, including resolved
+  /// per-chat cached file entries for Telegram-style media & file inspection.
   Future<List<ChatCacheDetail>> getDetailedChatCacheStats() async {
     if (kIsWeb) return const <ChatCacheDetail>[];
     try {
@@ -1035,12 +1153,14 @@ class CacheService {
       final messages = await db.getMessagesWithFiles();
       final seenChatFiles = <String, Set<String>>{};
       final acc = <String, Map<String, int>>{};
+      final chatFiles = <String, List<CachedFileEntry>>{};
 
       for (final msg in messages) {
         final urls = _extractMessageMediaUrls(msg);
         for (int i = 0; i < urls.length; i++) {
           final url = urls[i];
-          final effectiveMsgType = i == 0 ? msg.messageType : 'image';
+          final isPrimary = i == 0;
+          final effectiveMsgType = isPrimary ? msg.messageType : 'image';
           final cachedFile = await _resolveCachedFileInsideRoots(
             url,
             effectiveMsgType,
@@ -1052,12 +1172,17 @@ class CacheService {
           if (!seen.add(canonical)) continue;
 
           int len = 0;
+          DateTime mtime = DateTime.now();
           try {
-            len = cachedFile.lengthSync();
+            final st = cachedFile.statSync();
+            len = st.size;
+            mtime = st.modified;
           } catch (_) {}
           if (len <= 0) continue;
 
           final cat = _resolveEffectiveCategory(canonical, effectiveMsgType);
+          final meta = chatMeta[msg.chatId] ?? (type: 'private', name: 'Чат');
+          final fileMeta = _extractMessageFileMeta(msg, isPrimary: isPrimary);
           final bucket = acc.putIfAbsent(
             msg.chatId,
             () => {
@@ -1079,6 +1204,26 @@ class CacheService {
           bucket['count'] = bucket['count']! + 1;
           bucket['${cat}B'] = bucket['${cat}B']! + len;
           bucket['${cat}C'] = bucket['${cat}C']! + 1;
+
+          chatFiles.putIfAbsent(msg.chatId, () => <CachedFileEntry>[]).add(
+                CachedFileEntry(
+                  path: canonical,
+                  fileName: p.basename(canonical),
+                  category: cat,
+                  sizeBytes: len,
+                  modifiedAt: fileMeta.timestamp ?? mtime,
+                  chatId: msg.chatId,
+                  chatName: meta.name,
+                  displayName: fileMeta.displayName,
+                  messageId: msg.serverId ?? msg.localId,
+                  messageType: effectiveMsgType,
+                  mediaUrl: url,
+                  thumbBase64: fileMeta.thumbBase64,
+                  durationSeconds: fileMeta.durationSeconds,
+                  senderName: msg.senderName,
+                  isThumbnail: !isPrimary,
+                ),
+              );
         }
       }
 
@@ -1087,6 +1232,8 @@ class CacheService {
         final b = entry.value;
         if ((b['total'] ?? 0) <= 0) continue;
         final meta = chatMeta[entry.key] ?? (type: 'private', name: 'Чат');
+        final filesList = chatFiles[entry.key] ?? const <CachedFileEntry>[];
+        filesList.sort((a, b) => b.sizeBytes.compareTo(a.sizeBytes));
         result.add(
           ChatCacheDetail(
             chatId: entry.key,
@@ -1104,6 +1251,7 @@ class CacheService {
             filesCount: b['filesC']!,
             otherBytes: b['otherB']!,
             otherCount: b['otherC']!,
+            files: filesList,
           ),
         );
       }
@@ -1312,7 +1460,7 @@ class CacheService {
     }
 
     final fileToChat = dirPathsOverride != null
-        ? const <String, ({String chatId, String chatType, String chatName, String messageType})>{}
+        ? const <String, _FileChatMeta>{}
         : await _buildFileToChatIndex();
 
     final now = DateTime.now();
@@ -1586,7 +1734,7 @@ class CacheService {
 
     final fileToChat = hasGranularRules
         ? await _buildFileToChatIndex()
-        : const <String, ({String chatId, String chatType, String chatName, String messageType})>{};
+        : const <String, _FileChatMeta>{};
 
     final files = await _collectCacheFiles();
     final now = DateTime.now();

@@ -1849,7 +1849,7 @@
   "storage_cloud_note": "Tutti i file multimediali rimarranno nel cloud di Theaver e potranno essere scaricati di nuovo in qualsiasi momento.",
   "storage_compress_images": "Comprimi immagini",
   "storage_compress_images_desc": "Riduci la qualità delle immagini prima dell'invio",
-  "storage_deselect_all": "Deseleziona tutto",
+  "storage_deselect_all": "Deseleziona",
   "storage_device_cache": "Cache del dispositivo",
   "storage_device_cache_desc": "File multimediali temporanei salvati sul dispositivo",
   "storage_download_path": "Percorso di download",
@@ -2544,5 +2544,12 @@
   "storage_network_reset_title": "Azzerare le statistiche?",
   "storage_network_reset_confirm": "Tutti i contatori di traffico e risparmio su questo dispositivo verranno azzerati.",
   "storage_network_reset_btn": "Azzera",
-  "storage_network_reset_done": "Statistiche di rete azzerate"
+  "storage_network_reset_done": "Statistiche di rete azzerate",
+  "storage_sort_by_size": "Per dimensione",
+  "storage_sort_by_date": "Per data",
+  "storage_voice_message": "Messaggio vocale",
+  "storage_no_cached_audio": "Nessun audio o vocale in cache",
+  "storage_chat_cache_empty": "La cache di questa chat è vuota",
+  "storage_file_not_found": "File già eliminato",
+  "storage_open_file_error": "Impossibile aprire il file"
 }
