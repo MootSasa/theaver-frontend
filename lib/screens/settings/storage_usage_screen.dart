@@ -96,6 +96,12 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
             provider.loadAll(skipNetworkLoad: widget.skipNetworkLoad);
           }
         });
+      } else if (provider.hasLoaded) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            provider.refreshIfLoaded(refreshCloud: !widget.skipNetworkLoad);
+          }
+        });
       }
     }
   }
@@ -599,7 +605,7 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
             child: Stack(
               children: [
                 ListView(
-                  physics: const ClampingScrollPhysics(),
+                  physics: TheavScrollBehavior.settingsPhysicsOf(context),
                   padding: EdgeInsets.only(top: topClearance, bottom: 44),
                   children: [
                     // Device / Cloud segmented switcher
@@ -1070,12 +1076,12 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
         switch (_bottomTab) {
           'large' => _buildFilesListGroup(
               context,
-              provider.localStats.allFiles.take(40).toList(),
+              provider.localStats.userVisibleFiles.take(40).toList(),
               l10n,
             ),
           'media' => _buildMediaGrid(
               context,
-              provider.localStats.allFiles
+              provider.localStats.userVisibleFiles
                   .where((f) => f.category == 'photos' || f.category == 'videos')
                   .take(60)
                   .toList(),
@@ -1083,7 +1089,7 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
             ),
           'docs' => _buildFilesListGroup(
               context,
-              provider.localStats.allFiles
+              provider.localStats.userVisibleFiles
                   .where((f) => f.category == 'files' || f.category == 'audio')
                   .take(40)
                   .toList(),

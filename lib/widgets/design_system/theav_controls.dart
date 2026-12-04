@@ -56,16 +56,19 @@ class TheavSegmentedControl<T> extends StatelessWidget {
     if (expand || options.isEmpty) {
       return usableMax;
     }
+    final bool denseSegments = options.length >= 4;
+    final double fontSize = denseSegments ? 13.0 : 14.0;
+    final double basePad = denseSegments ? 16.0 : 24.0;
     final TextDirection textDirection = Directionality.of(context);
     final TextScaler textScaler = MediaQuery.textScalerOf(context);
     final String? fontFamily = Theme.of(context).textTheme.titleMedium?.fontFamily;
     final TextStyle measureStyle = TextStyle(
       fontFamily: fontFamily,
-      fontSize: 14.0,
+      fontSize: fontSize,
       fontWeight: FontWeight.w700,
     );
 
-    double maxCellWidth = 0.0;
+    double totalNatural = 0.0;
     for (final opt in options) {
       final TextPainter painter = TextPainter(
         text: TextSpan(text: opt.label, style: measureStyle),
@@ -73,22 +76,77 @@ class TheavSegmentedControl<T> extends StatelessWidget {
         textDirection: textDirection,
         textScaler: textScaler,
       )..layout();
-      final double cellW =
-          painter.width.ceilToDouble() + (opt.icon != null ? 22.0 : 0.0) + 28.0;
-      if (cellW > maxCellWidth) {
-        maxCellWidth = cellW;
-      }
+      final double cellW = math.max(
+        40.0,
+        painter.width.ceilToDouble() + (opt.icon != null ? 21.0 : 0.0) + basePad,
+      );
+      totalNatural += cellW;
     }
 
-    final double idealWidth = (maxCellWidth * options.length) + 6.0;
+    final double idealWidth = totalNatural + 6.0;
     final double minCompact = math.min(140.0, maxWidth);
     return idealWidth.clamp(minCompact, usableMax).toDouble();
+  }
+
+  /// Measures each option's natural label+icon width and computes proportional
+  /// slot widths summing to [innerWidth], giving equal visual breathing room
+  /// around every label so the selection pill hugs the active option cleanly
+  /// without overlapping adjacent labels.
+  List<double> _computeSlotWidths(
+    BuildContext context,
+    double innerWidth, {
+    required double fontSize,
+  }) {
+    final int n = options.length;
+    if (n == 0 || innerWidth <= 0) return const <double>[];
+    if (n == 1) return <double>[innerWidth];
+
+    final TextDirection textDirection = Directionality.of(context);
+    final TextScaler textScaler = MediaQuery.textScalerOf(context);
+    final String? fontFamily = Theme.of(context).textTheme.titleMedium?.fontFamily;
+    final TextStyle measureStyle = TextStyle(
+      fontFamily: fontFamily,
+      fontSize: fontSize,
+      fontWeight: FontWeight.w700,
+    );
+
+    final double basePad = n >= 4 ? 14.0 : 20.0;
+    final natural = <double>[];
+    double totalNatural = 0.0;
+    for (final opt in options) {
+      final painter = TextPainter(
+        text: TextSpan(text: opt.label, style: measureStyle),
+        maxLines: 1,
+        textDirection: textDirection,
+        textScaler: textScaler,
+      )..layout();
+      final double iconW = opt.icon != null ? 21.0 : 0.0;
+      final double w = math.max(
+        36.0,
+        painter.width.ceilToDouble() + iconW + basePad,
+      );
+      natural.add(w);
+      totalNatural += w;
+    }
+
+    if (totalNatural <= 0) {
+      return List<double>.filled(n, innerWidth / n);
+    }
+
+    if (totalNatural <= innerWidth) {
+      final double extraPerTab = (innerWidth - totalNatural) / n;
+      return [for (final w in natural) w + extraPerTab];
+    }
+
+    final double scale = innerWidth / totalNatural;
+    return [for (final w in natural) w * scale];
   }
 
   Widget _buildSegmentRow(
     TheavPalette palette, {
     required double pad,
     required double cellH,
+    required List<double> slotWidths,
   }) {
     final int selectedIdx = _selectedIndex();
     final bool denseSegments = options.length >= 4;
@@ -100,7 +158,9 @@ class TheavSegmentedControl<T> extends StatelessWidget {
       child: Row(
         children: [
           for (int i = 0; i < options.length; i++)
-            Expanded(
+            SizedBox(
+              width: i < slotWidths.length ? slotWidths[i] : null,
+              height: cellH,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
@@ -109,48 +169,45 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                     onChanged(options[i].value);
                   }
                 },
-                child: SizedBox(
-                  height: cellH,
-                  child: Center(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: hPad),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          if (options[i].icon != null) ...[
-                            IconTheme(
-                              data: IconThemeData(
-                                size: 16,
-                                color: i == selectedIdx
-                                    ? palette.primary
-                                    : palette.subtext,
-                              ),
-                              child: options[i].icon!,
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: hPad),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (options[i].icon != null) ...[
+                          IconTheme(
+                            data: IconThemeData(
+                              size: 16,
+                              color: i == selectedIdx
+                                  ? palette.primary
+                                  : palette.subtext,
                             ),
-                            const SizedBox(width: 5),
-                          ],
-                          Flexible(
-                            child: AnimatedDefaultTextStyle(
-                              duration: const Duration(milliseconds: 160),
-                              style: TextStyle(
-                                color: i == selectedIdx
-                                    ? palette.onSurface
-                                    : palette.subtext,
-                                fontSize: fontSize,
-                                fontWeight: i == selectedIdx
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                              ),
-                              child: Text(
-                                options[i].label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                            child: options[i].icon!,
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        Flexible(
+                          child: AnimatedDefaultTextStyle(
+                            duration: const Duration(milliseconds: 160),
+                            style: TextStyle(
+                              color: i == selectedIdx
+                                  ? palette.onSurface
+                                  : palette.subtext,
+                              fontSize: fontSize,
+                              fontWeight: i == selectedIdx
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                            child: Text(
+                              options[i].label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -183,12 +240,25 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                   ? constraints.maxWidth
                   : 280.0;
               final double barW = _measureCompactWidth(context, availW);
-              final double cellH = math.max(12.0, height - 6.0);
-              final double pillW = math.max(12.0, (barW - 6.0) / n);
+              const double itemPad = 3.0;
+              final double innerW = math.max(12.0, barW - itemPad * 2);
+              final bool denseSegments = n >= 4;
+              final double labelFontSize = denseSegments ? 12.5 : 13.5;
+              final double underGlassFontSize = denseSegments ? 13.0 : 14.0;
+              final List<double> slotWidths = _computeSlotWidths(
+                context,
+                innerW,
+                fontSize: underGlassFontSize,
+              );
+              final double cellH = math.max(12.0, height - itemPad * 2);
+              final double activePillW = slotWidths.isNotEmpty
+                  ? slotWidths[activeIdx.clamp(0, slotWidths.length - 1)]
+                  : math.max(12.0, innerW / n);
               final double sideRoom = (availW - barW) * 0.5 + 20.0;
-              final double maxLiftedW = pillW + 2.0 * sideRoom;
-              final double maxGrowH = (maxLiftedW * (cellH / pillW)) - height;
-              final double effectiveGrowHeight = maxGrowH.clamp(2.5, 7.0);
+              final double maxLiftedW = activePillW + 2.0 * sideRoom;
+              final double maxGrowH =
+                  (maxLiftedW * (cellH / math.max(12.0, activePillW))) - height;
+              final double effectiveGrowHeight = maxGrowH.clamp(2.5, 6.0);
 
               final barStyle = style.glassProvider!.createStyle(
                 context: context,
@@ -214,7 +284,9 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                       iconBuilder: (_, __) => const SizedBox.shrink(),
                       labelBuilder: (ctx, meta) => Center(
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: denseSegments ? 4 : 6,
+                          ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             mainAxisAlignment: MainAxisAlignment.center,
@@ -257,7 +329,8 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                 height: height,
                 alignment: Alignment.center,
                 margin: EdgeInsets.zero,
-                itemPadding: 3,
+                itemPadding: itemPad,
+                itemWidths: slotWidths,
                 swell: null,
                 style: barStyle,
                 itemStyle: LiquidGlassTabItemStyle(
@@ -266,8 +339,8 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                   iconSize: 0,
                   underGlassIconSize: 0,
                   iconLabelGap: 0,
-                  labelFontSize: 13.5,
-                  underGlassLabelFontSize: 14.0,
+                  labelFontSize: labelFontSize,
+                  underGlassLabelFontSize: underGlassFontSize,
                   selectedFontWeight: FontWeight.w700,
                   unselectedFontWeight: FontWeight.w600,
                 ),
@@ -275,6 +348,8 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                   mode: LiquidGlassPillMode.both,
                   show: true,
                   animated: true,
+                  widthFactor: 1.0,
+                  confineToBar: true,
                   growHeight: style.isLite ? 0.0 : effectiveGrowHeight,
                   rest: LiquidGlassStyle(
                     shape: const LiquidGlassShape.continuousRoundedRectangle(
@@ -320,8 +395,6 @@ class TheavSegmentedControl<T> extends StatelessWidget {
     );
     }
 
-    final double alignmentX =
-        n <= 1 ? 0.0 : -1.0 + (2.0 * activeIdx / (n - 1));
     const double mattePad = 3.0;
     return SwipeBackBlocker(
       child: Padding(
@@ -337,6 +410,42 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                   : 280.0;
               final double barW =
                   expand ? availW : _measureCompactWidth(context, availW);
+              final double innerW = math.max(12.0, barW - mattePad * 2);
+              final double cellH = math.max(12.0, height - mattePad * 2);
+              final bool denseSegments = n >= 4;
+              final List<double> slotWidths = _computeSlotWidths(
+                context,
+                innerW,
+                fontSize: denseSegments ? 12.5 : 13.5,
+              );
+              final slotLefts = <double>[];
+              double cursorX = 0.0;
+              for (final w in slotWidths) {
+                slotLefts.add(cursorX);
+                cursorX += w;
+              }
+              ({double left, double width}) interpolatePill(double frac) {
+                if (slotWidths.isEmpty) {
+                  return (left: 0.0, width: innerW);
+                }
+                if (slotWidths.length == 1) {
+                  return (left: 0.0, width: slotWidths.first);
+                }
+                final last = slotWidths.length - 1;
+                final clamped = frac.clamp(0.0, last.toDouble());
+                final i0 = clamped.floor().clamp(0, last);
+                final i1 = (i0 + 1).clamp(0, last);
+                final t = clamped - i0;
+                final w = slotWidths[i0] + (slotWidths[i1] - slotWidths[i0]) * t;
+                final c0 = slotLefts[i0] + slotWidths[i0] / 2;
+                final c1 = slotLefts[i1] + slotWidths[i1] / 2;
+                final center = c0 + (c1 - c0) * t;
+                return (
+                  left: (center - w / 2).clamp(0.0, math.max(0.0, innerW - w)),
+                  width: w.clamp(12.0, innerW),
+                );
+              }
+
               return Center(
                 child: SizedBox(
                   width: barW,
@@ -351,32 +460,35 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                         Padding(
                           padding: const EdgeInsets.all(mattePad),
                           child: SingleMotionBuilder(
-                            value: alignmentX,
+                            value: activeIdx.toDouble(),
                             motion: const Motion.snappySpring(snapToEnd: true),
-                            builder: (context, animX, pill) => Align(
-                              alignment:
-                                  Alignment(animX.clamp(-1.15, 1.15), 0.0),
-                              child: pill,
-                            ),
-                            child: FractionallySizedBox(
-                              widthFactor: 1.0 / n,
-                              heightFactor: 1.0,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: palette.surface,
-                                  borderRadius: BorderRadius.circular(
-                                    (height - mattePad * 2) / 2,
+                            builder: (context, animFrac, pill) {
+                              final rect = interpolatePill(animFrac);
+                              return Stack(
+                                children: [
+                                  Positioned(
+                                    left: rect.left,
+                                    top: 0,
+                                    bottom: 0,
+                                    width: rect.width,
+                                    child: pill!,
                                   ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: style.isDark ? 0.24 : 0.07,
-                                      ),
-                                      blurRadius: 6,
-                                      offset: const Offset(0, 1.5),
+                                ],
+                              );
+                            },
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: palette.surface,
+                                borderRadius: BorderRadius.circular(cellH / 2),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(
+                                      alpha: style.isDark ? 0.24 : 0.07,
                                     ),
-                                  ],
-                                ),
+                                    blurRadius: 6,
+                                    offset: const Offset(0, 1.5),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
@@ -384,7 +496,8 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                         _buildSegmentRow(
                           palette,
                           pad: mattePad,
-                          cellH: math.max(12.0, height - mattePad * 2),
+                          cellH: cellH,
+                          slotWidths: slotWidths,
                         ),
                       ],
                     ),

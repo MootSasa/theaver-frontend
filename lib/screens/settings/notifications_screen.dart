@@ -342,7 +342,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
             showDelay: Duration.zero,
             skeleton: TheavNotificationsHubSkeleton(topPadding: topClearance),
             child: ListView(
-              physics: const ClampingScrollPhysics(),
+              physics: TheavScrollBehavior.settingsPhysicsOf(context),
               padding: EdgeInsets.only(top: topClearance, bottom: 36),
               children: [
                 NotificationStatusHeader(

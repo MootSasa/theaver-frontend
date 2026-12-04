@@ -66,6 +66,7 @@ class LiquidGlassTabBarShell extends StatelessWidget {
                 onChanged: onChanged,
                 cellHeight: layout.cellHeight,
                 pillWidth: layout.restPillWidth,
+                itemWidths: layout.itemWidths,
               ),
             ),
           ),

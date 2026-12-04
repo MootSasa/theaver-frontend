@@ -15,6 +15,7 @@ export 'theav_floating_pill_button.dart';
 export 'theav_inset_group.dart';
 export 'theav_morph_menu.dart';
 export 'theav_overlays.dart';
+export 'theav_scroll_behavior.dart';
 export 'theav_skeleton_adapter.dart';
 
 /// Forces a subtree (and modals opened from it when propagated) to render with

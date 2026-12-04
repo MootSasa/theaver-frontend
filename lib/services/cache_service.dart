@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:crypto/crypto.dart';
@@ -15,6 +16,7 @@ import 'database/app_database.dart';
 import 'emoji_effect_cache_service.dart';
 import 'media_cache_manager.dart';
 import 'settings_service.dart';
+import 'sticker_service.dart';
 
 /// Representation of a single media category in cache
 class CacheCategoryInfo {
@@ -228,6 +230,16 @@ class ExtendedStorageStats {
         breakdown: CacheBreakdown.empty(),
       );
 
+  /// Files suitable for user-facing Large / Media / Docs explorers
+  /// (excludes cryptic internal WebView HTTP chunks and sticker/emoji engine blobs).
+  List<CachedFileEntry> get userVisibleFiles => allFiles
+      .where(
+        (f) =>
+            !CacheService.isBrowserCachePath(f.path) &&
+            !CacheService.isStickerOrEmojiPath(f.path),
+      )
+      .toList(growable: false);
+
   int get totalWithDbBytes => breakdown.totalBytes + databaseBytes;
 }
 
@@ -251,11 +263,105 @@ class CacheService {
     '.zip', '.rar', '.7z', '.tar', '.gz', '.txt', '.json', '.csv'
   };
 
+  /// Resolves symlinks (e.g. Android `/data/data` vs `/data/user/0`) so identical
+  /// physical files/directories are never double-counted.
+  static String _resolveCanonicalPathSync(String rawPath, {bool isDirectory = false}) {
+    final normalized = p.canonicalize(rawPath);
+    try {
+      if (isDirectory) {
+        final d = Directory(normalized);
+        if (d.existsSync()) {
+          return p.canonicalize(d.resolveSymbolicLinksSync());
+        }
+      } else {
+        final f = File(normalized);
+        if (f.existsSync()) {
+          return p.canonicalize(f.resolveSymbolicLinksSync());
+        }
+      }
+    } catch (_) {}
+    return normalized;
+  }
+
+  /// True for internal OS/engine/metadata files inside cache directories that
+  /// should never be counted as clearable user cache or deleted selectively.
+  static bool shouldIgnoreCacheFile(String filePath) {
+    final lowerPath = filePath.replaceAll('\\', '/').toLowerCase();
+    final fileName = p.basename(lowerPath);
+
+    // Protect SQLite databases, WAL, journals, and lock files
+    if (fileName.endsWith('.db') ||
+        fileName.endsWith('.sqlite') ||
+        fileName.endsWith('.db-wal') ||
+        fileName.endsWith('.db-shm') ||
+        fileName.endsWith('.db-journal') ||
+        fileName.endsWith('-journal') ||
+        fileName.endsWith('.lock') ||
+        fileName.endsWith('.lck')) {
+      return true;
+    }
+
+    // Protect MediaCacheManager's own extension-alias index and in-flight partials
+    if (fileName == 'local_aliases.json' ||
+        fileName.endsWith('.tmp') ||
+        fileName.endsWith('.seed_tmp')) {
+      return true;
+    }
+
+    // Ignore OS / GPU driver / runtime shader caches that Android/Flutter
+    // immediately recreates on the next frame (prevents phantom residual cache)
+    if (fileName.contains('shaders_cache') ||
+        fileName.contains('shader_cache') ||
+        fileName.contains('renderscript.cache') ||
+        fileName.startsWith('profileinstaller') ||
+        fileName.startsWith('persisted_installation') ||
+        fileName.startsWith('firebase-heartbeat')) {
+      return true;
+    }
+
+    if (lowerPath.contains('/code_cache/') ||
+        lowerPath.contains('/androidx.work/')) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /// True when [filePath] belongs to sticker, animated emoji, or dice caches.
+  static bool isStickerOrEmojiPath(String filePath) {
+    final lower = filePath.replaceAll('\\', '/').toLowerCase();
+    return lower.contains('emoji_effects') ||
+        lower.contains('animated_emojis') ||
+        lower.contains('static_emojis') ||
+        lower.contains('dice_cache') ||
+        lower.contains('sticker_lottie_cache') ||
+        lower.contains('sticker_raster_cache');
+  }
+
+  /// True when [filePath] belongs to the in-app WebView HTTP/GPU/code cache.
+  static bool isBrowserCachePath(String filePath) {
+    final lower = filePath.replaceAll('\\', '/').toLowerCase();
+    return lower.contains('webview') ||
+        lower.contains('org.chromium') ||
+        lower.contains('ebwebview') ||
+        lower.contains('httpcache') ||
+        lower.contains('http cache') ||
+        lower.contains('/gpucache/') ||
+        lower.contains('/code cache/');
+  }
+
+  static bool _isPathWithinAny(String canonicalPath, List<String> roots) {
+    for (final root in roots) {
+      if (canonicalPath == root || p.isWithin(root, canonicalPath)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Categorize file by its extension or path
   static String categorizeFile(String filePath) {
-    if (filePath.contains('emoji_effects') ||
-        filePath.contains('animated_emojis') ||
-        filePath.contains('static_emojis')) {
+    if (isStickerOrEmojiPath(filePath) || isBrowserCachePath(filePath)) {
       return 'other';
     }
     final ext = p.extension(filePath).toLowerCase();
@@ -282,29 +388,39 @@ class CacheService {
   }
 
   /// Get directories that contain temporary / app-private cache data.
+  /// Resolves symlinks and prunes nested duplicates so no file is counted twice.
   /// Never touches user Documents or Downloads folders on desktop OSes.
   Future<List<Directory>> _getCacheDirectories() async {
     if (kIsWeb) return <Directory>[];
-    final dirs = <Directory>[];
-    final seenDirPaths = <String>{};
+    final canonicalRoots = <String>[];
 
-    void addUniqueDir(Directory dir) {
-      final norm = p.canonicalize(dir.path);
-      if (seenDirPaths.add(norm)) {
-        dirs.add(dir);
-      }
+    void addCandidate(Directory dir, {bool mustExist = false}) {
+      try {
+        if (mustExist && !dir.existsSync()) return;
+        final resolved = _resolveCanonicalPathSync(dir.path, isDirectory: true);
+        // Skip if identical to or already contained inside an existing root
+        for (final existing in canonicalRoots) {
+          if (resolved == existing || p.isWithin(existing, resolved)) {
+            return;
+          }
+        }
+        // Remove any previously added roots that are children of this broader root
+        canonicalRoots.removeWhere((existing) => p.isWithin(resolved, existing));
+        canonicalRoots.add(resolved);
+      } catch (_) {}
     }
 
+    Directory? appCacheDir;
     try {
       final tempDir = await getTemporaryDirectory();
-      addUniqueDir(tempDir);
+      addCandidate(tempDir);
     } catch (e) {
       debugPrint('CacheService: getTemporaryDirectory error: $e');
     }
 
     try {
-      final appCacheDir = await getApplicationCacheDirectory();
-      addUniqueDir(appCacheDir);
+      appCacheDir = await getApplicationCacheDirectory();
+      addCandidate(appCacheDir);
     } catch (e) {
       debugPrint('CacheService: getApplicationCacheDirectory error: $e');
     }
@@ -314,17 +430,54 @@ class CacheService {
         final extCacheDirs = await getExternalCacheDirectories();
         if (extCacheDirs != null) {
           for (final d in extCacheDirs) {
-            if (await d.exists()) {
-              addUniqueDir(d);
-            }
+            addCandidate(d, mustExist: true);
           }
         }
       } catch (e) {
         debugPrint('CacheService: getExternalCacheDirectories error: $e');
       }
+
+      // Android WebView caches inside `<dataDir>/app_webview/Default/{Cache,Code Cache,GPUCache}`
+      // (strictly cache subdirs only — never Cookies, Local Storage, or Databases).
+      if (appCacheDir != null) {
+        final appDataDir = appCacheDir.parent;
+        for (final rel in const [
+          'app_webview/Default/Cache',
+          'app_webview/Default/Code Cache',
+          'app_webview/Default/GPUCache',
+        ]) {
+          addCandidate(
+            Directory(p.join(appDataDir.path, rel)),
+            mustExist: true,
+          );
+        }
+      }
     }
 
-    return dirs;
+    // StickerService disk caches live in ApplicationSupportDirectory
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      for (final folder in const [
+        'sticker_lottie_cache',
+        'sticker_raster_cache_v2',
+      ]) {
+        addCandidate(
+          Directory(p.join(supportDir.path, folder)),
+          mustExist: true,
+        );
+      }
+    } catch (_) {}
+
+    // Legacy media cache folder from earlier versions (only `theaver_media` subfolder)
+    try {
+      final docsDir = await getApplicationDocumentsDirectory();
+      addCandidate(
+        Directory(p.join(docsDir.path, 'theaver_media')),
+        mustExist: true,
+      );
+    } catch (_) {}
+
+    return [for (final root in canonicalRoots) Directory(root)];
   }
 
   static List<String> _collectCacheFilePathsSync(List<String> dirPaths) {
@@ -338,16 +491,10 @@ class CacheService {
         final entities = dir.listSync(recursive: true, followLinks: false);
         for (final entity in entities) {
           if (entity is File) {
-            final fileName = p.basename(entity.path);
-            // Protect critical app databases, WAL, and preferences
-            if (fileName.endsWith('.db') ||
-                fileName.endsWith('.sqlite') ||
-                fileName.endsWith('.db-wal') ||
-                fileName.endsWith('.db-shm') ||
-                fileName.endsWith('.db-journal')) {
+            if (shouldIgnoreCacheFile(entity.path)) {
               continue;
             }
-            final canonicalPath = p.canonicalize(entity.path);
+            final canonicalPath = _resolveCanonicalPathSync(entity.path);
             if (seenFilePaths.add(canonicalPath)) {
               paths.add(canonicalPath);
             }
@@ -357,62 +504,6 @@ class CacheService {
     }
 
     return paths;
-  }
-
-  static Map<String, int> _computeCacheStatsSync(List<String> dirPaths) {
-    var photosBytes = 0;
-    var photosCount = 0;
-    var videosBytes = 0;
-    var videosCount = 0;
-    var audioBytes = 0;
-    var audioCount = 0;
-    var filesBytes = 0;
-    var filesCount = 0;
-    var otherBytes = 0;
-    var otherCount = 0;
-
-    final filePaths = _collectCacheFilePathsSync(dirPaths);
-    for (final filePath in filePaths) {
-      try {
-        final len = File(filePath).lengthSync();
-        final category = categorizeFile(filePath);
-        switch (category) {
-          case 'photos':
-            photosBytes += len;
-            photosCount++;
-            break;
-          case 'videos':
-            videosBytes += len;
-            videosCount++;
-            break;
-          case 'audio':
-            audioBytes += len;
-            audioCount++;
-            break;
-          case 'files':
-            filesBytes += len;
-            filesCount++;
-            break;
-          default:
-            otherBytes += len;
-            otherCount++;
-            break;
-        }
-      } catch (_) {}
-    }
-
-    return {
-      'photosBytes': photosBytes,
-      'photosCount': photosCount,
-      'videosBytes': videosBytes,
-      'videosCount': videosCount,
-      'audioBytes': audioBytes,
-      'audioCount': audioCount,
-      'filesBytes': filesBytes,
-      'filesCount': filesCount,
-      'otherBytes': otherBytes,
-      'otherCount': otherCount,
-    };
   }
 
   /// Recursively collect all unique regular files from cache directories
@@ -427,157 +518,125 @@ class CacheService {
   }
 
   /// Calculate live device cache breakdown inside a background isolate.
+  /// Delegates to [getExtendedStorageStats] so all callers see identical numbers.
   Future<CacheBreakdown> getCacheStats() async {
     if (kIsWeb) return CacheBreakdown.empty();
+    final extended = await getExtendedStorageStats();
+    return extended.breakdown;
+  }
 
-    final dirs = await _getCacheDirectories();
-    final dirPaths = dirs.map((d) => d.path).toList();
-    if (dirPaths.isEmpty) return CacheBreakdown.empty();
+  /// Extracts optional thumbnail URLs embedded in [mediaPayload] JSON.
+  static List<String> _extractMessageMediaUrls(DbMessage msg) {
+    final urls = <String>[];
+    final primary = msg.fileUrl?.trim();
+    if (primary != null && primary.isNotEmpty) {
+      urls.add(primary);
+    }
+    final payload = msg.mediaPayload;
+    if (payload != null && payload.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(payload);
+        if (decoded is Map) {
+          for (final key in const ['thumbnail_url', 'thumb_url', 'preview_url']) {
+            final val = decoded[key]?.toString().trim();
+            if (val != null && val.isNotEmpty && !urls.contains(val)) {
+              urls.add(val);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    return urls;
+  }
 
-    final raw = await Isolate.run(() => _computeCacheStatsSync(dirPaths));
-    final photosBytes = raw['photosBytes'] ?? 0;
-    final videosBytes = raw['videosBytes'] ?? 0;
-    final audioBytes = raw['audioBytes'] ?? 0;
-    final filesBytes = raw['filesBytes'] ?? 0;
-    final otherBytes = raw['otherBytes'] ?? 0;
-    final total =
-        photosBytes + videosBytes + audioBytes + filesBytes + otherBytes;
+  /// Resolves a single media URL to an on-disk cached [File] strictly inside
+  /// [cacheRoots] so user Gallery / DCIM paths can never inflate chat cache stats.
+  Future<File?> _resolveCachedFileInsideRoots(
+    String rawUrl,
+    String messageType,
+    List<String> cacheRoots,
+  ) async {
+    if (rawUrl.isEmpty || cacheRoots.isEmpty) return null;
+    final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
 
-    return CacheBreakdown(
-      totalBytes: total,
-      photos: CacheCategoryInfo(
-        key: 'photos',
-        sizeBytes: photosBytes,
-        fileCount: raw['photosCount'] ?? 0,
-      ),
-      videos: CacheCategoryInfo(
-        key: 'videos',
-        sizeBytes: videosBytes,
-        fileCount: raw['videosCount'] ?? 0,
-      ),
-      audio: CacheCategoryInfo(
-        key: 'audio',
-        sizeBytes: audioBytes,
-        fileCount: raw['audioCount'] ?? 0,
-      ),
-      files: CacheCategoryInfo(
-        key: 'files',
-        sizeBytes: filesBytes,
-        fileCount: raw['filesCount'] ?? 0,
-      ),
-      other: CacheCategoryInfo(
-        key: 'other',
-        sizeBytes: otherBytes,
-        fileCount: raw['otherCount'] ?? 0,
-      ),
+    Future<File?> acceptIfInCache(File? candidate) async {
+      if (candidate == null) return null;
+      try {
+        if (!candidate.existsSync()) return null;
+        if (shouldIgnoreCacheFile(candidate.path)) return null;
+        final canonical = _resolveCanonicalPathSync(candidate.path);
+        if (_isPathWithinAny(canonical, cacheRoots) && candidate.lengthSync() > 0) {
+          return File(canonical);
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    // 1. Primary MediaCacheManager cache (`theaver_media`)
+    final mediaFile = await acceptIfInCache(
+      await MediaCacheManager.instance.getCachedFile(rawUrl) ??
+          (resolvedUrl != rawUrl
+              ? await MediaCacheManager.instance.getCachedFile(resolvedUrl)
+              : null),
     );
+    if (mediaFile != null) return mediaFile;
+
+    // 2. StickerService dedicated disk caches (`sticker_lottie_cache`, `sticker_raster_cache_v2`)
+    if (messageType.toLowerCase() == 'sticker') {
+      final stickerFile = await acceptIfInCache(
+        await StickerService.instance.getCachedStickerDiskFile(rawUrl) ??
+            (resolvedUrl != rawUrl
+                ? await StickerService.instance.getCachedStickerDiskFile(resolvedUrl)
+                : null),
+      );
+      if (stickerFile != null) return stickerFile;
+    }
+
+    // 3. DefaultCacheManager (`CachedNetworkImage` / `libCachedImageData`)
+    // Always check `AppConfig.cacheKeyForUrl(resolvedUrl)` first since presigned
+    // S3/SeaweedFS query params are stripped when saving cache keys!
+    try {
+      final stableKey = AppConfig.cacheKeyForUrl(resolvedUrl);
+      final keysToTry = <String>{
+        if (stableKey != null && stableKey.isNotEmpty) stableKey,
+        resolvedUrl,
+        rawUrl,
+      };
+      for (final k in keysToTry) {
+        final info = await DefaultCacheManager().getFileFromCache(k);
+        final accepted = await acceptIfInCache(info?.file);
+        if (accepted != null) return accepted;
+      }
+    } catch (_) {}
+
+    return null;
   }
 
   /// Calculate local disk cache breakdown by chat using local SQLite database + disk cache files
   Future<List<ChatCacheInfo>> getLocalChatCacheStats() async {
-    if (kIsWeb) return <ChatCacheInfo>[];
-    try {
-      final db = AppDatabase();
-      final chats = await db.getChats();
-      final chatNames = <String, String>{};
-      for (final c in chats) {
-        chatNames[c.chatId] = c.chatType == 'saved'
-            ? (c.name.isNotEmpty ? c.name : 'Избранное')
-            : (c.name.isNotEmpty ? c.name : 'Чат');
-      }
-
-      final messages = await db.getMessagesWithFiles();
-      final byChatSize = <String, int>{};
-      final byChatCount = <String, int>{};
-      final seenChatFiles = <String, Set<String>>{};
-
-      for (final msg in messages) {
-        final rawUrl = msg.fileUrl;
-        if (rawUrl == null || rawUrl.isEmpty) continue;
-
-        final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
-        File? cachedFile = await MediaCacheManager.instance.getCachedFile(rawUrl) ??
-            await MediaCacheManager.instance.getCachedFile(resolvedUrl);
-        if (cachedFile == null &&
-            (msg.messageType == 'image' || msg.messageType == 'sticker')) {
-          try {
-            final info = await DefaultCacheManager().getFileFromCache(resolvedUrl) ??
-                await DefaultCacheManager().getFileFromCache(rawUrl);
-            cachedFile = info?.file;
-          } catch (_) {}
-        }
-
-        if (cachedFile != null && cachedFile.existsSync()) {
-          final canonical = p.canonicalize(cachedFile.path);
-          final seen = seenChatFiles.putIfAbsent(msg.chatId, () => <String>{});
-          if (seen.add(canonical)) {
-            try {
-              final len = cachedFile.lengthSync();
-              if (len > 0) {
-                byChatSize[msg.chatId] = (byChatSize[msg.chatId] ?? 0) + len;
-                byChatCount[msg.chatId] = (byChatCount[msg.chatId] ?? 0) + 1;
-              }
-            } catch (_) {}
-          }
-        }
-      }
-
-      final result = <ChatCacheInfo>[];
-      for (final entry in byChatSize.entries) {
-        if (entry.value <= 0) continue;
-        result.add(ChatCacheInfo(
-          chatId: entry.key,
-          chatName: chatNames[entry.key] ?? 'Чат',
-          sizeBytes: entry.value,
-          fileCount: byChatCount[entry.key] ?? 1,
-        ));
-      }
-      result.sort((a, b) => b.sizeBytes.compareTo(a.sizeBytes));
-      return result;
-    } catch (e) {
-      debugPrint('CacheService: getLocalChatCacheStats error: $e');
-      return <ChatCacheInfo>[];
-    }
+    final detailed = await getDetailedChatCacheStats();
+    return [
+      for (final d in detailed)
+        ChatCacheInfo(
+          chatId: d.chatId,
+          chatName: d.chatName,
+          sizeBytes: d.totalBytes,
+          fileCount: d.fileCount,
+        ),
+    ];
   }
 
   /// Clear local cached media files belonging to a specific chat, returning freed bytes.
   /// Preserves messages and cloud media in MinIO so files can be re-downloaded on demand.
   Future<int> clearChatCache(String chatId) async {
-    if (kIsWeb || chatId.isEmpty) return 0;
-    var freedBytes = 0;
-    try {
-      final db = AppDatabase();
-      final messages = await db.getMessagesWithFiles(chatId: chatId);
-      final processedUrls = <String>{};
-
-      for (final msg in messages) {
-        final rawUrl = msg.fileUrl;
-        if (rawUrl == null || rawUrl.isEmpty) continue;
-        if (!processedUrls.add(rawUrl)) continue;
-
-        freedBytes += await MediaCacheManager.instance.deleteMedia(rawUrl);
-
-        try {
-          final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
-          final cachedInfo = await DefaultCacheManager().getFileFromCache(resolvedUrl);
-          if (cachedInfo != null && await cachedInfo.file.exists()) {
-            freedBytes += await cachedInfo.file.length();
-          }
-          await DefaultCacheManager().removeFile(resolvedUrl);
-          if (resolvedUrl != rawUrl) {
-            await DefaultCacheManager().removeFile(rawUrl);
-          }
-        } catch (_) {}
-      }
-
-      try {
-        PaintingBinding.instance.imageCache.clear();
-        PaintingBinding.instance.imageCache.clearLiveImages();
-      } catch (_) {}
-    } catch (e) {
-      debugPrint('CacheService: clearChatCache error: $e');
-    }
-    return freedBytes;
+    return clearChatCacheCategories(
+      chatId,
+      photos: true,
+      videos: true,
+      audio: true,
+      files: true,
+      other: true,
+    );
   }
 
   /// Clear local device cache by selective categories.
@@ -589,6 +648,7 @@ class CacheService {
     bool files = true,
     bool other = true,
   }) async {
+    if (kIsWeb) return 0;
     var freedBytes = 0;
 
     // Clear memory caches (Flutter ImageCache and MediaCacheManager memory state)
@@ -598,20 +658,45 @@ class CacheService {
     } catch (_) {}
     MediaCacheManager.instance.clearMemoryCache();
 
-    // 1. Clear DefaultCacheManager if photos are selected
+    final dirs = await _getCacheDirectories();
+    final dirPaths = dirs.map((d) => d.path).toList();
+    final fileToChat = (photos && videos && audio && files && other)
+        ? const <String, ({String chatId, String chatType, String chatName, String messageType})>{}
+        : await _buildFileToChatIndex(cacheRoots: dirPaths);
+
+    // 1. Collect files BEFORE DefaultCacheManager.emptyCache() so freed bytes
+    // from `libCachedImageData` are accurately measured instead of under-reported.
+    final diskFiles = await _collectCacheFiles();
+    final libCachedBefore = <String, int>{};
     if (photos) {
+      for (final file in diskFiles) {
+        if (file.path.contains('libCachedImageData')) {
+          try {
+            final len = file.lengthSync();
+            if (len > 0) libCachedBefore[file.path] = len;
+          } catch (_) {}
+        }
+      }
       try {
         await DefaultCacheManager().emptyCache();
       } catch (e) {
         debugPrint('CacheService: DefaultCacheManager.emptyCache error: $e');
       }
+      for (final entry in libCachedBefore.entries) {
+        try {
+          if (!File(entry.key).existsSync()) {
+            freedBytes += entry.value;
+          }
+        } catch (_) {}
+      }
     }
 
-    // 2. Clear individual files from temp/cache directories
-    final diskFiles = await _collectCacheFiles();
-
+    // 2. Delete matching files across all managed cache directories
     for (final file in diskFiles) {
-      final category = categorizeFile(file.path);
+      if (!file.existsSync()) continue;
+      final canonical = _resolveCanonicalPathSync(file.path);
+      final chatInfo = fileToChat[canonical];
+      final category = _resolveEffectiveCategory(canonical, chatInfo?.messageType);
       final shouldDelete = (category == 'photos' && photos) ||
           (category == 'videos' && videos) ||
           (category == 'audio' && audio) ||
@@ -631,6 +716,13 @@ class CacheService {
 
     if (other) {
       EmojiEffectCacheService.instance.clearMemoryCache();
+      StickerService.instance.clearMemoryMediaCaches();
+      try {
+        await BrowserDataService.instance.clearHistoryAndCookies(
+          clearHistory: false,
+          clearCookiesAndSiteData: true,
+        );
+      } catch (_) {}
     }
 
     if (photos && videos && audio && files && other) {
@@ -640,20 +732,19 @@ class CacheService {
     return freedBytes;
   }
 
-  static bool _isStickerOrEmojiPath(String filePath) {
-    final lower = filePath.toLowerCase();
-    return lower.contains('emoji_effects') ||
-        lower.contains('animated_emojis') ||
-        lower.contains('static_emojis') ||
-        lower.contains('dice_cache');
-  }
-
-  static bool _isBrowserCachePath(String filePath) {
-    final lower = filePath.toLowerCase();
-    return lower.contains('webview') ||
-        lower.contains('org.chromium') ||
-        lower.contains('ebwebview') ||
-        lower.contains('httpcache');
+  static String _resolveEffectiveCategory(String filePath, String? messageType) {
+    if (isStickerOrEmojiPath(filePath) || isBrowserCachePath(filePath)) {
+      return 'other';
+    }
+    final byExt = categorizeFile(filePath);
+    if (messageType != null && messageType.isNotEmpty) {
+      final lowerType = messageType.toLowerCase();
+      if (lowerType == 'sticker') return 'other';
+      if (byExt == 'other') {
+        return _categoryForMessageTypeOrPath(lowerType, filePath);
+      }
+    }
+    return byExt;
   }
 
   static Map<String, dynamic> _scanExtendedSync(List<String> dirPaths) {
@@ -703,10 +794,9 @@ class CacheService {
             otherCount++;
             break;
         }
-        if (_isStickerOrEmojiPath(filePath)) {
+        if (isStickerOrEmojiPath(filePath)) {
           stickerEmojiBytes += len;
-        }
-        if (_isBrowserCachePath(filePath)) {
+        } else if (isBrowserCachePath(filePath)) {
           browserCacheBytes += len;
         }
         rawFiles.add({
@@ -740,6 +830,8 @@ class CacheService {
 
   /// Collects full local cache stats, SQLite DB size, browser/sticker sub-sizes,
   /// and sorted cached file entries inside a background isolate.
+  /// Enriches ambiguous/extensionless files using local SQLite message types so
+  /// Donut categories, per-chat stats, and file lists stay 100% consistent.
   Future<ExtendedStorageStats> getExtendedStorageStats() async {
     if (kIsWeb) return ExtendedStorageStats.empty();
 
@@ -754,30 +846,72 @@ class CacheService {
       );
     }
 
-    final raw = await Isolate.run(() => _scanExtendedSync(dirPaths));
-    final photosBytes = raw['photosBytes'] as int? ?? 0;
-    final videosBytes = raw['videosBytes'] as int? ?? 0;
-    final audioBytes = raw['audioBytes'] as int? ?? 0;
-    final filesBytes = raw['filesBytes'] as int? ?? 0;
-    final otherBytes = raw['otherBytes'] as int? ?? 0;
-    final total =
-        photosBytes + videosBytes + audioBytes + filesBytes + otherBytes;
+    final scanFuture = Isolate.run(() => _scanExtendedSync(dirPaths));
+    final chatIndexFuture = _buildFileToChatIndex(cacheRoots: dirPaths);
+    final raw = await scanFuture;
+    final fileToChat = await chatIndexFuture;
+
+    var photosBytes = 0;
+    var photosCount = 0;
+    var videosBytes = 0;
+    var videosCount = 0;
+    var audioBytes = 0;
+    var audioCount = 0;
+    var filesBytes = 0;
+    var filesCount = 0;
+    var otherBytes = 0;
+    var otherCount = 0;
 
     final rawFiles = (raw['files'] as List<dynamic>? ?? const []);
-    final entries = <CachedFileEntry>[
-      for (final item in rawFiles)
-        if (item is Map)
-          CachedFileEntry(
-            path: item['path'] as String,
-            fileName: item['name'] as String,
-            category: item['cat'] as String,
-            sizeBytes: item['size'] as int,
-            modifiedAt: DateTime.fromMillisecondsSinceEpoch(
-              item['mtime'] as int,
-            ),
-          ),
-    ];
+    final entries = <CachedFileEntry>[];
+    for (final item in rawFiles) {
+      if (item is! Map) continue;
+      final pathStr = item['path'] as String;
+      final size = item['size'] as int;
+      final chatInfo = fileToChat[pathStr];
+      final effectiveCategory =
+          _resolveEffectiveCategory(pathStr, chatInfo?.messageType);
 
+      switch (effectiveCategory) {
+        case 'photos':
+          photosBytes += size;
+          photosCount++;
+          break;
+        case 'videos':
+          videosBytes += size;
+          videosCount++;
+          break;
+        case 'audio':
+          audioBytes += size;
+          audioCount++;
+          break;
+        case 'files':
+          filesBytes += size;
+          filesCount++;
+          break;
+        default:
+          otherBytes += size;
+          otherCount++;
+          break;
+      }
+
+      entries.add(
+        CachedFileEntry(
+          path: pathStr,
+          fileName: item['name'] as String,
+          category: effectiveCategory,
+          sizeBytes: size,
+          modifiedAt: DateTime.fromMillisecondsSinceEpoch(
+            item['mtime'] as int,
+          ),
+          chatId: chatInfo?.chatId,
+          chatName: chatInfo?.chatName,
+        ),
+      );
+    }
+
+    final total =
+        photosBytes + videosBytes + audioBytes + filesBytes + otherBytes;
     final dbBytes = await dbSizeFuture;
     return ExtendedStorageStats(
       breakdown: CacheBreakdown(
@@ -785,27 +919,27 @@ class CacheService {
         photos: CacheCategoryInfo(
           key: 'photos',
           sizeBytes: photosBytes,
-          fileCount: raw['photosCount'] as int? ?? 0,
+          fileCount: photosCount,
         ),
         videos: CacheCategoryInfo(
           key: 'videos',
           sizeBytes: videosBytes,
-          fileCount: raw['videosCount'] as int? ?? 0,
+          fileCount: videosCount,
         ),
         audio: CacheCategoryInfo(
           key: 'audio',
           sizeBytes: audioBytes,
-          fileCount: raw['audioCount'] as int? ?? 0,
+          fileCount: audioCount,
         ),
         files: CacheCategoryInfo(
           key: 'files',
           sizeBytes: filesBytes,
-          fileCount: raw['filesCount'] as int? ?? 0,
+          fileCount: filesCount,
         ),
         other: CacheCategoryInfo(
           key: 'other',
           sizeBytes: otherBytes,
-          fileCount: raw['otherCount'] as int? ?? 0,
+          fileCount: otherCount,
         ),
       ),
       stickerEmojiBytes: raw['stickerEmojiBytes'] as int? ?? 0,
@@ -815,13 +949,30 @@ class CacheService {
     );
   }
 
-  /// Resolves a map of canonical file path -> `(chatId, chatType, chatName)`
-  /// from local Drift messages so per-chat stats and TTL rules map cleanly.
-  Future<Map<String, ({String chatId, String chatType, String chatName})>>
-      _buildFileToChatIndex() async {
-    final index = <String, ({String chatId, String chatType, String chatName})>{};
+  /// Resolves a map of canonical file path -> `(chatId, chatType, chatName, messageType)`
+  /// from local Drift messages so per-chat stats, categories, and TTL rules map cleanly.
+  Future<
+      Map<
+          String,
+          ({
+            String chatId,
+            String chatType,
+            String chatName,
+            String messageType,
+          })>> _buildFileToChatIndex({List<String>? cacheRoots}) async {
+    final index = <String,
+        ({
+          String chatId,
+          String chatType,
+          String chatName,
+          String messageType,
+        })>{};
     if (kIsWeb) return index;
     try {
+      final roots = cacheRoots ??
+          (await _getCacheDirectories()).map((d) => d.path).toList();
+      if (roots.isEmpty) return index;
+
       final db = AppDatabase();
       final chats = await db.getChats();
       final chatMeta = <String, ({String type, String name})>{};
@@ -834,28 +985,28 @@ class CacheService {
 
       final messages = await db.getMessagesWithFiles();
       for (final msg in messages) {
-        final rawUrl = msg.fileUrl;
-        if (rawUrl == null || rawUrl.isEmpty) continue;
-        final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
-        File? cachedFile =
-            await MediaCacheManager.instance.getCachedFile(rawUrl) ??
-                await MediaCacheManager.instance.getCachedFile(resolvedUrl);
-        if (cachedFile == null &&
-            (msg.messageType == 'image' || msg.messageType == 'sticker')) {
-          try {
-            final info =
-                await DefaultCacheManager().getFileFromCache(resolvedUrl) ??
-                    await DefaultCacheManager().getFileFromCache(rawUrl);
-            cachedFile = info?.file;
-          } catch (_) {}
-        }
-        if (cachedFile != null && cachedFile.existsSync()) {
-          final canonical = p.canonicalize(cachedFile.path);
-          final meta = chatMeta[msg.chatId] ?? (type: 'private', name: 'Чат');
-          index.putIfAbsent(
-            canonical,
-            () => (chatId: msg.chatId, chatType: meta.type, chatName: meta.name),
+        final urls = _extractMessageMediaUrls(msg);
+        for (int i = 0; i < urls.length; i++) {
+          final url = urls[i];
+          final effectiveMsgType = i == 0 ? msg.messageType : 'image';
+          final cachedFile = await _resolveCachedFileInsideRoots(
+            url,
+            effectiveMsgType,
+            roots,
           );
+          if (cachedFile != null) {
+            final canonical = _resolveCanonicalPathSync(cachedFile.path);
+            final meta = chatMeta[msg.chatId] ?? (type: 'private', name: 'Чат');
+            index.putIfAbsent(
+              canonical,
+              () => (
+                chatId: msg.chatId,
+                chatType: meta.type,
+                chatName: meta.name,
+                messageType: effectiveMsgType,
+              ),
+            );
+          }
         }
       }
     } catch (e) {
@@ -868,6 +1019,9 @@ class CacheService {
   Future<List<ChatCacheDetail>> getDetailedChatCacheStats() async {
     if (kIsWeb) return const <ChatCacheDetail>[];
     try {
+      final roots = (await _getCacheDirectories()).map((d) => d.path).toList();
+      if (roots.isEmpty) return const <ChatCacheDetail>[];
+
       final db = AppDatabase();
       final chats = await db.getChats();
       final chatMeta = <String, ({String type, String name})>{};
@@ -883,54 +1037,49 @@ class CacheService {
       final acc = <String, Map<String, int>>{};
 
       for (final msg in messages) {
-        final rawUrl = msg.fileUrl;
-        if (rawUrl == null || rawUrl.isEmpty) continue;
-        final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
-        File? cachedFile =
-            await MediaCacheManager.instance.getCachedFile(rawUrl) ??
-                await MediaCacheManager.instance.getCachedFile(resolvedUrl);
-        if (cachedFile == null &&
-            (msg.messageType == 'image' || msg.messageType == 'sticker')) {
+        final urls = _extractMessageMediaUrls(msg);
+        for (int i = 0; i < urls.length; i++) {
+          final url = urls[i];
+          final effectiveMsgType = i == 0 ? msg.messageType : 'image';
+          final cachedFile = await _resolveCachedFileInsideRoots(
+            url,
+            effectiveMsgType,
+            roots,
+          );
+          if (cachedFile == null) continue;
+          final canonical = _resolveCanonicalPathSync(cachedFile.path);
+          final seen = seenChatFiles.putIfAbsent(msg.chatId, () => <String>{});
+          if (!seen.add(canonical)) continue;
+
+          int len = 0;
           try {
-            final info =
-                await DefaultCacheManager().getFileFromCache(resolvedUrl) ??
-                    await DefaultCacheManager().getFileFromCache(rawUrl);
-            cachedFile = info?.file;
+            len = cachedFile.lengthSync();
           } catch (_) {}
+          if (len <= 0) continue;
+
+          final cat = _resolveEffectiveCategory(canonical, effectiveMsgType);
+          final bucket = acc.putIfAbsent(
+            msg.chatId,
+            () => {
+              'total': 0,
+              'count': 0,
+              'photosB': 0,
+              'photosC': 0,
+              'videosB': 0,
+              'videosC': 0,
+              'audioB': 0,
+              'audioC': 0,
+              'filesB': 0,
+              'filesC': 0,
+              'otherB': 0,
+              'otherC': 0,
+            },
+          );
+          bucket['total'] = bucket['total']! + len;
+          bucket['count'] = bucket['count']! + 1;
+          bucket['${cat}B'] = bucket['${cat}B']! + len;
+          bucket['${cat}C'] = bucket['${cat}C']! + 1;
         }
-        if (cachedFile == null || !cachedFile.existsSync()) continue;
-        final canonical = p.canonicalize(cachedFile.path);
-        final seen = seenChatFiles.putIfAbsent(msg.chatId, () => <String>{});
-        if (!seen.add(canonical)) continue;
-
-        int len = 0;
-        try {
-          len = cachedFile.lengthSync();
-        } catch (_) {}
-        if (len <= 0) continue;
-
-        final cat = _categoryForMessageTypeOrPath(msg.messageType, canonical);
-        final bucket = acc.putIfAbsent(
-          msg.chatId,
-          () => {
-            'total': 0,
-            'count': 0,
-            'photosB': 0,
-            'photosC': 0,
-            'videosB': 0,
-            'videosC': 0,
-            'audioB': 0,
-            'audioC': 0,
-            'filesB': 0,
-            'filesC': 0,
-            'otherB': 0,
-            'otherC': 0,
-          },
-        );
-        bucket['total'] = bucket['total']! + len;
-        bucket['count'] = bucket['count']! + 1;
-        bucket['${cat}B'] = bucket['${cat}B']! + len;
-        bucket['${cat}C'] = bucket['${cat}C']! + 1;
       }
 
       final result = <ChatCacheDetail>[];
@@ -974,6 +1123,7 @@ class CacheService {
         return 'photos';
       case 'video':
       case 'video_note':
+      case 'round':
         return 'videos';
       case 'voice':
       case 'audio':
@@ -998,47 +1148,81 @@ class CacheService {
     bool other = true,
   }) async {
     if (kIsWeb || chatId.isEmpty) return 0;
-    if (photos && videos && audio && files && other) {
-      return clearChatCache(chatId);
-    }
     var freedBytes = 0;
     try {
+      final roots = (await _getCacheDirectories()).map((d) => d.path).toList();
       final db = AppDatabase();
       final messages = await db.getMessagesWithFiles(chatId: chatId);
       final processedUrls = <String>{};
+      final deletedPaths = <String>{};
 
       for (final msg in messages) {
-        final rawUrl = msg.fileUrl;
-        if (rawUrl == null || rawUrl.isEmpty) continue;
-        if (!processedUrls.add(rawUrl)) continue;
-
-        final cat = _categoryForMessageTypeOrPath(msg.messageType, rawUrl);
-        final shouldClear = (cat == 'photos' && photos) ||
-            (cat == 'videos' && videos) ||
-            (cat == 'audio' && audio) ||
-            (cat == 'files' && files) ||
-            (cat == 'other' && other);
-        if (!shouldClear) continue;
-
-        freedBytes += await MediaCacheManager.instance.deleteMedia(rawUrl);
-        try {
+        final urls = _extractMessageMediaUrls(msg);
+        for (int i = 0; i < urls.length; i++) {
+          final rawUrl = urls[i];
+          if (!processedUrls.add(rawUrl)) continue;
+          final effectiveMsgType = i == 0 ? msg.messageType : 'image';
           final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
-          final cachedInfo =
-              await DefaultCacheManager().getFileFromCache(resolvedUrl);
-          if (cachedInfo != null && await cachedInfo.file.exists()) {
-            freedBytes += await cachedInfo.file.length();
+          final cachedFile = await _resolveCachedFileInsideRoots(
+            rawUrl,
+            effectiveMsgType,
+            roots,
+          );
+          final cat = cachedFile != null
+              ? _resolveEffectiveCategory(cachedFile.path, effectiveMsgType)
+              : _categoryForMessageTypeOrPath(effectiveMsgType, rawUrl);
+
+          final shouldClear = (cat == 'photos' && photos) ||
+              (cat == 'videos' && videos) ||
+              (cat == 'audio' && audio) ||
+              (cat == 'files' && files) ||
+              (cat == 'other' && other);
+          if (!shouldClear) continue;
+
+          // Delete from MediaCacheManager (`theaver_media`)
+          freedBytes += await MediaCacheManager.instance.deleteMedia(rawUrl);
+
+          // Delete from DefaultCacheManager using stable cacheKey + raw/resolved URLs
+          try {
+            final stableKey = AppConfig.cacheKeyForUrl(resolvedUrl);
+            final keysToRemove = <String>{
+              if (stableKey != null && stableKey.isNotEmpty) stableKey,
+              resolvedUrl,
+              rawUrl,
+            };
+            for (final k in keysToRemove) {
+              final info = await DefaultCacheManager().getFileFromCache(k);
+              if (info != null && await info.file.exists()) {
+                final canonical = _resolveCanonicalPathSync(info.file.path);
+                if (deletedPaths.add(canonical)) {
+                  freedBytes += await info.file.length();
+                }
+              }
+              await DefaultCacheManager().removeFile(k);
+            }
+          } catch (_) {}
+
+          // Delete resolved cached file directly if still on disk (e.g. StickerService disk cache)
+          if (cachedFile != null && cachedFile.existsSync()) {
+            final canonical = _resolveCanonicalPathSync(cachedFile.path);
+            if (_isPathWithinAny(canonical, roots) && deletedPaths.add(canonical)) {
+              try {
+                final len = cachedFile.lengthSync();
+                cachedFile.deleteSync();
+                freedBytes += len;
+              } catch (_) {}
+            }
           }
-          await DefaultCacheManager().removeFile(resolvedUrl);
-          if (resolvedUrl != rawUrl) {
-            await DefaultCacheManager().removeFile(rawUrl);
-          }
-        } catch (_) {}
+        }
       }
       if (photos) {
         try {
           PaintingBinding.instance.imageCache.clear();
           PaintingBinding.instance.imageCache.clearLiveImages();
         } catch (_) {}
+      }
+      if (other) {
+        StickerService.instance.clearMemoryMediaCaches();
       }
     } catch (e) {
       debugPrint('CacheService: clearChatCacheCategories error: $e');
@@ -1055,7 +1239,7 @@ class CacheService {
       final size = e['size'] as int;
       if (size < 4096) continue;
       final path = e['path'] as String;
-      if (_isStickerOrEmojiPath(path) || _isBrowserCachePath(path)) continue;
+      if (isStickerOrEmojiPath(path) || isBrowserCachePath(path)) continue;
       bySize.putIfAbsent(size, () => []).add(e);
     }
 
@@ -1128,7 +1312,7 @@ class CacheService {
     }
 
     final fileToChat = dirPathsOverride != null
-        ? const <String, ({String chatId, String chatType, String chatName})>{}
+        ? const <String, ({String chatId, String chatType, String chatName, String messageType})>{}
         : await _buildFileToChatIndex();
 
     final now = DateTime.now();
@@ -1142,7 +1326,7 @@ class CacheService {
     final dupCandidates = <Map<String, dynamic>>[];
 
     for (final entry in stats.allFiles) {
-      final canonical = p.canonicalize(entry.path);
+      final canonical = _resolveCanonicalPathSync(entry.path);
       final chatInfo = fileToChat[canonical];
       final effectiveChatId = chatInfo?.chatId ?? entry.chatId;
       final isProtected =
@@ -1155,7 +1339,7 @@ class CacheService {
         continue;
       }
 
-      if (_isStickerOrEmojiPath(entry.path) || _isBrowserCachePath(entry.path)) {
+      if (isStickerOrEmojiPath(entry.path) || isBrowserCachePath(entry.path)) {
         continue;
       }
 
@@ -1249,7 +1433,7 @@ class CacheService {
     if (clearStickers && plan.stickerEmojiBytes > 0) {
       final diskFiles = await _collectCacheFiles();
       for (final file in diskFiles) {
-        if (_isStickerOrEmojiPath(file.path)) {
+        if (isStickerOrEmojiPath(file.path)) {
           try {
             final len = file.lengthSync();
             file.deleteSync();
@@ -1258,12 +1442,13 @@ class CacheService {
         }
       }
       EmojiEffectCacheService.instance.clearMemoryCache();
+      StickerService.instance.clearMemoryMediaCaches();
     }
 
     if (clearBrowser) {
       final diskFiles = await _collectCacheFiles();
       for (final file in diskFiles) {
-        if (_isBrowserCachePath(file.path)) {
+        if (isBrowserCachePath(file.path)) {
           try {
             final len = file.lengthSync();
             file.deleteSync();
@@ -1401,7 +1586,7 @@ class CacheService {
 
     final fileToChat = hasGranularRules
         ? await _buildFileToChatIndex()
-        : const <String, ({String chatId, String chatType, String chatName})>{};
+        : const <String, ({String chatId, String chatType, String chatName, String messageType})>{};
 
     final files = await _collectCacheFiles();
     final now = DateTime.now();
@@ -1427,7 +1612,7 @@ class CacheService {
     // 1. Age-based eviction honoring per-chat exceptions and per-chat-type TTLs
     final protectedPaths = <String>{};
     for (final file in List<File>.from(files)) {
-      final canonical = p.canonicalize(file.path);
+      final canonical = _resolveCanonicalPathSync(file.path);
       final chatInfo = fileToChat[canonical];
       String effectivePeriod = keepMediaPeriod;
 

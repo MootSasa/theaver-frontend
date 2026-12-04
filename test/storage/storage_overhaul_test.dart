@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:liquid_glass_easy/src/widgets/components/bottom_nav_bar/liquid_glass_animated_nav_bar.dart';
+import 'package:liquid_glass_easy/src/widgets/components/bottom_nav_bar/liquid_glass_nav_bar_layout.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:provider/provider.dart';
@@ -28,13 +30,20 @@ class _MockPathProvider extends Fake
     with MockPlatformInterfaceMixin
     implements PathProviderPlatform {
   final Directory dir;
-  _MockPathProvider(this.dir);
+  final Directory? supportDir;
+  final Directory? docsDir;
+  _MockPathProvider(this.dir, {this.supportDir, this.docsDir});
 
   @override
   Future<String?> getApplicationCachePath() async => dir.path;
 
   @override
-  Future<String?> getApplicationDocumentsPath() async => dir.path;
+  Future<String?> getApplicationSupportPath() async =>
+      (supportDir ?? dir).path;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async =>
+      (docsDir ?? dir).path;
 
   @override
   Future<String?> getTemporaryPath() async => dir.path;
@@ -931,5 +940,306 @@ void main() {
         }
       }
     });
+  });
+
+  group('Cache Accounting Accuracy & Clear Consistency', () {
+    late Directory root;
+    late Directory cacheDir;
+    late Directory supportDir;
+    late Directory docsDir;
+
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('theaver_cache_acc_');
+      cacheDir = Directory('${root.path}/cache')..createSync(recursive: true);
+      supportDir = Directory('${root.path}/support')
+        ..createSync(recursive: true);
+      docsDir = Directory('${root.path}/docs')..createSync(recursive: true);
+      PathProviderPlatform.instance = _MockPathProvider(
+        cacheDir,
+        supportDir: supportDir,
+        docsDir: docsDir,
+      );
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      await SettingsService().init();
+    });
+
+    tearDown(() async {
+      if (await root.exists()) {
+        await root.delete(recursive: true);
+      }
+    });
+
+    test(
+        'includes sticker/legacy dirs, excludes OS/internal files, and reports exact freedBytes on clear',
+        () async {
+      // Real cached media
+      final mediaDir = Directory('${cacheDir.path}/theaver_media')
+        ..createSync(recursive: true);
+      final photo = File('${mediaDir.path}/pic.jpg')
+        ..writeAsBytesSync(List<int>.filled(3000, 1));
+      final video = File('${mediaDir.path}/vid.mp4')
+        ..writeAsBytesSync(List<int>.filled(7000, 2));
+      final libImgDir = Directory('${cacheDir.path}/libCachedImageData')
+        ..createSync(recursive: true);
+      File('${libImgDir.path}/avatar_blob.bin')
+          .writeAsBytesSync(List<int>.filled(2500, 3));
+
+      // Sticker caches in ApplicationSupportDirectory (previously missed!)
+      final lottieDir = Directory('${supportDir.path}/sticker_lottie_cache')
+        ..createSync(recursive: true);
+      final lottieFile = File('${lottieDir.path}/abc.json')
+        ..writeAsBytesSync(List<int>.filled(1800, 4));
+      final rasterDir = Directory('${supportDir.path}/sticker_raster_cache_v2')
+        ..createSync(recursive: true);
+      final rasterFile = File('${rasterDir.path}/def.webp')
+        ..writeAsBytesSync(List<int>.filled(2200, 5));
+
+      // Legacy Documents/theaver_media file (previously missed!)
+      final legacyMediaDir = Directory('${docsDir.path}/theaver_media')
+        ..createSync(recursive: true);
+      File('${legacyMediaDir.path}/old_doc.pdf')
+          .writeAsBytesSync(List<int>.filled(4100, 6));
+
+      // Ignored internal/OS/0-byte files that MUST NOT be counted or deleted
+      final aliasFile = File('${mediaDir.path}/local_aliases.json')
+        ..writeAsStringSync('{"k":"v"}');
+      final tmpFile = File('${mediaDir.path}/partial.mp4.tmp')
+        ..writeAsBytesSync(List<int>.filled(9999, 8));
+      final shaderFile = File('${cacheDir.path}/com.android.opengl.shaders_cache')
+        ..writeAsBytesSync(List<int>.filled(50000, 9));
+      final zeroByte = File('${mediaDir.path}/empty.jpg')..writeAsBytesSync([]);
+      final supportUnrelated = File('${supportDir.path}/outbox_files/keep.mp4')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(List<int>.filled(12345, 7));
+
+      // Check categorization rules directly
+      expect(CacheService.shouldIgnoreCacheFile(aliasFile.path), isTrue);
+      expect(CacheService.shouldIgnoreCacheFile(tmpFile.path), isTrue);
+      expect(CacheService.shouldIgnoreCacheFile(shaderFile.path), isTrue);
+      expect(CacheService.categorizeFile(lottieFile.path), equals('other'));
+      expect(CacheService.categorizeFile(rasterFile.path), equals('other'));
+
+      final svc = CacheService();
+      final extended = await svc.getExtendedStorageStats();
+      final basic = await svc.getCacheStats();
+
+      // Exact totals:
+      // photos = 3000 + 2500 = 5500
+      // videos = 7000
+      // files = 4100 (legacy pdf only — NOT local_aliases.json or lottie .json!)
+      // other = 1800 + 2200 = 4000 (stickers only — NOT shader/tmp/outbox!)
+      expect(extended.breakdown.photos.sizeBytes, equals(5500));
+      expect(extended.breakdown.photos.fileCount, equals(2)); // 0-byte empty.jpg excluded from count
+      expect(extended.breakdown.videos.sizeBytes, equals(7000));
+      expect(extended.breakdown.files.sizeBytes, equals(4100));
+      expect(extended.breakdown.other.sizeBytes, equals(4000));
+      expect(extended.breakdown.totalBytes, equals(5500 + 7000 + 4100 + 4000));
+      expect(extended.stickerEmojiBytes, equals(4000));
+
+      // getCacheStats() and getExtendedStorageStats() must match identically
+      expect(basic.totalBytes, equals(extended.breakdown.totalBytes));
+      expect(basic.photos.sizeBytes, equals(extended.breakdown.photos.sizeBytes));
+
+      // userVisibleFiles excludes sticker/browser internals
+      expect(
+        extended.userVisibleFiles.any((f) => f.path == lottieFile.path),
+        isFalse,
+      );
+      expect(
+        extended.userVisibleFiles.any((f) => f.path == video.path),
+        isTrue,
+      );
+
+      // Selective clear of Photos only -> frees 5500 (including libCachedImageData!)
+      // and preserves local_aliases.json, video, stickers, and outbox file
+      final freedPhotos = await svc.clearCache(
+        photos: true,
+        videos: false,
+        audio: false,
+        files: false,
+        other: false,
+      );
+      expect(freedPhotos, equals(5500));
+      expect(photo.existsSync(), isFalse);
+      expect(video.existsSync(), isTrue);
+      expect(aliasFile.existsSync(), isTrue);
+      expect(shaderFile.existsSync(), isTrue);
+      expect(zeroByte.existsSync(), isFalse); // corrupt 0-byte photo cleaned up
+      expect(supportUnrelated.existsSync(), isTrue);
+
+      // Full clear brings total counted cache strictly to 0 B
+      final freedRest = await svc.clearCache(
+        photos: true,
+        videos: true,
+        audio: true,
+        files: true,
+        other: true,
+      );
+      expect(freedRest, equals(7000 + 4100 + 4000));
+      final afterAll = await svc.getExtendedStorageStats();
+      expect(afterAll.breakdown.totalBytes, equals(0));
+      expect(supportUnrelated.existsSync(), isTrue);
+    });
+  });
+
+  group('Adaptive Variable-Width Segmented Pill Geometry & Widget Tests', () {
+    test('LiquidGlassTabBarLayout partitions variable widths with exact hit-testing and morphing',
+        () {
+      const layout = LiquidGlassTabBarLayout(
+        itemCount: 4,
+        width: 346,
+        height: 38,
+        padding: 3,
+        itemWidths: [68.0, 114.0, 66.0, 92.0],
+      );
+
+      expect(layout.hasVariableWidths, isTrue);
+      // Inner row width = 340 = 68 + 114 + 66 + 92
+      expect(layout.itemLeft(0), closeTo(0.0, 1e-6));
+      expect(layout.itemWidth(0), closeTo(68.0, 1e-6));
+      expect(layout.itemLeft(1), closeTo(68.0, 1e-6));
+      expect(layout.itemWidth(1), closeTo(114.0, 1e-6));
+      expect(layout.itemLeft(2), closeTo(182.0, 1e-6));
+      expect(layout.itemWidth(2), closeTo(66.0, 1e-6));
+      expect(layout.itemLeft(3), closeTo(248.0, 1e-6));
+      expect(layout.itemWidth(3), closeTo(92.0, 1e-6));
+
+      // Pill width & offset match exact slot bounds at every integer tab
+      for (int i = 0; i < 4; i++) {
+        expect(layout.pillWidthAt(i.toDouble()), closeTo(layout.itemWidth(i), 1e-6));
+        expect(layout.pillOffset(i.toDouble()), closeTo(layout.itemLeft(i), 1e-6));
+        expect(layout.fracAt(layout.itemCenter(i)), closeTo(i.toDouble(), 1e-6));
+      }
+
+      // Midpoint morph between tab 0 (68) and tab 1 (114) => 91
+      expect(layout.pillWidthAt(0.5), closeTo(91.0, 1e-6));
+
+      // Exact slot hit-testing (no overlap between neighbors!)
+      expect(layout.indexAt(67.0), equals(0));
+      expect(layout.indexAt(69.0), equals(1));
+      expect(layout.indexAt(181.0), equals(1));
+      expect(layout.indexAt(183.0), equals(2));
+      expect(layout.indexAt(247.0), equals(2));
+      expect(layout.indexAt(249.0), equals(3));
+    });
+
+    testWidgets(
+        'TheavSegmentedControl gives wider slot to Мобильная than Всего/Wi-Fi in Glass & M3',
+        (WidgetTester tester) async {
+      final glass = LiquidGlassProvider();
+      await glass.setMode(GlassMode.full);
+
+      String current = 'all';
+      Widget buildBar() {
+        return MultiProvider(
+          providers: [
+            ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 360,
+                  child: StatefulBuilder(
+                    builder: (context, setState) => TheavSegmentedControl<String>(
+                      expand: true,
+                      selected: current,
+                      options: const [
+                        TheavSegmentOption(value: 'all', label: 'Всего'),
+                        TheavSegmentOption(value: 'cellular', label: 'Мобильная'),
+                        TheavSegmentOption(value: 'wifi', label: 'Wi-Fi'),
+                        TheavSegmentOption(value: 'roaming', label: 'Роуминг'),
+                      ],
+                      onChanged: (v) => setState(() => current = v),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(buildBar());
+      await tester.pumpAndSettle();
+
+      // Verify animated glass bar received proportional itemWidths where Мобильная > Всего and > Wi-Fi
+      final animNav = tester.widget<LiquidGlassAnimatedNavBar>(
+        find.byType(LiquidGlassAnimatedNavBar),
+      );
+      expect(animNav.layout.hasVariableWidths, isTrue);
+      expect(animNav.layout.itemWidth(1), greaterThan(animNav.layout.itemWidth(0)));
+      expect(animNav.layout.itemWidth(1), greaterThan(animNav.layout.itemWidth(2)));
+      // Rest pill at index 0 must NOT extend past index 1's left edge
+      expect(
+        animNav.layout.pillOffset(0) + animNav.layout.pillWidthAt(0),
+        lessThanOrEqualTo(animNav.layout.itemLeft(1) + 0.01),
+      );
+
+      // Material 3 mode also renders cleanly and switches accurately on tap
+      await glass.setMode(GlassMode.disabled);
+      await tester.pumpWidget(buildBar());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Мобильная'));
+      await tester.pumpAndSettle();
+      expect(current, equals('cellular'));
+
+      await tester.tap(find.text('Wi-Fi'));
+      await tester.pumpAndSettle();
+      expect(current, equals('wifi'));
+    });
+  });
+
+  group('TheavScrollBehavior Glass Overscroll Blackening Protection', () {
+    testWidgets(
+      'suppresses Android StretchingOverscrollIndicator in Liquid Glass mode and preserves it in Material 3',
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+      (WidgetTester tester) async {
+        final glass = LiquidGlassProvider();
+        await glass.setMode(GlassMode.full);
+
+        ScrollPhysics? capturedPhysics;
+        Widget buildApp() {
+          return ChangeNotifierProvider<LiquidGlassProvider>.value(
+            value: glass,
+            child: MaterialApp(
+              scrollBehavior: const TheavScrollBehavior(),
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) {
+                    capturedPhysics =
+                        TheavScrollBehavior.settingsPhysicsOf(context);
+                    return ListView.builder(
+                      physics: capturedPhysics,
+                      itemCount: 30,
+                      itemBuilder: (_, i) => ListTile(title: Text('Row $i')),
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+        }
+
+        // Liquid Glass full -> NO StretchingOverscrollIndicator + BouncingScrollPhysics
+        await tester.pumpWidget(buildApp());
+        await tester.pumpAndSettle();
+        expect(find.byType(StretchingOverscrollIndicator), findsNothing);
+        expect(capturedPhysics, isA<BouncingScrollPhysics>());
+
+        // Liquid Glass lite -> still NO StretchingOverscrollIndicator
+        await glass.setMode(GlassMode.lite);
+        await tester.pumpAndSettle();
+        expect(find.byType(StretchingOverscrollIndicator), findsNothing);
+        expect(capturedPhysics, isA<BouncingScrollPhysics>());
+
+        // Standard Material 3 -> native ClampingScrollPhysics & Android overscroll indicator restored
+        await glass.setMode(GlassMode.disabled);
+        await tester.pumpAndSettle();
+        expect(find.byType(StretchingOverscrollIndicator), findsOneWidget);
+        expect(capturedPhysics, isA<ClampingScrollPhysics>());
+      },
+    );
   });
 }

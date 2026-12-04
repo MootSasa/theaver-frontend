@@ -239,7 +239,7 @@ class _ChatTypeNotificationsScreenState
               : null;
 
           return ListView(
-            physics: const ClampingScrollPhysics(),
+            physics: TheavScrollBehavior.settingsPhysicsOf(context),
             padding: EdgeInsets.only(top: topClearance, bottom: 32),
             children: [
               TheavInsetGroup(

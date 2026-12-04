@@ -33,6 +33,7 @@ import '../../services/profile_instant_cache.dart';
 import '../../widgets/chat/liquid_glass_bottom_bar.dart';
 import '../../widgets/chat/classic_bottom_bar.dart';
 import '../../widgets/common/glass_modal_sheet.dart';
+import '../../widgets/design_system/theav_scroll_behavior.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 import '../../widgets/settings/settings_group.dart';
 import 'package:http/http.dart' as http;
@@ -641,7 +642,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     // Встроенный режим — используется внутри PageView на главном экране
     if (widget.isEmbedded) {
       return ListView(
-        physics: const ClampingScrollPhysics(),
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
         padding: EdgeInsets.only(
           top: SettingsFloatingHeader.topClearanceOf(context),
           bottom: 100,
@@ -659,7 +660,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: l10n.translate('settings_title'),
       actions: headerActions,
       body: ListView(
-        physics: const ClampingScrollPhysics(),
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
         padding: EdgeInsets.only(
           top: SettingsFloatingHeader.topClearanceOf(context) + 8,
           bottom: 24,

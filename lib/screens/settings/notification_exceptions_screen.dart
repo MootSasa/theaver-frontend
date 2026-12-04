@@ -242,7 +242,7 @@ class _NotificationExceptionsScreenState
                 filtered.where((e) => e.chatType == 'channel').toList();
 
             content = ListView(
-              physics: const ClampingScrollPhysics(),
+              physics: TheavScrollBehavior.settingsPhysicsOf(context),
               padding: EdgeInsets.only(top: topClearance, bottom: 32),
               children: [
                 if (allExceptions.length > 5)

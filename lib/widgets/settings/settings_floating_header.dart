@@ -498,7 +498,12 @@ class SettingsFloatingScaffold extends StatelessWidget {
 
           final Widget stackBody = Stack(
             children: [
-              Positioned.fill(child: resolvedBody),
+              Positioned.fill(
+                child: ScrollConfiguration(
+                  behavior: const TheavScrollBehavior(),
+                  child: resolvedBody,
+                ),
+              ),
               Positioned(
                 top: 0,
                 left: 0,

@@ -272,9 +272,21 @@ class StorageSettingsProvider extends ChangeNotifier {
     }
   }
 
+  /// Silently refreshes local cache breakdown + per-chat stats + disk space
+  /// when returning to Storage screens after browsing chats (never flashes a skeleton
+  /// and is a no-op when seeded for unit/widget tests).
+  Future<void> refreshIfLoaded({bool refreshCloud = false}) async {
+    if (!_hasLoaded || _isLoading || _skipDiskIoForTesting) return;
+    await refreshLocalStats();
+    if (refreshCloud) {
+      await _loadCloudStorageInfo();
+      notifyListeners();
+    }
+  }
+
   /// Refreshes local stats after cleanup or setting changes.
   Future<void> refreshLocalStats() async {
-    if (kIsWeb) return;
+    if (kIsWeb || _skipDiskIoForTesting) return;
     try {
       _localStats = await _cacheService.getExtendedStorageStats();
       final results = await Future.wait<dynamic>([

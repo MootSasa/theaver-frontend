@@ -70,6 +70,12 @@ class _StorageScreenState extends State<StorageScreen> {
             provider.loadAll(skipNetworkLoad: widget.skipNetworkLoad);
           }
         });
+      } else if (provider.hasLoaded) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            provider.refreshIfLoaded(refreshCloud: !widget.skipNetworkLoad);
+          }
+        });
       }
     }
   }
@@ -216,7 +222,7 @@ class _StorageScreenState extends State<StorageScreen> {
             showDelay: Duration.zero,
             skeleton: TheavStorageHubSkeleton(topPadding: topClearance),
             child: ListView(
-              physics: const ClampingScrollPhysics(),
+              physics: TheavScrollBehavior.settingsPhysicsOf(context),
               padding: EdgeInsets.only(top: topClearance, bottom: 36),
               children: [
                 // 1. Compact Hub Summary Card

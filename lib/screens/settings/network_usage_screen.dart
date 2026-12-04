@@ -151,7 +151,7 @@ class _NetworkUsageScreenState extends State<NetworkUsageScreen> {
           ];
 
           return ListView(
-            physics: const ClampingScrollPhysics(),
+            physics: TheavScrollBehavior.settingsPhysicsOf(context),
             padding: EdgeInsets.only(top: topClearance, bottom: 36),
             children: [
               Padding(

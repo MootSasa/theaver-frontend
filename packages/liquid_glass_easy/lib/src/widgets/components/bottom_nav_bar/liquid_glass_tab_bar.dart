@@ -89,6 +89,7 @@ class LiquidGlassTabBar extends StatelessWidget {
     this.alignment = Alignment.bottomCenter,
     this.swell = const LiquidGlassTabBarSwell(),
     this.joinBatch = false,
+    this.itemWidths,
   })  : assert(items.length > 0, 'Provide at least one item'),
         assert(selectedIndex >= 0 && selectedIndex < items.length,
             'selectedIndex out of range');
@@ -114,6 +115,7 @@ class LiquidGlassTabBar extends StatelessWidget {
     this.alignment = Alignment.bottomCenter,
     this.swell = const LiquidGlassTabBarSwell(),
     this.joinBatch = false,
+    this.itemWidths,
   })  : assert(items.length > 0, 'Provide at least one item'),
         assert(selectedIndex >= 0 && selectedIndex < items.length,
             'selectedIndex out of range');
@@ -199,6 +201,11 @@ class LiquidGlassTabBar extends StatelessWidget {
   /// moving glass pill and its magnifier never join one.
   final bool joinBatch;
 
+  /// Optional per-item slot widths inside `width - 2 * itemPadding`. When set
+  /// (length == `items.length`), each item occupies its proportional width and
+  /// the selection pill morphs its width to fit the active item.
+  final List<double>? itemWidths;
+
   /// The tuned capsule look on a light theme: a white frost, a
   /// continuous capsule and a soft contact shadow.
   /// Compose with `copyWith` to tweak one facet while keeping the rest of
@@ -245,7 +252,8 @@ class LiquidGlassTabBar extends StatelessWidget {
         height: height,
         bottomMargin: margin.bottom,
         padding: itemPadding,
-        restPillWidth: restPillWidth,
+        restPillWidth: itemWidths != null ? null : restPillWidth,
+        itemWidths: itemWidths,
       );
 
   /// The resting pill's width: [LiquidGlassTabPillStyle.width], or its
@@ -365,6 +373,7 @@ class LiquidGlassTabBar extends StatelessWidget {
       padding: base.padding,
       pillExtraHeight: base.pillExtraHeight,
       restPillWidth: base.restPillWidth,
+      itemWidths: base.itemWidths,
     );
 
     final glassStyle = pillStyle.effectiveGlass;
@@ -578,7 +587,8 @@ class LiquidGlassTabBar extends StatelessWidget {
             duration: pillStyle.animationDuration,
             curve: pillStyle.animationCurve,
             pillShape: restStyle.shape,
-            pillWidth: restPillWidth,
+            pillWidth: itemWidths != null ? null : restPillWidth,
+            itemWidths: itemWidths,
             adaptive: adaptive,
           )
         : BottomNavBarContent(
@@ -591,7 +601,8 @@ class LiquidGlassTabBar extends StatelessWidget {
             selectionAdaptivity: pillAdaptivity,
             itemStyle: itemStyle,
             pillShape: restStyle.shape,
-            pillWidth: restPillWidth,
+            pillWidth: itemWidths != null ? null : restPillWidth,
+            itemWidths: itemWidths,
             adaptive: adaptive,
           );
 

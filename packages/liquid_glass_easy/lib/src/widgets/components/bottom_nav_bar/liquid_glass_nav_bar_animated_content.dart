@@ -46,6 +46,9 @@ class AnimatedBottomNavBarContent extends StatefulWidget {
   /// The selection pill's rest width; `null` for one equal share.
   final double? pillWidth;
 
+  /// Optional per-item widths inside the row.
+  final List<double>? itemWidths;
+
   /// Unselected cells follow the ambient adaptive content color
   /// (installed by the hosting lens) instead of the style's fixed color;
   /// the selected cell keeps `itemStyle.selectedColor`. Set when the
@@ -66,6 +69,7 @@ class AnimatedBottomNavBarContent extends StatefulWidget {
     required this.curve,
     this.pillShape,
     this.pillWidth,
+    this.itemWidths,
     this.adaptive = false,
   });
 
@@ -142,9 +146,9 @@ class _AnimatedBottomNavBarContentState
             itemCount: widget.items.length,
             width: constraints.maxWidth,
             padding: 0,
-            restPillWidth: widget.pillWidth,
+            restPillWidth: widget.itemWidths != null ? null : widget.pillWidth,
+            itemWidths: widget.itemWidths,
           );
-          final cellWidth = row.pillWidth;
           final cellHeight = constraints.maxHeight;
           return AnimatedBuilder(
             animation: _controller,
@@ -153,7 +157,7 @@ class _AnimatedBottomNavBarContentState
               final pillRect = Rect.fromLTWH(
                 row.pillOffset(frac),
                 0,
-                cellWidth,
+                row.pillWidthAt(frac),
                 cellHeight,
               );
               final pillRadius = cellHeight / 2;
@@ -205,6 +209,7 @@ class _AnimatedBottomNavBarContentState
                       onChanged: widget.onChanged,
                       cellHeight: cellHeight,
                       pillWidth: widget.pillWidth,
+                      itemWidths: widget.itemWidths,
                     ),
                   ),
                 ],
@@ -226,8 +231,8 @@ class _AnimatedBottomNavBarContentState
       children: [
         for (int i = 0; i < widget.items.length; i++)
           Positioned(
-            left: row.pillOffset(i.toDouble()),
-            width: row.pillWidth,
+            left: row.itemLeft(i),
+            width: row.itemWidth(i),
             top: 0,
             bottom: 0,
             child: LiquidGlassNavTabCell(

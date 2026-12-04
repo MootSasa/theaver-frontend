@@ -26,7 +26,7 @@ class BadgeSettingsScreen extends StatelessWidget {
           final s = provider.globalSettings;
 
           return ListView(
-            physics: const ClampingScrollPhysics(),
+            physics: TheavScrollBehavior.settingsPhysicsOf(context),
             padding: EdgeInsets.only(top: topClearance, bottom: 32),
             children: [
               TheavInsetGroup(

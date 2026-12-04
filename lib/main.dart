@@ -49,6 +49,7 @@ import 'utils/emoji_utils.dart';
 import 'l10n/app_localizations.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:theav_blur/theav_blur.dart';
+import 'widgets/design_system/theav_scroll_behavior.dart';
 import 'widgets/design_system/theav_skeleton_adapter.dart';
 import 'screens/call/voice_call_screen.dart';
 import 'screens/call/video_call_screen.dart';
@@ -252,6 +253,7 @@ class TheaverApp extends StatelessWidget {
           return MaterialApp(
             title: 'Theaver',
             debugShowCheckedModeBanner: false,
+            scrollBehavior: const TheavScrollBehavior(),
             theme: themeProvider.lightThemeData,
             darkTheme: themeProvider.darkThemeData,
             themeMode: themeProvider.themeMode,

@@ -37,6 +37,9 @@ class BottomNavBarContent extends StatelessWidget {
   /// The selection pill's rest width; `null` for one equal share.
   final double? pillWidth;
 
+  /// Optional per-item widths inside the row.
+  final List<double>? itemWidths;
+
   /// Unselected cells follow the ambient adaptive content color
   /// (installed by the hosting lens) instead of the style's fixed color;
   /// the selected cell keeps `itemStyle.selectedColor`. Set when the
@@ -55,6 +58,7 @@ class BottomNavBarContent extends StatelessWidget {
     required this.itemStyle,
     this.pillShape,
     this.pillWidth,
+    this.itemWidths,
     this.adaptive = false,
   });
 
@@ -72,9 +76,10 @@ class BottomNavBarContent extends StatelessWidget {
             itemCount: items.length,
             width: constraints.maxWidth,
             padding: 0,
-            restPillWidth: pillWidth,
+            restPillWidth: itemWidths != null ? null : pillWidth,
+            itemWidths: itemWidths,
           );
-          final cellWidth = row.pillWidth;
+          final selectedWidth = row.itemWidth(selectedIndex);
           final cellHeight = constraints.maxHeight;
           return Stack(
             children: [
@@ -82,13 +87,13 @@ class BottomNavBarContent extends StatelessWidget {
               // selected cell (no slide). Sits behind the icons.
               if (showSelectionPill)
                 Positioned(
-                  left: row.pillOffset(selectedIndex.toDouble()),
+                  left: row.itemLeft(selectedIndex),
                   top: 0,
                   bottom: 0,
-                  width: cellWidth,
+                  width: selectedWidth,
                   child: Center(
                     child: CustomPaint(
-                      size: Size(cellWidth, cellHeight),
+                      size: Size(selectedWidth, cellHeight),
                       painter: LiquidGlassNavPillSurfacePainter(
                         color: pillColor,
                         shape: pillShape,
@@ -101,8 +106,8 @@ class BottomNavBarContent extends StatelessWidget {
                 children: [
                   for (int i = 0; i < items.length; i++)
                     Positioned(
-                      left: row.pillOffset(i.toDouble()),
-                      width: cellWidth,
+                      left: row.itemLeft(i),
+                      width: row.itemWidth(i),
                       top: 0,
                       bottom: 0,
                       child: Material(
