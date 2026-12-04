@@ -676,6 +676,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _currentUserId = AccountManager().currentAccount?.userId;
+    _unreadCountProvider = UnreadCountProvider.activeInstance;
     _highlightMessageId = widget.highlightMessageId;
     final instant = ChatInstantCache.instance.getSync(widget.channelId);
     final chanSnap = ProfileInstantCache.instance.getGroupSnapshotSync(widget.channelId);
@@ -733,9 +734,9 @@ class _ChannelScreenState extends State<ChannelScreen>
       _syncReactionCacheFromMessages(_messages);
       _isLoading = false;
       _hasMoreMessages = _messages.length >= 35;
+      _seedLocalUnreadDividerIfNeeded();
       _updateFeedItems();
-    } else {
-      unawaited(_loadMessages());
+      _scheduleViewportUnreadCapture();
     }
 
     _emojiPanelController = AnimationController(
@@ -751,10 +752,12 @@ class _ChannelScreenState extends State<ChannelScreen>
     _initWebSocket();
     _mediaSendSub =
         MediaSendCoordinator.instance.events.listen(_onMediaSendEvent);
+    // Start loading messages and unread state immediately so the unread divider
+    // and read-tracking become ready without waiting for route transition settle.
+    unawaited(_loadData());
     _entrySettleTimer = Timer(const Duration(milliseconds: 320), () {
       if (!mounted) return;
       ProfileInstantCache.instance.prefetchGroupOrChannel(widget.channelId);
-      unawaited(_loadData());
       unawaited(_loadCachedKeyboardHeight());
       unawaited(_loadInlineDirectoryBots());
     });
@@ -954,6 +957,11 @@ class _ChannelScreenState extends State<ChannelScreen>
   bool _isMarkingRead = false;
   bool _forceFlushReadAfterCurrent = false;
   int _readRetryToken = 0;
+  bool _unreadDividerSeededLocally = false;
+  final Set<String> _observedVisibleUnreadIds = <String>{};
+  bool _hasObservedForegroundViewport = false;
+  bool _viewportSweepScheduled = false;
+  bool _viewportSweepQueueIfReady = false;
   late final String _detectorScopeId =
       'ch_${widget.channelId}_${identityHashCode(this)}';
 
@@ -964,10 +972,178 @@ class _ChannelScreenState extends State<ChannelScreen>
       !_isProgrammaticJump &&
       _isMember;
 
+  int _knownUnreadCountForQuickClose() {
+    final providerCount = CommunityService.isCommunityChannelId(widget.channelId)
+        ? 0
+        : ((_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+                ?.getCount(widget.channelId) ??
+            0);
+    final localCount = _unreadCount > 0 ? _unreadCount : 0;
+    return math.max(providerCount, localCount);
+  }
+
+  bool _seedLocalUnreadDividerIfNeeded() {
+    if (_showUnreadDivider || _messages.isEmpty || !_isMember) return false;
+    final knownUnread = _knownUnreadCountForQuickClose();
+    if (knownUnread <= 0) return false;
+    final firstUnread = resolveLocalFirstUnreadMessageId<Message>(
+      messagesOldestFirst: _messages.reversed.toList(),
+      knownUnreadCount: knownUnread,
+      isIncoming: (m) => !_isOwnChannelPost(m),
+      isUnread: (m) => !m.isRead,
+      idOf: (m) => m.id,
+    );
+    if (firstUnread == null) return false;
+    _unreadCount = knownUnread;
+    _firstUnreadMessageId = firstUnread;
+    _showUnreadDivider = true;
+    _unreadDividerSeededLocally = true;
+    return true;
+  }
+
+  void _onPostVisibilityObserved(String messageId, bool isVisible) {
+    if (isVisible) {
+      if (_isTileVisible && _isAppResumed) {
+        _hasObservedForegroundViewport = true;
+      }
+      _observedVisibleUnreadIds.add(messageId);
+    } else {
+      _observedVisibleUnreadIds.remove(messageId);
+    }
+  }
+
+  List<String> _captureViewportVisibleUnreadIds({bool queueIfReady = false}) {
+    if (!mounted ||
+        !_scrollController.hasClients ||
+        _feedItems.isEmpty ||
+        !_isMember) {
+      return const [];
+    }
+    if (_isTileVisible && _isAppResumed) {
+      _hasObservedForegroundViewport = true;
+    }
+
+    final candidates = <({String id, GlobalKey? key})>[];
+    final albumExtraIds = <String, List<String>>{};
+    for (final item in _feedItems) {
+      if (item is FeedAlbumItem) {
+        final isOwn = item.album.items.every((it) => _isOwnChannelPost(it.message));
+        if (isOwn || item.album.isRead) continue;
+        final unreadIds = item.album.items
+            .where((ai) => !ai.message.isRead)
+            .map((ai) => ai.id)
+            .toList();
+        if (unreadIds.isEmpty) continue;
+        final repId = unreadIds.last;
+        candidates.add((id: repId, key: _messageKeys[_feedItemKeyId(item)]));
+        albumExtraIds[repId] = unreadIds;
+      } else if (item is FeedSingleItem) {
+        final m = item.message;
+        if (_isOwnChannelPost(m) || m.isRead) continue;
+        candidates.add((id: m.id, key: _messageKeys[_feedItemKeyId(item)]));
+      }
+    }
+    if (candidates.isEmpty) {
+      _observedVisibleUnreadIds.clear();
+      return const [];
+    }
+
+    final visibleRepIds = collectVisibleMessageIds(
+      scrollController: _scrollController,
+      candidates: candidates,
+    );
+    final resolvedVisible = <String>[];
+    for (final repId in visibleRepIds) {
+      final extras = albumExtraIds[repId];
+      if (extras != null) {
+        resolvedVisible.addAll(extras);
+      } else {
+        resolvedVisible.add(repId);
+      }
+    }
+
+    _observedVisibleUnreadIds
+      ..clear()
+      ..addAll(resolvedVisible);
+
+    if (queueIfReady && _canActivelyRead && resolvedVisible.isNotEmpty) {
+      for (final id in resolvedVisible) {
+        _onPostVisible(id);
+      }
+    }
+    return resolvedVisible;
+  }
+
+  void _scheduleViewportUnreadCapture({bool queueIfReady = false}) {
+    if (queueIfReady) {
+      _viewportSweepQueueIfReady = true;
+    }
+    if (_viewportSweepScheduled || !mounted) return;
+    _viewportSweepScheduled = true;
+    WidgetsBinding.instance.ensureVisualUpdate();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _viewportSweepScheduled = false;
+      final shouldQueue = _viewportSweepQueueIfReady;
+      _viewportSweepQueueIfReady = false;
+      if (!mounted) return;
+      _captureViewportVisibleUnreadIds(queueIfReady: shouldQueue);
+    });
+  }
+
+  void _flushVisibleUnreadOnExitOrPause() {
+    if (!_isMember) {
+      _markReadTimer?.cancel();
+      return;
+    }
+    if (mounted && _scrollController.hasClients) {
+      final live = _captureViewportVisibleUnreadIds(queueIfReady: false);
+      if (live.isNotEmpty) {
+        _observedVisibleUnreadIds.addAll(live);
+      }
+    }
+
+    final stillUnreadObserved = _observedVisibleUnreadIds.where((id) {
+      final idx = _messages.indexWhere((m) => m.id == id);
+      if (idx == -1) return true;
+      final m = _messages[idx];
+      return !_isOwnChannelPost(m) && !m.isRead;
+    }).toList();
+
+    final toFlush = selectQuickCloseUnreadIdsToFlush(
+      visibleUnreadIds: stillUnreadObserved,
+      isInitialPositionReady: _isInitialPositionReady,
+      knownUnreadCount: _knownUnreadCountForQuickClose(),
+      canReadBeforeReady: _hasObservedForegroundViewport &&
+          _isTileVisible &&
+          _isAppResumed &&
+          !_isDetachedHistoryWindow &&
+          _highlightMessageId == null,
+    );
+    if (toFlush.isNotEmpty) {
+      _pendingMarkRead.addAll(toFlush);
+    }
+
+    final providerMarked =
+        (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+                ?.isMarkedUnread(widget.channelId) ??
+            false;
+    if (providerMarked &&
+        _hasObservedForegroundViewport &&
+        _isTileVisible &&
+        _isAppResumed &&
+        _knownUnreadCountForQuickClose() == 0) {
+      unawaited(_autoUnmarkManualUnreadIfNeeded());
+    }
+
+    _markReadTimer?.cancel();
+    unawaited(_flushMarkRead(force: true));
+  }
+
   void _clearUnreadDividerState() {
     _showUnreadDivider = false;
     _firstUnreadMessageId = null;
     _firstUnreadFeedIndex = -1;
+    _unreadDividerSeededLocally = false;
   }
 
   void _advanceFirstUnreadAnchorIfNeeded(Set<String> removedIds) {
@@ -1007,7 +1183,8 @@ class _ChannelScreenState extends State<ChannelScreen>
       );
     } else {
       try {
-        _unreadCountProvider?.setCount(widget.channelId, serverUnread);
+        (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+            ?.setCount(widget.channelId, serverUnread);
       } catch (_) {}
     }
   }
@@ -1044,7 +1221,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     _pendingMarkRead.add(messageId);
 
     _markReadTimer?.cancel();
-    _markReadTimer = Timer(const Duration(milliseconds: 300), () {
+    _markReadTimer = Timer(const Duration(milliseconds: 150), () {
       unawaited(_flushMarkRead());
     });
   }
@@ -1094,33 +1271,36 @@ class _ChannelScreenState extends State<ChannelScreen>
         final serverUnread = rawServerUnread is num
             ? rawServerUnread.toInt()
             : int.tryParse(rawServerUnread?.toString() ?? '');
+        void applyReadUpTo(List<Message> list) {
+          for (int i = 0; i < list.length; i++) {
+            final m = list[i];
+            final msgId = int.tryParse(m.id);
+            if (!m.isRead &&
+                msgId != null &&
+                msgId > 0 &&
+                msgId <= maxServerId) {
+              list[i] = m.copyWith(isRead: true);
+            }
+          }
+        }
+
         if (mounted) {
           setState(() {
-            for (int i = 0; i < _messages.length; i++) {
-              final m = _messages[i];
-              final msgId = int.tryParse(m.id);
-              if (!m.isRead &&
-                  msgId != null &&
-                  msgId > 0 &&
-                  msgId <= maxServerId) {
-                _messages[i] = m.copyWith(isRead: true);
-              }
-            }
-            for (int i = 0; i < _detachedLatestBackup.length; i++) {
-              final m = _detachedLatestBackup[i];
-              final msgId = int.tryParse(m.id);
-              if (!m.isRead &&
-                  msgId != null &&
-                  msgId > 0 &&
-                  msgId <= maxServerId) {
-                _detachedLatestBackup[i] = m.copyWith(isRead: true);
-              }
-            }
+            applyReadUpTo(_messages);
+            applyReadUpTo(_detachedLatestBackup);
             if (serverUnread != null) {
               _unreadCount = serverUnread;
             }
             _updateFeedItems();
           });
+        } else {
+          applyReadUpTo(_messages);
+        }
+        if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
+          ChatInstantCache.instance.putMessages(
+            widget.channelId,
+            List<Message>.from(_messages),
+          );
         }
         if (serverUnread != null) {
           _applyServerUnreadToGlobalState(serverUnread);
@@ -1677,10 +1857,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     final visible = TileViewportScope.isTileVisibleOf(context);
     if (visible != _isTileVisible) {
       if (!visible) {
-        _markReadTimer?.cancel();
-        if (_pendingMarkRead.isNotEmpty) {
-          unawaited(_flushMarkRead(force: true));
-        }
+        _flushVisibleUnreadOnExitOrPause();
         _viewsFlushTimer?.cancel();
         unawaited(_flushPendingViews());
       }
@@ -1693,6 +1870,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         );
         if (_isInitialPositionReady && _isAppResumed && _isMember) {
           unawaited(_autoUnmarkManualUnreadIfNeeded());
+          _scheduleViewportUnreadCapture(queueIfReady: true);
           if (_pendingMarkRead.isNotEmpty) {
             unawaited(_flushMarkRead());
           }
@@ -2331,6 +2509,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     }
     if (_isInitialPositionReady && _isTileVisible && _isMember) {
       unawaited(_autoUnmarkManualUnreadIfNeeded());
+      _scheduleViewportUnreadCapture(queueIfReady: true);
       if (_pendingMarkRead.isNotEmpty) {
         unawaited(_flushMarkRead());
       }
@@ -2342,8 +2521,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   void _onAppPaused() {
-    _markReadTimer?.cancel();
-    unawaited(_flushMarkRead(force: true));
+    _flushVisibleUnreadOnExitOrPause();
     _viewsFlushTimer?.cancel();
     unawaited(_flushPendingViews());
   }
@@ -2964,108 +3142,114 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   Future<void> _loadData() async {
-    // Load cached channel flags from Drift if not already seeded with full ChatDetails
+    // Launch messages, user ID, channel details, and unread info in parallel so
+    // the unread divider and read tracking never stall behind chat metadata.
+    final loadMessagesFuture = _loadMessages();
+    final userIdFuture = AuthService.getUserId();
+    final chatFuture = ChatService.getChat(widget.channelId);
+    final Future<Map<String, dynamic>>? unreadFuture =
+        _isMember ? ChatService.getUnreadInfo(chatId: widget.channelId) : null;
+
+    // Load cached channel flags from Drift concurrently if not already seeded
     if (!_seededFromChatDetails) {
-      try {
-        final db = AppDatabase();
-        await db.ensureInitialized();
-        final cachedChat = await (db.select(db.chats)
-              ..where((t) => t.chatId.equals(widget.channelId)))
-            .getSingleOrNull();
-        if (cachedChat != null && mounted && !_seededFromChatDetails) {
-          final cachedReactions =
-              ReactionSettings.tryParse(cachedChat.reactionSettingsJson);
-          final nextRole =
-              (cachedChat.myRole != null && cachedChat.myRole!.isNotEmpty)
-                  ? cachedChat.myRole!
-                  : _myRole;
-          final nextMember =
-              (cachedChat.myRole != null && cachedChat.myRole!.isNotEmpty)
-                  ? nextRole != 'guest'
-                  : _isMember;
-          final nextAdmin =
-              (cachedChat.myRole != null && cachedChat.myRole!.isNotEmpty)
-                  ? (nextRole == 'owner' || nextRole == 'admin')
-                  : _isAdmin;
-          final bool changed =
-              (cachedChat.name.isNotEmpty && cachedChat.name != _channelName) ||
-                  (cachedChat.avatarUrl != null &&
-                      cachedChat.avatarUrl!.isNotEmpty &&
-                      cachedChat.avatarUrl != _channelAvatar) ||
-                  cachedChat.showAuthorProfiles != _showAuthorProfiles ||
-                  cachedChat.signMessages != _signMessages ||
-                  cachedChat.linkedChatId != _linkedChatId ||
-                  cachedChat.hasActiveCall != _hasActiveCall ||
-                  nextRole != _myRole ||
-                  nextMember != _isMember ||
-                  nextAdmin != _isAdmin;
-          if (changed) {
-            setState(() {
-              if (cachedChat.name.isNotEmpty) _channelName = cachedChat.name;
-              if (cachedChat.avatarUrl != null &&
-                  cachedChat.avatarUrl!.isNotEmpty) {
-                _channelAvatar = cachedChat.avatarUrl;
-              }
-              _showAuthorProfiles = cachedChat.showAuthorProfiles;
-              _signMessages = cachedChat.signMessages;
-              _linkedChatId = cachedChat.linkedChatId;
-              _hasActiveCall = cachedChat.hasActiveCall;
-              if (cachedChat.myRole != null && cachedChat.myRole!.isNotEmpty) {
-                _myRole = nextRole;
-                _isMember = nextMember;
-                _isAdmin = nextAdmin;
-                _canPostInChannel = nextAdmin;
-              }
-              if (cachedReactions != null) {
-                _reactionSettings = cachedReactions;
-              }
-            });
+      unawaited(() async {
+        try {
+          final db = AppDatabase();
+          await db.ensureInitialized();
+          final cachedChat = await (db.select(db.chats)
+                ..where((t) => t.chatId.equals(widget.channelId)))
+              .getSingleOrNull();
+          if (cachedChat != null && mounted && !_seededFromChatDetails) {
+            final cachedReactions =
+                ReactionSettings.tryParse(cachedChat.reactionSettingsJson);
+            final nextRole =
+                (cachedChat.myRole != null && cachedChat.myRole!.isNotEmpty)
+                    ? cachedChat.myRole!
+                    : _myRole;
+            final nextMember =
+                (cachedChat.myRole != null && cachedChat.myRole!.isNotEmpty)
+                    ? nextRole != 'guest'
+                    : _isMember;
+            final nextAdmin =
+                (cachedChat.myRole != null && cachedChat.myRole!.isNotEmpty)
+                    ? (nextRole == 'owner' || nextRole == 'admin')
+                    : _isAdmin;
+            final bool changed =
+                (cachedChat.name.isNotEmpty && cachedChat.name != _channelName) ||
+                    (cachedChat.avatarUrl != null &&
+                        cachedChat.avatarUrl!.isNotEmpty &&
+                        cachedChat.avatarUrl != _channelAvatar) ||
+                    cachedChat.showAuthorProfiles != _showAuthorProfiles ||
+                    cachedChat.signMessages != _signMessages ||
+                    cachedChat.linkedChatId != _linkedChatId ||
+                    cachedChat.hasActiveCall != _hasActiveCall ||
+                    nextRole != _myRole ||
+                    nextMember != _isMember ||
+                    nextAdmin != _isAdmin;
+            if (changed) {
+              setState(() {
+                if (cachedChat.name.isNotEmpty) _channelName = cachedChat.name;
+                if (cachedChat.avatarUrl != null &&
+                    cachedChat.avatarUrl!.isNotEmpty) {
+                  _channelAvatar = cachedChat.avatarUrl;
+                }
+                _showAuthorProfiles = cachedChat.showAuthorProfiles;
+                _signMessages = cachedChat.signMessages;
+                _linkedChatId = cachedChat.linkedChatId;
+                _hasActiveCall = cachedChat.hasActiveCall;
+                if (cachedChat.myRole != null && cachedChat.myRole!.isNotEmpty) {
+                  _myRole = nextRole;
+                  _isMember = nextMember;
+                  _isAdmin = nextAdmin;
+                  _canPostInChannel = nextAdmin;
+                }
+                if (cachedReactions != null) {
+                  _reactionSettings = cachedReactions;
+                }
+              });
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }());
     }
 
-    // Get current user ID before applying chat permissions
-    final userId = await AuthService.getUserId();
+    final userId = await userIdFuture;
     if (mounted && userId != _currentUserId) {
       setState(() => _currentUserId = userId);
     }
 
-    // Start loading local Drift messages + channel details in parallel
-    final loadMessagesFuture = _loadMessages();
-
-    final chatResult = await ChatService.getChat(widget.channelId);
-    if (chatResult['success'] == true && mounted) {
-      final chat = chatResult['chat'] as ChatDetails;
-      setState(() => _applyChatDetails(chat));
-      if (chat.pinnedMessage != null ||
-          chat.pinnedMessageId != null ||
-          chat.pinnedMessageIds.isNotEmpty) {
-        unawaited(_loadPinnedMessagesList());
-      }
-      unawaited(_loadScheduledCount());
-      if ((_canPostInChannel || _isAdmin) && _isDesktopPlatform) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _isMyTileActive()) {
-            _inputFocusNode.requestFocus();
+    unawaited(
+      chatFuture.then((chatResult) {
+        if (chatResult['success'] == true && mounted) {
+          final chat = chatResult['chat'] as ChatDetails;
+          setState(() => _applyChatDetails(chat));
+          if (chat.pinnedMessage != null ||
+              chat.pinnedMessageId != null ||
+              chat.pinnedMessageIds.isNotEmpty) {
+            unawaited(_loadPinnedMessagesList());
           }
-        });
-      }
-    }
+          unawaited(_loadScheduledCount());
+          if ((_canPostInChannel || _isAdmin) && _isDesktopPlatform) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _isMyTileActive()) {
+                _inputFocusNode.requestFocus();
+              }
+            });
+          }
+        }
+      }).catchError((_) {}),
+    );
 
     try {
-      await loadMessagesFuture;
-
-      if (!mounted) return;
-
       if (_isMember) {
         try {
-          final unreadInfo =
-              await ChatService.getUnreadInfo(chatId: widget.channelId);
-          if (unreadInfo['success'] == true && mounted) {
+          final unreadInfo = await (unreadFuture ??
+              ChatService.getUnreadInfo(chatId: widget.channelId));
+          if (unreadInfo['success'] == true && mounted && _isMember) {
             final serverUnread = (unreadInfo['unread_count'] as int?) ?? 0;
             final isMarkedUnread = unreadInfo['is_marked_unread'] == true ||
-                (_unreadCountProvider?.isMarkedUnread(widget.channelId) ??
+                ((_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+                        ?.isMarkedUnread(widget.channelId) ??
                     false);
             final firstUnreadId =
                 unreadInfo['first_unread_message_id']?.toString();
@@ -3079,6 +3263,9 @@ class _ChannelScreenState extends State<ChannelScreen>
                   firstUnreadId.isNotEmpty) {
                 _firstUnreadMessageId = firstUnreadId;
                 _showUnreadDivider = true;
+                _unreadDividerSeededLocally = false;
+              } else if (serverUnread == 0 && _unreadDividerSeededLocally) {
+                _clearUnreadDividerState();
               }
               _updateFeedItems();
             });
@@ -3092,7 +3279,8 @@ class _ChannelScreenState extends State<ChannelScreen>
                   absoluteUnread: 0,
                 );
               } else {
-                _unreadCountProvider?.clear(widget.channelId);
+                (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+                    ?.clear(widget.channelId);
               }
               try {
                 await AppDatabase().updateUnreadCount(widget.channelId, 0);
@@ -3105,7 +3293,12 @@ class _ChannelScreenState extends State<ChannelScreen>
             }
           }
         } catch (_) {}
+      }
 
+      await loadMessagesFuture;
+      if (!mounted) return;
+
+      if (_isMember) {
         if (_highlightMessageId != null && !_hasScrolledToHighlight) {
           _hasScrolledToHighlight = true;
           // Do NOT wipe unread posts when jumping to a specific highlighted post
@@ -3124,6 +3317,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         _isInitialPositionReady = true;
         if (mounted) {
           setState(() {});
+          _scheduleViewportUnreadCapture(queueIfReady: true);
         }
       }
     }
@@ -3166,16 +3360,27 @@ class _ChannelScreenState extends State<ChannelScreen>
       _sortMessagesDescending(parsedLocal);
       ChatInstantCache.instance.putMessages(widget.channelId, parsedLocal);
 
-      if (_isLoading || !ChatInstantCache.messagesEqual(_messages, parsedLocal)) {
+      final bool needsLocalUiUpdate = _isLoading ||
+          !ChatInstantCache.messagesEqual(_messages, parsedLocal) ||
+          (_showUnreadDivider &&
+              _firstUnreadMessageId != null &&
+              _firstUnreadFeedIndex == -1);
+      if (needsLocalUiUpdate) {
         setState(() {
           _isLoading = false;
           _messages.clear();
           _messages.addAll(parsedLocal);
           _syncReactionCacheFromMessages(_messages);
           _hasMoreMessages = localMessages.length >= 50;
+          _seedLocalUnreadDividerIfNeeded();
+          _updateFeedItems();
+        });
+      } else if (_seedLocalUnreadDividerIfNeeded()) {
+        setState(() {
           _updateFeedItems();
         });
       }
+      _scheduleViewportUnreadCapture(queueIfReady: _canActivelyRead);
       _resolvePendingDraftReply();
     }
 
@@ -3273,7 +3478,10 @@ class _ChannelScreenState extends State<ChannelScreen>
 
           final bool needsUiUpdate = _isLoading ||
               _hasMoreMessages != nextHasMore ||
-              !ChatInstantCache.messagesEqual(_messages, mergedList);
+              !ChatInstantCache.messagesEqual(_messages, mergedList) ||
+              (_showUnreadDivider &&
+                  _firstUnreadMessageId != null &&
+                  _firstUnreadFeedIndex == -1);
 
           if (needsUiUpdate) {
             setState(() {
@@ -3282,9 +3490,15 @@ class _ChannelScreenState extends State<ChannelScreen>
               _messages.clear();
               _messages.addAll(mergedList);
               _syncReactionCacheFromMessages(serverMessages);
+              _seedLocalUnreadDividerIfNeeded();
+              _updateFeedItems();
+            });
+          } else if (_seedLocalUnreadDividerIfNeeded()) {
+            setState(() {
               _updateFeedItems();
             });
           }
+          _scheduleViewportUnreadCapture(queueIfReady: _canActivelyRead);
           _resolvePendingDraftReply(serverLoaded: true);
 
           try {
@@ -3710,6 +3924,9 @@ class _ChannelScreenState extends State<ChannelScreen>
     final targetId = _firstUnreadMessageId;
     if (targetId == null || targetId.isEmpty || !mounted) return;
 
+    await ensureEndOfFrame();
+    if (!mounted || !_scrollController.hasClients) return;
+
     int feedIndex = _findFeedIndexForMessageId(targetId);
     if (feedIndex == -1) {
       await _fetchMessagesAround(targetId);
@@ -3720,6 +3937,16 @@ class _ChannelScreenState extends State<ChannelScreen>
 
     _isProgrammaticJump = true;
     try {
+      if (_unreadSeparatorKey.currentContext != null) {
+        await Scrollable.ensureVisible(
+          _unreadSeparatorKey.currentContext!,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          alignment: 0.72,
+        );
+        return;
+      }
+
       await ChatScrollNavigator.scrollToTarget(
         scrollController: _scrollController,
         targetIndex: feedIndex,
@@ -3727,6 +3954,9 @@ class _ChannelScreenState extends State<ChannelScreen>
         isMounted: () => mounted,
         keyForIndex: (i) => _messageKeys[_feedItemKeyId(_feedItems[i])],
         resolveTargetKey: () {
+          if (_unreadSeparatorKey.currentContext != null) {
+            return _unreadSeparatorKey;
+          }
           final idx = _findFeedIndexForMessageId(targetId);
           if (idx != -1) {
             return _messageKeys[_feedItemKeyId(_feedItems[idx])];
@@ -5218,16 +5448,14 @@ class _ChannelScreenState extends State<ChannelScreen>
     _entrySettleTimer?.cancel();
     _transitionTimer?.cancel();
     _syncDebounceTimer?.cancel();
-    _markReadTimer?.cancel();
-    unawaited(_flushMarkRead(force: true));
+    if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
+      ChatInstantCache.instance.putMessages(widget.channelId, _messages);
+    }
+    _flushVisibleUnreadOnExitOrPause();
     _viewsFlushTimer?.cancel();
     unawaited(_flushPendingViews());
     _realtimeUpdateSub?.cancel();
     _mediaSendSub?.cancel();
-
-    if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
-      ChatInstantCache.instance.putMessages(widget.channelId, _messages);
-    }
     if (!_isEditing && _canPostInChannel) {
       DraftService().flushDraft(_draftKey);
     }
@@ -6420,13 +6648,18 @@ class _ChannelScreenState extends State<ChannelScreen>
         retryToken: _readRetryToken,
         enabled: _canActivelyRead,
         messageId: latestReadId,
+        onVisibilityStateChanged: (isVisible) {
+          for (final id in viewIds) {
+            _onPostVisibilityObserved(id, isVisible);
+          }
+        },
         onMessageSeen: () {
           for (final id in viewIds) {
             _onPostVisible(id);
           }
         },
         visibilityThreshold: 0.3,
-        visibleDuration: const Duration(milliseconds: 300),
+        visibleDuration: const Duration(milliseconds: 150),
         child: postWidget,
       );
     }

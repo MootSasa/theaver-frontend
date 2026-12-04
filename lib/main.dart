@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -67,6 +68,10 @@ import 'package:audio_session/audio_session.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Reduce visibility polling interval from default 500ms so unread messages
+  // visible in a chat viewport are detected promptly even on quick open/close.
+  VisibilityDetectorController.instance.updateInterval =
+      const Duration(milliseconds: 100);
   MiniAppSessionController.instance.ensureInitialized();
   debugPrint('main() started');
 

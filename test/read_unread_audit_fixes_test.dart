@@ -720,4 +720,199 @@ void main() {
       expect(cleared.channels.first.unreadReactionsCount, 0);
     });
   });
+
+  group('Quick-close auto-read & instant unread divider regression tests', () {
+    test('resolveLocalFirstUnreadMessageId finds exact first unread within knownUnreadCount', () {
+      final msgs = [
+        _makeMessage(id: '10', senderId: 'peer', isRead: true),
+        _makeMessage(id: '11', senderId: 'peer', isRead: false),
+        _makeMessage(id: '12', senderId: 'me', isRead: false),
+        _makeMessage(id: '13', senderId: 'peer', isRead: false),
+      ];
+      final anchor = resolveLocalFirstUnreadMessageId<Message>(
+        messagesOldestFirst: msgs,
+        knownUnreadCount: 2,
+        isIncoming: (m) => m.senderId != 'me',
+        isUnread: (m) => !m.isRead,
+        idOf: (m) => m.id,
+      );
+      expect(anchor, '11');
+    });
+
+    test('resolveLocalFirstUnreadMessageId caps scan at knownUnreadCount against stale isRead=false history', () {
+      final msgs = [
+        _makeMessage(id: '1', senderId: 'peer', isRead: false),
+        _makeMessage(id: '2', senderId: 'peer', isRead: false),
+        _makeMessage(id: '3', senderId: 'peer', isRead: false),
+        _makeMessage(id: '4', senderId: 'peer', isRead: false),
+      ];
+      final anchor = resolveLocalFirstUnreadMessageId<Message>(
+        messagesOldestFirst: msgs,
+        knownUnreadCount: 1,
+        isIncoming: (m) => m.senderId != 'me',
+        isUnread: (m) => !m.isRead,
+        idOf: (m) => m.id,
+      );
+      expect(anchor, '4');
+    });
+
+    test('resolveLocalFirstUnreadMessageId returns null for manually marked-unread chat with read newest message', () {
+      final msgs = [
+        _makeMessage(id: '10', senderId: 'peer', isRead: true),
+        _makeMessage(id: '11', senderId: 'peer', isRead: true),
+      ];
+      final anchor = resolveLocalFirstUnreadMessageId<Message>(
+        messagesOldestFirst: msgs,
+        knownUnreadCount: 1,
+        isIncoming: (m) => m.senderId != 'me',
+        isUnread: (m) => !m.isRead,
+        idOf: (m) => m.id,
+      );
+      expect(anchor, isNull);
+    });
+
+    test('selectQuickCloseUnreadIdsToFlush allows full-fit quick close and protects large unread backlogs', () {
+      // Quick close before initial position ready when all 2 unread messages are visible
+      expect(
+        selectQuickCloseUnreadIdsToFlush(
+          visibleUnreadIds: const ['101', '102', 'local_tmp'],
+          isInitialPositionReady: false,
+          knownUnreadCount: 2,
+          canReadBeforeReady: true,
+        ),
+        const ['101', '102'],
+      );
+
+      // Quick close before initial position ready with 40 unread backlog (only 3 visible) -> DO NOT flush
+      expect(
+        selectQuickCloseUnreadIdsToFlush(
+          visibleUnreadIds: const ['201', '202', '203'],
+          isInitialPositionReady: false,
+          knownUnreadCount: 40,
+          canReadBeforeReady: true,
+        ),
+        isEmpty,
+      );
+
+      // Quick close before initial position ready when knownUnreadCount is 0 -> DO NOT flush stale rows
+      expect(
+        selectQuickCloseUnreadIdsToFlush(
+          visibleUnreadIds: const ['201'],
+          isInitialPositionReady: false,
+          knownUnreadCount: 0,
+          canReadBeforeReady: true,
+        ),
+        isEmpty,
+      );
+
+      // Once initial position is ready, flush visible unread messages even if more remain off-screen
+      expect(
+        selectQuickCloseUnreadIdsToFlush(
+          visibleUnreadIds: const ['301', '302'],
+          isInitialPositionReady: true,
+          knownUnreadCount: 40,
+          canReadBeforeReady: false,
+        ),
+        const ['301', '302'],
+      );
+    });
+
+    testWidgets(
+      'collectVisibleMessageIds captures only viewport-visible messages in a reverse chat ListView',
+      (WidgetTester tester) async {
+        final controller = ScrollController();
+        addTearDown(controller.dispose);
+        final keys = {
+          for (int i = 1; i <= 20; i++) '$i': GlobalKey(),
+        };
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 300,
+                width: 360,
+                child: ListView.builder(
+                  controller: controller,
+                  reverse: true,
+                  itemCount: 20,
+                  itemBuilder: (context, index) {
+                    // index 0 is newest ("20"), index 19 is oldest ("1")
+                    final id = '${20 - index}';
+                    return SizedBox(
+                      key: keys[id],
+                      height: 100,
+                      child: Text('Msg $id'),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final visibleAtBottom = collectVisibleMessageIds(
+          scrollController: controller,
+          candidates: [
+            for (final e in keys.entries) (id: e.key, key: e.value),
+          ],
+        );
+        expect(visibleAtBottom, containsAll(const ['20', '19', '18']));
+        expect(visibleAtBottom, isNot(contains('1')));
+        expect(visibleAtBottom, isNot(contains('10')));
+
+        // Scroll up to reveal older messages
+        controller.jumpTo(1000);
+        await tester.pumpAndSettle();
+
+        final visibleAfterScroll = collectVisibleMessageIds(
+          scrollController: controller,
+          candidates: [
+            for (final e in keys.entries) (id: e.key, key: e.value),
+          ],
+        );
+        expect(visibleAfterScroll, contains('9'));
+        expect(visibleAfterScroll, isNot(contains('20')));
+      },
+    );
+
+    testWidgets(
+      'VisibleMessageDetector reports live onVisibilityStateChanged even while enabled=false',
+      (WidgetTester tester) async {
+        final observed = <bool>[];
+        int seenCount = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: VisibleMessageDetector(
+                messageId: 'live_obs_1',
+                enabled: false,
+                visibleDuration: Duration.zero,
+                onVisibilityStateChanged: observed.add,
+                onMessageSeen: () => seenCount++,
+                child: const SizedBox(width: 200, height: 80),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(observed, contains(true));
+        expect(seenCount, 0);
+      },
+    );
+
+    testWidgets('ensureEndOfFrame completes cleanly without stalling', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      bool completed = false;
+      final fut = ensureEndOfFrame().then((_) => completed = true);
+      await tester.pump();
+      await fut;
+      expect(completed, isTrue);
+    });
+  });
 }

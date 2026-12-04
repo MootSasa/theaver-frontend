@@ -163,10 +163,42 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   int _readRetryToken = 0;
   int _unreadNewCommentsCount = 0;
   UnreadCountProvider? _unreadCountProvider;
+  final Set<String> _observedVisibleCommentIds = <String>{};
   late final String _detectorScopeId =
       'comments_${widget.channelId}_${widget.postMessage.id}_${identityHashCode(this)}';
 
   bool get _canActivelyRead => _isTileVisible && _isAppResumed;
+
+  void _onCommentVisibilityObserved(String commentId, bool isVisible) {
+    if (isVisible) {
+      _observedVisibleCommentIds.add(commentId);
+    } else {
+      _observedVisibleCommentIds.remove(commentId);
+    }
+  }
+
+  void _flushVisibleCommentsOnExitOrPause() {
+    if (_canMarkThreadRead) {
+      if (mounted && _scrollController.hasClients) {
+        _queueBottomVisibleCommentIfNearBottom();
+      }
+      for (final id in _observedVisibleCommentIds) {
+        final parsed = int.tryParse(id);
+        if (parsed == null || parsed <= 0 || parsed <= _lastMarkedReadCommentId) {
+          continue;
+        }
+        final idx = _comments.indexWhere((c) => c.id == id);
+        if (idx != -1 && (_isOwnComment(_comments[idx]) || _comments[idx].isRead)) {
+          continue;
+        }
+        _pendingMarkRead.add(id);
+      }
+    }
+    _markReadTimer?.cancel();
+    if (_pendingMarkRead.isNotEmpty) {
+      unawaited(_flushPendingCommentReads(force: true));
+    }
+  }
 
   bool _isNearBottom() {
     if (!_scrollController.hasClients) return false;
@@ -196,7 +228,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     if (_pendingMarkRead.contains(commentId)) return;
     _pendingMarkRead.add(commentId);
     _markReadTimer?.cancel();
-    _markReadTimer = Timer(const Duration(milliseconds: 300), () {
+    _markReadTimer = Timer(const Duration(milliseconds: 150), () {
       unawaited(_flushPendingCommentReads());
     });
   }
@@ -502,10 +534,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     final visible = TileViewportScope.isTileVisibleOf(context);
     if (visible != _isTileVisible) {
       if (!visible) {
-        _markReadTimer?.cancel();
-        if (_pendingMarkRead.isNotEmpty) {
-          unawaited(_flushPendingCommentReads(force: true));
-        }
+        _flushVisibleCommentsOnExitOrPause();
       }
       _isTileVisible = visible;
       _syncActiveNotificationChat(_linkedChatId);
@@ -528,10 +557,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       }
     }
     if (!nextResumed) {
-      _markReadTimer?.cancel();
-      if (_pendingMarkRead.isNotEmpty) {
-        unawaited(_flushPendingCommentReads(force: true));
-      }
+      _flushVisibleCommentsOnExitOrPause();
     } else if (_isTileVisible) {
       if (_pendingMarkRead.isNotEmpty) {
         unawaited(_flushPendingCommentReads());
@@ -545,8 +571,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _markReadTimer?.cancel();
-    unawaited(_flushPendingCommentReads(force: true));
+    _flushVisibleCommentsOnExitOrPause();
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     _transitionTimer?.cancel();
     if (!_isEditing) {
@@ -3783,9 +3808,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         retryToken: _readRetryToken,
         enabled: _canActivelyRead,
         messageId: comment.id,
+        onVisibilityStateChanged: (isVisible) =>
+            _onCommentVisibilityObserved(comment.id, isVisible),
         onMessageSeen: () => _onCommentVisible(comment.id),
         visibilityThreshold: 0.3,
-        visibleDuration: const Duration(milliseconds: 300),
+        visibleDuration: const Duration(milliseconds: 150),
         child: rowWidget,
       );
     }

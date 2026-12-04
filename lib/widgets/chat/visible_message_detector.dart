@@ -1,6 +1,145 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:visibility_detector/visibility_detector.dart';
+import 'unread_separator.dart' show isChatRenderBoxActivelyLaidOut;
+
+/// Schedules a frame in any [SchedulerPhase] and waits for its post-frame
+/// completion.
+///
+/// Unlike bare `addPostFrameCallback` (which does not schedule a frame when
+/// Flutter is idle and can deadlock an awaited future until the next user
+/// interaction), this always requests a visual update first.
+Future<void> ensureEndOfFrame() {
+  final binding = WidgetsBinding.instance;
+  binding.ensureVisualUpdate();
+  return binding.endOfFrame;
+}
+
+/// Returns the IDs of candidate message widgets whose rendered bounds currently
+/// intersect the [scrollController]'s viewport by at least [minVisibleFraction]
+/// of their height or [minVisibleHeight] logical pixels.
+///
+/// Safe to invoke at any point in the widget lifecycle; returns an empty list
+/// if the scrollable or candidate render boxes are detached or kept alive
+/// outside the active viewport.
+List<String> collectVisibleMessageIds({
+  required ScrollController scrollController,
+  required Iterable<({String id, GlobalKey? key})> candidates,
+  double minVisibleFraction = 0.2,
+  double minVisibleHeight = 40.0,
+  EdgeInsets viewportInsets = EdgeInsets.zero,
+}) {
+  if (!scrollController.hasClients || scrollController.positions.isEmpty) {
+    return const [];
+  }
+  final position = scrollController.positions.first;
+  final storageContext = position.context.storageContext;
+  final viewportRo = storageContext.findRenderObject();
+  if (viewportRo is! RenderBox ||
+      !viewportRo.attached ||
+      !viewportRo.hasSize ||
+      viewportRo.size.isEmpty) {
+    return const [];
+  }
+
+  final viewportOrigin = viewportRo.localToGlobal(Offset.zero);
+  final rawViewportRect = viewportOrigin & viewportRo.size;
+  final viewportRect = Rect.fromLTRB(
+    rawViewportRect.left + viewportInsets.left,
+    rawViewportRect.top + viewportInsets.top,
+    rawViewportRect.right - viewportInsets.right,
+    rawViewportRect.bottom - viewportInsets.bottom,
+  );
+  if (viewportRect.width <= 0 || viewportRect.height <= 0) {
+    return const [];
+  }
+
+  final visibleIds = <String>[];
+  for (final candidate in candidates) {
+    final ctx = candidate.key?.currentContext;
+    if (ctx == null || !ctx.mounted) continue;
+    final ro = ctx.findRenderObject();
+    if (ro is! RenderBox || !isChatRenderBoxActivelyLaidOut(ro)) continue;
+    if (ro.size.height <= 0 || ro.size.width <= 0) continue;
+
+    final itemOrigin = ro.localToGlobal(Offset.zero);
+    final itemRect = itemOrigin & ro.size;
+    final intersection = viewportRect.intersect(itemRect);
+    if (intersection.width <= 0 || intersection.height <= 0) continue;
+
+    final visibleFraction = intersection.height / ro.size.height;
+    if (visibleFraction >= minVisibleFraction ||
+        intersection.height >= minVisibleHeight) {
+      visibleIds.add(candidate.id);
+    }
+  }
+  return visibleIds;
+}
+
+/// Resolves the first unread incoming message ID from locally cached messages
+/// so the "Unread messages" divider can appear immediately on Frame 0 before
+/// the network `getUnreadInfo()` call returns.
+///
+/// [messagesOldestFirst] must be ordered from oldest to newest. The scan is
+/// capped at [knownUnreadCount] newest incoming messages so stale `isRead: false`
+/// rows on older cached history cannot misplace the divider far up the chat.
+String? resolveLocalFirstUnreadMessageId<T>({
+  required List<T> messagesOldestFirst,
+  required int knownUnreadCount,
+  required bool Function(T message) isIncoming,
+  required bool Function(T message) isUnread,
+  required String Function(T message) idOf,
+}) {
+  if (knownUnreadCount <= 0 || messagesOldestFirst.isEmpty) return null;
+  String? firstUnreadId;
+  int matchedIncoming = 0;
+  for (int i = messagesOldestFirst.length - 1; i >= 0; i--) {
+    final msg = messagesOldestFirst[i];
+    if (!isIncoming(msg)) continue;
+    matchedIncoming++;
+    if (isUnread(msg)) {
+      firstUnreadId = idOf(msg);
+    } else if (firstUnreadId != null) {
+      break;
+    } else {
+      // Newest incoming message is already read locally (e.g. manual "Mark as unread").
+      return null;
+    }
+    if (matchedIncoming >= knownUnreadCount) break;
+  }
+  return firstUnreadId;
+}
+
+/// Decides which observed viewport-visible unread message IDs are safe to mark
+/// as read when a chat screen closes, pauses, or becomes hidden.
+///
+/// - Once [isInitialPositionReady] is true, every observed visible unread
+///   message was genuinely displayed at the settled scroll position.
+/// - Before [isInitialPositionReady] completes (very fast open & close), only
+///   flush if the chat actually rendered in the foreground and every known
+///   unread message fits in [visibleUnreadIds], preventing premature clearing
+///   when dozens of unread messages exist above the bottom of the chat.
+List<String> selectQuickCloseUnreadIdsToFlush({
+  required Iterable<String> visibleUnreadIds,
+  required bool isInitialPositionReady,
+  required int knownUnreadCount,
+  required bool canReadBeforeReady,
+}) {
+  final validIds = <String>[];
+  for (final id in visibleUnreadIds) {
+    final parsed = int.tryParse(id.trim());
+    if (parsed != null && parsed > 0) {
+      validIds.add(id);
+    }
+  }
+  if (validIds.isEmpty) return const [];
+  if (isInitialPositionReady) return validIds;
+  if (!canReadBeforeReady) return const [];
+  if (knownUnreadCount <= 0 || validIds.length < knownUnreadCount) {
+    return const [];
+  }
+  return validIds;
+}
 
 /// A widget that detects when a message becomes visible on screen
 /// and triggers a callback. Used for marking messages (or reactions/views)
@@ -30,6 +169,12 @@ class VisibleMessageDetector extends StatefulWidget {
   /// foreground state are ready).
   final bool enabled;
 
+  /// Optional live callback fired whenever the message transitions between
+  /// visible and non-visible (even while [enabled] is false), allowing the
+  /// host chat screen to track genuinely visible unread items for quick-exit
+  /// read flushing.
+  final ValueChanged<bool>? onVisibilityStateChanged;
+
   final Widget child;
   final VoidCallback onMessageSeen;
   final double visibilityThreshold;
@@ -47,6 +192,7 @@ class VisibleMessageDetector extends StatefulWidget {
     this.scopeId,
     this.retryToken = 0,
     this.enabled = true,
+    this.onVisibilityStateChanged,
     required this.child,
     required this.onMessageSeen,
     this.visibilityThreshold = 0.5,
@@ -179,7 +325,11 @@ class _VisibleMessageDetectorState extends State<VisibleMessageDetector>
         info.visibleFraction >= widget.visibilityThreshold ||
         (info.visibleFraction > 0 && visibleHeight >= widget.minVisibleHeight);
 
+    final wasVisible = _isCurrentlyVisible;
     _isCurrentlyVisible = visibleEnough;
+    if (wasVisible != visibleEnough) {
+      widget.onVisibilityStateChanged?.call(visibleEnough);
+    }
 
     if (visibleEnough && widget.enabled && _isAppForeground) {
       _scheduleOrFireSeen();
