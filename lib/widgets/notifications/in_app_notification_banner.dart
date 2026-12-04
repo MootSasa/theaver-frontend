@@ -2,7 +2,12 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import '../../utils/image_utils.dart';
+import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+
+import '../../services/power_saving_provider.dart';
+import '../design_system/theav_design_system.dart';
+import '../privacy/privacy_visual_tokens.dart';
+import '../user/avatar_with_status.dart';
 
 /// Data model for a foreground in-app notification glass banner (fallback when
 /// OS/Web notifications are unavailable or permission is denied).
@@ -32,10 +37,14 @@ class InAppNotificationBannerController {
   static final InAppNotificationBannerController instance =
       InAppNotificationBannerController._();
 
-  final ValueNotifier<InAppBannerItem?> current = ValueNotifier<InAppBannerItem?>(null);
+  final ValueNotifier<InAppBannerItem?> current =
+      ValueNotifier<InAppBannerItem?>(null);
   Timer? _autoDismissTimer;
 
-  void show(InAppBannerItem item, {Duration duration = const Duration(seconds: 5)}) {
+  void show(
+    InAppBannerItem item, {
+    Duration duration = const Duration(seconds: 5),
+  }) {
     _autoDismissTimer?.cancel();
     current.value = item;
     _autoDismissTimer = Timer(duration, () {
@@ -62,150 +71,178 @@ class InAppNotificationBannerController {
   }
 }
 
-/// Glass in-app notification banner mounted inside `AppLockGate` so locked
-/// screens never leak previews, while unlocked sessions still display clean
-/// foreground alerts when OS/Web notification permission is denied.
+/// Theaver-styled in-app notification banner mounted inside `AppLockGate` so
+/// locked screens never leak previews. Respects [TheavSurfaceStyle],
+/// [PowerSavingProvider] (disables blur/motion when active), and system
+/// reduced-motion accessibility settings.
 class InAppNotificationBannerOverlay extends StatelessWidget {
   const InAppNotificationBannerOverlay({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<InAppBannerItem?>(
-      valueListenable: InAppNotificationBannerController.instance.current,
-      builder: (context, item, _) {
-        if (item == null) return const SizedBox.shrink();
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        final topInset = MediaQuery.of(context).padding.top;
-        final avatarUrl = getValidAvatarUrl(item.avatarUrl);
-        final initial = item.title.trim().isNotEmpty
-            ? item.title.trim().characters.first.toUpperCase()
-            : 'T';
-        final primary = Theme.of(context).colorScheme.primary;
+    final topInset = MediaQuery.of(context).padding.top;
+    final duration = PrivacyPastelPalette.motionDuration(
+      context,
+      milliseconds: 240,
+    );
 
-        return Positioned(
-          top: topInset + 10,
-          left: 12,
-          right: 12,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Dismissible(
-                key: ValueKey('in_app_banner_${item.id}'),
-                direction: DismissDirection.up,
-                onDismissed: (_) =>
-                    InAppNotificationBannerController.instance.dismiss(userInitiated: true),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(18),
-                  child: BackdropFilter(
-                    filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                    child: Material(
-                      color: isDark
-                          ? const Color(0xFF181C24).withValues(alpha: 0.90)
-                          : Colors.white.withValues(alpha: 0.94),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
-                        side: BorderSide(
-                          color: primary.withValues(alpha: 0.25),
-                          width: 1.0,
-                        ),
+    return Positioned(
+      top: topInset + 10,
+      left: 12,
+      right: 12,
+      child: ValueListenableBuilder<InAppBannerItem?>(
+        valueListenable: InAppNotificationBannerController.instance.current,
+        builder: (context, item, _) {
+          return AnimatedSwitcher(
+            duration: duration,
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) {
+              if (duration == Duration.zero) return child;
+              final slide = Tween<Offset>(
+                begin: const Offset(0, -0.35),
+                end: Offset.zero,
+              ).animate(animation);
+              return SlideTransition(
+                position: slide,
+                child: FadeTransition(opacity: animation, child: child),
+              );
+            },
+            child: item == null
+                ? const SizedBox.shrink(key: ValueKey<String>('banner_empty'))
+                : _InAppBannerCard(
+                    key: ValueKey<String>('in_app_banner_${item.id}'),
+                    item: item,
+                  ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _InAppBannerCard extends StatelessWidget {
+  final InAppBannerItem item;
+
+  const _InAppBannerCard({super.key, required this.item});
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TheavSurfaceStyle.of(context);
+    final palette = style.palette;
+    final useBlur = style.isGlass && PowerSavingProvider.instance.allowBlur;
+    final fillColor = useBlur
+        ? palette.surface.withValues(alpha: style.isDark ? 0.84 : 0.92)
+        : Color.alphaBlend(
+            palette.primary.withValues(alpha: style.isDark ? 0.08 : 0.04),
+            palette.surface,
+          );
+    final borderColor = useBlur
+        ? (style.isDark
+            ? Colors.white.withValues(alpha: 0.14)
+            : Colors.black.withValues(alpha: 0.08))
+        : palette.divider;
+
+    final Widget cardSurface = Material(
+      color: fillColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: borderColor, width: 0.6),
+      ),
+      elevation: style.isDark ? 8 : 6,
+      shadowColor: Colors.black.withValues(alpha: style.isDark ? 0.34 : 0.14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: () {
+          final cb = item.onTap;
+          InAppNotificationBannerController.instance.dismiss();
+          cb?.call();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(
+            children: [
+              AvatarWithStatus(
+                name: item.title,
+                avatarUrl: item.avatarUrl,
+                isOnline: false,
+                radius: 20,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        decoration: TextDecoration.none,
+                        color: palette.onSurface,
                       ),
-                      elevation: 10,
-                      shadowColor: Colors.black.withValues(alpha: 0.28),
-                      child: InkWell(
-                        onTap: () {
-                          final cb = item.onTap;
-                          InAppNotificationBannerController.instance.dismiss();
-                          cb?.call();
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 11,
-                          ),
-                          child: Row(
-                            children: [
-                              CircleAvatar(
-                                radius: 20,
-                                backgroundColor: primary.withValues(alpha: 0.16),
-                                backgroundImage: (avatarUrl != null && avatarUrl.isNotEmpty)
-                                    ? NetworkImage(avatarUrl)
-                                    : null,
-                                child: (avatarUrl == null || avatarUrl.isEmpty)
-                                    ? Text(
-                                        initial,
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w700,
-                                          color: primary,
-                                        ),
-                                      )
-                                    : null,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      item.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w700,
-                                        decoration: TextDecoration.none,
-                                        color: isDark
-                                            ? Colors.white
-                                            : const Color(0xFF111827),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      item.body,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        decoration: TextDecoration.none,
-                                        color: isDark
-                                            ? Colors.white.withValues(alpha: 0.78)
-                                            : const Color(0xFF4B5563),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton(
-                                icon: Icon(
-                                  Icons.close_rounded,
-                                  size: 18,
-                                  color: isDark
-                                      ? Colors.white54
-                                      : const Color(0xFF6B7280),
-                                ),
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(
-                                  minWidth: 28,
-                                  minHeight: 28,
-                                ),
-                                onPressed: () =>
-                                    InAppNotificationBannerController.instance
-                                        .dismiss(userInitiated: true),
-                              ),
-                            ],
-                          ),
-                        ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      item.body,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.3,
+                        decoration: TextDecoration.none,
+                        color: palette.subtext,
                       ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Material(
+                color: Colors.transparent,
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => InAppNotificationBannerController.instance
+                      .dismiss(userInitiated: true),
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: iconoir.Xmark(
+                      width: 17,
+                      height: 17,
+                      color: palette.subtext,
                     ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
+    );
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Dismissible(
+          key: ValueKey<String>('in_app_dismiss_${item.id}'),
+          direction: DismissDirection.up,
+          onDismissed: (_) => InAppNotificationBannerController.instance
+              .dismiss(userInitiated: true),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: useBlur
+                ? BackdropFilter(
+                    filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: cardSurface,
+                  )
+                : cardSurface,
+          ),
+        ),
+      ),
     );
   }
 }

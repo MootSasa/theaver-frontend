@@ -14,6 +14,17 @@ class NotificationSettingsLauncher {
   static const MethodChannel _channel =
       MethodChannel('app.theaver.messenger/push_detector');
 
+  /// Whether this platform has a native app-notification settings screen we can open.
+  static bool get supportsSystemNotificationSettings =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.macOS);
+
+  /// Whether Android full-screen incoming-call intent settings apply.
+  static bool get supportsFullScreenIntent =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   static Future<bool> canUseFullScreenIntent() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
     try {

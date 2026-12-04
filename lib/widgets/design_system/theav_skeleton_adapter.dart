@@ -392,3 +392,75 @@ class TheavDevicesSkeleton extends StatelessWidget {
     );
   }
 }
+
+/// Skeleton mirroring [NotificationsScreen]: compact status header card +
+/// Chats, Calls, and Quiet Hours groups.
+class TheavNotificationsHubSkeleton extends StatelessWidget {
+  final double topPadding;
+
+  const TheavNotificationsHubSkeleton({
+    super.key,
+    this.topPadding = 0.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TheavSurfaceStyle.of(context);
+    final palette = style.palette;
+    final headerCardFill = style.isGlass
+        ? palette.surface.withValues(alpha: style.isDark ? 0.72 : 0.84)
+        : Color.alphaBlend(
+            palette.primary.withValues(alpha: style.isDark ? 0.06 : 0.04),
+            palette.surface,
+          );
+
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.only(top: topPadding, bottom: 32),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: Container(
+            decoration: BoxDecoration(
+              color: headerCardFill,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            padding: const EdgeInsets.all(16),
+            child: const Row(
+              children: [
+                SkeletonCircle(size: 44),
+                SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SkeletonBox(width: 148, height: 15, borderRadius: 7),
+                      SizedBox(height: 8),
+                      SkeletonBox(width: 108, height: 12, borderRadius: 6),
+                    ],
+                  ),
+                ),
+                SizedBox(width: 12),
+                SkeletonPill(width: 46, height: 28),
+              ],
+            ),
+          ),
+        ),
+        const TheavSettingsGroupSkeleton(
+          itemCount: 4,
+          headerWidth: 128,
+          showSubtitle: true,
+        ),
+        const TheavSettingsGroupSkeleton(
+          itemCount: 3,
+          headerWidth: 84,
+        ),
+        const TheavSettingsGroupSkeleton(
+          itemCount: 2,
+          headerWidth: 102,
+        ),
+      ],
+    );
+  }
+}
