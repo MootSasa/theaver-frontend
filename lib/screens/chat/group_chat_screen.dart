@@ -29,6 +29,7 @@ import '../../services/auth_service.dart';
 import '../../services/groups_channels_parity_service.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/screen_protection_service.dart';
+import '../../services/settings_service.dart';
 import '../../services/websocket_service.dart';
 import '../../services/file_service.dart';
 import '../../services/video_note_recorder_service.dart';
@@ -10980,7 +10981,9 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         message.messageType == 'system') {
       return;
     }
-    final quickEmoji = _reactionSettings.resolveQuickReactionEmoji();
+    final quickEmoji = _reactionSettings.resolveQuickReactionEmoji(
+      SettingsService().quickReaction,
+    );
     if (quickEmoji == null) return;
     final snap = _currentReactionSnapshot(message.id);
     if (!snap.myReactions.contains(quickEmoji)) {

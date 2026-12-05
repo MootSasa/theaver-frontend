@@ -35,6 +35,8 @@ class SettingsService {
   static const String _sendByEnterKey = 'chat_send_by_enter';
   static const String _raiseToListenKey = 'chat_raise_to_listen';
   static const String _inAppBrowserKey = 'chat_in_app_browser';
+  static const String _quickReactionKey = 'chat_quick_reaction';
+  static const String defaultQuickReaction = '❤️';
 
   // Кэшированные данные
   UserProfile? _cachedProfile;
@@ -51,6 +53,8 @@ class SettingsService {
   final ValueNotifier<bool> sendByEnterNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<bool> raiseToListenNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<bool> inAppBrowserNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<String> quickReactionNotifier =
+      ValueNotifier<String>(defaultQuickReaction);
 
   /// Инициализация сервиса
   Future<void> init() async {
@@ -239,6 +243,11 @@ class SettingsService {
     sendByEnterNotifier.value = _prefs.getBool(_k(_sendByEnterKey)) ?? true;
     raiseToListenNotifier.value = _prefs.getBool(_k(_raiseToListenKey)) ?? true;
     inAppBrowserNotifier.value = _prefs.getBool(_k(_inAppBrowserKey)) ?? true;
+    final savedQuickReaction = _prefs.getString(_k(_quickReactionKey))?.trim();
+    quickReactionNotifier.value =
+        (savedQuickReaction != null && savedQuickReaction.isNotEmpty)
+            ? savedQuickReaction
+            : defaultQuickReaction;
   }
 
   // ============ Профиль ============
@@ -631,6 +640,19 @@ class SettingsService {
     inAppBrowserNotifier.value = value;
     try {
       await _prefs.setBool(_k(_inAppBrowserKey), value);
+    } catch (_) {}
+  }
+
+  /// Выбранная пользователем быстрая реакция по двойному тапу (эмодзи или `custom:<id>`).
+  String get quickReaction => quickReactionNotifier.value;
+
+  /// Сохранить быструю реакцию пользователя.
+  Future<void> setQuickReaction(String emoji) async {
+    final trimmed = emoji.trim();
+    final effective = trimmed.isNotEmpty ? trimmed : defaultQuickReaction;
+    quickReactionNotifier.value = effective;
+    try {
+      await _prefs.setString(_k(_quickReactionKey), effective);
     } catch (_) {}
   }
 

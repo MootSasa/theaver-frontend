@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:lottie/lottie.dart';
@@ -9,6 +10,7 @@ import '../../models/theav_theme.dart';
 import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/emoji_effect_cache_service.dart';
+import '../../services/settings_service.dart';
 import '../../utils/emoji_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../user/avatar_with_status.dart';
@@ -83,15 +85,19 @@ class ReactionRecentsService {
     } catch (_) {}
   }
 
-  /// Builds an ordered quick-reaction strip honoring [settings] and surfacing
-  /// any non-default emojis already selected on the target message.
+  /// Builds an ordered quick-reaction strip honoring [settings], putting the
+  /// user's chosen quick reaction first, and surfacing any non-default emojis
+  /// already selected on the target message.
   List<String> getQuickEmojis({
     ReactionSettings? settings,
     Set<String> selectedEmojis = const {},
+    String? preferredQuickEmoji,
     int maxCount = 10,
   }) {
     if (settings != null && settings.isNone) return const [];
 
+    final String preferred =
+        (preferredQuickEmoji ?? SettingsService().quickReaction).trim();
     final List<String> candidates = <String>[];
     final Set<String> seenNorm = <String>{};
 
@@ -110,10 +116,13 @@ class ReactionRecentsService {
     }
 
     if (settings != null && settings.isSelected) {
-      // Selected-only chat: put currently selected first, then recents that are
-      // allowed, then the rest of allowedReactions.
+      // Selected-only chat: put currently selected first, then preferred quick
+      // reaction if allowed, then allowed recents, then the rest of allowedReactions.
       for (final em in selectedEmojis) {
         tryAdd(em);
+      }
+      if (preferred.isNotEmpty && settings.isReactionAllowed(preferred)) {
+        tryAdd(preferred);
       }
       for (final em in _recents) {
         if (settings.isReactionAllowed(em)) tryAdd(em);
@@ -124,8 +133,11 @@ class ReactionRecentsService {
       return candidates;
     }
 
-    // All-reactions chat: surface user recents, then defaults, then any active
-    // selections not yet present.
+    // All-reactions chat: user's chosen quick reaction first, then recents,
+    // then defaults, then any active selections not yet present.
+    if (preferred.isNotEmpty) {
+      tryAdd(preferred);
+    }
     for (final em in _recents) {
       tryAdd(em);
     }
@@ -276,7 +288,8 @@ class _FlyingReactionArcOverlayState extends State<_FlyingReactionArcOverlay>
   Offset _resolveLiveTarget() {
     final ro = widget.targetPillKey?.currentContext?.findRenderObject();
     if (ro is RenderBox && ro.attached && ro.hasSize && ro.size.height > 2.0) {
-      final double localX = math.min(17.0, ro.size.width * 0.5);
+      // Pill left padding (8dp) + half 20dp icon slot (10dp) = 18.0dp.
+      final double localX = math.min(18.0, ro.size.width * 0.5);
       final double localY = ro.size.height * 0.5;
       final Offset resolved = ro.localToGlobal(Offset(localX, localY));
       if (resolved.dx.isFinite && resolved.dy.isFinite) {
@@ -289,6 +302,11 @@ class _FlyingReactionArcOverlayState extends State<_FlyingReactionArcOverlay>
   @override
   Widget build(BuildContext context) {
     final bool isCustom = widget.emoji.startsWith('custom:');
+    final ui.Image? cachedSettled = isCustom
+        ? null
+        : EmojiUtils.getBakedLottieFrameSync(
+            'reaction_pill_${ReactionSettings.normalizeEmoji(widget.emoji)}_64:vis',
+          );
     final Widget iconWidget = isCustom
         ? InlineCustomEmojiWidget(
             customEmojiId: widget.emoji.substring(7),
@@ -296,7 +314,29 @@ class _FlyingReactionArcOverlayState extends State<_FlyingReactionArcOverlay>
             directFormat: widget.customMeta?.format,
             size: 24,
           )
-        : EmojiUtils.appleEmoji(widget.emoji, size: 24);
+        : (cachedSettled != null
+            ? RawImage(
+                image: cachedSettled,
+                width: 24,
+                height: 24,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.medium,
+              )
+            : SizedBox(
+                width: 24,
+                height: 24,
+                child: FittedBox(
+                  fit: BoxFit.contain,
+                  child: EmojiUtils.appleEmoji(
+                    widget.emoji,
+                    size: 22,
+                    fallbackStyle: const TextStyle(
+                      height: 1.0,
+                      leadingDistribution: TextLeadingDistribution.even,
+                    ),
+                  ),
+                ),
+              ));
 
     return IgnorePointer(
       child: AnimatedBuilder(
@@ -319,16 +359,16 @@ class _FlyingReactionArcOverlayState extends State<_FlyingReactionArcOverlay>
           final double y =
               omt * omt * p0.dy + 2 * omt * t * p1.dy + t * t * p2.dy;
 
-          // Smooth peak lift mid-flight, settling cleanly to exact 18dp pill
-          // icon scale (18 / 24 = 0.75) at t = 1.0 with zero premature fadeout.
+          // Smooth peak lift mid-flight, settling cleanly to exact 20dp pill
+          // icon scale (20 / 24 = 0.833) at t = 1.0 with zero premature fadeout.
           final double scale;
           if (t < 0.35) {
             final double rise = Curves.easeOut.transform(t / 0.35);
-            scale = 1.25 + 0.27 * rise;
+            scale = 1.22 + 0.28 * rise;
           } else {
             final double fall =
                 Curves.easeInOutCubic.transform((t - 0.35) / 0.65);
-            scale = 1.52 - 0.77 * fall;
+            scale = 1.50 - 0.667 * fall;
           }
 
           return Stack(
@@ -462,6 +502,7 @@ class _ReactionItemEntry {
 
   LottieComposition? activeLottie;
   AnimationController? lottieController;
+  ui.Image? settledLottieFrame;
   bool hideIconDuringFlight = false;
 
   _ReactionItemEntry({
@@ -531,6 +572,43 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
     return const {};
   }
 
+  static const double _kReactionIconSize = 20.0;
+
+  static String _reactionSettledCacheKey(String emoji) =>
+      'reaction_pill_${ReactionSettings.normalizeEmoji(emoji)}_64';
+
+  void _ensureSettledLottieFrame(
+    _ReactionItemEntry item, [
+    LottieComposition? explicitComp,
+  ]) {
+    if (item.emoji.startsWith('custom:') || item.settledLottieFrame != null) {
+      return;
+    }
+    final cacheKey = _reactionSettledCacheKey(item.emoji);
+    final syncImg = EmojiUtils.getBakedLottieFrameSync('$cacheKey:vis');
+    if (syncImg != null) {
+      item.settledLottieFrame = syncImg;
+      return;
+    }
+    final comp = explicitComp ??
+        EmojiEffectCacheService.instance.getCachedAnimatedEmojiSync(item.emoji);
+    if (comp == null) return;
+    EmojiUtils.bakeLottieFrame(
+      cacheKey: cacheKey,
+      composition: comp,
+      progress: 0.0,
+      targetPx: 64,
+      ensureVisible: true,
+    ).then((img) {
+      if (!mounted || img == null || item.isExiting) return;
+      if (item.settledLottieFrame != img) {
+        setState(() {
+          item.settledLottieFrame = img;
+        });
+      }
+    });
+  }
+
   _ReactionItemEntry _createEntry(
     String emoji,
     int count,
@@ -547,13 +625,15 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
       vsync: this,
       duration: const Duration(milliseconds: 360),
     );
-    return _ReactionItemEntry(
+    final entry = _ReactionItemEntry(
       emoji: emoji,
       count: count,
       isMine: isMine,
       enterController: enterController,
       bounceController: bounceController,
     );
+    _ensureSettledLottieFrame(entry);
+    return entry;
   }
 
   void _pruneExitingAfterRowCollapse() {
@@ -797,6 +877,7 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
     LottieComposition composition,
   ) {
     if (!mounted || item.isExiting) return;
+    _ensureSettledLottieFrame(item, composition);
     item.lottieController?.dispose();
     final duration = composition.duration > Duration.zero
         ? composition.duration
@@ -1005,19 +1086,22 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
 
   Widget _buildEmojiIcon(_ReactionItemEntry item) {
     if (item.hideIconDuringFlight) {
-      return const SizedBox(width: 18, height: 18);
+      return const SizedBox(
+        width: _kReactionIconSize,
+        height: _kReactionIconSize,
+      );
     }
 
     final Widget rawIcon;
     if (item.activeLottie != null && item.lottieController != null) {
       rawIcon = SizedBox(
-        width: 20,
-        height: 20,
+        width: _kReactionIconSize,
+        height: _kReactionIconSize,
         child: Lottie(
           composition: item.activeLottie!,
           controller: item.lottieController!,
-          width: 20,
-          height: 20,
+          width: _kReactionIconSize,
+          height: _kReactionIconSize,
           fit: BoxFit.contain,
           renderCache: RenderCache.drawingCommands,
         ),
@@ -1025,22 +1109,48 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
     } else if (item.emoji.startsWith('custom:')) {
       final meta = widget.customMeta?[item.emoji];
       rawIcon = SizedBox(
-        width: 18,
-        height: 18,
+        width: _kReactionIconSize,
+        height: _kReactionIconSize,
         child: Center(
           child: InlineCustomEmojiWidget(
             customEmojiId: item.emoji.substring(7),
             directUrl: meta?.url,
             directFormat: meta?.format,
-            size: 18,
+            size: _kReactionIconSize,
           ),
+        ),
+      );
+    } else if (item.settledLottieFrame != null) {
+      // Keep the exact same Lottie artwork & 20x20 bounds after the 1-cycle
+      // animation completes (zero size jump, zero clipping, zero idle CPU).
+      rawIcon = SizedBox(
+        width: _kReactionIconSize,
+        height: _kReactionIconSize,
+        child: RawImage(
+          image: item.settledLottieFrame!,
+          width: _kReactionIconSize,
+          height: _kReactionIconSize,
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.medium,
         ),
       );
     } else {
       rawIcon = SizedBox(
-        width: 18,
-        height: 18,
-        child: Center(child: EmojiUtils.appleEmoji(item.emoji, size: 17)),
+        width: _kReactionIconSize,
+        height: _kReactionIconSize,
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.contain,
+            child: EmojiUtils.appleEmoji(
+              item.emoji,
+              size: 18,
+              fallbackStyle: const TextStyle(
+                height: 1.0,
+                leadingDistribution: TextLeadingDistribution.even,
+              ),
+            ),
+          ),
+        ),
       );
     }
 

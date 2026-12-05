@@ -2133,7 +2133,7 @@
   "country_name_in": "Индия",
   "country_name_au": "Австралия",
   "settings_appearance": "Оформление",
-  "settings_chat_settings_subtitle": "Свайп, отправка, браузер",
+  "settings_chat_settings_subtitle": "Быстрая реакция, свайп, отправка, браузер",
   "chat_settings_folders_subtitle": "Сортировка диалогов и вкладки",
   "settings_app_icon_title": "Иконка приложения",
   "app_icon_screen_title": "Иконка приложения",
@@ -2554,5 +2554,11 @@
   "storage_no_cached_audio": "Нет кэшированных аудио и голосовых",
   "storage_chat_cache_empty": "Кэш этого чата пуст",
   "storage_file_not_found": "Файл уже удалён",
-  "storage_open_file_error": "Не удалось открыть файл"
+  "storage_open_file_error": "Не удалось открыть файл",
+  "settings_quick_reaction_title": "Быстрая реакция",
+  "settings_quick_reaction_subtitle": "Реакция по двойному нажатию на сообщение",
+  "settings_quick_reaction_picker_title": "Быстрая реакция",
+  "settings_quick_reaction_popular": "Популярные",
+  "settings_quick_reaction_all": "Все эмодзи",
+  "settings_quick_reaction_search_hint": "Поиск эмодзи"
 }

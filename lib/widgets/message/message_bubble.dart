@@ -2271,8 +2271,7 @@ class MessageBubble extends StatelessWidget {
         reactionCustomMeta ?? message.reactionCustomMeta;
     final bool showReactionAvatars =
         chatType != 'channel' && !message.isMirroredChannelPost;
-    final bool reactionsInsideBubble = hasBubbleBackground &&
-        !(isFramedVisualMedia && !hasCaption);
+    final bool reactionsInsideBubble = hasBubbleBackground;
 
     final Widget reactionsRowWidget = MessageReactionsRow(
       messageId: message.id,
@@ -2293,7 +2292,7 @@ class MessageBubble extends StatelessWidget {
       showAvatars: showReactionAvatars,
       padding: reactionsInsideBubble
           ? (isFramedVisualMedia
-              ? const EdgeInsets.fromLTRB(10.0, 2.0, 10.0, 7.0)
+              ? EdgeInsets.fromLTRB(8.0, hasCaption ? 2.0 : 5.0, 8.0, 7.0)
               : const EdgeInsets.only(top: 6.0))
           : EdgeInsets.only(
               top: 4.0,

@@ -10012,7 +10012,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         message.messageType == 'system') {
       return;
     }
-    const emoji = '❤️';
+    final emoji = SettingsService().quickReaction;
     final snap = _currentReactionSnapshot(message.id);
     if (!snap.myReactions.contains(emoji)) {
       HapticUtils.tap();

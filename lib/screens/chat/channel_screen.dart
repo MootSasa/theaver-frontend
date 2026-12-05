@@ -71,6 +71,7 @@ import 'scheduled_messages_screen.dart';
 import '../../services/message_context_menu_service.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/screen_protection_service.dart';
+import '../../services/settings_service.dart';
 import '../../widgets/chat/forward_chat_picker_sheet.dart';
 import '../../widgets/chat/groups_channels_parity_widgets.dart';
 import 'settings/invite_links_screen.dart';
@@ -2291,7 +2292,9 @@ class _ChannelScreenState extends State<ChannelScreen>
       return;
     }
     final settings = _reactionSettings ?? const ReactionSettings();
-    final quickEmoji = settings.resolveQuickReactionEmoji();
+    final quickEmoji = settings.resolveQuickReactionEmoji(
+      SettingsService().quickReaction,
+    );
     if (quickEmoji == null) return;
     final snap = _currentReactionSnapshot(message.id);
     if (!snap.myReactions.contains(quickEmoji)) {

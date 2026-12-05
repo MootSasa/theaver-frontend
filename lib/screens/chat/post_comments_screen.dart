@@ -36,6 +36,7 @@ import '../../services/notification_service.dart';
 import '../../services/peer_customization_cache.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/screen_protection_service.dart';
+import '../../services/settings_service.dart';
 import '../../services/sticker_service.dart';
 import '../../services/sync_service.dart';
 import '../../services/tiling_layout_controller.dart';
@@ -2115,7 +2116,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       return;
     }
     final settings = widget.reactionSettings ?? const ReactionSettings();
-    final quickEmoji = settings.resolveQuickReactionEmoji();
+    final quickEmoji = settings.resolveQuickReactionEmoji(
+      SettingsService().quickReaction,
+    );
     if (quickEmoji == null) return;
     if (!comment.myReactions.contains(quickEmoji)) {
       HapticUtils.tap();
@@ -2140,7 +2143,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       return;
     }
     final settings = widget.reactionSettings ?? const ReactionSettings();
-    final quickEmoji = settings.resolveQuickReactionEmoji();
+    final quickEmoji = settings.resolveQuickReactionEmoji(
+      SettingsService().quickReaction,
+    );
     if (quickEmoji == null) return;
     if (!_rootPost.myReactions.contains(quickEmoji)) {
       HapticUtils.tap();

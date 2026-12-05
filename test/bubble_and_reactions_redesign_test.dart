@@ -1,12 +1,16 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/models/media_album.dart';
 import 'package:theaver/models/theav_media_item.dart';
 import 'package:theaver/models/theav_theme.dart';
+import 'package:theaver/screens/settings/chat_settings_screen.dart';
+import 'package:theaver/screens/settings/settings_search_index.dart';
 import 'package:theaver/services/chat_instant_cache.dart';
 import 'package:theaver/services/chat_service.dart';
+import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/widgets/chat/reactions_panel.dart';
 import 'package:theaver/widgets/chat/theav_avatar_stack.dart';
 import 'package:theaver/widgets/media_viewer/theav_media_viewer.dart';
@@ -852,6 +856,167 @@ void main() {
         await tester.tap(find.text('Переслать'));
         await tester.pump();
         expect(forwarded, isTrue);
+      },
+    );
+
+    testWidgets(
+      'Captionless visual MediaAlbumWidget renders MessageReactionsRow inside ViewportGradientBox',
+      (tester) async {
+        final m1 = _msg(
+          id: 'alb_rx_1',
+          messageType: 'image',
+          content: '',
+          fileUrl: null,
+          mediaWidth: 800,
+          mediaHeight: 600,
+          groupedId: 'g_rx_1',
+          reactions: const {'❤️': 2, '🔥': 1},
+          myReactions: const {'❤️'},
+        );
+        final m2 = _msg(
+          id: 'alb_rx_2',
+          messageType: 'image',
+          content: '',
+          fileUrl: null,
+          mediaWidth: 800,
+          mediaHeight: 600,
+          groupedId: 'g_rx_1',
+        );
+        final album = MediaAlbum(
+          groupedId: 'g_rx_1',
+          kind: MediaAlbumKind.visual,
+          primaryMessage: m1,
+          items: [
+            MediaAlbumItem(message: m1, index: 0, totalCount: 2),
+            MediaAlbumItem(message: m2, index: 1, totalCount: 2),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            MediaAlbumWidget(
+              album: album,
+              isMe: true,
+              currentUserId: 'u1',
+              formatTime: (_) => '12:00',
+              reactions: const {'❤️': 2, '🔥': 1},
+              myReactions: const {'❤️'},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final reactionsInsideBubble = find.descendant(
+          of: find.byType(ViewportGradientBox),
+          matching: find.byType(MessageReactionsRow),
+        );
+        expect(reactionsInsideBubble, findsOneWidget);
+
+        final rowWidget = tester.widget<MessageReactionsRow>(reactionsInsideBubble);
+        expect(rowWidget.surfaceContext, ReactionSurfaceContext.insideOutgoing);
+      },
+    );
+
+    testWidgets(
+      'MessageReactionsRow wraps static emoji inside uniform 20x20 FittedBox to prevent size jumps and clipping',
+      (tester) async {
+        await tester.pumpWidget(
+          _wrapApp(
+            const MessageReactionsRow(
+              reactions: {'🔥': 1},
+              myReactions: {'🔥'},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final fittedFinder = find.descendant(
+          of: find.byType(MessageReactionsRow),
+          matching: find.byType(FittedBox),
+        );
+        expect(fittedFinder, findsOneWidget);
+
+        final fittedWidget = tester.widget<FittedBox>(fittedFinder);
+        expect(fittedWidget.fit, BoxFit.contain);
+
+        final iconBoxFinder = find.ancestor(
+          of: fittedFinder,
+          matching: find.byWidgetPredicate(
+            (w) => w is SizedBox && w.width == 20.0 && w.height == 20.0,
+          ),
+        );
+        expect(iconBoxFinder, findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Quick Reaction setting persists, surfaces first in quick strip, is searchable, and updates via ChatSettingsScreen picker',
+      (tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        addTearDown(() async {
+          await SettingsService().setQuickReaction(
+            SettingsService.defaultQuickReaction,
+          );
+        });
+
+        await SettingsService().setQuickReaction('❤️');
+        expect(SettingsService().quickReaction, '❤️');
+
+        // Search index discovers Quick Reaction in both Russian and English
+        final entries = SettingsSearchIndex.defaultEntries();
+        expect(
+          SettingsSearchIndex.filter(entries, 'быстрая реакция')
+              .map((e) => e.id),
+          contains('quick_reaction'),
+        );
+        expect(
+          SettingsSearchIndex.filter(entries, 'quick reaction')
+              .map((e) => e.id),
+          contains('quick_reaction'),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: const [
+              _TestL10nDelegate(),
+              DefaultMaterialLocalizations.delegate,
+              DefaultWidgetsLocalizations.delegate,
+            ],
+            supportedLocales: const [Locale('en')],
+            locale: const Locale('en'),
+            theme: ThemeData(
+              useMaterial3: true,
+              extensions: const [
+                TheavThemeExtension(
+                  palette: _testPalette,
+                  wallpaper: _testWallpaper,
+                  bubbleRadius: 16.0,
+                ),
+              ],
+            ),
+            home: const ChatSettingsScreen(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final tileFinder =
+            find.byKey(const ValueKey('chat_settings_quick_reaction_tile'));
+        expect(tileFinder, findsOneWidget);
+
+        await tester.tap(tileFinder);
+        await tester.pumpAndSettle();
+
+        final fireOption = find.byKey(const ValueKey('quick_reaction_option_🔥'));
+        expect(fireOption, findsOneWidget);
+
+        await tester.tap(fireOption);
+        await tester.pumpAndSettle();
+
+        expect(SettingsService().quickReaction, '🔥');
+        expect(SettingsService().quickReactionNotifier.value, '🔥');
+
+        final quickStrip = ReactionRecentsService.instance.getQuickEmojis();
+        expect(quickStrip.first, '🔥');
       },
     );
   });

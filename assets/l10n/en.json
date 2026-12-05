@@ -2133,7 +2133,7 @@
   "country_name_in": "India",
   "country_name_au": "Australia",
   "settings_appearance": "Appearance",
-  "settings_chat_settings_subtitle": "Swipe, send key, browser",
+  "settings_chat_settings_subtitle": "Quick reaction, swipe, send key, browser",
   "chat_settings_folders_subtitle": "Organize chats into tabs",
   "settings_app_icon_title": "App icon",
   "app_icon_screen_title": "App Icon",
@@ -2554,5 +2554,11 @@
   "storage_no_cached_audio": "No cached audio or voice notes",
   "storage_chat_cache_empty": "This chat's cache is empty",
   "storage_file_not_found": "File already removed",
-  "storage_open_file_error": "Couldn't open file"
+  "storage_open_file_error": "Couldn't open file",
+  "settings_quick_reaction_title": "Quick Reaction",
+  "settings_quick_reaction_subtitle": "Reaction sent on double-tap",
+  "settings_quick_reaction_picker_title": "Quick Reaction",
+  "settings_quick_reaction_popular": "Popular",
+  "settings_quick_reaction_all": "All emojis",
+  "settings_quick_reaction_search_hint": "Search emojis"
 }

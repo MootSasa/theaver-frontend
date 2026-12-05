@@ -419,7 +419,7 @@ class MediaAlbumWidget extends StatelessWidget {
         reactionCustomMeta ?? primaryMsg.reactionCustomMeta;
     final bool showReactionAvatars =
         chatType != 'channel' && !primaryMsg.isMirroredChannelPost;
-    final bool reactionsInsideAlbum = !isChannelCard && album.hasCaption;
+    final bool reactionsInsideAlbum = !isChannelCard;
 
     final Widget albumReactionsRow = MessageReactionsRow(
       messageId: primaryMsg.id,
@@ -435,16 +435,11 @@ class MediaAlbumWidget extends StatelessWidget {
           : ReactionSurfaceContext.outsideMedia,
       bubbleBaseColor: surfaceStyle.backgroundColor,
       onBubbleColor: onBubbleColor,
-      wrapEnd: !reactionsInsideAlbum && isMe,
+      wrapEnd: false,
       showAvatars: showReactionAvatars,
-      padding: reactionsInsideAlbum
+      padding: album.hasCaption
           ? const EdgeInsets.only(top: 6.0)
-          : EdgeInsets.only(
-              top: 3.0,
-              bottom: 2.0,
-              left: hasAvatarGutter ? 0.0 : 10.0,
-              right: 10.0,
-            ),
+          : const EdgeInsets.fromLTRB(8.0, 4.0, 8.0, 7.0),
       onTap: onReactionTap,
     );
 
@@ -631,7 +626,9 @@ class MediaAlbumWidget extends StatelessWidget {
                 albumReactionsRow,
               ],
             ),
-          ),
+          )
+        else if (!isChannelCard)
+          albumReactionsRow,
       ],
     );
 
