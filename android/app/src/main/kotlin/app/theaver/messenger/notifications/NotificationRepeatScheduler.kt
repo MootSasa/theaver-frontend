@@ -63,13 +63,15 @@ object NotificationRepeatScheduler {
 
     private fun repeatPendingIntent(
         context: Context,
-        chatId: String,
+        slotKey: String,
         attempt: Int,
         create: Boolean,
     ): PendingIntent? {
+        val chatId = ChatNotificationRenderer.extractChatId(slotKey)
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_REPEAT
             putExtra(ChatNotificationRenderer.EXTRA_CHAT_ID, chatId)
+            putExtra(ChatNotificationRenderer.EXTRA_SLOT_KEY, slotKey)
             putExtra(EXTRA_ATTEMPT, attempt)
         }
         val baseFlags = if (create) PendingIntent.FLAG_UPDATE_CURRENT else PendingIntent.FLAG_NO_CREATE
@@ -78,7 +80,7 @@ object NotificationRepeatScheduler {
         } else {
             baseFlags
         }
-        val reqCode = ((chatId.hashCode() * 31 + ACTION_REPEAT.hashCode()) and 0x7fffffff)
+        val reqCode = ((slotKey.hashCode() * 31 + ACTION_REPEAT.hashCode()) and 0x7fffffff)
         return PendingIntent.getBroadcast(context, reqCode, intent, flags)
     }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -32,6 +33,33 @@ class SyncService {
   // ignore: unused_field — будет использоваться для real-time sync через WebSocket
   final WebSocketService _ws = WebSocketService();
   final _uuid = const Uuid();
+
+  Timer? _notifSettingsSyncTimer;
+  bool _pendingNotifSettingsGlobal = false;
+  bool _pendingNotifSettingsExceptions = false;
+
+  void _scheduleNotificationSettingsRefresh(String scope) {
+    if (scope == 'global' || scope == 'all') {
+      _pendingNotifSettingsGlobal = true;
+    }
+    if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
+      _pendingNotifSettingsExceptions = true;
+    }
+    _notifSettingsSyncTimer?.cancel();
+    _notifSettingsSyncTimer = Timer(const Duration(milliseconds: 300), () {
+      final loadGlobal = _pendingNotifSettingsGlobal;
+      final loadExceptions = _pendingNotifSettingsExceptions;
+      _pendingNotifSettingsGlobal = false;
+      _pendingNotifSettingsExceptions = false;
+      final provider = NotificationSettingsProvider.instance;
+      if (loadGlobal) {
+        unawaited(provider.loadSettingsFromServer());
+      }
+      if (loadExceptions) {
+        unawaited(provider.loadExceptionsFromServer());
+      }
+    });
+  }
 
   static int? _parseNullableInt(dynamic raw) {
     if (raw == null) return null;
@@ -468,13 +496,7 @@ class SyncService {
         break;
       case 'notification_settings_updated':
         final scope = payload['scope']?.toString() ?? 'all';
-        final provider = NotificationSettingsProvider.instance;
-        if (scope == 'global' || scope == 'all') {
-          provider.loadSettingsFromServer();
-        }
-        if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
-          provider.loadExceptionsFromServer();
-        }
+        _scheduleNotificationSettingsRefresh(scope);
         break;
       case 'draft_updated':
         final draftChatId = payload['chat_id']?.toString() ?? chatId ?? '';

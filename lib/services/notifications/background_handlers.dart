@@ -280,6 +280,17 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
           : (rawText.isNotEmpty
               ? rawText
               : (isEn ? 'Message edited' : 'Сообщение изменено'));
+      if (Platform.isIOS) {
+        try {
+          await const MethodChannel('app.theaver.messenger/native_notifications')
+              .invokeMethod('onMessageEdited', <String, dynamic>{
+            'chat_id': editChatId,
+            'message_id': editMsgId,
+            'message_text': editText,
+            'preview_hidden': previewHidden,
+          });
+        } catch (_) {}
+      }
       await NotificationHistoryStore.editMessage(editChatId, editMsgId, editText);
       return;
     case 'new_message':
@@ -392,7 +403,8 @@ Future<bool> handleMessageNotificationAction(NotificationResponse response) asyn
 
   final plugin = await initBackgroundNotificationsPlugin();
   final presenter = MessageNotificationPresenter(plugin);
-  final token = await _authToken();
+  final targetUserId = payload['target_user_id']?.toString().trim() ?? '';
+  final token = await _authToken(targetUserId: targetUserId);
   if (token == null) {
     debugPrint('NotificationActions: not logged in, ignoring $actionId');
     return true;
@@ -568,11 +580,18 @@ ChatMessageNotification _applyBackgroundContactOverrides(
   );
 }
 
-Future<String?> _authToken() async {
+Future<String?> _authToken({String targetUserId = ''}) async {
   try {
     final manager = AccountManager();
     if (manager.currentAccount == null) {
       await manager.init();
+    }
+    if (targetUserId.isNotEmpty) {
+      for (final acct in manager.accounts) {
+        if (acct.userId == targetUserId && acct.token.isNotEmpty) {
+          return acct.token;
+        }
+      }
     }
     final token = manager.currentAccount?.token;
     return (token == null || token.isEmpty) ? null : token;

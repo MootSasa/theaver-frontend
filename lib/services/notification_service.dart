@@ -24,6 +24,7 @@ import '../utils/image_utils.dart';
 import '../utils/swipe_back_route.dart';
 import '../widgets/notifications/in_app_notification_banner.dart';
 import 'account_manager.dart';
+import 'account_switch_orchestrator.dart';
 import 'auth_service.dart';
 import 'chat_instant_cache.dart';
 import 'community_service.dart';
@@ -98,6 +99,9 @@ class NotificationService with WidgetsBindingObserver {
   final PushServiceDetector _detector = PushServiceDetector();
   final NotificationDedupStore _dedup = NotificationDedupStore();
   final Map<String, Timer> _repeatTimers = <String, Timer>{};
+  final Map<String, Timer> _wsFallbackTimers = <String, Timer>{};
+  final Map<String, String> _wsFallbackChatIds = <String, String>{};
+  final Map<String, DateTime> _recentAlbumGroups = <String, DateTime>{};
   final Map<String, DateTime> _lastChatAlertAt = <String, DateTime>{};
 
   NotificationSettingsProvider? _settingsProvider;
@@ -278,6 +282,7 @@ class NotificationService with WidgetsBindingObserver {
     if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
     try {
       final token = await AuthService.getToken() ?? '';
+      final userId = await AuthService.getUserId() ?? '';
       final deviceId = token.isNotEmpty
           ? await _resolveSessionDeviceId(token, fallback: '')
           : '';
@@ -285,15 +290,30 @@ class NotificationService with WidgetsBindingObserver {
           (localeOverride != null && localeOverride.trim().isNotEmpty)
               ? localeOverride.trim()
               : (AppLocalizations.current?.locale.languageCode ?? 'ru');
+      final gs = _settingsProvider?.globalSettings ??
+          SettingsService().notificationSettings;
+      final accountTokens = <String, String>{};
+      if (userId.isNotEmpty && token.isNotEmpty) {
+        accountTokens[userId] = token;
+      }
+      if (gs.accountNotifications) {
+        for (final acct in AccountManager().accounts) {
+          if (acct.userId.isNotEmpty && acct.token.isNotEmpty) {
+            accountTokens[acct.userId] = acct.token;
+          }
+        }
+      }
       await _nativeNotifications.invokeMethod('configure', <String, dynamic>{
         'base_url': AppConfig.baseUrl,
         'storage_url': AppConfig.storageUrl,
         'token': token,
-        'user_id': await AuthService.getUserId() ?? '',
+        'user_id': userId,
         'device_id': deviceId,
         'locale': effectiveLocale,
         'app_build': AppConfig.currentBuildNumber,
-        'badge_enabled': _settingsProvider?.globalSettings.badgeEnabled ?? true,
+        'badge_enabled': gs.badgeEnabled,
+        'account_tokens': accountTokens,
+        'clear_session': false,
       });
     } catch (e) {
       debugPrint('NotificationService: native configure failed: $e');
@@ -312,6 +332,7 @@ class NotificationService with WidgetsBindingObserver {
         'token': '',
         'user_id': '',
         'device_id': '',
+        'clear_session': true,
       });
     } catch (_) {}
   }
@@ -772,10 +793,10 @@ class NotificationService with WidgetsBindingObserver {
         final token = _pushToken;
         if (token != null && token.isNotEmpty) {
           _pushAvailable = true;
-          await _registerPushTokenOnServer(
-            token,
-            _detector.serviceType == PushServiceType.hms ? 'hms' : 'fcm',
-          );
+          final serviceType =
+              _detector.serviceType == PushServiceType.hms ? 'hms' : 'fcm';
+          await _registerPushTokenOnServer(token, serviceType);
+          await _refreshOtherAccountTokensIfEnabled(token, serviceType);
         }
         await configureNativeNotifications();
         _syncClientState();
@@ -800,6 +821,7 @@ class NotificationService with WidgetsBindingObserver {
         'storage_url': AppConfig.storageUrl,
         'token': '',
         'user_id': '',
+        'clear_session': true,
       }).catchError((_) {});
     }
     try {
@@ -852,6 +874,22 @@ class NotificationService with WidgetsBindingObserver {
             // Suppress routine group system events (join/leave/title), keeping
             // security alerts in system chats and explicit non-silent notices.
             final msgMap = data['message'] is Map ? data['message'] as Map : const {};
+            final groupedId =
+                (msgMap['grouped_id'] ?? data['grouped_id'])?.toString().trim() ?? '';
+            if (groupedId.isNotEmpty) {
+              final now = DateTime.now();
+              final groupKey = '${rawMsg.chatId}_$groupedId';
+              final prevTs = _recentAlbumGroups[groupKey];
+              if (prevTs != null && now.difference(prevTs).inSeconds < 10) {
+                return;
+              }
+              _recentAlbumGroups[groupKey] = now;
+              if (_recentAlbumGroups.length > 100) {
+                _recentAlbumGroups.removeWhere(
+                  (_, ts) => now.difference(ts).inSeconds > 15,
+                );
+              }
+            }
             final isSystemSecurity = rawMsg.chatType == 'system' ||
                 (msgMap['media_payload'] is Map &&
                     (msgMap['media_payload'] as Map)['is_system'] == true);
@@ -993,7 +1031,7 @@ class NotificationService with WidgetsBindingObserver {
       case 'join_request':
       case 'chat_invite':
       case 'contact_added':
-        if ((data['message_type'] ?? '').toString() == 'call') return;
+        if ((data['msg_type'] ?? data['message_type'] ?? '').toString() == 'call') return;
         final rawMsg = ChatMessageNotification.fromPush(data);
         if (rawMsg != null) {
           await ContactsService.init();
@@ -1006,11 +1044,17 @@ class NotificationService with WidgetsBindingObserver {
         break;
       case 'read_status_updated':
         final cid = data['chat_id']?.toString();
+        final topicId = data['topic_id']?.toString().trim();
         final badgeOnlyRaw =
             data['badge_only']?.toString().trim().toLowerCase();
         final badgeOnly = badgeOnlyRaw == 'true' || badgeOnlyRaw == '1';
         if (cid != null && cid.isNotEmpty && !badgeOnly) {
-          cancelChatNotifications(cid);
+          cancelChatNotifications(
+            cid,
+            topicId: (topicId != null && topicId.isNotEmpty && topicId != '0')
+                ? topicId
+                : null,
+          );
           if (!WebSocketService().isConnected) {
             if (CommunityService.isCommunityChannelId(cid)) {
               CommunityService.resetChannelUnread(cid);
@@ -1241,20 +1285,76 @@ class NotificationService with WidgetsBindingObserver {
       isDuplicate: false,
       isDesktopOrWeb: kIsWeb || _isDesktop,
     );
+    final dedupKey = NotificationDedupStore.keyFor(
+      kind: effectiveMsg.isReaction ? 'react' : 'msg',
+      chatId: effectiveMsg.chatId,
+      messageId: effectiveMsg.messageId,
+      fallbackText: effectiveMsg.text,
+    );
     var decision = decideNotification(ctx);
+    if (decision == NotificationDecision.skipPushWillRender &&
+        _isAndroid &&
+        source == NotificationSource.websocket) {
+      // KeepAlive / background WebSocket fallback: if FCM/HMS push fails or is
+      // throttled by OEM battery management within 3s, render from the WS frame
+      // we already received (after verifying native dedup store has not shown it).
+      _scheduleBackgroundWsFallback(effectiveMsg, dedupKey);
+      return;
+    }
     if (decision == NotificationDecision.show) {
-      final key = NotificationDedupStore.keyFor(
-          kind: effectiveMsg.isReaction ? 'react' : 'msg',
-          chatId: effectiveMsg.chatId,
-          messageId: effectiveMsg.messageId,
-          fallbackText: effectiveMsg.text);
-      if (await _dedup.checkAndMark(key)) decision = NotificationDecision.skipDuplicate;
+      if (await _dedup.checkAndMark(dedupKey)) {
+        decision = NotificationDecision.skipDuplicate;
+      }
     }
     if (decision != NotificationDecision.show) {
       debugPrint('NotificationService: chat ${effectiveMsg.chatId} msg ${effectiveMsg.messageId} -> $decision');
       return;
     }
-    await _presentChatMessage(effectiveMsg);
+    await _presentChatMessage(
+      effectiveMsg,
+      source: source,
+      dedupKey: dedupKey,
+    );
+  }
+
+  void _scheduleBackgroundWsFallback(ChatMessageNotification m, String dedupKey) {
+    if (_wsFallbackTimers.containsKey(dedupKey)) return;
+    _wsFallbackChatIds[dedupKey] = m.chatId;
+    _wsFallbackTimers[dedupKey] = Timer(const Duration(seconds: 3), () async {
+      _wsFallbackTimers.remove(dedupKey);
+      _wsFallbackChatIds.remove(dedupKey);
+      if (isChatActive(m.chatId)) return;
+      if (_isAppInForeground && !foregroundNotificationsEnabled) return;
+      try {
+        final alreadyRenderedNatively =
+            await _nativeNotifications.invokeMethod<bool>(
+                  'isDedupShown',
+                  <String, dynamic>{'key': dedupKey},
+                ) ??
+                false;
+        if (alreadyRenderedNatively) return;
+      } catch (_) {}
+      if (await _dedup.checkAndMark(dedupKey)) return;
+      debugPrint(
+        'NotificationService: push fallback triggered for chat ${m.chatId} msg ${m.messageId}',
+      );
+      await _presentChatMessage(
+        m,
+        source: NotificationSource.websocket,
+        dedupKey: dedupKey,
+      );
+    });
+  }
+
+  void _cancelWsFallbackForChat(String chatId) {
+    final keysToRemove = _wsFallbackChatIds.entries
+        .where((e) => e.value == chatId)
+        .map((e) => e.key)
+        .toList();
+    for (final k in keysToRemove) {
+      _wsFallbackTimers.remove(k)?.cancel();
+      _wsFallbackChatIds.remove(k);
+    }
   }
 
   static String _vibrationKey(VibrationPattern? p) => switch (p) {
@@ -1277,6 +1377,8 @@ class NotificationService with WidgetsBindingObserver {
   Future<void> _presentChatMessage(
     ChatMessageNotification m, {
     bool isRepeat = false,
+    NotificationSource? source,
+    String? dedupKey,
   }) async {
     final chatType = m.resolvedChatType;
     final effective = _settingsProvider?.getEffectiveSettings(
@@ -1295,7 +1397,9 @@ class NotificationService with WidgetsBindingObserver {
     final rawSoundUri = (effective?.soundUri ?? '').trim().toLowerCase();
     final isCustomBundledSound = _bundledSounds.contains(rawSoundUri);
 
-    if (!isRepeat && !m.isSilent && !m.isReaction) {
+    void maybeScheduleDartRepeat({required bool nativeHandlesRepeat}) {
+      if (nativeHandlesRepeat || isRepeat || m.isSilent || m.isReaction) return;
+      if (!kIsWeb && Platform.isIOS && source == NotificationSource.push) return;
       _scheduleRepeatNotification(m);
     }
 
@@ -1381,21 +1485,53 @@ class NotificationService with WidgetsBindingObserver {
     if (_isAppInForeground &&
         foregroundNotificationsEnabled &&
         SettingsService().notificationSettings.popupEnabled) {
+      if (_isAndroid && dedupKey != null && dedupKey.isNotEmpty) {
+        try {
+          final seenNatively = await _nativeNotifications.invokeMethod<bool>(
+                'checkAndMarkDedup',
+                <String, dynamic>{'key': dedupKey, 'skip_check': isRepeat},
+              ) ??
+              false;
+          if (seenNatively) return;
+        } catch (_) {}
+      }
       showInAppBanner(playFeedback: true);
+      maybeScheduleDartRepeat(nativeHandlesRepeat: false);
       return;
     }
 
     if (kIsWeb) {
       if (WebNotificationHelper.hasPermission) {
+        final history = await NotificationHistoryStore.append(
+          m.chatId,
+          NotificationHistoryEntry(
+            text: showPreview ? m.text : hiddenBody,
+            senderName: m.isGroup ? (showPreview ? m.senderName : '') : m.chatName,
+            senderKey: m.senderId.isNotEmpty ? m.senderId : m.senderName,
+            timestampMs: DateTime.now().millisecondsSinceEpoch,
+            messageId: m.messageId,
+          ),
+        );
+        final webBody = showPreview
+            ? _formatMultiMessageBody(
+                history,
+                isGroup: m.isGroup,
+                isReaction: m.isReaction,
+                fallback: displayBody,
+              )
+            : hiddenBody;
         WebNotificationHelper.showBrowserNotification(
           title: displayTitle,
-          body: displayBody,
+          body: webBody,
           iconUrl: showPreview ? getValidAvatarUrl(m.avatarUrl) : null,
           tag: 'chat_${m.chatId}',
           // Always silence OS sound when Web Audio / custom sound plays so it never double-chimes.
           silent: true,
           onTap: () => _navigateFromNotificationData(m.toTapPayload()),
-          onClose: () => _repeatTimers.remove(m.chatId)?.cancel(),
+          onClose: () {
+            _repeatTimers.remove(m.chatId)?.cancel();
+            unawaited(NotificationHistoryStore.clear(m.chatId));
+          },
         );
         if (soundWithCooldown) {
           if (isCustomBundledSound) {
@@ -1407,6 +1543,7 @@ class NotificationService with WidgetsBindingObserver {
       } else {
         showInAppBanner(playFeedback: true);
       }
+      maybeScheduleDartRepeat(nativeHandlesRepeat: false);
       return;
     }
 
@@ -1417,6 +1554,7 @@ class NotificationService with WidgetsBindingObserver {
         soundEnabled: soundWithCooldown,
         customSoundId: isCustomBundledSound ? rawSoundUri : null,
       );
+      maybeScheduleDartRepeat(nativeHandlesRepeat: false);
       return;
     }
 
@@ -1455,16 +1593,24 @@ class NotificationService with WidgetsBindingObserver {
           if (m.isSilent) 'silent': 'true',
           if (androidSound.isNotEmpty) 'sound': androidSound,
           if (androidVib != 'default') 'vibration': androidVib,
+          'locale': _isEnglishLocale ? 'en' : 'ru',
         });
         if (shown == false) {
           showInAppBanner(playFeedback: true);
+          maybeScheduleDartRepeat(nativeHandlesRepeat: false);
+        } else {
+          // Native ChatNotificationRenderer already schedules AlarmManager repeat reminders.
+          maybeScheduleDartRepeat(nativeHandlesRepeat: true);
         }
       } catch (e) {
         debugPrint('NotificationService: native chat notification failed: $e');
         showInAppBanner(playFeedback: true);
+        maybeScheduleDartRepeat(nativeHandlesRepeat: false);
       }
       return;
     }
+
+    maybeScheduleDartRepeat(nativeHandlesRepeat: false);
 
     if (!_localNotificationsReady) return;
     await _presenter.present(
@@ -1610,6 +1756,33 @@ class NotificationService with WidgetsBindingObserver {
   final Map<String, List<LocalNotification>> _desktopNotifications = <String, List<LocalNotification>>{};
   final Map<String, ChatMessageNotification> _desktopLastMessages = <String, ChatMessageNotification>{};
 
+  String _formatMultiMessageBody(
+    List<NotificationHistoryEntry> history, {
+    required bool isGroup,
+    required bool isReaction,
+    required String fallback,
+  }) {
+    final incoming = history.where((e) => !e.isOwn).toList();
+    if (incoming.length <= 1) return fallback;
+    final tail = incoming.length > 3
+        ? incoming.sublist(incoming.length - 3)
+        : incoming;
+    final lines = tail.map((e) {
+      if (isGroup && !isReaction && e.senderName.isNotEmpty) {
+        return '${e.senderName}: ${e.text}';
+      }
+      return e.text;
+    }).toList();
+    if (incoming.length > 3) {
+      final extra = incoming.length - 3;
+      lines.insert(
+        0,
+        _isEnglishLocale ? '(+$extra earlier)' : '(+$extra ранее)',
+      );
+    }
+    return lines.join('\n');
+  }
+
   Future<void> _showDesktopMessage(
     ChatMessageNotification m, {
     required bool showPreview,
@@ -1619,8 +1792,9 @@ class NotificationService with WidgetsBindingObserver {
   }) async {
     try {
       final hiddenBody = _isEnglishLocale ? 'New message' : 'Новое сообщение';
+      final List<NotificationHistoryEntry> history;
       if (recordHistory) {
-        await NotificationHistoryStore.append(
+        history = await NotificationHistoryStore.append(
           m.chatId,
           NotificationHistoryEntry(
             text: showPreview ? m.text : hiddenBody,
@@ -1630,19 +1804,29 @@ class NotificationService with WidgetsBindingObserver {
             messageId: m.messageId,
           ),
         );
+      } else {
+        history = await NotificationHistoryStore.read(m.chatId);
       }
       _desktopLastMessages[m.chatId] = m;
-      // One toast per chat: replace the previous one.
+      // One toast per chat, summarizing recent unread lines so earlier messages are preserved.
       final previous = _desktopNotifications.remove(m.chatId);
       for (final n in previous ?? const <LocalNotification>[]) {
         try {
           await n.close();
         } catch (_) {}
       }
-      final body = showPreview
+      final singleBody = showPreview
           ? (m.isGroup && !m.isReaction && m.senderName.isNotEmpty
               ? '${m.senderName}: ${m.text}'
               : m.text)
+          : hiddenBody;
+      final body = showPreview
+          ? _formatMultiMessageBody(
+              history,
+              isGroup: m.isGroup,
+              isReaction: m.isReaction,
+              fallback: singleBody,
+            )
           : hiddenBody;
       final useBundledSound = soundEnabled && customSoundId != null;
       final notification = LocalNotification(
@@ -2266,12 +2450,18 @@ class NotificationService with WidgetsBindingObserver {
   }
 
   /// Removes all notifications of a chat (local, FCM-rendered and HMS-rendered).
-  Future<void> cancelChatNotifications(String chatId, {String? chatTitle}) async {
+  Future<void> cancelChatNotifications(
+    String chatId, {
+    String? chatTitle,
+    String? topicId,
+  }) async {
+    _cancelWsFallbackForChat(chatId);
     _repeatTimers.remove(chatId)?.cancel();
     _desktopLastMessages.remove(chatId);
     InAppNotificationBannerController.instance.dismissForChat(chatId);
     if (chatId.isEmpty) return;
     if (kIsWeb) {
+      await NotificationHistoryStore.clear(chatId);
       WebNotificationHelper.closeByTag('chat_$chatId');
       return;
     }
@@ -2284,35 +2474,48 @@ class NotificationService with WidgetsBindingObserver {
       await NotificationHistoryStore.clear(chatId);
       return;
     }
-    await _presenter.cancelChat(chatId);
+    if (topicId == null || topicId.isEmpty) {
+      await _presenter.cancelChat(chatId);
+    }
     if (Platform.isIOS) {
       try {
         await _nativeNotifications.invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
       } catch (_) {}
     } else if (Platform.isAndroid) {
       try {
-        await _nativeNotifications.invokeMethod('cancelChat', <String, dynamic>{'chat_id': chatId});
+        await _nativeNotifications.invokeMethod('cancelChat', <String, dynamic>{
+          'chat_id': chatId,
+          if (topicId != null && topicId.isNotEmpty) 'topic_id': topicId,
+        });
       } catch (_) {}
-      try {
-        await _native.invokeMethod('cancelChatNotifications', {'chat_id': chatId});
-      } catch (_) {}
-      if (_detector.serviceType == PushServiceType.hms) {
+      if (topicId == null || topicId.isEmpty) {
         try {
-          await (_hmsPushService ?? HMSPushService()).cancelChatNotifications(chatId);
+          await _native.invokeMethod('cancelChatNotifications', {'chat_id': chatId});
         } catch (_) {}
+        if (_detector.serviceType == PushServiceType.hms) {
+          try {
+            await (_hmsPushService ?? HMSPushService()).cancelChatNotifications(chatId);
+          } catch (_) {}
+        }
       }
     }
   }
 
   Future<void> cancelAllNotifications() async {
     updateUnreadCount(0);
-    InAppNotificationBannerController.instance.dismiss();
+    InAppNotificationBannerController.instance.dismiss(clearQueue: true);
     _desktopLastMessages.clear();
+    for (final timer in _wsFallbackTimers.values) {
+      timer.cancel();
+    }
+    _wsFallbackTimers.clear();
+    _wsFallbackChatIds.clear();
     for (final timer in _repeatTimers.values) {
       timer.cancel();
     }
     _repeatTimers.clear();
     if (kIsWeb) {
+      await NotificationHistoryStore.clearAll();
       WebNotificationHelper.closeAll();
       return;
     }
@@ -2565,13 +2768,40 @@ class NotificationService with WidgetsBindingObserver {
     }
     if (token == null) return;
 
-    final navState = DeepLinkService().navigatorKey.currentState;
+    var navState = DeepLinkService().navigatorKey.currentState;
     if (navState == null) {
       _pendingNotificationData = data;
       Future<void>.delayed(const Duration(milliseconds: 300), () {
         if (_pendingNotificationData != null && isMainScreenReady) consumePendingNotification();
       });
       return;
+    }
+
+    // Multi-account notification tap: switch to the target account first so the
+    // chat opens in the right account instead of failing with 403 in the active one.
+    final targetUserId = payloadString(data, const ['target_user_id']);
+    final currentUserId = await AuthService.getUserId();
+    navState = DeepLinkService().navigatorKey.currentState;
+    if (navState == null || !navState.mounted) return;
+    if (targetUserId.isNotEmpty &&
+        currentUserId != null &&
+        currentUserId.isNotEmpty &&
+        targetUserId != currentUserId) {
+      Account? targetAccount;
+      for (final acct in AccountManager().accounts) {
+        if (acct.userId == targetUserId) {
+          targetAccount = acct;
+          break;
+        }
+      }
+      if (targetAccount == null) return;
+      final res = await AccountSwitchOrchestrator().switchToAccount(
+        navState.context,
+        targetAccount,
+      );
+      if (!res.isSuccess) return;
+      navState = DeepLinkService().navigatorKey.currentState;
+      if (navState == null || !navState.mounted) return;
     }
 
     if (isContactAddedTap) {
@@ -2784,6 +3014,11 @@ class NotificationService with WidgetsBindingObserver {
 
   void dispose() {
     _wsSubscription?.cancel();
+    for (final timer in _wsFallbackTimers.values) {
+      timer.cancel();
+    }
+    _wsFallbackTimers.clear();
+    _wsFallbackChatIds.clear();
     for (final timer in _repeatTimers.values) {
       timer.cancel();
     }

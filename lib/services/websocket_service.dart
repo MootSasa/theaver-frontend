@@ -255,8 +255,8 @@ class WebSocketService {
   int _reconnectAttempts = 0;
   static const int _maxReconnectAttempts = 100; // Практически без лимита
   static const Duration _reconnectDelay = Duration(seconds: 3);
-  static const Duration _pingInterval = Duration(seconds: 30);
-  static const Duration _pongTimeout = Duration(seconds: 15);
+  static const Duration _pingInterval = Duration(seconds: 20);
+  static const Duration _pongTimeout = Duration(seconds: 12);
   static const Duration _onlineRefreshInterval = Duration(hours: 12);
   StreamSubscription? _streamSubscription;
   bool _isSessionTerminated = false;

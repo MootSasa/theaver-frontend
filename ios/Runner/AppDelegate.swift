@@ -256,6 +256,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     static let baseUrlKey = "notif_base_url"
     static let storageUrlKey = "notif_storage_url"
     static let authTokenKey = "notif_auth_token"
+    static let accountTokensKey = "notif_account_tokens"
     static let userIdKey = "notif_user_id"
     static let deviceIdKey = "notif_device_id"
     static let localeKey = "notif_locale"
@@ -316,6 +317,17 @@ private final class WebViewPullToRefreshHandler: NSObject {
         return nil
       }
       return token
+    }
+
+    static func authToken(for targetUserId: String?) -> String? {
+      if let uid = targetUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
+         !uid.isEmpty,
+         let map = defaults?.dictionary(forKey: accountTokensKey) as? [String: String],
+         let scoped = map[uid],
+         !scoped.isEmpty {
+        return scoped
+      }
+      return authToken()
     }
 
     static func deviceId() -> String? {
@@ -390,6 +402,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       case "configure":
         var localeChanged = false
         if let defaults = NativeNotifications.defaults, let args = args {
+          let clearSession = (args["clear_session"] as? Bool) ?? false
           let prevLocale = defaults.string(forKey: NativeNotifications.localeKey)
           let mapping: [(String, String)] = [
             ("base_url", NativeNotifications.baseUrlKey),
@@ -403,10 +416,23 @@ private final class WebViewPullToRefreshHandler: NSObject {
             guard args.keys.contains(argKey) else { continue }
             if let value = NativeNotifications.string(args[argKey]) {
               defaults.set(value, forKey: defaultsKey)
-            } else {
-              // Empty / null value (e.g. token on logout) => remove.
+            } else if clearSession || (argKey != "token" && argKey != "user_id") {
+              // Empty / null value: only wipe credentials on explicit logout (clear_session)
+              // so transient startup nulls never cause the NSE to redact incoming pushes.
               defaults.removeObject(forKey: defaultsKey)
             }
+          }
+          if clearSession {
+            defaults.removeObject(forKey: NativeNotifications.accountTokensKey)
+          } else if let rawTokens = args["account_tokens"] as? [String: Any] {
+            var cleanTokens: [String: String] = [:]
+            for (k, v) in rawTokens {
+              let uid = k.trimmingCharacters(in: .whitespacesAndNewlines)
+              if !uid.isEmpty, let tok = NativeNotifications.string(v) {
+                cleanTokens[uid] = tok
+              }
+            }
+            defaults.set(cleanTokens, forKey: NativeNotifications.accountTokensKey)
           }
           let newLocale = defaults.string(forKey: NativeNotifications.localeKey)
           localeChanged = newLocale != prevLocale
@@ -503,8 +529,16 @@ private final class WebViewPullToRefreshHandler: NSObject {
 
   private static func cancelPendingRepeatNotifications(chatId: String) {
     guard !chatId.isEmpty else { return }
-    let ids = (1...5).map { "theaver_repeat_\(chatId)_\($0)" }
-    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+    let prefix = "theaver_repeat_\(chatId)_"
+    let center = UNUserNotificationCenter.current()
+    center.getPendingNotificationRequests { requests in
+      let ids = requests
+        .map { $0.identifier }
+        .filter { $0.hasPrefix(prefix) }
+      if !ids.isEmpty {
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+      }
+    }
   }
 
   private static func cancelAllPendingRepeatNotifications() {
@@ -568,7 +602,9 @@ private final class WebViewPullToRefreshHandler: NSObject {
     center.getDeliveredNotifications { notifications in
       guard let match = notifications.first(where: { n in
         let c = n.request.content
-        let sameChat = c.threadIdentifier == threadId || NativeNotifications.string(c.userInfo["chat_id"]) == chatId
+        let sameChat = c.threadIdentifier == threadId ||
+          c.threadIdentifier.hasPrefix("\(threadId)_") ||
+          NativeNotifications.string(c.userInfo["chat_id"]) == chatId
         let msgId = NativeNotifications.string(c.userInfo["id"]) ?? NativeNotifications.string(c.userInfo["message_id"])
         return sameChat && msgId == messageId
       }), let updated = match.request.content.mutableCopy() as? UNMutableNotificationContent else {
@@ -596,6 +632,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       let ids = notifications.filter { notification in
         let content = notification.request.content
         let matchesChat = content.threadIdentifier == threadId ||
+          content.threadIdentifier.hasPrefix("\(threadId)_") ||
           NativeNotifications.string(content.userInfo["chat_id"]) == chatId
         guard matchesChat else { return false }
         let msgId = NativeNotifications.string(content.userInfo["id"]) ??
@@ -617,7 +654,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     center.getDeliveredNotifications { notifications in
       let ids = notifications.filter { notification in
         let content = notification.request.content
-        if content.threadIdentifier == threadId {
+        if content.threadIdentifier == threadId || content.threadIdentifier.hasPrefix("\(threadId)_") {
           return true
         }
         return NativeNotifications.string(content.userInfo["chat_id"]) == chatId
@@ -641,7 +678,13 @@ private final class WebViewPullToRefreshHandler: NSObject {
        request.trigger is UNPushNotificationTrigger {
       let callId = NativeNotifications.string(userInfo["call_id"]) ?? ""
       let chatId = NativeNotifications.string(userInfo["chat_id"]) ?? ""
-      handleNativeDeclineCall(callId: callId, chatId: chatId, completionHandler: completionHandler)
+      let targetUserId = NativeNotifications.string(userInfo["target_user_id"])
+      handleNativeDeclineCall(
+        callId: callId,
+        chatId: chatId,
+        targetUserId: targetUserId,
+        completionHandler: completionHandler
+      )
       return
     }
     if action == NativeNotifications.replyAction || action == NativeNotifications.markReadAction,
@@ -649,10 +692,14 @@ private final class WebViewPullToRefreshHandler: NSObject {
        let chatId = NativeNotifications.string(userInfo["chat_id"]) {
       let text = (response as? UNTextInputNotificationResponse)?.userText
       let topicId = NativeNotifications.string(userInfo["topic_id"])
+      let threadRootId = NativeNotifications.string(userInfo["thread_root_message_id"])
+      let targetUserId = NativeNotifications.string(userInfo["target_user_id"])
       handleNativeChatAction(
         action: action,
         chatId: chatId,
         topicId: topicId,
+        threadRootId: threadRootId,
+        targetUserId: targetUserId,
         text: text,
         completionHandler: completionHandler
       )
@@ -761,6 +808,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
   private func handleNativeDeclineCall(
     callId: String,
     chatId: String,
+    targetUserId: String?,
     completionHandler: @escaping () -> Void
   ) {
     let lock = NSLock()
@@ -791,7 +839,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     AppDelegate.removeDeliveredCallNotifications(callId: callId, chatId: chatId) {
       guard !callId.isEmpty,
             let base = NativeNotifications.apiBase(),
-            let token = NativeNotifications.authToken(),
+            let token = NativeNotifications.authToken(for: targetUserId),
             let encodedCallId = callId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
             let declineUrl = URL(string: "\(base)/api/calls/\(encodedCallId)/decline") else {
         finish()
@@ -809,6 +857,8 @@ private final class WebViewPullToRefreshHandler: NSObject {
     action: String,
     chatId: String,
     topicId: String?,
+    threadRootId: String?,
+    targetUserId: String?,
     text: String?,
     completionHandler: @escaping () -> Void
   ) {
@@ -838,10 +888,14 @@ private final class WebViewPullToRefreshHandler: NSObject {
     }
 
     let topicInt = topicId.flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
-    let readQuery = topicInt != nil ? "?topic_id=\(topicInt!)" : ""
+    let threadRootInt = threadRootId.flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
+    var queryParts: [String] = []
+    if let tid = topicInt { queryParts.append("topic_id=\(tid)") }
+    if let thid = threadRootInt { queryParts.append("thread_root_message_id=\(thid)") }
+    let readQuery = queryParts.isEmpty ? "" : "?" + queryParts.joined(separator: "&")
 
     guard let base = NativeNotifications.apiBase(),
-          let token = NativeNotifications.authToken(),
+          let token = NativeNotifications.authToken(for: targetUserId),
           let encodedChatId = chatId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
           let messagesUrl = URL(string: "\(base)/api/chats/\(encodedChatId)/messages"),
           let readUrl = URL(string: "\(base)/api/chats/\(encodedChatId)/messages/read\(readQuery)") else {
@@ -878,6 +932,9 @@ private final class WebViewPullToRefreshHandler: NSObject {
     ]
     if let tid = topicInt {
       body["topic_id"] = tid
+    }
+    if let thid = threadRootInt {
+      body["thread_root_message_id"] = thid
     }
     AppDelegate.postJSON(url: messagesUrl, token: token, body: body) { success in
       if success {

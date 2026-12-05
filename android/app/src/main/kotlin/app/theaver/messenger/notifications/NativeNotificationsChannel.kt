@@ -49,6 +49,14 @@ object NativeNotificationsChannel {
             val store = NotificationStore(appContext)
             when (call.method) {
                 "configure" -> {
+                    val rawAcctTokens = call.argument<Map<*, *>>("account_tokens")
+                    val parsedAcctTokens = rawAcctTokens?.let { m ->
+                        val out = HashMap<String, String>(m.size)
+                        m.forEach { (k, v) ->
+                            if (k != null && v != null) out[k.toString()] = v.toString()
+                        }
+                        out
+                    }
                     val localeChanged = store.configure(
                         baseUrl = call.argument<String>("base_url"),
                         storageUrl = call.argument<String>("storage_url"),
@@ -58,6 +66,8 @@ object NativeNotificationsChannel {
                         locale = call.argument<String>("locale"),
                         appBuild = call.argument<Number>("app_build")?.toInt() ?: 0,
                         badgeEnabled = call.argument<Boolean>("badge_enabled"),
+                        accountTokens = parsedAcctTokens,
+                        clearSession = call.argument<Boolean>("clear_session") ?: false,
                     )
                     if (localeChanged) {
                         try {
@@ -66,6 +76,19 @@ object NativeNotificationsChannel {
                         } catch (_: Throwable) {}
                     }
                     result.success(null)
+                }
+                "checkAndMarkDedup" -> {
+                    val key = call.argument<String>("key").orEmpty()
+                    val skipCheck = call.argument<Boolean>("skip_check") ?: false
+                    if (key.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        result.success(store.checkAndMarkShown(key, skipCheck = skipCheck))
+                    }
+                }
+                "isDedupShown" -> {
+                    val key = call.argument<String>("key").orEmpty()
+                    result.success(if (key.isEmpty()) false else store.isShown(key))
                 }
                 "showAppUpdateNotification" -> {
                     val args = call.arguments as? Map<*, *>
@@ -139,8 +162,14 @@ object NativeNotificationsChannel {
                     result.success(null)
                 }
                 "cancelChat" -> {
+                    val slotKey = call.argument<String>("slot_key").orEmpty()
                     val chatId = call.argument<String>("chat_id").orEmpty()
-                    if (chatId.isNotEmpty()) ChatNotificationRenderer.cancelChat(appContext, chatId)
+                    val topicId = call.argument<String>("topic_id").orEmpty().ifEmpty { null }
+                    if (slotKey.isNotEmpty()) {
+                        ChatNotificationRenderer.cancelSlot(appContext, slotKey)
+                    } else if (chatId.isNotEmpty()) {
+                        ChatNotificationRenderer.cancelChat(appContext, chatId, topicId = topicId)
+                    }
                     result.success(null)
                 }
                 "cancelAll" -> {
@@ -223,13 +252,26 @@ object NativeNotificationsChannel {
         if (ctx != null) {
             try {
                 val obj = JSONObject(payload)
-                if (obj.optString("type") == "incoming_call" && obj.optString("action") == "accept_call") {
+                val type = obj.optString("type")
+                if (type == "incoming_call" && obj.optString("action") == "accept_call") {
                     CallNotificationRenderer.cancelCall(
                         ctx,
                         obj.optString("call_id"),
                         obj.optString("chat_id"),
                         clearLockScreenWakeup = false,
                     )
+                } else if (type != "incoming_call" && type != "app_update") {
+                    // Android setAutoCancel(true) does NOT fire deleteIntent on tap; clear the
+                    // tapped slot immediately so stale history never resurrects on the next push.
+                    val tappedSlot = obj.optString("slot_key").trim()
+                    val tappedChat = obj.optString("chat_id").trim()
+                    val tappedTopic = obj.optString("topic_id").trim().ifEmpty { null }
+                    val tappedTargetUser = obj.optString("target_user_id").trim().ifEmpty { null }
+                    if (tappedSlot.isNotEmpty()) {
+                        ChatNotificationRenderer.cancelSlot(ctx, tappedSlot)
+                    } else if (tappedChat.isNotEmpty()) {
+                        ChatNotificationRenderer.cancelChat(ctx, tappedChat, topicId = tappedTopic, targetUserId = tappedTargetUser)
+                    }
                 }
             } catch (_: Throwable) {}
         }

@@ -32,39 +32,98 @@ class InAppBannerItem {
 }
 
 /// Singleton controller driving [InAppNotificationBannerOverlay].
+///
+/// Maintains a bounded FIFO queue per distinct chat so rapid notifications from
+/// different chats are shown sequentially instead of silently overwriting each other.
 class InAppNotificationBannerController {
   InAppNotificationBannerController._();
   static final InAppNotificationBannerController instance =
       InAppNotificationBannerController._();
 
+  static const int _maxQueueSize = 8;
+
   final ValueNotifier<InAppBannerItem?> current =
       ValueNotifier<InAppBannerItem?>(null);
+  final List<InAppBannerItem> _queue = <InAppBannerItem>[];
   Timer? _autoDismissTimer;
+  Duration _currentDuration = const Duration(seconds: 5);
+
+  /// Visible for diagnostics/tests.
+  int get queuedCount => _queue.length;
 
   void show(
     InAppBannerItem item, {
     Duration duration = const Duration(seconds: 5),
   }) {
+    final active = current.value;
+    if (active == null) {
+      _presentNow(item, duration);
+      return;
+    }
+    // Same chat: refresh the active banner in place without flicker.
+    if (active.chatId == item.chatId) {
+      _presentNow(item, duration);
+      return;
+    }
+    // Different chat: coalesce by chatId in the queue so nothing is silently lost.
+    final existingIdx = _queue.indexWhere((q) => q.chatId == item.chatId);
+    if (existingIdx >= 0) {
+      _queue[existingIdx] = item;
+    } else {
+      if (_queue.length >= _maxQueueSize) {
+        _queue.removeAt(0);
+      }
+      _queue.add(item);
+    }
+    // Shorten remaining display of the current banner so queued chats appear promptly.
     _autoDismissTimer?.cancel();
-    current.value = item;
-    _autoDismissTimer = Timer(duration, () {
-      if (current.value?.id == item.id) {
-        current.value = null;
+    _autoDismissTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (current.value?.id == active.id) {
+        _advanceQueue();
       }
     });
   }
 
-  void dismissForChat(String chatId) {
-    if (current.value?.chatId == chatId) {
-      _autoDismissTimer?.cancel();
+  void _presentNow(InAppBannerItem item, Duration duration) {
+    _currentDuration = duration;
+    _autoDismissTimer?.cancel();
+    current.value = item;
+    _autoDismissTimer = Timer(duration, () {
+      if (current.value?.id == item.id) {
+        _advanceQueue();
+      }
+    });
+  }
+
+  void _advanceQueue() {
+    _autoDismissTimer?.cancel();
+    if (_queue.isNotEmpty) {
+      final next = _queue.removeAt(0);
+      _presentNow(next, _currentDuration);
+    } else {
       current.value = null;
     }
   }
 
-  void dismiss({bool userInitiated = false}) {
+  void dismissForChat(String chatId) {
+    _queue.removeWhere((item) => item.chatId == chatId);
+    if (current.value?.chatId == chatId) {
+      _advanceQueue();
+    }
+  }
+
+  void dismiss({bool userInitiated = false, bool clearQueue = false}) {
     final prev = current.value;
     _autoDismissTimer?.cancel();
-    current.value = null;
+    if (clearQueue) {
+      _queue.clear();
+      current.value = null;
+    } else if (_queue.isNotEmpty) {
+      final next = _queue.removeAt(0);
+      _presentNow(next, _currentDuration);
+    } else {
+      current.value = null;
+    }
     if (userInitiated) {
       prev?.onDismiss?.call();
     }

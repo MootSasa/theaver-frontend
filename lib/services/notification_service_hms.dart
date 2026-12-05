@@ -359,7 +359,6 @@ class HMSPushService {
       final activeNotifications = await Push.getNotifications();
       final idsToCancel = <int>[];
       final idTagsToCancel = <int, String>{};
-      final targetTitle = chatTitle?.trim().toLowerCase();
 
       for (final notif in activeNotifications) {
         final tag = notif['tag']?.toString();
@@ -367,13 +366,9 @@ class HMSPushService {
             notif['id']?.toString() ??
             notif['identifier']?.toString();
         final id = int.tryParse(idStr ?? '');
-        final rawTitle = notif['title']?.toString();
-        final title = rawTitle?.trim().toLowerCase();
 
         bool match = false;
         if (tag != null && (tag == 'chat_$chatId' || tag.startsWith('chat_${chatId}_') || tag == chatId)) {
-          match = true;
-        } else if (targetTitle != null && targetTitle.isNotEmpty && title != null && (title == targetTitle || title.contains(targetTitle))) {
           match = true;
         } else if (id != null && (id == int.tryParse(chatId))) {
           match = true;

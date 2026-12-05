@@ -8,6 +8,7 @@ import 'package:theaver/services/call_state_provider.dart';
 import 'package:theaver/services/community_service.dart';
 import 'package:theaver/services/notification_settings_provider.dart';
 import 'package:theaver/services/notifications/message_notification_presenter.dart';
+import 'package:theaver/services/notifications/notification_payload.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/unread_count_provider.dart';
 import 'package:theaver/widgets/call/incoming_call_overlay.dart';
@@ -408,6 +409,70 @@ void main() {
       );
       expect(opts.soundEnabled, isTrue);
       expect(opts.darwinSound, 'aurora.wav');
+    });
+
+    test('InAppNotificationBannerController queues distinct chats without overwriting', () {
+      final ctrl = InAppNotificationBannerController.instance;
+      ctrl.dismiss(clearQueue: true);
+
+      ctrl.show(
+        const InAppBannerItem(id: 'm1', chatId: 'chat-a', title: 'Alice', body: 'First'),
+        duration: const Duration(seconds: 30),
+      );
+      ctrl.show(
+        const InAppBannerItem(id: 'm2', chatId: 'chat-b', title: 'Bob', body: 'Second'),
+        duration: const Duration(seconds: 30),
+      );
+      ctrl.show(
+        const InAppBannerItem(id: 'm3', chatId: 'chat-b', title: 'Bob', body: 'Second updated'),
+        duration: const Duration(seconds: 30),
+      );
+
+      // Chat A remains visible; Chat B is coalesced in the queue instead of replacing Chat A.
+      expect(ctrl.current.value?.chatId, 'chat-a');
+      expect(ctrl.queuedCount, 1);
+
+      // Dismissing Chat A advances immediately to Chat B's latest message.
+      ctrl.dismiss();
+      expect(ctrl.current.value?.chatId, 'chat-b');
+      expect(ctrl.current.value?.body, 'Second updated');
+      expect(ctrl.queuedCount, 0);
+
+      ctrl.dismiss(clearQueue: true);
+      expect(ctrl.current.value, isNull);
+    });
+
+    test('MessageNotificationPresenter separates Darwin IDs and thread identifiers per topic/reaction', () {
+      const m1 = ChatMessageNotification(
+        chatId: '42',
+        chatName: 'Team',
+        senderName: 'Alice',
+        text: 'One',
+        messageId: '101',
+        topicId: '5',
+      );
+      const m2 = ChatMessageNotification(
+        chatId: '42',
+        chatName: 'Team',
+        senderName: 'Bob',
+        text: 'Two',
+        messageId: '102',
+        topicId: '9',
+      );
+      const react = ChatMessageNotification(
+        chatId: '42',
+        chatName: 'Team',
+        senderName: 'Alice',
+        text: 'Reacted ❤️',
+        messageId: 'react_101',
+        isReaction: true,
+        notificationType: 'reaction',
+      );
+
+      expect(MessageNotificationPresenter.idForMessage(m1), isNot(MessageNotificationPresenter.idForMessage(m2)));
+      expect(MessageNotificationPresenter.threadIdFor(m1), 'chat_42_t_5');
+      expect(MessageNotificationPresenter.threadIdFor(m2), 'chat_42_t_9');
+      expect(MessageNotificationPresenter.threadIdFor(react), 'chat_42_react');
     });
   });
 }

@@ -190,5 +190,27 @@ void main() {
       })!;
       expect(dice.text, contains('🎲'));
     });
+
+    test('fromPush reads non-reserved msg_type with fallback to legacy message_type', () {
+      final modern = ChatMessageNotification.fromPush(<String, dynamic>{
+        'type': 'new_message',
+        'chat_id': '101',
+        'msg_type': 'image',
+        'message_text': 'Фото',
+        'topic_id': '5',
+        'thread_root_message_id': '777',
+      })!;
+      expect(modern.messageType, 'image');
+      expect(modern.topicId, '5');
+      expect(modern.threadRootMessageId, '777');
+
+      final legacy = ChatMessageNotification.fromPush(<String, dynamic>{
+        'type': 'new_message',
+        'chat_id': '102',
+        'message_type': 'voice',
+        'message_text': 'Голосовое',
+      })!;
+      expect(legacy.messageType, 'voice');
+    });
   });
 }

@@ -86,16 +86,16 @@ internal class NotificationStore(context: Context) {
         locale: String?,
         appBuild: Int,
         badgeEnabled: Boolean?,
+        accountTokens: Map<String, String>? = null,
+        clearSession: Boolean = false,
     ): Boolean = synchronized(lock) {
         val prevUser = prefs.getString(KEY_USER_ID, "") ?: ""
         val prevLocale = prefs.getString(KEY_LOCALE, "ru") ?: "ru"
-        val accountChangedOrLoggedOut =
-            (prevUser.isNotEmpty() && prevUser != userId) ||
-                userId.isEmpty() ||
-                token.isEmpty()
+        val accountSwitched = prevUser.isNotEmpty() && userId.isNotEmpty() && prevUser != userId
+        val shouldPurge = clearSession || accountSwitched
 
         val editor = prefs.edit()
-        if (accountChangedOrLoggedOut) {
+        if (shouldPurge) {
             val allKeys = prefs.all.keys.toList()
             for (k in allKeys) {
                 if (k.startsWith(KEY_HISTORY_PREFIX) ||
@@ -116,8 +116,25 @@ internal class NotificationStore(context: Context) {
 
         baseUrl?.let { editor.putString(KEY_BASE_URL, it) }
         storageUrl?.let { editor.putString(KEY_STORAGE_URL, it) }
-        editor.putString(KEY_TOKEN, token)
-        editor.putString(KEY_USER_ID, userId)
+        if (clearSession) {
+            editor.putString(KEY_TOKEN, "")
+            editor.putString(KEY_USER_ID, "")
+            editor.remove(KEY_ACCOUNT_TOKENS)
+        } else {
+            // Guard against transient startup races passing an empty token/userId before auth loads.
+            if (token.isNotEmpty()) editor.putString(KEY_TOKEN, token)
+            if (userId.isNotEmpty()) editor.putString(KEY_USER_ID, userId)
+            if (accountTokens != null) {
+                val obj = JSONObject()
+                accountTokens.forEach { (uid, tok) ->
+                    if (uid.isNotBlank() && tok.isNotBlank()) obj.put(uid.trim(), tok.trim())
+                }
+                if (userId.isNotEmpty() && token.isNotEmpty()) {
+                    obj.put(userId, token)
+                }
+                editor.putString(KEY_ACCOUNT_TOKENS, obj.toString())
+            }
+        }
         deviceId?.let { editor.putString(KEY_DEVICE_ID, it) }
         val nextLocale = locale?.takeIf { it.isNotBlank() }
         if (nextLocale != null) {
@@ -131,7 +148,7 @@ internal class NotificationStore(context: Context) {
         }
         editor.commit()
 
-        if (accountChangedOrLoggedOut) {
+        if (shouldPurge) {
             try {
                 File(appContext.cacheDir, "notif_avatars").deleteRecursively()
                 File(appContext.cacheDir, "notif_media").deleteRecursively()
@@ -151,6 +168,33 @@ internal class NotificationStore(context: Context) {
         }
 
         return@synchronized nextLocale != null && nextLocale != prevLocale
+    }
+
+    fun isKnownUser(targetUserId: String?): Boolean = synchronized(lock) {
+        val target = targetUserId?.trim().orEmpty()
+        val activeUid = prefs.getString(KEY_USER_ID, "").orEmpty()
+        val activeTok = prefs.getString(KEY_TOKEN, "").orEmpty()
+        if (target.isEmpty()) return@synchronized activeUid.isNotEmpty() && activeTok.isNotEmpty()
+        if (target == activeUid && activeTok.isNotEmpty()) return@synchronized true
+        val raw = prefs.getString(KEY_ACCOUNT_TOKENS, null) ?: return@synchronized false
+        try {
+            JSONObject(raw).optString(target, "").isNotEmpty()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun tokenForUser(targetUserId: String?): String = synchronized(lock) {
+        val target = targetUserId?.trim().orEmpty()
+        val activeUid = prefs.getString(KEY_USER_ID, "").orEmpty()
+        val activeTok = prefs.getString(KEY_TOKEN, "").orEmpty()
+        if (target.isEmpty() || target == activeUid) return@synchronized activeTok
+        val raw = prefs.getString(KEY_ACCOUNT_TOKENS, null) ?: return@synchronized ""
+        try {
+            JSONObject(raw).optString(target, "")
+        } catch (_: Throwable) {
+            ""
+        }
     }
 
     private fun purgeCustomChatChannels() {
@@ -220,6 +264,18 @@ internal class NotificationStore(context: Context) {
     }
 
     // ---------------- de-duplication ----------------
+
+    /** Read-only check whether [key] is currently recorded and unexpired in native dedup store. */
+    fun isShown(key: String): Boolean = synchronized(lock) {
+        if (key.isEmpty()) return@synchronized false
+        val now = System.currentTimeMillis()
+        val obj = try {
+            JSONObject(prefs.getString(KEY_DEDUP_V2, "{}") ?: "{}")
+        } catch (_: Exception) {
+            return@synchronized false
+        }
+        obj.optLong(key, 0L) > now
+    }
 
     /**
      * Returns true if [key] has not yet expired; otherwise records it with expiry
@@ -508,6 +564,7 @@ internal class NotificationStore(context: Context) {
         private const val KEY_BASE_URL = "base_url"
         private const val KEY_STORAGE_URL = "storage_url"
         private const val KEY_TOKEN = "auth_token"
+        private const val KEY_ACCOUNT_TOKENS = "account_tokens"
         private const val KEY_USER_ID = "user_id"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_LOCALE = "locale"

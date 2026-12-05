@@ -22,6 +22,7 @@ class NotificationService: UNNotificationServiceExtension {
     static let baseUrlKey = "notif_base_url"
     static let storageUrlKey = "notif_storage_url"
     static let authTokenKey = "notif_auth_token"
+    static let accountTokensKey = "notif_account_tokens"
     static let userIdKey = "notif_user_id"
     static let deviceIdKey = "notif_device_id"
     static let messageCategory = "message"
@@ -57,10 +58,24 @@ class NotificationService: UNNotificationServiceExtension {
     let pushType = NotificationService.string(userInfo, "type") ?? ""
     let isTest = NotificationService.string(userInfo, "is_test")?.lowercased() == "true"
 
-    // Redact notification if the user has logged out locally.
+    // Redact notification if the user has logged out locally or the target account is unknown.
     let storedToken = sharedDefaults?.string(forKey: Shared.authTokenKey) ?? ""
     let storedUserId = sharedDefaults?.string(forKey: Shared.userIdKey) ?? ""
-    if !isTest && (storedToken.isEmpty || storedUserId.isEmpty) {
+    let accountTokens = (sharedDefaults?.dictionary(forKey: Shared.accountTokensKey) as? [String: String]) ?? [:]
+    let targetUserId = NotificationService.string(userInfo, "target_user_id")
+    let effectiveToken: String
+    if let tuid = targetUserId, let scoped = accountTokens[tuid], !scoped.isEmpty {
+      effectiveToken = scoped
+    } else {
+      effectiveToken = storedToken
+    }
+    let isKnownAccount: Bool
+    if let tuid = targetUserId {
+      isKnownAccount = (tuid == storedUserId && !storedToken.isEmpty) || !(accountTokens[tuid]?.isEmpty ?? true)
+    } else {
+      isKnownAccount = !storedToken.isEmpty && !storedUserId.isEmpty
+    }
+    if !isTest && (effectiveToken.isEmpty || !isKnownAccount) {
       content.title = "Theaver"
       content.body = ""
       content.subtitle = ""
@@ -72,7 +87,8 @@ class NotificationService: UNNotificationServiceExtension {
     }
 
     let senderId = NotificationService.string(userInfo, "sender_id")
-    if !isTest, let sid = senderId, !storedUserId.isEmpty, sid == storedUserId, pushType != "scheduled_reminder" {
+    let selfCheckUserId = targetUserId ?? storedUserId
+    if !isTest, let sid = senderId, !selfCheckUserId.isEmpty, sid == selfCheckUserId, pushType != "scheduled_reminder" {
       content.title = "Theaver"
       content.body = ""
       content.sound = nil
@@ -87,9 +103,15 @@ class NotificationService: UNNotificationServiceExtension {
       "scheduled_reminder",
       "join_request",
       "security_alert",
+      "chat_invite",
+      "contact_added",
     ]
+    let resolvedChatId: String? = NotificationService.string(userInfo, "chat_id")
+      ?? (pushType == "contact_added"
+        ? NotificationService.string(userInfo, "sender_id").map { "contact_\($0)" }
+        : nil)
     guard supportedMessageTypes.contains(pushType),
-          let chatId = NotificationService.string(userInfo, "chat_id") else {
+          let chatId = resolvedChatId, !chatId.isEmpty else {
       deliver(content)
       return
     }
@@ -98,13 +120,34 @@ class NotificationService: UNNotificationServiceExtension {
     let isChannel = chatType == "channel" || NotificationService.string(userInfo, "is_channel")?.lowercased() == "true"
     let isReadOnlyType = isChannel ||
       chatType == "system" ||
+      pushType == "reaction" ||
       pushType == "security_alert" ||
       pushType == "join_request" ||
-      pushType == "scheduled_reminder"
+      pushType == "scheduled_reminder" ||
+      pushType == "chat_invite" ||
+      pushType == "contact_added"
 
-    // Grouping per chat + reply/read actions + OS badge.
-    if content.threadIdentifier.isEmpty {
-      content.threadIdentifier = "chat_\(chatId)"
+    // Grouping per chat / topic / thread / event / account + reply/read actions + OS badge.
+    let topicId = NotificationService.string(userInfo, "topic_id")
+    let threadRootId = NotificationService.string(userInfo, "thread_root_message_id")
+    let baseScopedThreadId: String
+    if pushType == "reaction" {
+      baseScopedThreadId = "chat_\(chatId)_react"
+    } else if let t = topicId, !t.isEmpty, t != "0" {
+      baseScopedThreadId = "chat_\(chatId)_t_\(t)"
+    } else if let th = threadRootId, !th.isEmpty, th != "0" {
+      baseScopedThreadId = "chat_\(chatId)_th_\(th)"
+    } else {
+      baseScopedThreadId = "chat_\(chatId)"
+    }
+    let scopedThreadId: String
+    if let tuid = targetUserId, !storedUserId.isEmpty, tuid != storedUserId {
+      scopedThreadId = "\(baseScopedThreadId)_u_\(tuid)"
+    } else {
+      scopedThreadId = baseScopedThreadId
+    }
+    if content.threadIdentifier.isEmpty || content.threadIdentifier == "chat_\(chatId)" {
+      content.threadIdentifier = scopedThreadId
     }
     content.categoryIdentifier = isReadOnlyType ? Shared.channelMessageCategory : Shared.messageCategory
     if let badgeStr = NotificationService.string(userInfo, "badge_count"),
@@ -174,7 +217,7 @@ class NotificationService: UNNotificationServiceExtension {
     if let raw = personAvatarRaw, let url = resolveUrl(raw) {
       let acrop = NotificationService.parseAvatarCrop(raw)
       group.enter()
-      downloadImage(url, cropRect: acrop) { data in
+      downloadImage(url, cropRect: acrop, authToken: effectiveToken) { data in
         personImageData = data
         group.leave()
       }
@@ -182,7 +225,7 @@ class NotificationService: UNNotificationServiceExtension {
     if isGroup, let raw = groupAvatarRaw, let url = resolveUrl(raw) {
       let acrop = NotificationService.parseAvatarCrop(raw)
       group.enter()
-      downloadImage(url, cropRect: acrop) { data in
+      downloadImage(url, cropRect: acrop, authToken: effectiveToken) { data in
         groupImageData = data
         group.leave()
       }
@@ -190,7 +233,7 @@ class NotificationService: UNNotificationServiceExtension {
     let mediaUrlStr = previewHidden ? nil : NotificationService.string(userInfo, "media_url")
     if let url = resolveUrl(mediaUrlStr) {
       group.enter()
-      downloadImage(url, maxPixelSize: 720, asJPEG: true) { data in
+      downloadImage(url, maxPixelSize: 720, asJPEG: true, authToken: effectiveToken) { data in
         mediaImageData = data
         group.leave()
       }
@@ -315,20 +358,33 @@ class NotificationService: UNNotificationServiceExtension {
     let isTest = NotificationService.string(userInfo, "is_test")?.lowercased() == "true"
     let isSilent = NotificationService.string(userInfo, "silent")?.lowercased() == "true"
     let isReaction = pushType == "reaction" || NotificationService.string(userInfo, "is_reaction")?.lowercased() == "true"
-    if isTest || isSilent || isReaction || chatId.isEmpty { return }
+    let isConversationOrReminder = pushType == "new_message" || pushType == "scheduled_reminder"
+    if isTest || isSilent || isReaction || !isConversationOrReminder || chatId.isEmpty { return }
     guard let rawMins = NotificationService.string(userInfo, "repeat_notifications"),
           let intervalMins = Int(rawMins),
           intervalMins > 0 else {
       return
     }
+    let topicId = NotificationService.string(userInfo, "topic_id")
+    let threadRootId = NotificationService.string(userInfo, "thread_root_message_id")
+    let repeatScope: String
+    if let t = topicId, !t.isEmpty, t != "0" {
+      repeatScope = "\(chatId)_t_\(t)"
+    } else if let th = threadRootId, !th.isEmpty, th != "0" {
+      repeatScope = "\(chatId)_th_\(th)"
+    } else {
+      repeatScope = chatId
+    }
     let center = UNUserNotificationCenter.current()
     let maxAttempts = 5
-    let idsToReplace = (1...maxAttempts).map { "theaver_repeat_\(chatId)_\($0)" }
+    let idsToReplace = (1...maxAttempts).map { "theaver_repeat_\(repeatScope)_\($0)" }
     center.removePendingNotificationRequests(withIdentifiers: idsToReplace)
 
     for attempt in 1...maxAttempts {
       guard let repeatContent = content.mutableCopy() as? UNMutableNotificationContent else { break }
-      repeatContent.threadIdentifier = "chat_\(chatId)"
+      if repeatContent.threadIdentifier.isEmpty {
+        repeatContent.threadIdentifier = "chat_\(chatId)"
+      }
       repeatContent.badge = nil
       var info = repeatContent.userInfo
       info["is_repeat"] = "true"
@@ -338,7 +394,7 @@ class NotificationService: UNNotificationServiceExtension {
         repeats: false
       )
       let req = UNNotificationRequest(
-        identifier: "theaver_repeat_\(chatId)_\(attempt)",
+        identifier: "theaver_repeat_\(repeatScope)_\(attempt)",
         content: repeatContent,
         trigger: trigger
       )
@@ -393,12 +449,14 @@ class NotificationService: UNNotificationServiceExtension {
     maxPixelSize: Int = NotificationService.avatarMaxPixelSize,
     asJPEG: Bool = false,
     cropRect: CGRect? = nil,
+    authToken: String? = nil,
     completion: @escaping (Data?) -> Void
   ) {
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: NotificationService.avatarTimeout)
     let isPresigned = url.absoluteString.range(of: "X-Amz-Signature", options: .caseInsensitive) != nil
+    let resolvedToken = (authToken?.isEmpty == false) ? authToken : sharedDefaults?.string(forKey: Shared.authTokenKey)
     if !isPresigned,
-       let token = sharedDefaults?.string(forKey: Shared.authTokenKey), !token.isEmpty,
+       let token = resolvedToken, !token.isEmpty,
        isOwnHost(url) {
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
       if let deviceId = sharedDefaults?.string(forKey: Shared.deviceIdKey), !deviceId.isEmpty {

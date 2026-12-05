@@ -75,17 +75,102 @@ object ChatNotificationRenderer {
     const val ACTION_REPLY = "app.theaver.messenger.notifications.REPLY"
     const val ACTION_MARK_READ = "app.theaver.messenger.notifications.MARK_READ"
     const val EXTRA_CHAT_ID = "chat_id"
+    const val EXTRA_SLOT_KEY = "slot_key"
     const val KEY_REPLY_TEXT = "reply_text"
     const val EXTRA_TAP_PAYLOAD = "theaver_notification_payload"
 
-    private val executor = Executors.newSingleThreadExecutor()
-    private val chatGenerations = ConcurrentHashMap<String, AtomicLong>()
+    private val ALERT_EVENT_TYPES = setOf(
+        "join_request",
+        "channel_live_started",
+        "scheduled_reminder",
+        "security_alert",
+        "chat_invite",
+    )
+
+    private val executor = Executors.newFixedThreadPool(3)
+    private val slotLocks = ConcurrentHashMap<String, Any>()
+    private val slotGenerations = ConcurrentHashMap<String, AtomicLong>()
     private val globalGeneration = AtomicLong(0L)
 
-    private fun chatGen(chatId: String): AtomicLong =
-        chatGenerations.computeIfAbsent(chatId) { AtomicLong(0L) }
+    private fun slotLock(slotKey: String): Any =
+        slotLocks.computeIfAbsent(slotKey) { Any() }
 
-    fun tagFor(chatId: String) = "chat_$chatId"
+    private fun slotGen(slotKey: String): AtomicLong =
+        slotGenerations.computeIfAbsent(slotKey) { AtomicLong(0L) }
+
+    fun tagFor(slotKey: String) = "chat_$slotKey"
+
+    fun slotKeyFor(chatId: String, data: Map<String, String>, activeUserId: String): String {
+        val targetUserId = data["target_user_id"].orEmpty().trim()
+        val acctPrefix = if (targetUserId.isNotEmpty() && activeUserId.isNotEmpty() && targetUserId != activeUserId) {
+            "u_${targetUserId}_"
+        } else {
+            ""
+        }
+        val pushType = data["type"].orEmpty().trim()
+        val isReaction = pushType == "reaction" || data["is_reaction"] == "true"
+        if (isReaction) return "${acctPrefix}${chatId}_react"
+        if (pushType in ALERT_EVENT_TYPES) return "${acctPrefix}${chatId}_ev_${pushType}"
+        val topicId = data["topic_id"]?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+        if (topicId != null) return "${acctPrefix}${chatId}_t_${topicId}"
+        val threadRootId = data["thread_root_message_id"]?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+        if (threadRootId != null) return "${acctPrefix}${chatId}_th_${threadRootId}"
+        return "${acctPrefix}${chatId}"
+    }
+
+    fun extractTargetUserId(slotKey: String): String {
+        if (!slotKey.startsWith("u_")) return ""
+        val rest = slotKey.removePrefix("u_")
+        val sep = rest.indexOf('_')
+        return if (sep > 0) rest.substring(0, sep) else ""
+    }
+
+    fun extractChatId(slotKey: String): String {
+        val withoutAcct = if (slotKey.startsWith("u_")) {
+            val rest = slotKey.removePrefix("u_")
+            val sep = rest.indexOf('_')
+            if (sep > 0 && sep + 1 < rest.length) rest.substring(sep + 1) else slotKey
+        } else {
+            slotKey
+        }
+        for (marker in listOf("_t_", "_th_", "_ev_")) {
+            val idx = withoutAcct.indexOf(marker)
+            if (idx > 0) return withoutAcct.substring(0, idx)
+        }
+        if (withoutAcct.endsWith("_react") && withoutAcct.length > "_react".length) {
+            return withoutAcct.removeSuffix("_react")
+        }
+        return withoutAcct
+    }
+
+    private fun slotMatchesAccount(slotKey: String, targetUserId: String?, activeUserId: String): Boolean {
+        val slotTarget = extractTargetUserId(slotKey)
+        val wanted = targetUserId?.trim().orEmpty()
+        return if (wanted.isEmpty() || wanted == activeUserId) {
+            slotTarget.isEmpty() || slotTarget == activeUserId
+        } else {
+            slotTarget == wanted
+        }
+    }
+
+    private fun matchingActiveSlots(
+        store: NotificationStore,
+        chatId: String,
+        topicId: String? = null,
+        targetUserId: String? = null,
+    ): List<String> {
+        val activeUid = store.userId
+        val cleanTopic = topicId?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+        return store.activeNotificationChats.filter { slotKey ->
+            if (extractChatId(slotKey) != chatId) return@filter false
+            if (!slotMatchesAccount(slotKey, targetUserId, activeUid)) return@filter false
+            if (cleanTopic != null) {
+                slotKey.endsWith("_t_$cleanTopic")
+            } else {
+                true
+            }
+        }
+    }
 
     // ======================= Entry points =======================
 
@@ -103,21 +188,24 @@ object ChatNotificationRenderer {
             "security_alert",
             "chat_invite",
             "contact_added" -> {
-                if (data["message_type"] == "call") return true
+                val contentType = data["msg_type"] ?: data["message_type"]
+                if (contentType == "call") return true
                 runBlockingIfPossible { show(context, data, fromPush = true) }
                 true
             }
             "read_status_updated" -> {
                 val chatId = data["chat_id"].orEmpty()
+                val topicId = data["topic_id"]?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+                val targetUserId = data["target_user_id"]?.trim()?.takeIf { it.isNotEmpty() }
                 val badgeOnly = data["badge_only"].equals("true", ignoreCase = true) ||
                     data["badge_only"] == "1"
                 val badgeCount = data["badge_count"]?.trim()?.toIntOrNull()
                 runBlockingIfPossible {
                     val store = NotificationStore(context)
                     if (chatId.isNotEmpty() && chatId != "0" && !badgeOnly) {
-                        cancelChat(context, chatId)
+                        cancelChat(context, chatId, topicId = topicId, targetUserId = targetUserId)
                     }
-                    if (badgeCount != null) {
+                    if (badgeCount != null && (targetUserId == null || targetUserId == store.userId)) {
                         applyBadgeCountLocked(context, store, badgeCount)
                     }
                 }
@@ -141,23 +229,44 @@ object ChatNotificationRenderer {
             }
             "message_deleted" -> {
                 val chatId = data["chat_id"].orEmpty()
+                val targetUserId = data["target_user_id"]?.trim()?.takeIf { it.isNotEmpty() }
+                val badgeCount = data["badge_count"]?.trim()?.toIntOrNull()
                 if (chatId.isNotEmpty() && data["sync_deleted"] == "true") {
-                    runBlockingIfPossible { cancelChat(context, chatId) }
+                    runBlockingIfPossible {
+                        cancelChat(context, chatId, targetUserId = targetUserId)
+                        if (badgeCount != null) {
+                            val store = NotificationStore(context)
+                            if (targetUserId == null || targetUserId == store.userId) {
+                                applyBadgeCountLocked(context, store, badgeCount)
+                            }
+                        }
+                    }
                     return true
                 }
                 val ids = parseMessageIdList(data["message_ids"], data["message_id"])
                 if (chatId.isNotEmpty() && ids.isNotEmpty()) {
-                    runBlockingIfPossible { handleMessagesDeleted(context, chatId, ids) }
+                    runBlockingIfPossible {
+                        handleMessagesDeleted(context, chatId, ids, targetUserId = targetUserId)
+                        if (badgeCount != null) {
+                            val store = NotificationStore(context)
+                            if (targetUserId == null || targetUserId == store.userId) {
+                                applyBadgeCountLocked(context, store, badgeCount)
+                            }
+                        }
+                    }
                 }
                 true
             }
             "message_edited" -> {
                 val chatId = data["chat_id"].orEmpty()
                 val msgId = (data["message_id"] ?: data["id"]).orEmpty()
+                val targetUserId = data["target_user_id"]?.trim()?.takeIf { it.isNotEmpty() }
                 if (chatId.isNotEmpty() && msgId.isNotEmpty()) {
                     val newText = data["message_text"].orEmpty()
                     val previewHidden = data["preview_hidden"] == "true"
-                    runBlockingIfPossible { handleMessageEdited(context, chatId, msgId, newText, previewHidden) }
+                    runBlockingIfPossible {
+                        handleMessageEdited(context, chatId, msgId, newText, previewHidden, targetUserId = targetUserId)
+                    }
                 }
                 true
             }
@@ -212,25 +321,41 @@ object ChatNotificationRenderer {
                 val store = NotificationStore(context)
                 val effectiveCount = if (enabled) store.lastBadgeCount else 0
                 AppBadgeUpdater.applyCount(context, effectiveCount)
-                val chats = store.activeNotificationChats.toList()
-                for (chatId in chats) {
-                    val meta = store.readChatMeta(chatId) ?: continue
-                    val history = store.readHistory(chatId)
-                    if (history.isEmpty()) continue
-                    val chatType = meta["chat_type"].orEmpty()
-                    val isChannel = chatType == "channel" || meta["is_channel"] == "true"
-                    val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
-                    val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
+                val slots = store.activeNotificationChats.toList()
+                for (slotKey in slots) {
+                    val chatId = extractChatId(slotKey)
+                    var meta: Map<String, String>? = null
+                    var history: List<NotificationStore.HistoryEntry> = emptyList()
+                    var expectedGlobalGen = 0L
+                    var expectedSlotGen = 0L
+                    synchronized(slotLock(slotKey)) {
+                        val m = store.readChatMeta(slotKey)
+                        val h = if (m != null) store.readHistory(slotKey) else emptyList()
+                        if (m != null && h.isNotEmpty()) {
+                            meta = m
+                            history = h
+                            expectedGlobalGen = globalGeneration.get()
+                            expectedSlotGen = slotGen(slotKey).incrementAndGet()
+                        }
+                    }
+                    val resolvedMeta = meta ?: continue
+                    val chatType = resolvedMeta["chat_type"].orEmpty()
+                    val isChannel = chatType == "channel" || resolvedMeta["is_channel"] == "true"
+                    val isGroup = !isChannel && (resolvedMeta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
+                    val chatName = resolvedMeta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
                     post(
                         context,
                         store,
-                        meta,
+                        resolvedMeta,
                         chatId,
+                        slotKey,
                         chatName,
                         isGroup,
                         isChannel,
                         history,
                         silentUpdate = true,
+                        expectedGlobalGen = expectedGlobalGen,
+                        expectedSlotGen = expectedSlotGen,
                     )
                 }
                 updateSummary(context, store, isEnglish(null, store))
@@ -241,33 +366,44 @@ object ChatNotificationRenderer {
     }
 
     /** Called by [NotificationActionReceiver] when a background repeat alarm fires. */
-    fun onRepeatReminderFired(context: Context, chatId: String, attempt: Int) {
-        if (chatId.isEmpty() || attempt > NotificationRepeatScheduler.MAX_ATTEMPTS) return
+    fun onRepeatReminderFired(context: Context, slotKey: String, attempt: Int) {
+        if (slotKey.isEmpty() || attempt > NotificationRepeatScheduler.MAX_ATTEMPTS) return
+        val chatId = extractChatId(slotKey)
         val store = NotificationStore(context)
         val intervalMinutes = store.repeatIntervalMinutes
         if (intervalMinutes <= 0) {
-            NotificationRepeatScheduler.cancel(context, chatId)
+            NotificationRepeatScheduler.cancel(context, slotKey)
             return
         }
-        if (store.authToken.isEmpty() || store.userId.isEmpty()) {
-            NotificationRepeatScheduler.cancel(context, chatId)
+        val targetUserId = extractTargetUserId(slotKey)
+        if (!store.isKnownUser(targetUserId)) {
+            NotificationRepeatScheduler.cancel(context, slotKey)
             return
         }
-        if (!store.activeNotificationChats.contains(chatId)) {
-            NotificationRepeatScheduler.cancel(context, chatId)
+        if (!store.activeNotificationChats.contains(slotKey)) {
+            NotificationRepeatScheduler.cancel(context, slotKey)
             return
         }
-        if (store.appInForeground && isProcessForeground()) {
+        val isActiveAccount = targetUserId.isEmpty() || targetUserId == store.userId
+        if (isActiveAccount && store.appInForeground && isProcessForeground()) {
             if (store.activeChatIds.contains(chatId) || !store.foregroundNotificationsEnabled) {
-                NotificationRepeatScheduler.cancel(context, chatId)
+                NotificationRepeatScheduler.cancel(context, slotKey)
                 return
             }
         }
-        val meta = store.readChatMeta(chatId) ?: return
-        val history = store.readHistory(chatId)
-        if (history.none { !it.isOwn }) {
-            NotificationRepeatScheduler.cancel(context, chatId)
-            return
+        val meta: Map<String, String>
+        val history: List<NotificationStore.HistoryEntry>
+        val expectedGlobalGen: Long
+        val expectedSlotGen: Long
+        synchronized(slotLock(slotKey)) {
+            meta = store.readChatMeta(slotKey) ?: return
+            history = store.readHistory(slotKey)
+            if (history.none { !it.isOwn }) {
+                NotificationRepeatScheduler.cancel(context, slotKey)
+                return
+            }
+            expectedGlobalGen = globalGeneration.get()
+            expectedSlotGen = slotGen(slotKey).incrementAndGet()
         }
         val repeatData = HashMap(meta).apply {
             put("is_repeat", "true")
@@ -281,14 +417,17 @@ object ChatNotificationRenderer {
             store,
             repeatData,
             chatId,
+            slotKey,
             chatName,
             isGroup,
             isChannel,
             history,
             silentUpdate = false,
+            expectedGlobalGen = expectedGlobalGen,
+            expectedSlotGen = expectedSlotGen,
         )
         if (attempt < NotificationRepeatScheduler.MAX_ATTEMPTS) {
-            NotificationRepeatScheduler.schedule(context, chatId, intervalMinutes, attempt + 1)
+            NotificationRepeatScheduler.schedule(context, slotKey, intervalMinutes, attempt + 1)
         }
     }
 
@@ -388,27 +527,29 @@ object ChatNotificationRenderer {
             if (chatId.isEmpty()) return
 
             val isTest = data["is_test"] == "true" || chatId == "0"
-            if (fromPush && !isTest && (store.authToken.isEmpty() || store.userId.isEmpty())) {
+            val targetUserId = data["target_user_id"].orEmpty().trim()
+            if (fromPush && !isTest && !store.isKnownUser(targetUserId)) {
                 return
             }
 
+            val effectiveUserId = targetUserId.ifEmpty { store.userId }
             val senderId = data["sender_id"].orEmpty()
-            if (senderId.isNotEmpty() && senderId == store.userId && pushType != "scheduled_reminder") return
+            if (senderId.isNotEmpty() && senderId == effectiveUserId && pushType != "scheduled_reminder") return
 
+            val isActiveAccount = targetUserId.isEmpty() || targetUserId == store.userId
             if (fromPush &&
                 !isTest &&
+                isActiveAccount &&
                 store.appInForeground &&
                 isProcessForeground()
             ) {
-                // The app renders foreground notifications from the WebSocket itself.
+                // The app renders foreground notifications for the active account from WebSocket.
                 if (!store.foregroundNotificationsEnabled || store.activeChatIds.contains(chatId)) return
             }
 
-            val expectedGlobalGen = globalGeneration.get()
-            val expectedChatGen = chatGen(chatId).get()
-
             val isEn = isEnglish(data, store)
             val isLiveStarted = pushType == "channel_live_started"
+            val isReaction = pushType == "reaction" || data["is_reaction"] == "true"
             val messageId = data["id"] ?: data["message_id"]
                 ?: (if (isLiveStarted) data["call_id"] else null) ?: ""
             val text = data["message_text"]?.takeIf { it.isNotBlank() }
@@ -418,10 +559,13 @@ object ChatNotificationRenderer {
                     if (isEn) "New message" else "Новое сообщение"
                 }
             val isRepeat = data["is_repeat"] == "true"
-            if (messageId.isNotEmpty()) {
-                if (store.checkAndMarkShown("msg:$chatId:$messageId", skipCheck = isRepeat)) return
-            } else if (store.checkAndMarkShown("msg:$chatId:t:${text.hashCode()}", skipCheck = isRepeat)) {
-                return
+            val slotKey = slotKeyFor(chatId, data, store.userId)
+            val dedupPrefix = if (isReaction) "react" else "msg"
+            val acctDedupTag = if (!isActiveAccount && targetUserId.isNotEmpty()) "u_$targetUserId:" else ""
+            val dedupKey = if (messageId.isNotEmpty()) {
+                "$dedupPrefix:$acctDedupTag$chatId:$messageId"
+            } else {
+                "$dedupPrefix:$acctDedupTag$chatId:t:${text.hashCode()}"
             }
 
             val chatType = data["chat_type"].orEmpty()
@@ -431,205 +575,267 @@ object ChatNotificationRenderer {
             val senderName = data["sender_name"].orEmpty()
             val previewHidden = data["preview_hidden"] == "true"
 
-            // Avatars may be missing in one of the sources (WebSocket / FCM / HMS):
-            // remember the last known ones, EXCEPT when preview is hidden or the payload
-            // explicitly sent an empty avatar_url (user removed photo / hidden preview).
-            val hasExplicitAvatarKey = data.containsKey("avatar_url")
-            val hasExplicitSenderAvatarKey = data.containsKey("sender_avatar_url")
-            val senderAvatarFromData = if (previewHidden) "" else data["sender_avatar_url"].orEmpty()
-            val chatAvatarUrl = if (previewHidden) {
-                ""
-            } else {
-                val rawChatAv = data["avatar_url"].orEmpty()
-                    .ifEmpty { if (isLiveStarted) data["caller_avatar"].orEmpty() else "" }
-                    .ifEmpty { if (!isGroup && !isChannel) senderAvatarFromData else "" }
-                if (rawChatAv.isNotEmpty()) {
-                    rawChatAv
-                } else if (!hasExplicitAvatarKey) {
-                    store.knownAvatar("chat:$chatId")
-                } else {
-                    ""
+            // Serialize state mutations and generation bumping per slot so concurrent
+            // pushes for the same chat/topic can never race or overwrite newer messages.
+            var resolved: Map<String, String> = data
+            var history: List<NotificationStore.HistoryEntry> = emptyList()
+            var expectedGlobalGen = 0L
+            var expectedSlotGen = 0L
+            var payloadBadge: Int? = null
+            var effectiveRepeatMins = 0
+            var aborted = false
+            synchronized(slotLock(slotKey)) {
+                if (store.checkAndMarkShown(dedupKey, skipCheck = isRepeat)) {
+                    aborted = true
+                    return@synchronized
                 }
-            }
-            if (!previewHidden) {
-                if (chatAvatarUrl.isNotEmpty()) {
-                    store.rememberAvatar("chat:$chatId", chatAvatarUrl)
-                } else if (hasExplicitAvatarKey) {
-                    store.removeAvatar("chat:$chatId")
-                }
-            }
-            val senderAvatarUrl = if (previewHidden) {
-                ""
-            } else if (isGroup) {
-                if (senderAvatarFromData.isNotEmpty()) {
-                    senderAvatarFromData
-                } else if (!hasExplicitSenderAvatarKey && senderId.isNotEmpty()) {
-                    store.knownAvatar("user:$senderId")
-                } else {
-                    ""
-                }
-            } else {
-                chatAvatarUrl
-            }
-            if (!previewHidden && senderId.isNotEmpty()) {
-                if (senderAvatarUrl.isNotEmpty()) {
-                    store.rememberAvatar("user:$senderId", senderAvatarUrl)
-                } else if (hasExplicitSenderAvatarKey) {
-                    store.removeAvatar("user:$senderId")
-                }
-            }
-            val resolved = if (chatAvatarUrl == data["avatar_url"]) data else HashMap(data).apply { put("avatar_url", chatAvatarUrl) }
-            val mediaUrl = if (previewHidden) "" else data["media_url"].orEmpty()
 
-            store.saveChatMeta(chatId, resolved)
-            val history = if (isRepeat) {
-                val existing = store.readHistory(chatId)
-                if (existing.isNotEmpty()) existing else store.appendHistory(
-                    chatId,
-                    NotificationStore.HistoryEntry(
-                        text = text,
-                        senderName = if (isGroup) senderName else chatName,
-                        senderKey = senderId.ifEmpty { senderName.ifEmpty { chatName } },
-                        avatarUrl = senderAvatarUrl,
-                        timestamp = System.currentTimeMillis(),
-                        isOwn = false,
-                        messageId = messageId,
-                        mediaUrl = mediaUrl,
+                // Avatars may be missing in one of the sources (WebSocket / FCM / HMS):
+                // remember the last known ones, EXCEPT when preview is hidden or the payload
+                // explicitly sent an empty avatar_url (user removed photo / hidden preview).
+                val hasExplicitAvatarKey = data.containsKey("avatar_url")
+                val hasExplicitSenderAvatarKey = data.containsKey("sender_avatar_url")
+                val senderAvatarFromData = if (previewHidden) "" else data["sender_avatar_url"].orEmpty()
+                val chatAvatarUrl = if (previewHidden) {
+                    ""
+                } else {
+                    val rawChatAv = data["avatar_url"].orEmpty()
+                        .ifEmpty { if (isLiveStarted) data["caller_avatar"].orEmpty() else "" }
+                        .ifEmpty { if (!isGroup && !isChannel) senderAvatarFromData else "" }
+                    if (rawChatAv.isNotEmpty()) {
+                        rawChatAv
+                    } else if (!hasExplicitAvatarKey) {
+                        store.knownAvatar("chat:$chatId")
+                    } else {
+                        ""
+                    }
+                }
+                if (!previewHidden) {
+                    if (chatAvatarUrl.isNotEmpty()) {
+                        store.rememberAvatar("chat:$chatId", chatAvatarUrl)
+                    } else if (hasExplicitAvatarKey) {
+                        store.removeAvatar("chat:$chatId")
+                    }
+                }
+                val senderAvatarUrl = if (previewHidden) {
+                    ""
+                } else if (isGroup) {
+                    if (senderAvatarFromData.isNotEmpty()) {
+                        senderAvatarFromData
+                    } else if (!hasExplicitSenderAvatarKey && senderId.isNotEmpty()) {
+                        store.knownAvatar("user:$senderId")
+                    } else {
+                        ""
+                    }
+                } else {
+                    chatAvatarUrl
+                }
+                if (!previewHidden && senderId.isNotEmpty()) {
+                    if (senderAvatarUrl.isNotEmpty()) {
+                        store.rememberAvatar("user:$senderId", senderAvatarUrl)
+                    } else if (hasExplicitSenderAvatarKey) {
+                        store.removeAvatar("user:$senderId")
+                    }
+                }
+                resolved = if (chatAvatarUrl == data["avatar_url"]) {
+                    data
+                } else {
+                    HashMap(data).apply { put("avatar_url", chatAvatarUrl) }
+                }
+                val mediaUrl = if (previewHidden) "" else data["media_url"].orEmpty()
+
+                store.saveChatMeta(slotKey, resolved)
+                history = if (isRepeat) {
+                    val existing = store.readHistory(slotKey)
+                    if (existing.isNotEmpty()) existing else store.appendHistory(
+                        slotKey,
+                        NotificationStore.HistoryEntry(
+                            text = text,
+                            senderName = if (isGroup) senderName else chatName,
+                            senderKey = senderId.ifEmpty { senderName.ifEmpty { chatName } },
+                            avatarUrl = senderAvatarUrl,
+                            timestamp = System.currentTimeMillis(),
+                            isOwn = false,
+                            messageId = messageId,
+                            mediaUrl = mediaUrl,
+                        )
                     )
-                )
-            } else {
-                store.appendHistory(
-                    chatId,
-                    NotificationStore.HistoryEntry(
-                        text = text,
-                        senderName = if (isGroup) senderName else chatName,
-                        senderKey = senderId.ifEmpty { senderName.ifEmpty { chatName } },
-                        avatarUrl = senderAvatarUrl,
-                        timestamp = System.currentTimeMillis(),
-                        isOwn = false,
-                        messageId = messageId,
-                        mediaUrl = mediaUrl,
+                } else {
+                    store.appendHistory(
+                        slotKey,
+                        NotificationStore.HistoryEntry(
+                            text = text,
+                            senderName = if (isGroup) senderName else chatName,
+                            senderKey = senderId.ifEmpty { senderName.ifEmpty { chatName } },
+                            avatarUrl = senderAvatarUrl,
+                            timestamp = System.currentTimeMillis(),
+                            isOwn = false,
+                            messageId = messageId,
+                            mediaUrl = mediaUrl,
+                        )
                     )
-                )
+                }
+
+                // Persist authoritative server badge count for active account before posting.
+                payloadBadge = resolved["badge_count"]?.trim()?.toIntOrNull()
+                if (payloadBadge != null && isActiveAccount) {
+                    store.lastBadgeCount = payloadBadge!!
+                }
+
+                val payloadRepeat = resolved["repeat_notifications"]?.trim()?.toIntOrNull()
+                if (payloadRepeat != null && payloadRepeat >= 0 && isActiveAccount) {
+                    store.repeatIntervalMinutes = payloadRepeat
+                }
+                effectiveRepeatMins = payloadRepeat ?: store.repeatIntervalMinutes
+
+                expectedGlobalGen = globalGeneration.get()
+                expectedSlotGen = slotGen(slotKey).incrementAndGet()
             }
-            // Persist authoritative server badge count before posting so MIUI ExtraNotification
-            // and the summary notification immediately reflect the up-to-date total.
-            val payloadBadge = resolved["badge_count"]?.trim()?.toIntOrNull()
-            if (payloadBadge != null) {
-                store.lastBadgeCount = payloadBadge
-            }
+            if (aborted) return
 
             post(
                 context,
                 store,
                 resolved,
                 chatId,
+                slotKey,
                 chatName,
                 isGroup,
                 isChannel,
                 history,
                 silentUpdate = false,
                 expectedGlobalGen = expectedGlobalGen,
-                expectedChatGen = expectedChatGen,
+                expectedSlotGen = expectedSlotGen,
             )
 
-            // Sync OEM launcher app icon badge (Huawei/Honor, Samsung, Sony, OPPO/Realme/OnePlus, Vivo, etc.).
-            val effectiveBadge = if (!store.badgeEnabled) {
-                0
-            } else if (payloadBadge != null) {
-                payloadBadge
-            } else {
-                val activeChats = store.activeNotificationChats
-                val shadeFallback = if (store.badgeMode == "chats") {
-                    activeChats.size
+            // Sync OEM launcher app icon badge for the active account.
+            if (isActiveAccount) {
+                val effectiveBadge = if (!store.badgeEnabled) {
+                    0
+                } else if (payloadBadge != null) {
+                    payloadBadge!!
                 } else {
-                    activeChats.sumOf { cid -> store.readHistory(cid).count { !it.isOwn } }
+                    val activeSlots = store.activeNotificationChats.filter { sk ->
+                        val owner = extractTargetUserId(sk)
+                        owner.isEmpty() || owner == store.userId
+                    }
+                    val shadeFallback = if (store.badgeMode == "chats") {
+                        activeSlots.map { extractChatId(it) }.toSet().size
+                    } else {
+                        activeSlots.sumOf { sk -> store.readHistory(sk).count { !it.isOwn } }
+                    }
+                    maxOf(store.lastBadgeCount, shadeFallback)
                 }
-                maxOf(store.lastBadgeCount, shadeFallback)
+                AppBadgeUpdater.applyCount(context, effectiveBadge)
             }
-            AppBadgeUpdater.applyCount(context, effectiveBadge)
 
             // Schedule native background repeat reminders (survives app eviction on Android).
-            val payloadRepeat = resolved["repeat_notifications"]?.trim()?.toIntOrNull()
-            if (payloadRepeat != null && payloadRepeat >= 0) {
-                store.repeatIntervalMinutes = payloadRepeat
-            }
-            val repeatMins = payloadRepeat ?: store.repeatIntervalMinutes
-            val isReaction = pushType == "reaction" || resolved["is_reaction"] == "true"
             val isSilentPush = resolved["silent"] == "true"
-            if (!isRepeat && !isTest && !isSilentPush && !isReaction && repeatMins > 0) {
-                NotificationRepeatScheduler.schedule(context, chatId, repeatMins, attempt = 1)
+            val isConversationOrReminder = (!isReaction && pushType !in ALERT_EVENT_TYPES) || pushType == "scheduled_reminder"
+            if (!isRepeat && !isTest && !isSilentPush && isConversationOrReminder && effectiveRepeatMins > 0) {
+                NotificationRepeatScheduler.schedule(context, slotKey, effectiveRepeatMins, attempt = 1)
             }
         } catch (e: Throwable) {
             Log.e(TAG, "show failed", e)
         }
     }
 
-    /** Re-renders the chat after an inline reply (adds "Вы: …" / "You: …" without alerting). */
-    fun appendOwnReply(context: Context, chatId: String, text: String) {
+    /** Re-renders the slot after an inline reply (adds "Вы: …" / "You: …" without alerting). */
+    fun appendOwnReply(context: Context, slotKey: String, text: String) {
         try {
-            val expectedGlobalGen = globalGeneration.get()
-            val expectedChatGen = chatGen(chatId).get()
+            val chatId = extractChatId(slotKey)
             val store = NotificationStore(context)
-            val meta = store.readChatMeta(chatId) ?: return
-            val chatType = meta["chat_type"].orEmpty()
-            val isChannel = chatType == "channel" || meta["is_channel"] == "true"
-            val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
-            val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
-            val isEn = isEnglish(meta, store)
-            val history = if (text.isEmpty()) {
-                // Nothing to add (empty reply / failed mark-read): re-render to stop spinner.
-                store.readHistory(chatId)
-            } else store.appendHistory(
-                chatId,
-                NotificationStore.HistoryEntry(
-                    text = text,
-                    senderName = if (isEn) "You" else "Вы",
-                    senderKey = "me",
-                    avatarUrl = "",
-                    timestamp = System.currentTimeMillis(),
-                    isOwn = true,
-                    messageId = "",
-                )
-            )
+            var meta: Map<String, String>? = null
+            var history: List<NotificationStore.HistoryEntry> = emptyList()
+            var expectedGlobalGen = 0L
+            var expectedSlotGen = 0L
+            synchronized(slotLock(slotKey)) {
+                val m = store.readChatMeta(slotKey) ?: return@synchronized
+                meta = m
+                val isEn = isEnglish(m, store)
+                history = if (text.isEmpty()) {
+                    store.readHistory(slotKey)
+                } else {
+                    store.appendHistory(
+                        slotKey,
+                        NotificationStore.HistoryEntry(
+                            text = text,
+                            senderName = if (isEn) "You" else "Вы",
+                            senderKey = "me",
+                            avatarUrl = "",
+                            timestamp = System.currentTimeMillis(),
+                            isOwn = true,
+                            messageId = "",
+                        )
+                    )
+                }
+                expectedGlobalGen = globalGeneration.get()
+                expectedSlotGen = slotGen(slotKey).incrementAndGet()
+            }
+            val resolvedMeta = meta ?: return
+            val chatType = resolvedMeta["chat_type"].orEmpty()
+            val isChannel = chatType == "channel" || resolvedMeta["is_channel"] == "true"
+            val isGroup = !isChannel && (resolvedMeta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
+            val chatName = resolvedMeta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
             post(
-                context, store, meta, chatId, chatName, isGroup, isChannel, history,
+                context, store, resolvedMeta, chatId, slotKey, chatName, isGroup, isChannel, history,
                 silentUpdate = true,
                 expectedGlobalGen = expectedGlobalGen,
-                expectedChatGen = expectedChatGen,
+                expectedSlotGen = expectedSlotGen,
             )
         } catch (e: Throwable) {
             Log.e(TAG, "appendOwnReply failed", e)
         }
     }
 
-    private fun handleMessagesDeleted(context: Context, chatId: String, ids: Set<String>) {
+    private fun handleMessagesDeleted(
+        context: Context,
+        chatId: String,
+        ids: Set<String>,
+        targetUserId: String? = null,
+    ) {
         try {
-            val expectedGlobalGen = globalGeneration.get()
-            val expectedChatGen = chatGen(chatId).get()
             val store = NotificationStore(context)
-            val remaining = store.removeMessages(chatId, ids) ?: return
-            val meta = store.readChatMeta(chatId)
-            val isEn = isEnglish(meta, store)
-            if (remaining.isEmpty()) {
-                val nm = NotificationManagerCompat.from(context)
-                val tag = tagFor(chatId)
-                nm.cancel(tag, 0)
-                cancelHmsOsNotification(context, nm, tag)
-                updateSummary(context, store, isEn)
-                return
+            val slots = if (targetUserId.isNullOrEmpty()) {
+                store.activeNotificationChats.filter { extractChatId(it) == chatId }
+            } else {
+                matchingActiveSlots(store, chatId, targetUserId = targetUserId)
             }
-            if (meta == null) return
-            val chatType = meta["chat_type"].orEmpty()
-            val isChannel = chatType == "channel" || meta["is_channel"] == "true"
-            val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
-            val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
-            post(
-                context, store, meta, chatId, chatName, isGroup, isChannel, remaining,
-                silentUpdate = true,
-                expectedGlobalGen = expectedGlobalGen,
-                expectedChatGen = expectedChatGen,
-            )
+            for (slotKey in slots) {
+                var remaining: List<NotificationStore.HistoryEntry>? = null
+                var meta: Map<String, String>? = null
+                var expectedGlobalGen = 0L
+                var expectedSlotGen = 0L
+                synchronized(slotLock(slotKey)) {
+                    remaining = store.removeMessages(slotKey, ids)
+                    if (remaining == null) return@synchronized
+                    meta = store.readChatMeta(slotKey)
+                    expectedGlobalGen = globalGeneration.get()
+                    expectedSlotGen = slotGen(slotKey).incrementAndGet()
+                }
+                val rem = remaining ?: continue
+                val isEn = isEnglish(meta, store)
+                if (rem.isEmpty()) {
+                    val nm = NotificationManagerCompat.from(context)
+                    val tag = tagFor(slotKey)
+                    nm.cancel(tag, 0)
+                    cancelHmsOsNotification(context, nm, tag)
+                    NotificationRepeatScheduler.cancel(context, slotKey)
+                    updateSummary(context, store, isEn)
+                    continue
+                }
+                val resolvedMeta = meta ?: continue
+                val chatType = resolvedMeta["chat_type"].orEmpty()
+                val isChannel = chatType == "channel" || resolvedMeta["is_channel"] == "true"
+                val isGroup = !isChannel && (resolvedMeta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
+                val chatName = resolvedMeta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
+                post(
+                    context, store, resolvedMeta, chatId, slotKey, chatName, isGroup, isChannel, rem,
+                    silentUpdate = true,
+                    expectedGlobalGen = expectedGlobalGen,
+                    expectedSlotGen = expectedSlotGen,
+                )
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "handleMessagesDeleted failed", e)
         }
@@ -641,29 +847,47 @@ object ChatNotificationRenderer {
         messageId: String,
         newText: String,
         previewHidden: Boolean,
+        targetUserId: String? = null,
     ) {
         try {
-            val expectedGlobalGen = globalGeneration.get()
-            val expectedChatGen = chatGen(chatId).get()
             val store = NotificationStore(context)
-            val meta = store.readChatMeta(chatId) ?: return
-            val isEn = isEnglish(meta, store)
-            val effectiveText = if (previewHidden || meta["preview_hidden"] == "true" || newText.isBlank()) {
-                if (isEn) "New message" else "Новое сообщение"
+            val slots = if (targetUserId.isNullOrEmpty()) {
+                store.activeNotificationChats.filter { extractChatId(it) == chatId }
             } else {
-                newText
+                matchingActiveSlots(store, chatId, targetUserId = targetUserId)
             }
-            val updated = store.editMessage(chatId, messageId, effectiveText) ?: return
-            val chatType = meta["chat_type"].orEmpty()
-            val isChannel = chatType == "channel" || meta["is_channel"] == "true"
-            val isGroup = !isChannel && (meta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
-            val chatName = meta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
-            post(
-                context, store, meta, chatId, chatName, isGroup, isChannel, updated,
-                silentUpdate = true,
-                expectedGlobalGen = expectedGlobalGen,
-                expectedChatGen = expectedChatGen,
-            )
+            for (slotKey in slots) {
+                var updated: List<NotificationStore.HistoryEntry>? = null
+                var meta: Map<String, String>? = null
+                var expectedGlobalGen = 0L
+                var expectedSlotGen = 0L
+                synchronized(slotLock(slotKey)) {
+                    val m = store.readChatMeta(slotKey) ?: return@synchronized
+                    val isEn = isEnglish(m, store)
+                    val effectiveText = if (previewHidden || m["preview_hidden"] == "true" || newText.isBlank()) {
+                        if (isEn) "New message" else "Новое сообщение"
+                    } else {
+                        newText
+                    }
+                    updated = store.editMessage(slotKey, messageId, effectiveText)
+                    if (updated == null) return@synchronized
+                    meta = m
+                    expectedGlobalGen = globalGeneration.get()
+                    expectedSlotGen = slotGen(slotKey).incrementAndGet()
+                }
+                val upd = updated ?: continue
+                val resolvedMeta = meta ?: continue
+                val chatType = resolvedMeta["chat_type"].orEmpty()
+                val isChannel = chatType == "channel" || resolvedMeta["is_channel"] == "true"
+                val isGroup = !isChannel && (resolvedMeta["is_group"] == "true" || chatType == "group" || chatType == "supergroup")
+                val chatName = resolvedMeta["chat_name"]?.takeIf { it.isNotBlank() } ?: "Theaver"
+                post(
+                    context, store, resolvedMeta, chatId, slotKey, chatName, isGroup, isChannel, upd,
+                    silentUpdate = true,
+                    expectedGlobalGen = expectedGlobalGen,
+                    expectedSlotGen = expectedSlotGen,
+                )
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "handleMessageEdited failed", e)
         }
@@ -675,21 +899,37 @@ object ChatNotificationRenderer {
         store: NotificationStore,
         data: Map<String, String>,
         chatId: String,
+        slotKey: String,
         chatName: String,
         isGroup: Boolean,
         isChannel: Boolean,
         history: List<NotificationStore.HistoryEntry>,
         silentUpdate: Boolean,
         expectedGlobalGen: Long? = null,
-        expectedChatGen: Long? = null,
+        expectedSlotGen: Long? = null,
     ) {
         val isEn = isEnglish(data, store)
         val nm = NotificationManagerCompat.from(context)
         val channelId = resolveChannel(context, store, data, chatId, isGroup, isChannel)
         val fetchDeadlineMs = SystemClock.elapsedRealtime() + 4_500L
+        val targetUserId = data["target_user_id"].orEmpty().trim()
+        val fetchAuthToken = store.tokenForUser(targetUserId).ifBlank { store.authToken }
 
-        val chatAvatar = loadAvatar(context, store, data["avatar_url"].orEmpty(), chatName, chatId, fetchDeadlineMs)
+        val chatAvatar = loadAvatar(
+            context,
+            store,
+            data["avatar_url"].orEmpty(),
+            chatName,
+            chatId,
+            fetchDeadlineMs,
+            authTokenOverride = fetchAuthToken,
+        )
         val chatIcon = IconCompat.createWithBitmap(chatAvatar)
+
+        val pushType = data["type"].orEmpty()
+        val isReaction = pushType == "reaction" || data["is_reaction"] == "true"
+        val isAlertEvent = pushType in ALERT_EVENT_TYPES
+        val isConversationSlot = !isReaction && !isAlertEvent
 
         val me = Person.Builder().setName(if (isEn) "You" else "Вы").setKey("me").build()
         val people = HashMap<String, Person>()
@@ -701,7 +941,17 @@ object ChatNotificationRenderer {
                 val icon = if (!isGroup && !isChannel) {
                     chatIcon
                 } else {
-                    IconCompat.createWithBitmap(loadAvatar(context, store, e.avatarUrl, name, key, fetchDeadlineMs))
+                    IconCompat.createWithBitmap(
+                        loadAvatar(
+                            context,
+                            store,
+                            e.avatarUrl,
+                            name,
+                            key,
+                            fetchDeadlineMs,
+                            authTokenOverride = fetchAuthToken,
+                        )
+                    )
                 }
                 Person.Builder().setName(name).setKey(key).setIcon(icon).build()
             }
@@ -714,7 +964,13 @@ object ChatNotificationRenderer {
             val msg = NotificationCompat.MessagingStyle.Message(e.text, e.timestamp, personFor(e))
             if (e.mediaUrl.isNotEmpty()) {
                 try {
-                    loadMediaFile(context, store, e.mediaUrl, fetchDeadlineMs)?.let { file ->
+                    loadMediaFile(
+                        context,
+                        store,
+                        e.mediaUrl,
+                        fetchDeadlineMs,
+                        authTokenOverride = fetchAuthToken,
+                    )?.let { file ->
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                         msg.setData("image/jpeg", uri)
                     }
@@ -723,33 +979,31 @@ object ChatNotificationRenderer {
             style.addMessage(msg)
         }
 
-        // Check cancellation generation AFTER network/avatar/media I/O so an in-flight
-        // fetch never resurrects a notification for a chat the user already opened/cancelled.
-        if (expectedGlobalGen != null && globalGeneration.get() != expectedGlobalGen) return
-        if (expectedChatGen != null && chatGen(chatId).get() != expectedChatGen) return
-
-        // Conversation shortcut: on Android 11+ the notification shows the chat avatar
-        // in place of the app icon and lands in the "Conversations" section.
-        val shortcutId = tagFor(chatId)
-        val tapPayload = tapPayload(data, chatId, chatName, isGroup, isChannel)
-        try {
-            val shortcutIntent = Intent(context, MainActivity::class.java).apply {
-                action = Intent.ACTION_VIEW
-                putExtra(EXTRA_TAP_PAYLOAD, tapPayload)
+        // Conversation shortcut: on Android 11+ real chat conversations show the chat avatar
+        // in place of the app icon and land in the "Conversations" section. Keep reactions
+        // and non-message alerts out of Conversations so they never clobber the chat shortcut.
+        val shortcutId = tagFor(slotKey)
+        val tapPayload = tapPayload(data, chatId, slotKey, chatName, isGroup, isChannel)
+        if (isConversationSlot) {
+            try {
+                val shortcutIntent = Intent(context, MainActivity::class.java).apply {
+                    action = Intent.ACTION_VIEW
+                    putExtra(EXTRA_TAP_PAYLOAD, tapPayload)
+                }
+                val builder = ShortcutInfoCompat.Builder(context, shortcutId)
+                    .setShortLabel(chatName.take(25).ifEmpty { if (isEn) "Chat" else "Чат" })
+                    .setLongLabel(chatName.ifEmpty { if (isEn) "Chat" else "Чат" })
+                    .setIcon(chatIcon)
+                    .setIntent(shortcutIntent)
+                    .setLongLived(true)
+                    .setIsConversation()
+                if (!isGroup && !isChannel) {
+                    builder.setPerson(Person.Builder().setName(chatName).setKey(slotKey).setIcon(chatIcon).build())
+                }
+                ShortcutManagerCompat.pushDynamicShortcut(context, builder.build())
+            } catch (e: Throwable) {
+                Log.w(TAG, "shortcut push failed: ${e.message}")
             }
-            val builder = ShortcutInfoCompat.Builder(context, shortcutId)
-                .setShortLabel(chatName.take(25).ifEmpty { if (isEn) "Chat" else "Чат" })
-                .setLongLabel(chatName.ifEmpty { if (isEn) "Chat" else "Чат" })
-                .setIcon(chatIcon)
-                .setIntent(shortcutIntent)
-                .setLongLived(true)
-                .setIsConversation()
-            if (!isGroup && !isChannel) {
-                builder.setPerson(Person.Builder().setName(chatName).setKey(chatId).setIcon(chatIcon).build())
-            }
-            ShortcutManagerCompat.pushDynamicShortcut(context, builder.build())
-        } catch (e: Throwable) {
-            Log.w(TAG, "shortcut push failed: ${e.message}")
         }
 
         val isRepeat = data["is_repeat"] == "true"
@@ -758,8 +1012,8 @@ object ChatNotificationRenderer {
             data["is_mention"] != "true" &&
             data["is_keyword_match"] != "true" &&
             data["is_test"] != "true" &&
-            data["type"] != "security_alert" &&
-            store.shouldThrottleAlert(chatId)
+            pushType != "security_alert" &&
+            store.shouldThrottleAlert(slotKey)
         val isSilentMessage = silentUpdate || data["silent"] == "true" || throttled
         val unreadInNotif = if (!store.badgeEnabled) {
             0
@@ -772,9 +1026,6 @@ object ChatNotificationRenderer {
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ACCENT)
             .setLargeIcon(chatAvatar)
-            .setStyle(style)
-            .setShortcutId(shortcutId)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setGroup(GROUP_KEY)
             .setAutoCancel(true)
@@ -787,20 +1038,39 @@ object ChatNotificationRenderer {
             .setWhen(history.lastOrNull()?.timestamp ?: System.currentTimeMillis())
             .setNumber(unreadInNotif)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setContentIntent(tapIntent(context, chatId, tapPayload))
-            .setDeleteIntent(actionIntent(context, NotificationActionReceiver.ACTION_DISMISSED, chatId, mutable = false))
+            .setContentIntent(tapIntent(context, slotKey, tapPayload))
+            .setDeleteIntent(actionIntent(context, NotificationActionReceiver.ACTION_DISMISSED, chatId, slotKey, mutable = false))
 
-        val pushType = data["type"].orEmpty()
+        if (isConversationSlot) {
+            builder
+                .setStyle(style)
+                .setShortcutId(shortcutId)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+        } else {
+            val latestText = history.lastOrNull()?.text.orEmpty()
+            val combinedText = history.takeLast(4).joinToString("\n") { e ->
+                if (isGroup && e.senderName.isNotEmpty() && e.senderName != chatName) {
+                    "${e.senderName}: ${e.text}"
+                } else {
+                    e.text
+                }
+            }
+            builder
+                .setContentTitle(chatName)
+                .setContentText(latestText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(combinedText))
+                .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+        }
+
         val isSyntheticContact = chatId.startsWith("contact_")
-        val canReply = !isChannel &&
+        val hasActionToken = store.tokenForUser(targetUserId).isNotEmpty()
+        val canReply = isConversationSlot &&
+            !isChannel &&
             !isSyntheticContact &&
+            hasActionToken &&
             chatId != "0" &&
             data["is_test"] != "true" &&
             data["chat_type"] != "system" &&
-            pushType != "security_alert" &&
-            pushType != "join_request" &&
-            pushType != "scheduled_reminder" &&
-            pushType != "chat_invite" &&
             pushType != "contact_added"
         if (canReply) {
             val remoteInput = RemoteInput.Builder(KEY_REPLY_TEXT)
@@ -810,7 +1080,7 @@ object ChatNotificationRenderer {
                 NotificationCompat.Action.Builder(
                     R.drawable.ic_notification,
                     if (isEn) "Reply" else "Ответить",
-                    actionIntent(context, ACTION_REPLY, chatId, mutable = true),
+                    actionIntent(context, ACTION_REPLY, chatId, slotKey, mutable = true),
                 )
                     .addRemoteInput(remoteInput)
                     .setAllowGeneratedReplies(true)
@@ -819,12 +1089,12 @@ object ChatNotificationRenderer {
                     .build()
             )
         }
-        if (chatId != "0" && !isSyntheticContact && data["is_test"] != "true") {
+        if (isConversationSlot && chatId != "0" && !isSyntheticContact && hasActionToken && data["is_test"] != "true") {
             builder.addAction(
                 NotificationCompat.Action.Builder(
                     R.drawable.ic_notification,
                     if (isEn) "Mark as read" else "Прочитано",
-                    actionIntent(context, ACTION_MARK_READ, chatId, mutable = false),
+                    actionIntent(context, ACTION_MARK_READ, chatId, slotKey, mutable = false),
                 )
                     .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
                     .setShowsUserInterface(false)
@@ -832,23 +1102,29 @@ object ChatNotificationRenderer {
             )
         }
 
-        try {
-            val built = builder.build()
-            val miuiCount = if (!store.badgeEnabled) {
-                0
-            } else if (store.lastBadgeCount > 0) {
-                store.lastBadgeCount
-            } else {
-                unreadInNotif
+        // Atomic post under per-slot lock: guarantees an older slow avatar/media fetch
+        // can NEVER overwrite a newer notification or resurrect a cancelled chat/slot.
+        synchronized(slotLock(slotKey)) {
+            if (expectedGlobalGen != null && globalGeneration.get() != expectedGlobalGen) return
+            if (expectedSlotGen != null && slotGen(slotKey).get() != expectedSlotGen) return
+            try {
+                val built = builder.build()
+                val miuiCount = if (!store.badgeEnabled) {
+                    0
+                } else if (store.lastBadgeCount > 0) {
+                    store.lastBadgeCount
+                } else {
+                    unreadInNotif
+                }
+                AppBadgeUpdater.applyToMiuiNotification(built, miuiCount)
+                nm.notify(tagFor(slotKey), 0, built)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "POST_NOTIFICATIONS not granted: ${e.message}")
+                return
             }
-            AppBadgeUpdater.applyToMiuiNotification(built, miuiCount)
-            nm.notify(tagFor(chatId), 0, built)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "POST_NOTIFICATIONS not granted: ${e.message}")
-            return
+            cancelHmsOsNotification(context, nm, tagFor(chatId))
+            updateSummary(context, store, isEn)
         }
-        cancelHmsOsNotification(context, nm, tagFor(chatId))
-        updateSummary(context, store, isEn)
     }
 
     @SuppressLint("MissingPermission")
@@ -859,11 +1135,12 @@ object ChatNotificationRenderer {
             nm.cancel(SUMMARY_TAG, SUMMARY_ID)
             return
         }
-        val chatHistories = chats.map { chatId ->
-            chatId to store.readHistory(chatId)
+        val chatHistories = chats.map { slotKey ->
+            slotKey to store.readHistory(slotKey)
         }
+        val distinctChatCount = chats.map { extractChatId(it) }.toSet().size.coerceAtLeast(1)
         val shadeTotal = if (store.badgeMode == "chats") {
-            chats.size
+            distinctChatCount
         } else {
             chatHistories.sumOf { (_, h) -> h.count { !it.isOwn } }
         }
@@ -877,10 +1154,18 @@ object ChatNotificationRenderer {
                 inbox.addLine(if (e.senderName.isNotEmpty()) "${e.senderName}: ${e.text}" else e.text)
             }
         }
-        val summaryText = if (isEn) {
-            "New messages: ${chats.size} chat(s)"
+        val summaryText = if (distinctChatCount > 1) {
+            if (isEn) {
+                "New messages: $distinctChatCount chat(s)"
+            } else {
+                "Новые сообщения: $distinctChatCount чата(ов)"
+            }
         } else {
-            "Новые сообщения: ${chats.size} чата(ов)"
+            if (isEn) {
+                "New notifications: ${chats.size}"
+            } else {
+                "Новые уведомления: ${chats.size}"
+            }
         }
         inbox.setSummaryText(summaryText)
         val summaryChannel = if (store.badgeEnabled) {
@@ -955,34 +1240,95 @@ object ChatNotificationRenderer {
         }
     }
 
-    /** Called when user swipes away a single chat notification. */
-    fun onChatDismissed(context: Context, chatId: String) {
-        chatGen(chatId).incrementAndGet()
-        NotificationRepeatScheduler.cancel(context, chatId)
+    /** Called when user swipes away a single notification slot. */
+    fun onSlotDismissed(context: Context, slotKey: String) {
+        if (slotKey.isEmpty()) return
+        synchronized(slotLock(slotKey)) {
+            slotGen(slotKey).incrementAndGet()
+            NotificationRepeatScheduler.cancel(context, slotKey)
+            val store = NotificationStore(context)
+            store.clearChat(slotKey)
+            updateSummary(context, store, isEnglish(null, store))
+        }
+    }
+
+    /** Legacy alias kept for compatibility. */
+    fun onChatDismissed(context: Context, chatId: String) = onSlotDismissed(context, chatId)
+
+    /** Cancels a single notification slot (chat, topic, comment thread, reaction, or alert). */
+    fun cancelSlot(context: Context, slotKey: String) {
+        if (slotKey.isEmpty()) return
         val store = NotificationStore(context)
-        store.clearChat(chatId)
+        val nm = NotificationManagerCompat.from(context)
+        synchronized(slotLock(slotKey)) {
+            slotGen(slotKey).incrementAndGet()
+            NotificationRepeatScheduler.cancel(context, slotKey)
+            store.clearChat(slotKey)
+            val tag = tagFor(slotKey)
+            nm.cancel(tag, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    sysNm?.activeNotifications?.forEach { sbn ->
+                        if (sbn.tag == tag) {
+                            nm.cancel(sbn.tag, sbn.id)
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
+            cancelHmsOsNotification(context, nm, tag)
+        }
         updateSummary(context, store, isEnglish(null, store))
     }
 
-    fun cancelChat(context: Context, chatId: String) {
-        chatGen(chatId).incrementAndGet()
-        NotificationRepeatScheduler.cancel(context, chatId)
+    fun cancelChat(
+        context: Context,
+        chatId: String,
+        topicId: String? = null,
+        targetUserId: String? = null,
+    ) {
+        if (chatId.isEmpty()) return
         val store = NotificationStore(context)
-        store.clearChat(chatId)
-        val tag = tagFor(chatId)
         val nm = NotificationManagerCompat.from(context)
-        nm.cancel(tag, 0)
+        val cleanTopic = topicId?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+        val activeSlots = matchingActiveSlots(store, chatId, topicId = cleanTopic, targetUserId = targetUserId)
+        val directSlot = if (cleanTopic != null) {
+            val tUid = targetUserId?.trim().orEmpty()
+            val prefix = if (tUid.isNotEmpty() && store.userId.isNotEmpty() && tUid != store.userId) "u_${tUid}_" else ""
+            "${prefix}${chatId}_t_$cleanTopic"
+        } else {
+            val tUid = targetUserId?.trim().orEmpty()
+            val prefix = if (tUid.isNotEmpty() && store.userId.isNotEmpty() && tUid != store.userId) "u_${tUid}_" else ""
+            "${prefix}$chatId"
+        }
+        val toCancel = LinkedHashSet<String>(activeSlots).apply { add(directSlot) }
+        for (slotKey in toCancel) {
+            synchronized(slotLock(slotKey)) {
+                slotGen(slotKey).incrementAndGet()
+                NotificationRepeatScheduler.cancel(context, slotKey)
+                store.clearChat(slotKey)
+                val tag = tagFor(slotKey)
+                nm.cancel(tag, 0)
+                cancelHmsOsNotification(context, nm, tag)
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
                 val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                val baseTag = tagFor(directSlot)
                 sysNm?.activeNotifications?.forEach { sbn ->
-                    if (sbn.tag == tag) {
+                    val t = sbn.tag ?: return@forEach
+                    val matches = if (cleanTopic != null) {
+                        t == baseTag
+                    } else {
+                        t == baseTag || t.startsWith("${baseTag}_")
+                    }
+                    if (matches) {
                         nm.cancel(sbn.tag, sbn.id)
                     }
                 }
             } catch (_: Throwable) {}
         }
-        cancelHmsOsNotification(context, nm, tag)
         updateSummary(context, store, isEnglish(null, store))
     }
 
@@ -992,10 +1338,14 @@ object ChatNotificationRenderer {
         val activeChats = store.activeNotificationChats
         NotificationRepeatScheduler.cancelAll(context, activeChats)
         val nm = NotificationManagerCompat.from(context)
-        activeChats.forEach { tag ->
-            val chatTag = tagFor(tag)
+        activeChats.forEach { slotKey ->
+            val chatTag = tagFor(slotKey)
             nm.cancel(chatTag, 0)
             cancelHmsOsNotification(context, nm, chatTag)
+            val baseChatTag = tagFor(extractChatId(slotKey))
+            if (baseChatTag != chatTag) {
+                cancelHmsOsNotification(context, nm, baseChatTag)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
@@ -1030,6 +1380,7 @@ object ChatNotificationRenderer {
     private fun tapPayload(
         data: Map<String, String>,
         chatId: String,
+        slotKey: String,
         chatName: String,
         isGroup: Boolean,
         isChannel: Boolean,
@@ -1039,35 +1390,44 @@ object ChatNotificationRenderer {
             ?: if (isChannel) "channel" else if (isGroup) "group" else "private"
         put("type", rawType)
         put("chat_id", chatId)
+        put("slot_key", slotKey)
         put("chat_name", chatName)
         put("is_group", isGroup)
         put("is_channel", isChannel)
         put("chat_type", rawChatType)
         data["avatar_url"]?.takeIf { it.isNotEmpty() }?.let { put("avatar_url", it) }
         data["sender_id"]?.takeIf { it.isNotEmpty() }?.let { put("sender_id", it) }
+        data["target_user_id"]?.takeIf { it.isNotEmpty() }?.let { put("target_user_id", it) }
         data["topic_id"]?.takeIf { it.isNotEmpty() }?.let { put("topic_id", it) }
         data["thread_root_message_id"]?.takeIf { it.isNotEmpty() }?.let { put("thread_root_message_id", it) }
         (data["id"] ?: data["message_id"])?.takeIf { it.isNotEmpty() }?.let { put("id", it) }
     }.toString()
 
-    private fun tapIntent(context: Context, chatId: String, payload: String): PendingIntent {
+    private fun tapIntent(context: Context, slotKey: String, payload: String): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
-            action = "app.theaver.messenger.OPEN_CHAT.$chatId"
+            action = "app.theaver.messenger.OPEN_CHAT.$slotKey"
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_TAP_PAYLOAD, payload)
         }
         return PendingIntent.getActivity(
             context,
-            requestCode(chatId, 0),
+            requestCode(slotKey, 0),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
-    private fun actionIntent(context: Context, action: String, chatId: String, mutable: Boolean): PendingIntent {
+    private fun actionIntent(
+        context: Context,
+        action: String,
+        chatId: String,
+        slotKey: String,
+        mutable: Boolean,
+    ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             this.action = action
             putExtra(EXTRA_CHAT_ID, chatId)
+            putExtra(EXTRA_SLOT_KEY, slotKey)
         }
         var flags = PendingIntent.FLAG_UPDATE_CURRENT
         flags = flags or if (mutable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -1077,10 +1437,10 @@ object ChatNotificationRenderer {
         } else {
             0
         }
-        return PendingIntent.getBroadcast(context, requestCode(chatId, action.hashCode()), intent, flags)
+        return PendingIntent.getBroadcast(context, requestCode(slotKey, action.hashCode()), intent, flags)
     }
 
-    private fun requestCode(chatId: String, salt: Int): Int = (chatId.hashCode() * 31 + salt) and 0x7fffffff
+    private fun requestCode(slotKey: String, salt: Int): Int = (slotKey.hashCode() * 31 + salt) and 0x7fffffff
 
     // ======================= Channels =======================
 
@@ -1448,6 +1808,7 @@ object ChatNotificationRenderer {
         name: String,
         seed: String,
         deadlineMs: Long = Long.MAX_VALUE,
+        authTokenOverride: String? = null,
     ): Bitmap {
         val acrop = parseAvatarCrop(rawUrl)
         val url = resolveUrl(store, rawUrl)
@@ -1458,7 +1819,7 @@ object ChatNotificationRenderer {
                     val bytes = Base64.decode(url.substring(comma + 1), Base64.DEFAULT)
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 } else {
-                    loadCached(context, store, url, deadlineMs)
+                    loadCached(context, store, url, deadlineMs, authTokenOverride = authTokenOverride)
                 }
                 if (bitmap != null) return circle(bitmap, acrop)
             } catch (e: Throwable) {
@@ -1555,7 +1916,9 @@ object ChatNotificationRenderer {
         targetFile: File,
         pruneDir: File? = null,
         deadlineMs: Long = Long.MAX_VALUE,
+        authTokenOverride: String? = null,
     ): Boolean {
+        val effectiveToken = authTokenOverride?.takeIf { it.isNotBlank() } ?: store.authToken
         var currentUrl = url.substringBefore('#')
         var finalConn: HttpURLConnection? = null
         try {
@@ -1579,9 +1942,9 @@ object ChatNotificationRenderer {
                     instanceFollowRedirects = false
                     if (isOwnHost(store, currentUrl) &&
                         !currentUrl.contains("X-Amz-Signature", ignoreCase = true) &&
-                        store.authToken.isNotBlank()
+                        effectiveToken.isNotBlank()
                     ) {
-                        setRequestProperty("Authorization", "Bearer ${store.authToken}")
+                        setRequestProperty("Authorization", "Bearer $effectiveToken")
                         if (store.deviceId.isNotEmpty()) {
                             setRequestProperty("X-Device-ID", store.deviceId)
                         }
@@ -1683,6 +2046,7 @@ object ChatNotificationRenderer {
         store: NotificationStore,
         rawUrl: String,
         deadlineMs: Long = Long.MAX_VALUE,
+        authTokenOverride: String? = null,
     ): File? {
         val url = resolveUrl(store, rawUrl) ?: return null
         if (!url.startsWith("http://") && !url.startsWith("https://")) return null
@@ -1694,7 +2058,7 @@ object ChatNotificationRenderer {
         }
         val uid = UUID.randomUUID().toString()
         val rawTmp = File(dir, "$key.$uid.raw.tmp")
-        if (!downloadToCacheFile(store, url, rawTmp, pruneDir = dir, deadlineMs = deadlineMs)) return null
+        if (!downloadToCacheFile(store, url, rawTmp, pruneDir = dir, deadlineMs = deadlineMs, authTokenOverride = authTokenOverride)) return null
         val bmp = decodeSampled(rawTmp, MAX_MEDIA_SIDE)
         rawTmp.delete()
         if (bmp == null) return null
@@ -1725,13 +2089,14 @@ object ChatNotificationRenderer {
         store: NotificationStore,
         url: String,
         deadlineMs: Long = Long.MAX_VALUE,
+        authTokenOverride: String? = null,
     ): Bitmap? {
         val dir = File(context.cacheDir, "notif_avatars").apply { mkdirs() }
         val file = File(dir, sha1(stableCacheKeyUrl(url)) + ".img")
         if (file.exists() && file.length() > 0 && System.currentTimeMillis() - file.lastModified() < 7 * 24 * 3600_000L) {
             decodeSampled(file)?.let { return it }
         }
-        if (!downloadToCacheFile(store, url, file, pruneDir = dir, deadlineMs = deadlineMs)) return null
+        if (!downloadToCacheFile(store, url, file, pruneDir = dir, deadlineMs = deadlineMs, authTokenOverride = authTokenOverride)) return null
         return decodeSampled(file)
     }
 

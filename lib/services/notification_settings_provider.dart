@@ -34,6 +34,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
   bool _isInitialized = false;
   bool _isLoadingSettings = false;
   bool _hasLoadedSettings = false;
+  Future<void>? _loadSettingsInFlight;
   bool _isLoadingExceptions = false;
   bool _hasLoadedExceptions = false;
   int _exceptionsSeq = 0;
@@ -150,8 +151,21 @@ class NotificationSettingsProvider extends ChangeNotifier {
     await WebSocketService().setKeepAliveEnabled(enabled);
   }
 
-  /// Загрузить настройки уведомлений с сервера
-  Future<void> loadSettingsFromServer() async {
+  /// Загрузить настройки уведомлений с сервера (коалесцирует параллельные запросы)
+  Future<void> loadSettingsFromServer() {
+    final existing = _loadSettingsInFlight;
+    if (existing != null) return existing;
+    final future = _doLoadSettingsFromServer();
+    _loadSettingsInFlight = future;
+    future.whenComplete(() {
+      if (identical(_loadSettingsInFlight, future)) {
+        _loadSettingsInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _doLoadSettingsFromServer() async {
     _isLoadingSettings = true;
     notifyListeners();
     try {
@@ -164,10 +178,19 @@ class NotificationSettingsProvider extends ChangeNotifier {
       );
 
       if (res.statusCode == 200 && res.data != null) {
+        final prev = _globalSettings;
         final serverSettings = GlobalNotificationSettings.fromJson(res.data);
         _globalSettings = serverSettings;
         await _settingsService.saveNotificationSettings(serverSettings);
-        NotificationService().syncClientState();
+        final clientStateRelevantChanged = !_hasLoadedSettings ||
+            prev.foregroundNotifications != serverSettings.foregroundNotifications ||
+            prev.badgeEnabled != serverSettings.badgeEnabled ||
+            prev.badgeMode != serverSettings.badgeMode ||
+            prev.includeMutedChats != serverSettings.includeMutedChats ||
+            prev.repeatNotifications != serverSettings.repeatNotifications;
+        if (clientStateRelevantChanged) {
+          NotificationService().syncClientState();
+        }
         // If Quiet Hours (DND) is enabled and the device moved to a new timezone,
         // keep the server's DND timezone offset aligned automatically.
         final localTzOffset = DateTime.now().timeZoneOffset.inMinutes;
@@ -258,8 +281,10 @@ class NotificationSettingsProvider extends ChangeNotifier {
     }
     if (prev.accountNotifications && !settings.accountNotifications) {
       unawaited(_unregisterNonActiveAccountTokens());
+      unawaited(NotificationService().configureNativeNotifications());
     } else if (!prev.accountNotifications && settings.accountNotifications) {
       unawaited(_registerNonActiveAccountTokens());
+      unawaited(NotificationService().configureNativeNotifications());
     }
 
     try {
