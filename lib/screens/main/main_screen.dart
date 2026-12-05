@@ -904,8 +904,24 @@ class _MainScreenState extends State<MainScreen>
             // Add new chat at the beginning of the list
             _chats.insert(0, newChat);
           } else {
-            // Update existing chat
-            _chats[existingIndex] = newChat;
+            // Merge metadata without wiping an existing chat's lastMessage or unreadCount.
+            final existing = _chats[existingIndex];
+            final hasIncomingPreview = (newChat.lastMessage != null &&
+                    newChat.lastMessage!.isNotEmpty) ||
+                (newChat.lastMessageType != null &&
+                    newChat.lastMessageType!.isNotEmpty);
+            _chats[existingIndex] = existing.copyWith(
+              name: newChat.name.isNotEmpty ? newChat.name : existing.name,
+              avatarUrl: newChat.avatarUrl ?? existing.avatarUrl,
+              unreadCount:
+                  newChat.unreadCount != 0 ? newChat.unreadCount : existing.unreadCount,
+              lastMessage: hasIncomingPreview ? newChat.lastMessage : existing.lastMessage,
+              lastMessageTime:
+                  hasIncomingPreview ? newChat.lastMessageTime : existing.lastMessageTime,
+              lastMessageType:
+                  hasIncomingPreview ? newChat.lastMessageType : existing.lastMessageType,
+              updatedAt: hasIncomingPreview ? newChat.updatedAt : existing.updatedAt,
+            );
           }
           _sortChats();
         });

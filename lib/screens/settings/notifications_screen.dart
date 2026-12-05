@@ -678,20 +678,6 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                           },
                         ),
                       ),
-                      if (s.foregroundNotifications)
-                        TheavListRow(
-                          leading: const PrivacyIconBadge(
-                            icon: iconoir.ChatBubble(),
-                          ),
-                          title: l10n.translate('notifications_popup'),
-                          subtitle: l10n.translate('notifications_popup_desc'),
-                          trailing: TheavSwitch(
-                            value: s.popupEnabled,
-                            onChanged: (val) {
-                              provider.updateGlobalSettings(popupEnabled: val);
-                            },
-                          ),
-                        ),
                       TheavListRow(
                         leading: const PrivacyIconBadge(icon: iconoir.Eye()),
                         title: l10n.translate('notifications_preview'),

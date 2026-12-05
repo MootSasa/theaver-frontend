@@ -1,15 +1,15 @@
 ---
 type: fixed
-summary_ru: Надёжная доставка push-уведомлений (GMS, HMS, iOS), сохранение истории без перезаписи и исправление мультиаккаунта
-summary_en: Reliable push notification delivery across GMS, HMS, and iOS with proper grouping and multi-account support
+summary_ru: Надёжные системные уведомления (FCM, HMS, iOS), сохранение истории без затирания и убраны лишние внутренние баннеры
+summary_en: Reliable system notifications across FCM, HMS, and iOS with preserved message history and unified system alerts
 ---
 
 ### ru
-- **Надёжность push-уведомлений:** исправлена доставка сообщений через Google (FCM) и Huawei (HMS), выбор push-сервиса на устройствах Honor, а также работа уведомлений при использовании нескольких аккаунтов на одном устройстве.
-- **Уведомления больше не заменяют друг друга:** разделены уведомления для разных топиков форума, веток комментариев и реакций, устранены гонки при быстром потоке сообщений, добавлена очередь всплывающих баннеров внутри приложения и сохранение нескольких последних сообщений на десктопе, вебе и iOS.
-- **Синхронизация и фон:** добавлен резервный показ уведомлений при активном фоновом соединении, убраны дублирующиеся повторные напоминания, шторм уведомлений для альбомов и лишние запросы настроек при пробуждении приложения.
+- **Надёжные системные уведомления:** убран отдельный всплывающий баннер внутри приложения — все уведомления теперь приходят в едином системном стиле, исправлен показ уведомлений при открытом приложении (FCM) и стабильная доставка на Huawei и Honor (HMS), в том числе при нескольких аккаунтах на одном устройстве.
+- **Уведомления больше не затирают друг друга:** устранена причина очистки истории уведомлений между входящими сообщениями, разделены уведомления для разных топиков форума, веток комментариев и реакций, а также сохранение нескольких последних сообщений на десктопе, вебе и iOS.
+- **Исключения и синхронизация:** исправлена загрузка списка исключений для отдельных чатов, убраны повторные срабатывания напоминаний, дублирование отмены уведомлений, лишние параллельные синхронизации и шторм уведомлений для альбомов.
 
 ### en
-- **Reliable push delivery:** fixed real message delivery over Google (FCM) and Huawei (HMS), push service detection on Honor devices, and push token preservation across multiple accounts on the same device.
-- **No more overwritten notifications:** separated notification slots for forum topics, comment threads, and reactions, eliminated race conditions during message bursts, added a queue for in-app banners, and preserved recent message history on Desktop, Web, and iOS.
-- **Background sync and stability:** added a fallback notification trigger when background WebSocket is active, eliminated duplicate repeat reminders, album notification bursts, and redundant settings requests on resume.
+- **Unified system notifications:** removed the separate in-app floating banner so all alerts appear consistently as native system notifications, and fixed foreground delivery on FCM as well as reliable delivery on Huawei and Honor (HMS), including multi-account devices.
+- **No more overwritten notifications:** fixed an issue that cleared notification history between incoming messages, separated notification slots for forum topics, comment threads, and reactions, and preserved recent message history on Desktop, Web, and iOS.
+- **Exceptions and background stability:** fixed loading per-chat notification exceptions, eliminated duplicate repeat reminders, redundant notification cancellations, overlapping sync passes, and album notification bursts.

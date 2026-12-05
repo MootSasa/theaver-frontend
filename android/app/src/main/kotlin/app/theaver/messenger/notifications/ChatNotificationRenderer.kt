@@ -1132,7 +1132,17 @@ object ChatNotificationRenderer {
         val nm = NotificationManagerCompat.from(context)
         val chats = store.activeNotificationChats
         if (chats.size < 2) {
-            nm.cancel(SUMMARY_TAG, SUMMARY_ID)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val hasSummary = try {
+                    val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    sysNm?.activeNotifications?.any { it.id == SUMMARY_ID && it.tag == SUMMARY_TAG } == true
+                } catch (_: Throwable) {
+                    true
+                }
+                if (hasSummary) nm.cancel(SUMMARY_TAG, SUMMARY_ID)
+            } else {
+                nm.cancel(SUMMARY_TAG, SUMMARY_ID)
+            }
             return
         }
         val chatHistories = chats.map { slotKey ->
@@ -1222,22 +1232,28 @@ object ChatNotificationRenderer {
     /**
      * Cancels any fallback OS-rendered HMS Core notification (`notify_id = crc32(tag)`)
      * for the same chat so a native Conversation notification cleanly replaces it.
+     * On API 23+, checks activeNotifications first to avoid blind IPC cancels that trip
+     * Android 14+'s 5/sec NotificationManager rate limiter.
      */
     private fun cancelHmsOsNotification(context: Context, nm: NotificationManagerCompat, tag: String) {
         val hmsId = hmsNotifyIdFor(tag)
         if (hmsId <= 0) return
-        nm.cancel(null, hmsId)
-        nm.cancel(tag, hmsId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
                 val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                sysNm?.activeNotifications?.forEach { sbn ->
-                    if (sbn.id == hmsId && sbn.id != 0 && sbn.id != SUMMARY_ID && sbn.id != APP_UPDATE_ID) {
-                        nm.cancel(sbn.tag, sbn.id)
+                val active = sysNm?.activeNotifications
+                if (active != null) {
+                    for (sbn in active) {
+                        if (sbn.id == hmsId && sbn.id != 0 && sbn.id != SUMMARY_ID && sbn.id != APP_UPDATE_ID) {
+                            nm.cancel(sbn.tag, sbn.id)
+                        }
                     }
+                    return
                 }
             } catch (_: Throwable) {}
         }
+        nm.cancel(null, hmsId)
+        nm.cancel(tag, hmsId)
     }
 
     /** Called when user swipes away a single notification slot. */
@@ -1260,25 +1276,40 @@ object ChatNotificationRenderer {
         if (slotKey.isEmpty()) return
         val store = NotificationStore(context)
         val nm = NotificationManagerCompat.from(context)
+        var cancelledAny = false
         synchronized(slotLock(slotKey)) {
             slotGen(slotKey).incrementAndGet()
             NotificationRepeatScheduler.cancel(context, slotKey)
+            val wasTracked = store.activeNotificationChats.contains(slotKey)
             store.clearChat(slotKey)
             val tag = tagFor(slotKey)
-            nm.cancel(tag, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                try {
-                    val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    sysNm?.activeNotifications?.forEach { sbn ->
-                        if (sbn.tag == tag) {
+                val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                val active = try { sysNm?.activeNotifications } catch (_: Throwable) { null }
+                if (active != null) {
+                    val hmsId = hmsNotifyIdFor(tag)
+                    for (sbn in active) {
+                        val isHmsMatch = hmsId > 0 && sbn.id == hmsId && sbn.id != 0 && sbn.id != SUMMARY_ID && sbn.id != APP_UPDATE_ID
+                        if (sbn.tag == tag || isHmsMatch) {
                             nm.cancel(sbn.tag, sbn.id)
+                            cancelledAny = true
                         }
                     }
-                } catch (_: Throwable) {}
+                } else {
+                    nm.cancel(tag, 0)
+                    cancelHmsOsNotification(context, nm, tag)
+                    cancelledAny = true
+                }
+            } else {
+                nm.cancel(tag, 0)
+                cancelHmsOsNotification(context, nm, tag)
+                cancelledAny = true
             }
-            cancelHmsOsNotification(context, nm, tag)
+            if (wasTracked) cancelledAny = true
         }
-        updateSummary(context, store, isEnglish(null, store))
+        if (cancelledAny) {
+            updateSummary(context, store, isEnglish(null, store))
+        }
     }
 
     fun cancelChat(
@@ -1302,34 +1333,79 @@ object ChatNotificationRenderer {
             "${prefix}$chatId"
         }
         val toCancel = LinkedHashSet<String>(activeSlots).apply { add(directSlot) }
+        val expectedGens = HashMap<String, Long>(toCancel.size)
+        val hmsIdsToCancel = HashSet<Int>()
+        val tagsToCancel = HashSet<String>()
+        var hadTrackedSlot = activeSlots.isNotEmpty()
         for (slotKey in toCancel) {
             synchronized(slotLock(slotKey)) {
-                slotGen(slotKey).incrementAndGet()
+                expectedGens[slotKey] = slotGen(slotKey).incrementAndGet()
                 NotificationRepeatScheduler.cancel(context, slotKey)
                 store.clearChat(slotKey)
                 val tag = tagFor(slotKey)
-                nm.cancel(tag, 0)
-                cancelHmsOsNotification(context, nm, tag)
+                tagsToCancel.add(tag)
+                val hmsId = hmsNotifyIdFor(tag)
+                if (hmsId > 0) hmsIdsToCancel.add(hmsId)
             }
         }
+        var cancelledShade = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val active = try { sysNm?.activeNotifications } catch (_: Throwable) { null }
+            if (active != null) {
                 val baseTag = tagFor(directSlot)
-                sysNm?.activeNotifications?.forEach { sbn ->
-                    val t = sbn.tag ?: return@forEach
-                    val matches = if (cleanTopic != null) {
-                        t == baseTag
-                    } else {
-                        t == baseTag || t.startsWith("${baseTag}_")
-                    }
-                    if (matches) {
-                        nm.cancel(sbn.tag, sbn.id)
+                for (sbn in active) {
+                    val t = sbn.tag
+                    val tagMatches = t != null && (
+                        t in tagsToCancel ||
+                            if (cleanTopic != null) t == baseTag else (t == baseTag || t.startsWith("${baseTag}_"))
+                        )
+                    val hmsMatches = sbn.id != 0 && sbn.id != SUMMARY_ID && sbn.id != APP_UPDATE_ID && sbn.id in hmsIdsToCancel
+                    if (tagMatches || hmsMatches) {
+                        val matchedSlot = if (t != null && t.startsWith("chat_")) {
+                            t.removePrefix("chat_")
+                        } else {
+                            directSlot
+                        }
+                        synchronized(slotLock(matchedSlot)) {
+                            val expGen = expectedGens[matchedSlot]
+                            // If a newer show() already posted to this slot after cancel began, preserve it.
+                            if (expGen == null || slotGen(matchedSlot).get() == expGen) {
+                                nm.cancel(sbn.tag, sbn.id)
+                                cancelledShade = true
+                            }
+                        }
                     }
                 }
-            } catch (_: Throwable) {}
+            } else {
+                for (slotKey in toCancel) {
+                    synchronized(slotLock(slotKey)) {
+                        val expGen = expectedGens[slotKey]
+                        if (expGen == null || slotGen(slotKey).get() == expGen) {
+                            val tag = tagFor(slotKey)
+                            nm.cancel(tag, 0)
+                            cancelHmsOsNotification(context, nm, tag)
+                            cancelledShade = true
+                        }
+                    }
+                }
+            }
+        } else {
+            for (slotKey in toCancel) {
+                synchronized(slotLock(slotKey)) {
+                    val expGen = expectedGens[slotKey]
+                    if (expGen == null || slotGen(slotKey).get() == expGen) {
+                        val tag = tagFor(slotKey)
+                        nm.cancel(tag, 0)
+                        cancelHmsOsNotification(context, nm, tag)
+                        cancelledShade = true
+                    }
+                }
+            }
         }
-        updateSummary(context, store, isEnglish(null, store))
+        if (hadTrackedSlot || cancelledShade) {
+            updateSummary(context, store, isEnglish(null, store))
+        }
     }
 
     fun cancelAll(context: Context) {

@@ -58,7 +58,6 @@ import 'services/call_state_provider.dart';
 import 'widgets/call/active_call_top_banner.dart';
 import 'widgets/call/call_pip_overlay.dart';
 import 'widgets/call/incoming_call_overlay.dart';
-import 'widgets/notifications/in_app_notification_banner.dart';
 import 'screens/chat/user_profile_screen.dart';
 import 'screens/search/search_screen.dart';
 import 'utils/swipe_back_route.dart';
@@ -299,7 +298,6 @@ class TheaverApp extends StatelessWidget {
                             CallPipOverlay(
                               onRestoreCall: () => _restoreActiveCall(context),
                             ),
-                            const InAppNotificationBannerOverlay(),
                             const FloatingVideoNoteOverlay(),
                             const FloatingVideoPipOverlay(),
                           ],

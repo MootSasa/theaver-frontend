@@ -1316,6 +1316,7 @@ class ChatRealtimeManager {
           ? ContactsService.resolvePeerName(lastSenderId, rawLastSenderName)
           : rawLastSenderName;
 
+      final existing = await AppDatabase().getChat(chatId);
       final parsedUnread = chatData['unread_count'] is num
           ? (chatData['unread_count'] as num).toInt()
           : (int.tryParse(chatData['unread_count']?.toString() ?? '') ?? 0);
@@ -1326,20 +1327,43 @@ class ChatRealtimeManager {
       final isArchived =
           chatData['is_archived'] == true || chatData['is_archived'] == 1;
 
+      final incomingLastMsg = chatData['last_message']?.toString();
+      final incomingLastMsgType = chatData['last_message_type']?.toString();
+      final hasIncomingLastMsg =
+          (incomingLastMsg != null && incomingLastMsg.isNotEmpty) ||
+          (incomingLastMsgType != null && incomingLastMsgType.isNotEmpty);
+      final preservedUnread = existing != null &&
+              effectiveNewChatUnread == 0 &&
+              existing.unreadCount != 0
+          ? existing.unreadCount
+          : effectiveNewChatUnread;
+
       await AppDatabase().saveChat(ChatsCompanion(
         chatId: drift.Value(chatId),
         chatType: drift.Value(chatType),
         name: drift.Value(resolvedName),
         avatarUrl: drift.Value(resolvedAvatar),
-        lastMessage: drift.Value(chatData['last_message']?.toString()),
-        lastMessageTime: drift.Value(chatData['last_message_time']?.toString()),
-        lastMessageType: drift.Value(chatData['last_message_type']?.toString()),
-        lastMessageIsRound: drift.Value(chatData['last_message_is_round'] == true),
-        lastMessageFileUrl: drift.Value(chatData['last_message_file_url']?.toString()),
-        lastMessageGroupedId: drift.Value(chatData['last_message_grouped_id']?.toString()),
+        lastMessage: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessage)
+            : drift.Value(incomingLastMsg),
+        lastMessageTime: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageTime)
+            : drift.Value(chatData['last_message_time']?.toString()),
+        lastMessageType: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageType)
+            : drift.Value(chatData['last_message_type']?.toString()),
+        lastMessageIsRound: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageIsRound)
+            : drift.Value(chatData['last_message_is_round'] == true),
+        lastMessageFileUrl: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageFileUrl)
+            : drift.Value(chatData['last_message_file_url']?.toString()),
+        lastMessageGroupedId: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageGroupedId)
+            : drift.Value(chatData['last_message_grouped_id']?.toString()),
         otherUserId: drift.Value(otherUid),
         updatedAt: drift.Value(chatData['updated_at']?.toString() ?? DateTime.now().toIso8601String()),
-        unreadCount: drift.Value(effectiveNewChatUnread),
+        unreadCount: drift.Value(preservedUnread),
         isOnline: drift.Value(chatData['is_online'] == true),
         lastSeen: drift.Value(chatData['last_seen']?.toString()),
         isPinned: drift.Value(
@@ -1356,8 +1380,12 @@ class ChatRealtimeManager {
               : null,
         ),
         myRole: drift.Value(chatData['my_role']?.toString()),
-        lastMessageSenderId: drift.Value(lastSenderId),
-        lastMessageSenderName: drift.Value(resolvedLastSenderName),
+        lastMessageSenderId: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageSenderId)
+            : drift.Value(lastSenderId),
+        lastMessageSenderName: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageSenderName)
+            : drift.Value(resolvedLastSenderName),
         hasActiveCall: drift.Value(
           chatData['has_active_call'] == true ||
               chatData['has_active_call'] == 1,
@@ -1382,11 +1410,15 @@ class ChatRealtimeManager {
       ));
       if (chatType != 'community') {
         UnreadCountProvider.activeInstance?.setArchived(chatId, isArchived);
-        UnreadCountProvider.activeInstance?.setCount(
-          chatId,
-          effectiveNewChatUnread,
-          chatType: chatType,
-        );
+        // Never zero-out an existing chat or cancel active notifications on a
+        // new_chat frame; authoritative zeroing comes from unread_count_updated.
+        if (effectiveNewChatUnread != 0) {
+          UnreadCountProvider.activeInstance?.setCount(
+            chatId,
+            effectiveNewChatUnread,
+            chatType: chatType,
+          );
+        }
       }
     } catch (e) {
       debugPrint('ChatRealtimeManager: Error saving new chat to Drift: $e');

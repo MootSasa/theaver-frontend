@@ -416,7 +416,6 @@ class UnreadCountProvider extends ChangeNotifier {
     _knownChatIds.add(chatId);
     if (unreadCount == 0) {
       _counts.remove(chatId);
-      NotificationService().cancelChatNotifications(chatId);
     } else {
       _counts[chatId] = unreadCount;
     }

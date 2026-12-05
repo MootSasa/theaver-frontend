@@ -9,11 +9,9 @@ import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/screens/settings/badge_settings_screen.dart';
 import 'package:theaver/screens/settings/widgets/sound_picker_sheet.dart';
 import 'package:theaver/services/notification_settings_provider.dart';
-import 'package:theaver/services/power_saving_provider.dart';
 import 'package:theaver/services/push_service_detector.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/widgets/design_system/theav_design_system.dart';
-import 'package:theaver/widgets/notifications/in_app_notification_banner.dart';
 import 'package:theaver/widgets/notifications/notification_exception_tile.dart';
 import 'package:theaver/widgets/notifications/notification_keywords_card.dart';
 import 'package:theaver/widgets/notifications/notification_status_header.dart';
@@ -351,60 +349,7 @@ void main() {
     });
   });
 
-  group('InAppNotificationBannerOverlay & Skeleton preset', () {
-    testWidgets(
-      'shows banner, invokes tap, and skips BackdropFilter under PowerSaving',
-      (tester) async {
-        SharedPreferences.setMockInitialValues({});
-        await SettingsService().init();
-        await PowerSavingProvider.instance.updateSettings(
-          powerSavingEnabled: true,
-          limitFrameRate: true,
-        );
-        addTearDown(() async {
-          InAppNotificationBannerController.instance.dismiss();
-          await PowerSavingProvider.instance.updateSettings(
-            powerSavingEnabled: false,
-            limitFrameRate: false,
-          );
-        });
-
-        bool tapped = false;
-        await tester.pumpWidget(
-          const MaterialApp(
-            supportedLocales: [Locale('en')],
-            home: Stack(
-              children: [
-                Scaffold(body: SizedBox.expand()),
-                InAppNotificationBannerOverlay(),
-              ],
-            ),
-          ),
-        );
-
-        InAppNotificationBannerController.instance.show(
-          InAppBannerItem(
-            id: 'msg-1',
-            chatId: 'c1',
-            title: 'Alex',
-            body: 'Привет!',
-            onTap: () => tapped = true,
-          ),
-          duration: const Duration(seconds: 10),
-        );
-        await tester.pumpAndSettle();
-
-        expect(find.text('Alex'), findsOneWidget);
-        expect(find.text('Привет!'), findsOneWidget);
-        expect(find.byType(BackdropFilter), findsNothing);
-
-        await tester.tap(find.text('Привет!'));
-        await tester.pumpAndSettle();
-        expect(tapped, isTrue);
-        expect(find.text('Alex'), findsNothing);
-      },
-    );
-
+  group('Notifications Skeleton preset', () {
     testWidgets(
       'TheavNotificationsHubSkeleton renders cleanly in light and dark themes',
       (tester) async {

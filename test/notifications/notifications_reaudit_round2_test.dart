@@ -12,7 +12,6 @@ import 'package:theaver/services/notifications/notification_payload.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/unread_count_provider.dart';
 import 'package:theaver/widgets/call/incoming_call_overlay.dart';
-import 'package:theaver/widgets/notifications/in_app_notification_banner.dart';
 
 class _FakeCallStateProvider extends CallStateProvider {
   CallSession? _mockIncoming;
@@ -53,7 +52,6 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     CommunityService.clearMemoryCache();
-    InAppNotificationBannerController.instance.dismiss();
   });
 
   group('Quiet Hours (DND) schedule & enforcement', () {
@@ -244,7 +242,7 @@ void main() {
     });
   });
 
-  group('IncomingCallOverlay & InAppNotificationBannerOverlay widgets', () {
+  group('IncomingCallOverlay widget', () {
     testWidgets('IncomingCallOverlay shows Decline, Audio Accept, and Video Accept for video calls',
         (tester) async {
       final fakeCalls = _FakeCallStateProvider();
@@ -329,59 +327,6 @@ void main() {
       expect(fakeCalls.acceptedWithVideo, isTrue);
       expect(acceptedCallbackFired, isTrue);
     });
-
-    testWidgets('InAppNotificationBannerOverlay renders, fires onTap, and dismisses by chatId',
-        (tester) async {
-      bool tapped = false;
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: Stack(
-              children: [
-                InAppNotificationBannerOverlay(),
-              ],
-            ),
-          ),
-        ),
-      );
-
-      InAppNotificationBannerController.instance.show(
-        InAppBannerItem(
-          id: 'b1',
-          chatId: 'chat-7',
-          title: 'Bob',
-          body: 'Are you free?',
-          onTap: () => tapped = true,
-        ),
-        duration: const Duration(seconds: 30),
-      );
-      await tester.pump();
-
-      expect(find.text('Bob'), findsOneWidget);
-      expect(find.text('Are you free?'), findsOneWidget);
-
-      await tester.tap(find.text('Are you free?'));
-      await tester.pump();
-      expect(tapped, isTrue);
-      expect(find.text('Bob'), findsNothing);
-
-      // Re-show and verify dismissForChat clears it
-      InAppNotificationBannerController.instance.show(
-        const InAppBannerItem(
-          id: 'b2',
-          chatId: 'chat-8',
-          title: 'Carol',
-          body: 'Ping',
-        ),
-        duration: const Duration(seconds: 30),
-      );
-      await tester.pump();
-      expect(find.text('Carol'), findsOneWidget);
-
-      InAppNotificationBannerController.instance.dismissForChat('chat-8');
-      await tester.pump();
-      expect(find.text('Carol'), findsNothing);
-    });
   });
 
   group('Badge sync, DND alignment, and platform options', () {
@@ -411,35 +356,12 @@ void main() {
       expect(opts.darwinSound, 'aurora.wav');
     });
 
-    test('InAppNotificationBannerController queues distinct chats without overwriting', () {
-      final ctrl = InAppNotificationBannerController.instance;
-      ctrl.dismiss(clearQueue: true);
-
-      ctrl.show(
-        const InAppBannerItem(id: 'm1', chatId: 'chat-a', title: 'Alice', body: 'First'),
-        duration: const Duration(seconds: 30),
-      );
-      ctrl.show(
-        const InAppBannerItem(id: 'm2', chatId: 'chat-b', title: 'Bob', body: 'Second'),
-        duration: const Duration(seconds: 30),
-      );
-      ctrl.show(
-        const InAppBannerItem(id: 'm3', chatId: 'chat-b', title: 'Bob', body: 'Second updated'),
-        duration: const Duration(seconds: 30),
-      );
-
-      // Chat A remains visible; Chat B is coalesced in the queue instead of replacing Chat A.
-      expect(ctrl.current.value?.chatId, 'chat-a');
-      expect(ctrl.queuedCount, 1);
-
-      // Dismissing Chat A advances immediately to Chat B's latest message.
-      ctrl.dismiss();
-      expect(ctrl.current.value?.chatId, 'chat-b');
-      expect(ctrl.current.value?.body, 'Second updated');
-      expect(ctrl.queuedCount, 0);
-
-      ctrl.dismiss(clearQueue: true);
-      expect(ctrl.current.value, isNull);
+    test('GlobalNotificationSettings defaults popupEnabled to false (unified OS notifications)', () {
+      final defaults = GlobalNotificationSettings();
+      expect(defaults.popupEnabled, isFalse);
+      final parsed = GlobalNotificationSettings.fromJson(const {});
+      expect(parsed.popupEnabled, isFalse);
+      expect(defaults.foregroundNotifications, isTrue);
     });
 
     test('MessageNotificationPresenter separates Darwin IDs and thread identifiers per topic/reaction', () {

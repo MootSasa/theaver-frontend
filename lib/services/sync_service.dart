@@ -37,6 +37,8 @@ class SyncService {
   Timer? _notifSettingsSyncTimer;
   bool _pendingNotifSettingsGlobal = false;
   bool _pendingNotifSettingsExceptions = false;
+  Future<void>? _syncInFlight;
+  bool _syncPendingAgain = false;
 
   void _scheduleNotificationSettingsRefresh(String scope) {
     if (scope == 'global' || scope == 'all') {
@@ -204,8 +206,32 @@ class SyncService {
     }
   }
 
-  /// Delta Sync: получить обновления с сервера и применить к локальной БД
-  Future<void> syncFromServer() async {
+  /// Delta Sync: получить обновления с сервера и применить к локальной БД.
+  /// Коалесцирует параллельные вызовы, чтобы не проигрывать пачку событий несколько раз.
+  Future<void> syncFromServer() {
+    final existing = _syncInFlight;
+    if (existing != null) {
+      _syncPendingAgain = true;
+      return existing;
+    }
+    final future = _runSyncLoop();
+    _syncInFlight = future;
+    future.whenComplete(() {
+      if (identical(_syncInFlight, future)) {
+        _syncInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _runSyncLoop() async {
+    do {
+      _syncPendingAgain = false;
+      await _doDeltaSync();
+    } while (_syncPendingAgain);
+  }
+
+  Future<void> _doDeltaSync() async {
     final userId = await AuthService.getUserId();
     if (userId == null) return;
 
@@ -284,7 +310,7 @@ class SyncService {
 
       // Если есть ещё события — продолжить синхронизацию
       if (hasMore) {
-        await syncFromServer();
+        await _doDeltaSync();
       }
     } catch (e) {
       debugPrint('SyncService: Error during delta sync: $e');
