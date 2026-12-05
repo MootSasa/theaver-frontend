@@ -1564,29 +1564,18 @@ class ChatRealtimeManager {
     final chatId = event.data['chat_id']?.toString();
     final messageId = event.data['message_id']?.toString();
 
-    if (messageId != null) {
-      final Map<String, int> reactionsMap = {};
-      if (event.data['reactions'] is List) {
-        for (final r in event.data['reactions']) {
-          if (r is Map && r['emoji'] != null && r['count'] != null) {
-            final cnt = (r['count'] as num).toInt();
-            if (cnt > 0) {
-              reactionsMap[r['emoji'].toString()] = cnt;
-            }
-          }
-        }
-      }
-
-      final Set<String> myReactions = {};
-      if (event.data['my_reactions'] is List) {
-        for (final e in event.data['my_reactions']) {
-          myReactions.add(e.toString());
-        }
-      }
-
+    if (messageId != null && messageId.isNotEmpty) {
       try {
-        await AppDatabase()
-            .updateMessageReactions(messageId, reactionsMap, myReactions);
+        final db = AppDatabase();
+        final currentUserId =
+            WebSocketService().currentUserId ?? await AuthService.getUserId();
+        final existingMine = await db.getMessageMyReactions(messageId);
+        final merged = ParsedMessageReactions.mergeFromWebSocket(
+          event.data,
+          currentUserId: currentUserId,
+          existingMyReactions: existingMine,
+        );
+        await db.updateMessageReactionsJson(messageId, merged.toDriftJson());
       } catch (e) {
         debugPrint(
             'ChatRealtimeManager: Error updating reactions in Drift: $e');

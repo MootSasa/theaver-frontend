@@ -99,24 +99,46 @@ class MediaAlbumLayoutCalculator {
     final double effectiveMaxHeight =
         maxHeight ?? math.min(maxWidth * 1.25, 420.0);
     if (effectiveMaxHeight > 0 && result.totalHeight > effectiveMaxHeight) {
-      final scaleY = effectiveMaxHeight / result.totalHeight;
-      return AlbumLayoutResult(
-        totalWidth: result.totalWidth,
-        totalHeight: effectiveMaxHeight,
-        positions: result.positions
-            .map(
-              (pos) => AlbumTilePosition(
-                left: pos.left,
-                top: pos.top * scaleY,
-                width: pos.width,
-                height: math.max(1.0, pos.height * scaleY),
-                borderRadius: pos.borderRadius,
-              ),
-            )
-            .toList(growable: false),
-      );
+      return _scaleVerticallyPreservingGaps(result, effectiveMaxHeight);
     }
     return result;
+  }
+
+  /// Scales [layout] vertically to [targetHeight] while keeping every interior
+  /// horizontal seam at an exact [spacing] (`2.0dp`) width so vertical gaps
+  /// match horizontal gaps without subpixel thinning.
+  static AlbumLayoutResult _scaleVerticallyPreservingGaps(
+    AlbumLayoutResult layout,
+    double targetHeight,
+  ) {
+    if (layout.totalHeight <= 0 || targetHeight <= 0) return layout;
+    final double scaleY = targetHeight / layout.totalHeight;
+    const double halfGap = spacing * 0.5;
+    const double eps = 0.5;
+    return AlbumLayoutResult(
+      totalWidth: layout.totalWidth,
+      totalHeight: targetHeight,
+      positions: layout.positions.map((pos) {
+        final bool touchesTop = pos.top <= eps;
+        final bool touchesBottom =
+            (pos.top + pos.height) >= layout.totalHeight - eps;
+        final double newTop = touchesTop
+            ? 0.0
+            : ((pos.top - halfGap) * scaleY + halfGap)
+                .clamp(0.0, targetHeight);
+        final double newBottom = touchesBottom
+            ? targetHeight
+            : ((pos.top + pos.height + halfGap) * scaleY - halfGap)
+                .clamp(newTop + 1.0, targetHeight);
+        return AlbumTilePosition(
+          left: pos.left,
+          top: newTop,
+          width: pos.width,
+          height: math.max(1.0, newBottom - newTop),
+          borderRadius: pos.borderRadius,
+        );
+      }).toList(growable: false),
+    );
   }
 
   /// Backward-compatible API computing tile positions scaled to a fixed
@@ -131,23 +153,13 @@ class MediaAlbumLayoutCalculator {
       items: items,
       maxWidth: totalWidth,
       isMe: isMe,
+      maxHeight: totalHeight,
     );
     if (layout.totalHeight <= 0 ||
         (layout.totalHeight - totalHeight).abs() < 0.5) {
       return layout.positions;
     }
-    final scaleY = totalHeight / layout.totalHeight;
-    return layout.positions
-        .map(
-          (pos) => AlbumTilePosition(
-            left: pos.left,
-            top: pos.top * scaleY,
-            width: pos.width,
-            height: math.max(1.0, pos.height * scaleY),
-            borderRadius: pos.borderRadius,
-          ),
-        )
-        .toList(growable: false);
+    return _scaleVerticallyPreservingGaps(layout, totalHeight).positions;
   }
 
   static AlbumLayoutResult _layoutTwo(List<double> r, double w) {

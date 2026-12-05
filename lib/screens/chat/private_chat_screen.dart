@@ -71,6 +71,9 @@ import '../../widgets/design_system/theav_design_system.dart';
 import 'pinned_messages_screen.dart';
 import 'scheduled_messages_screen.dart';
 import '../../widgets/message/message_bubble.dart';
+import '../../widgets/chat/reactions_panel.dart';
+import '../../widgets/message/group_message_avatar_row.dart'
+    show isFirstInSenderCluster, isLastInSenderCluster;
 import '../../models/media_album.dart';
 import '../../models/theav_media_item.dart';
 import '../../widgets/media_viewer/theav_media_viewer.dart';
@@ -258,6 +261,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   final List<MessageEntity> _pendingCustomEmojiEntities = [];
   final Map<String, Map<String, int>> _messageReactions = {}; // msgId → {emoji → count}
   final Map<String, Set<String>> _myReactions = {}; // msgId → Set<emoji>
+  final Map<String, Map<String, List<ReactionUser>>> _messageReactionUsers = {};
+  final Map<String, Map<String, ReactionCustomMeta>> _messageReactionCustomMeta = {};
+  Offset? _lastDoubleTapGlobalPosition;
   final ValueNotifier<bool> _showScrollDownFabNotifier = ValueNotifier<bool>(false);
   double _lastScrollOffset = 0;
   double _accumulatedScrollDown = 0;
@@ -2100,64 +2106,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   void _onMessageReactionUpdated(WebSocketEvent event) {
     final messageId = event.data['message_id']?.toString();
-    if (messageId == null) return;
+    if (messageId == null || messageId.isEmpty) return;
 
-    final userId = event.data['user_id']?.toString();
-    final emoji = event.data['emoji']?.toString();
-    final action = event.data['action']?.toString(); // "added" or "removed"
-    final bool? active =
-        event.data['active'] is bool ? event.data['active'] as bool : null;
-    final bool isAdded = action == 'added' || active == true;
-    final bool isRemoved = action == 'removed' || active == false;
-
-    final Map<String, int> reactionsMap = {};
-    if (event.data['reactions'] is List) {
-      for (final r in event.data['reactions']) {
-        if (r is Map && r['emoji'] != null && r['count'] != null) {
-          final cnt = (r['count'] as num).toInt();
-          if (cnt > 0) {
-            reactionsMap[r['emoji'].toString()] = cnt;
-          }
-        }
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _messageReactions[messageId] = reactionsMap;
-
-        if (userId != null && userId == _currentUserId && emoji != null) {
-          final mySet = _myReactions.putIfAbsent(messageId, () => <String>{});
-          if (isAdded) {
-            mySet.add(emoji);
-          } else if (isRemoved) {
-            mySet.remove(emoji);
-          }
-          if (mySet.isEmpty) {
-            _myReactions.remove(messageId);
-          }
-        }
-
-        final idx = _messages.indexWhere((m) => m.id == messageId);
-        if (idx != -1) {
-          _messages[idx] = _messages[idx].copyWith(
-            reactions: reactionsMap,
-            myReactions: _myReactions[messageId] ?? _messages[idx].myReactions,
-          );
-          _updateFeedItems();
-        }
-      });
-
-      try {
-        AppDatabase().updateMessageReactions(
-          messageId,
-          reactionsMap,
-          _myReactions[messageId] ?? {},
-        );
-      } catch (e) {
-        debugPrint('PrivateChatScreen: error updating reactions in DB: $e');
-      }
-    }
+    final existingSnap = _currentReactionSnapshot(messageId);
+    final merged = ParsedMessageReactions.mergeFromWebSocket(
+      event.data,
+      currentUserId: _currentUserId,
+      existingMyReactions: existingSnap.myReactions,
+    );
+    _applyReactionSnapshot(messageId, merged);
   }
 
   void _onMessageDeleted(WebSocketEvent event) {
@@ -5114,6 +5071,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             _messages.clear();
             _messageReactions.clear();
             _myReactions.clear();
+            _messageReactionUsers.clear();
+            _messageReactionCustomMeta.clear();
             _messages.addAll(mergedList);
 
             for (final m in _messages) {
@@ -5122,6 +5081,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               }
               if (m.myReactions.isNotEmpty) {
                 _myReactions[m.id] = Set.from(m.myReactions);
+              }
+              if (m.reactionUsers.isNotEmpty) {
+                _messageReactionUsers[m.id] = {
+                  for (final e in m.reactionUsers.entries)
+                    e.key: List<ReactionUser>.from(e.value),
+                };
+              }
+              if (m.reactionCustomMeta.isNotEmpty) {
+                _messageReactionCustomMeta[m.id] =
+                    Map<String, ReactionCustomMeta>.from(m.reactionCustomMeta);
               }
             }
             _seedLocalUnreadDividerIfNeeded();
@@ -7046,17 +7015,37 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     return null;
   }
 
-  bool _samePrivateCluster(FeedItem? other, Message current) {
-    if (other == null) return false;
-    final otherMsg = other is FeedSingleItem
-        ? other.message
-        : (other is FeedAlbumItem ? other.album.primaryMessage : null);
-    if (otherMsg == null || otherMsg.messageType == 'system') return false;
-    if (otherMsg.senderId != current.senderId) return false;
-    final (dtA, dateA) = _resolveDates(current.createdAt);
-    final (dtB, dateB) = _resolveDates(otherMsg.createdAt);
-    if (dateA != dateB) return false;
-    return dtA.difference(dtB).abs().inSeconds <= 180;
+  Message? _feedItemMessage(int idx) {
+    if (idx < 0 || idx >= _feedItems.length) return null;
+    final item = _feedItems[idx];
+    if (item is FeedSingleItem) return item.message;
+    if (item is FeedAlbumItem) return item.album.primaryMessage;
+    return null;
+  }
+
+  (bool isFirst, bool isLast) _resolvePrivateCluster(int index, Message current) {
+    // ListView is reverse: true -> index + 1 is older (above), index - 1 is newer (below).
+    final Message? olderMsg = _feedItemMessage(index + 1);
+    final Message? newerMsg = _feedItemMessage(index - 1);
+    final bool unreadBreaksAbove =
+        _showUnreadDivider && index == _firstUnreadFeedIndex;
+    final bool unreadBreaksBelow =
+        _showUnreadDivider && index - 1 == _firstUnreadFeedIndex;
+    final bool loginBtnBreaksAbove = _isSystemChat &&
+        olderMsg != null &&
+        olderMsg.inlineKeyboard.isEmpty &&
+        _isLoginSecurityAlert(olderMsg);
+    final bool loginBtnBreaksBelow = _isSystemChat &&
+        current.inlineKeyboard.isEmpty &&
+        _isLoginSecurityAlert(current);
+
+    final bool firstInCluster = unreadBreaksAbove ||
+        loginBtnBreaksAbove ||
+        isFirstInSenderCluster(current: current, olderNeighbor: olderMsg);
+    final bool lastInCluster = unreadBreaksBelow ||
+        loginBtnBreaksBelow ||
+        isLastInSenderCluster(current: current, newerNeighbor: newerMsg);
+    return (firstInCluster, lastInCluster);
   }
 
   Widget _buildAlbumFeedItem(MediaAlbum album, int index) {
@@ -7069,11 +7058,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final bool isSelected = _selectedMessageIds.contains(message.id) ||
         album.items.any((ai) => _selectedMessageIds.contains(ai.id));
 
-    final FeedItem? olderItem =
-        index < _feedItems.length - 1 ? _feedItems[index + 1] : null;
-    final FeedItem? newerItem = index > 0 ? _feedItems[index - 1] : null;
-    final bool isFirstInCluster = !_samePrivateCluster(olderItem, message);
-    final bool isLastInCluster = !_samePrivateCluster(newerItem, message);
+    final (isFirstInCluster, isLastInCluster) =
+        _resolvePrivateCluster(index, message);
     final Widget? replyOrForwardWidget =
         _buildAlbumReplyOrForwardWidget(message, isMe);
 
@@ -7089,6 +7075,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           (message.reactions.isNotEmpty ? message.reactions : null),
       myReactions: _myReactions[message.id] ??
           (message.myReactions.isNotEmpty ? message.myReactions : null),
+      reactionUsers: _messageReactionUsers[message.id] ??
+          (message.reactionUsers.isNotEmpty ? message.reactionUsers : null),
+      reactionCustomMeta: _messageReactionCustomMeta[message.id] ??
+          (message.reactionCustomMeta.isNotEmpty
+              ? message.reactionCustomMeta
+              : null),
       onReactionTap: (emoji) {
         if (_isSelectionMode) {
           _toggleMessageSelection(message);
@@ -7183,9 +7175,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                 : () {
                     _showContextMenu(message, isMe, key, enableBlur: true);
                   }),
+        onDoubleTapDown: _isSelectionMode
+            ? null
+            : (details) => _lastDoubleTapGlobalPosition = details.globalPosition,
         onDoubleTap: _isSelectionMode
             ? null
-            : () => _toggleReaction(message.id, '❤️'),
+            : () => _handleDoubleTapReaction(message),
         onLongPress: isDesktop
             ? null
             : () {
@@ -7354,6 +7349,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final isHighlighted = _highlightMessageId == message.id;
     final bool isSelected = _selectedMessageIds.contains(message.id);
     final String resolvedChatTitle = _resolvedPeerTitle;
+    final (isFirstInCluster, isLastInCluster) =
+        _resolvePrivateCluster(index, message);
 
     Widget messageWidget = MessageBubble(
       key: key,
@@ -7362,11 +7359,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       currentUserId: _currentUserId ?? '',
       chatType: _chatType,
       chatTitle: resolvedChatTitle,
+      isFirstInCluster: isFirstInCluster,
+      isLastInCluster: isLastInCluster,
       isHighlighted: isHighlighted,
       isSelected: isSelected,
       isSelectionMode: _isSelectionMode,
       reactions: _messageReactions[message.id] ?? (message.reactions.isNotEmpty ? message.reactions : null),
       myReactions: _myReactions[message.id] ?? (message.myReactions.isNotEmpty ? message.myReactions : null),
+      reactionUsers: _messageReactionUsers[message.id] ?? (message.reactionUsers.isNotEmpty ? message.reactionUsers : null),
+      reactionCustomMeta: _messageReactionCustomMeta[message.id] ?? (message.reactionCustomMeta.isNotEmpty ? message.reactionCustomMeta : null),
       onReactionTap: (emoji) => _toggleReaction(message.id, emoji),
       onRetry: (msg) => _retryMessage(msg),
       onReplyTap: (replyToId, chatId) => _handleReplyTap(
@@ -7488,9 +7489,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                 : () {
                     _showContextMenu(message, isMe, key, enableBlur: true);
                   }),
+        onDoubleTapDown: _isSelectionMode
+            ? null
+            : (details) => _lastDoubleTapGlobalPosition = details.globalPosition,
         onDoubleTap: _isSelectionMode
             ? null
-            : () => _toggleReaction(message.id, '❤️'),
+            : () => _handleDoubleTapReaction(message),
         onLongPress: isDesktop
             ? null
             : () {
@@ -9892,61 +9896,144 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     });
   }
 
-  /// Toggle reaction on a message — optimistic update + API call with rollback
-  void _toggleReaction(String messageId, String emoji) {
-    // Snapshot previous reactions for rollback
-    final previousMyReactions = Set<String>.from(_myReactions[messageId] ?? {});
-    final previousReactions = Map<String, int>.from(_messageReactions[messageId] ?? {});
+  ParsedMessageReactions _currentReactionSnapshot(String messageId) {
+    final idx = _messages.indexWhere((m) => m.id == messageId);
+    final msg = idx != -1 ? _messages[idx] : null;
+    return ParsedMessageReactions(
+      counts: Map<String, int>.from(
+        _messageReactions[messageId] ?? msg?.reactions ?? const {},
+      ),
+      myReactions: Set<String>.from(
+        _myReactions[messageId] ?? msg?.myReactions ?? const {},
+      ),
+      users: {
+        for (final e
+            in (_messageReactionUsers[messageId] ?? msg?.reactionUsers ?? const {})
+                .entries)
+          e.key: List<ReactionUser>.from(e.value),
+      },
+      customMeta: Map<String, ReactionCustomMeta>.from(
+        _messageReactionCustomMeta[messageId] ?? msg?.reactionCustomMeta ?? const {},
+      ),
+    );
+  }
 
-    // Optimistic update
-    setState(() {
-      final mySet = _myReactions.putIfAbsent(messageId, () => <String>{});
-      final reactions = _messageReactions.putIfAbsent(messageId, () => <String, int>{});
-
-      final isCurrentlySelected = mySet.contains(emoji);
-      if (isCurrentlySelected) {
-        mySet.remove(emoji);
-        if (mySet.isEmpty) {
+  void _applyReactionSnapshot(
+    String messageId,
+    ParsedMessageReactions snap, {
+    bool persistToDb = true,
+  }) {
+    final resolvedUsers = <String, List<ReactionUser>>{
+      for (final e in snap.users.entries)
+        e.key: e.value.map((u) => u.withResolvedContact()).toList(),
+    };
+    if (mounted) {
+      setState(() {
+        if (snap.counts.isEmpty) {
+          _messageReactions.remove(messageId);
+        } else {
+          _messageReactions[messageId] = Map<String, int>.from(snap.counts);
+        }
+        if (snap.myReactions.isEmpty) {
           _myReactions.remove(messageId);
+        } else {
+          _myReactions[messageId] = Set<String>.from(snap.myReactions);
         }
-        reactions[emoji] = (reactions[emoji] ?? 1) - 1;
-        if (reactions[emoji]! <= 0) {
-          reactions.remove(emoji);
+        if (resolvedUsers.isEmpty) {
+          _messageReactionUsers.remove(messageId);
+        } else {
+          _messageReactionUsers[messageId] = resolvedUsers;
         }
-      } else {
-        mySet.add(emoji);
-        reactions[emoji] = (reactions[emoji] ?? 0) + 1;
-      }
+        if (snap.customMeta.isEmpty) {
+          _messageReactionCustomMeta.remove(messageId);
+        } else {
+          _messageReactionCustomMeta[messageId] =
+              Map<String, ReactionCustomMeta>.from(snap.customMeta);
+        }
 
-      final idx = _messages.indexWhere((m) => m.id == messageId);
-      if (idx != -1) {
-        _messages[idx] = _messages[idx].copyWith(
-          reactions: Map.from(reactions),
-          myReactions: Set.from(mySet),
-        );
-        _updateFeedItems();
-      }
-    });
-
-    try {
-      AppDatabase().updateMessageReactions(
-        messageId,
-        _messageReactions[messageId] ?? {},
-        _myReactions[messageId] ?? {},
-      );
-    } catch (e) {
-      debugPrint('PrivateChatScreen: error saving reactions to DB: $e');
+        final idx = _messages.indexWhere((m) => m.id == messageId);
+        if (idx != -1) {
+          _messages[idx] = _messages[idx].copyWith(
+            reactions: Map<String, int>.from(snap.counts),
+            myReactions: Set<String>.from(snap.myReactions),
+            reactionUsers: resolvedUsers,
+            reactionCustomMeta:
+                Map<String, ReactionCustomMeta>.from(snap.customMeta),
+          );
+          _updateFeedItems();
+        }
+      });
     }
+    if (persistToDb) {
+      try {
+        AppDatabase().updateMessageReactionsJson(messageId, snap.toDriftJson());
+      } catch (e) {
+        debugPrint('PrivateChatScreen: error saving reactions to DB: $e');
+      }
+    }
+  }
 
-    // API call with rollback
-    _sendReactionToggle(messageId, emoji, previousMyReactions, previousReactions);
+  ReactionUser? _selfReactionUser() {
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return null;
+    final me = ProfileInstantCache.instance.getSelfSnapshotSync();
+    final name = [me?.name ?? '', me?.surname ?? '']
+        .where((s) => s.trim().isNotEmpty)
+        .join(' ')
+        .trim();
+    return ReactionUser(
+      userId: uid,
+      displayName: name.isNotEmpty
+          ? name
+          : ((me?.username ?? '').trim().isNotEmpty ? me!.username : 'Вы'),
+      avatarUrl: me?.avatarUrl,
+    );
+  }
+
+  void _handleDoubleTapReaction(Message message) {
+    if (_isReadOnlySystemChat ||
+        message.sendStatus != 1 ||
+        message.id.isEmpty ||
+        message.id.startsWith('local_') ||
+        message.messageType == 'system') {
+      return;
+    }
+    const emoji = '❤️';
+    final snap = _currentReactionSnapshot(message.id);
+    if (!snap.myReactions.contains(emoji)) {
+      HapticUtils.tap();
+      ReactionRecentsService.instance.recordReaction(emoji);
+      if (_lastDoubleTapGlobalPosition != null) {
+        ReactionAnimationBus.recordOrigin(
+          messageId: message.id,
+          emoji: emoji,
+          globalOrigin: _lastDoubleTapGlobalPosition!,
+        );
+      }
+    } else {
+      HapticUtils.selection();
+    }
+    _toggleReaction(message.id, emoji);
+  }
+
+  /// Toggle reaction on a message — optimistic FIFO update + API reconciliation with rollback
+  void _toggleReaction(String messageId, String emoji) {
+    if (messageId.isEmpty || messageId.startsWith('local_')) return;
+    final previousSnap = _currentReactionSnapshot(messageId);
+    final int maxPerUser = _chatType == 'saved' ? 11 : 3;
+    final optimistic = previousSnap.applyOptimisticToggle(
+      emoji,
+      maxPerUser: maxPerUser,
+      selfUser: _selfReactionUser(),
+    );
+    _applyReactionSnapshot(messageId, optimistic);
+    _sendReactionToggle(messageId, emoji, previousSnap);
   }
 
   Future<void> _sendReactionToggle(
     String messageId,
     String emoji,
-    Set<String> previousMyReactions,
-    Map<String, int> previousReactions,
+    ParsedMessageReactions previousSnap,
   ) async {
     try {
       final res = await ChatService.toggleReaction(
@@ -9954,53 +10041,20 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         messageId: messageId,
         emoji: emoji,
       );
-      if (res['success'] != true) {
+      if (res['success'] == true) {
+        if (res['reactions'] is List) {
+          final serverSnap = ParsedMessageReactions.parse(res['reactions']);
+          _applyReactionSnapshot(messageId, serverSnap);
+        }
+      } else {
         debugPrint(
             'PrivateChatScreen: toggleReaction returned success=false for msg=$messageId: ${res['message']}');
-        _rollbackReaction(messageId, previousMyReactions, previousReactions);
+        _applyReactionSnapshot(messageId, previousSnap);
       }
     } catch (e) {
       debugPrint('PrivateChatScreen: toggleReaction exception: $e');
-      _rollbackReaction(messageId, previousMyReactions, previousReactions);
+      _applyReactionSnapshot(messageId, previousSnap);
     }
-  }
-
-  void _rollbackReaction(
-    String messageId,
-    Set<String> previousMyReactions,
-    Map<String, int> previousReactions,
-  ) {
-    if (!mounted) return;
-    setState(() {
-      if (previousMyReactions.isEmpty) {
-        _myReactions.remove(messageId);
-      } else {
-        _myReactions[messageId] = Set.from(previousMyReactions);
-      }
-
-      if (previousReactions.isEmpty) {
-        _messageReactions.remove(messageId);
-      } else {
-        _messageReactions[messageId] = Map.from(previousReactions);
-      }
-
-      final idx = _messages.indexWhere((m) => m.id == messageId);
-      if (idx != -1) {
-        _messages[idx] = _messages[idx].copyWith(
-          reactions: Map.from(_messageReactions[messageId] ?? {}),
-          myReactions: Set.from(_myReactions[messageId] ?? {}),
-        );
-        _updateFeedItems();
-      }
-    });
-
-    try {
-      AppDatabase().updateMessageReactions(
-        messageId,
-        _messageReactions[messageId] ?? {},
-        _myReactions[messageId] ?? {},
-      );
-    } catch (_) {}
   }
 
   /// Extract date-only from DateTime
@@ -10446,6 +10500,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       onDelete: (msg) => _confirmDeleteMessage(msg),
       onReaction: (msgId, emoji) => _toggleReaction(msgId, emoji),
       selectedEmojis: _myReactions[message.id] ?? message.myReactions,
+      canReact: !_isReadOnlySystemChat,
+      messageReactions: _messageReactions[message.id] ?? message.reactions,
+      reactionUsers: _messageReactionUsers[message.id] ?? message.reactionUsers,
+      reactionCustomMeta:
+          _messageReactionCustomMeta[message.id] ?? message.reactionCustomMeta,
+      onOpenReactionUser: _openUserProfileById,
     );
   }
 

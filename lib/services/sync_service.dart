@@ -546,6 +546,20 @@ class SyncService {
           payload,
         );
         break;
+      case 'message_reaction_updated':
+        final msgId = payload['message_id']?.toString();
+        if (msgId != null && msgId.isNotEmpty) {
+          final currentUserId =
+              WebSocketService().currentUserId ?? await AuthService.getUserId();
+          final existingMine = await _db.getMessageMyReactions(msgId);
+          final merged = ParsedMessageReactions.mergeFromWebSocket(
+            payload,
+            currentUserId: currentUserId,
+            existingMyReactions: existingMine,
+          );
+          await _db.updateMessageReactionsJson(msgId, merged.toDriftJson());
+        }
+        break;
       case 'chat_settings_updated':
       case 'message_views_updated':
       case 'post_comments_updated':

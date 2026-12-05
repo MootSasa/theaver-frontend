@@ -913,9 +913,10 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: false,
                     currentUserId: 'me',
+                    isFirstInCluster: true,
+                    isLastInCluster: false,
                     formatTime: (ts) => ts,
                   ),
-                  const SizedBox(height: 8),
                   MessageBubble(
                     message: Message(
                       id: 'demo_m2',
@@ -937,9 +938,11 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: false,
                     currentUserId: 'me',
+                    isFirstInCluster: false,
+                    isLastInCluster: true,
                     formatTime: (ts) => ts,
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   MessageBubble(
                     message: Message(
                       id: 'demo_m3',
@@ -965,9 +968,10 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: true,
                     currentUserId: 'me',
+                    isFirstInCluster: true,
+                    isLastInCluster: false,
                     formatTime: (ts) => ts,
                   ),
-                  const SizedBox(height: 8),
                   MessageBubble(
                     message: Message(
                       id: 'demo_m4',
@@ -982,9 +986,11 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: true,
                     currentUserId: 'me',
+                    isFirstInCluster: false,
+                    isLastInCluster: true,
                     formatTime: (ts) => ts,
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   MessageBubble(
                     message: Message(
                       id: 'demo_m5',
@@ -999,6 +1005,8 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: false,
                     currentUserId: 'me',
+                    isFirstInCluster: true,
+                    isLastInCluster: true,
                     formatTime: (ts) => ts,
                   ),
                 ],

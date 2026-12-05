@@ -297,9 +297,10 @@ class _DialogPreviewScene extends StatelessWidget {
                 ),
                 isMe: false,
                 currentUserId: 'me',
+                isFirstInCluster: true,
+                isLastInCluster: false,
                 formatTime: (ts) => ts,
               ),
-              const SizedBox(height: 8),
               MessageBubble(
                 message: Message(
                   id: 'onb_prev_2',
@@ -321,9 +322,11 @@ class _DialogPreviewScene extends StatelessWidget {
                 ),
                 isMe: false,
                 currentUserId: 'me',
+                isFirstInCluster: false,
+                isLastInCluster: true,
                 formatTime: (ts) => ts,
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               MessageBubble(
                 message: Message(
                   id: 'onb_prev_3',
@@ -348,9 +351,10 @@ class _DialogPreviewScene extends StatelessWidget {
                 ),
                 isMe: true,
                 currentUserId: 'me',
+                isFirstInCluster: true,
+                isLastInCluster: false,
                 formatTime: (ts) => ts,
               ),
-              const SizedBox(height: 8),
               MessageBubble(
                 message: Message(
                   id: 'onb_prev_4',
@@ -365,6 +369,8 @@ class _DialogPreviewScene extends StatelessWidget {
                 ),
                 isMe: true,
                 currentUserId: 'me',
+                isFirstInCluster: false,
+                isLastInCluster: true,
                 formatTime: (ts) => ts,
               ),
             ],

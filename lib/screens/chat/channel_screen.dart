@@ -86,6 +86,7 @@ import '../../widgets/media_viewer/theav_media_viewer.dart';
 import '../../widgets/chat/chat_history_calendar.dart';
 import '../../widgets/chat/channel_post_card.dart';
 import '../../widgets/chat/channel_bottom_capsule_bar.dart';
+import '../../widgets/chat/reactions_panel.dart';
 import '../../widgets/chat/live_chat_call_banner.dart';
 import '../../widgets/message/theav_service_message_widget.dart';
 import '../../widgets/chat/attachment_picker_bottom_sheet.dart';
@@ -220,6 +221,9 @@ class _ChannelScreenState extends State<ChannelScreen>
   List<FeedItem> _feedItems = [];
   final Map<String, Map<String, int>> _messageReactions = {};
   final Map<String, Set<String>> _myReactions = {};
+  final Map<String, Map<String, ReactionCustomMeta>>
+      _messageReactionCustomMeta = {};
+  Offset? _lastDoubleTapGlobalPosition;
   int _unreadCount = 0;
   String? _firstUnreadMessageId;
   bool _showUnreadDivider = false;
@@ -362,6 +366,12 @@ class _ChannelScreenState extends State<ChannelScreen>
         _myReactions[m.id] = Set<String>.from(m.myReactions);
       } else {
         _myReactions.remove(m.id);
+      }
+      if (m.reactionCustomMeta.isNotEmpty) {
+        _messageReactionCustomMeta[m.id] =
+            Map<String, ReactionCustomMeta>.from(m.reactionCustomMeta);
+      } else {
+        _messageReactionCustomMeta.remove(m.id);
       }
     }
   }
@@ -2191,130 +2201,149 @@ class _ChannelScreenState extends State<ChannelScreen>
     }
   }
 
-  void _onMessageReactionUpdated(WebSocketEvent event) {
-    final messageId = event.data['message_id']?.toString();
-    if (messageId == null) return;
+  ParsedMessageReactions _currentReactionSnapshot(String messageId) {
+    final idx = _messages.indexWhere((m) => m.id == messageId);
+    final msg = idx != -1 ? _messages[idx] : null;
+    return ParsedMessageReactions(
+      counts: Map<String, int>.from(
+        _messageReactions[messageId] ?? msg?.reactions ?? const {},
+      ),
+      myReactions: Set<String>.from(
+        _myReactions[messageId] ?? msg?.myReactions ?? const {},
+      ),
+      users: const {},
+      customMeta: Map<String, ReactionCustomMeta>.from(
+        _messageReactionCustomMeta[messageId] ??
+            msg?.reactionCustomMeta ??
+            const {},
+      ),
+    );
+  }
 
-    final userId = event.data['user_id']?.toString();
-    final emoji = event.data['emoji']?.toString();
-    final action = event.data['action']?.toString();
-    final bool? active =
-        event.data['active'] is bool ? event.data['active'] as bool : null;
-    final bool isAdded = action == 'added' || active == true;
-    final bool isRemoved = action == 'removed' || active == false;
-
-    final Map<String, int> reactionsMap = {};
-    if (event.data['reactions'] is List) {
-      for (final r in event.data['reactions']) {
-        if (r is Map && r['emoji'] != null && r['count'] != null) {
-          final cnt = (r['count'] as num).toInt();
-          if (cnt > 0) {
-            reactionsMap[r['emoji'].toString()] = cnt;
-          }
-        }
-      }
-    } else if (event.data['reactions'] is Map) {
-      (event.data['reactions'] as Map).forEach((k, v) {
-        final cnt = v is num ? v.toInt() : int.tryParse(v.toString()) ?? 0;
-        if (cnt > 0) reactionsMap[k.toString()] = cnt;
-      });
-    }
-
+  void _applyReactionSnapshot(
+    String messageId,
+    ParsedMessageReactions snap, {
+    bool persistToDb = true,
+  }) {
     if (mounted) {
       setState(() {
-        _messageReactions[messageId] = reactionsMap;
-
-        if (userId != null && userId == _currentUserId && emoji != null) {
-          final mySet = _myReactions.putIfAbsent(messageId, () => <String>{});
-          if (isAdded) {
-            mySet.add(emoji);
-          } else if (isRemoved) {
-            mySet.remove(emoji);
-          }
-          if (mySet.isEmpty) {
-            _myReactions.remove(messageId);
-          }
+        if (snap.counts.isEmpty) {
+          _messageReactions.remove(messageId);
+        } else {
+          _messageReactions[messageId] = Map<String, int>.from(snap.counts);
+        }
+        if (snap.myReactions.isEmpty) {
+          _myReactions.remove(messageId);
+        } else {
+          _myReactions[messageId] = Set<String>.from(snap.myReactions);
+        }
+        if (snap.customMeta.isEmpty) {
+          _messageReactionCustomMeta.remove(messageId);
+        } else {
+          _messageReactionCustomMeta[messageId] =
+              Map<String, ReactionCustomMeta>.from(snap.customMeta);
         }
 
         final idx = _messages.indexWhere((m) => m.id == messageId);
         if (idx != -1) {
           _messages[idx] = _messages[idx].copyWith(
-            reactions: reactionsMap,
-            myReactions: _myReactions[messageId] ?? _messages[idx].myReactions,
+            reactions: Map<String, int>.from(snap.counts),
+            myReactions: Set<String>.from(snap.myReactions),
+            reactionCustomMeta:
+                Map<String, ReactionCustomMeta>.from(snap.customMeta),
           );
           _updateFeedItems();
         }
       });
-
+    }
+    if (persistToDb) {
       try {
-        AppDatabase().updateMessageReactions(
-          messageId,
-          reactionsMap,
-          _myReactions[messageId] ?? {},
-        );
+        AppDatabase().updateMessageReactionsJson(messageId, snap.toDriftJson());
       } catch (_) {}
     }
   }
 
+  void _onMessageReactionUpdated(WebSocketEvent event) {
+    final messageId = event.data['message_id']?.toString();
+    if (messageId == null || messageId.isEmpty) return;
+
+    final current = _currentReactionSnapshot(messageId);
+    final merged = ParsedMessageReactions.mergeFromWebSocket(
+      event.data,
+      currentUserId: _currentUserId,
+      existingMyReactions: current.myReactions,
+    );
+    // Channels never expose individual reactor lists.
+    final channelSnap = ParsedMessageReactions(
+      counts: merged.counts,
+      myReactions: merged.myReactions,
+      users: const {},
+      customMeta: merged.customMeta,
+    );
+    _applyReactionSnapshot(messageId, channelSnap);
+  }
+
+  void _handleDoubleTapReaction(Message message) {
+    if (message.sendStatus != 1 ||
+        message.id.isEmpty ||
+        message.id.startsWith('local_') ||
+        message.messageType == 'system') {
+      return;
+    }
+    final settings = _reactionSettings ?? const ReactionSettings();
+    final quickEmoji = settings.resolveQuickReactionEmoji();
+    if (quickEmoji == null) return;
+    final snap = _currentReactionSnapshot(message.id);
+    if (!snap.myReactions.contains(quickEmoji)) {
+      HapticUtils.tap();
+      ReactionRecentsService.instance.recordReaction(quickEmoji);
+      if (_lastDoubleTapGlobalPosition != null) {
+        ReactionAnimationBus.recordOrigin(
+          messageId: message.id,
+          emoji: quickEmoji,
+          globalOrigin: _lastDoubleTapGlobalPosition!,
+        );
+      }
+    } else {
+      HapticUtils.selection();
+    }
+    _toggleReaction(message.id, quickEmoji);
+  }
+
   void _toggleReaction(String messageId, String emoji) {
-    if (_reactionSettings != null && !_reactionSettings!.isReactionAllowed(emoji)) {
+    if (messageId.isEmpty || messageId.startsWith('local_')) return;
+
+    final previousSnap = _currentReactionSnapshot(messageId);
+    final bool isCurrentlySelected = previousSnap.myReactions.contains(emoji);
+    final settings = _reactionSettings;
+    if ((settings?.isNone ?? false) ||
+        (!isCurrentlySelected &&
+            settings != null &&
+            !settings.isReactionAllowed(emoji))) {
       if (mounted) {
-        GlassToastService().show(context, 'Эта реакция отключена в канале');
+        GlassToastService().show(
+          context,
+          settings?.isNone == true
+              ? 'Реакции отключены в этом канале'
+              : 'Эта реакция отключена в канале',
+        );
       }
       return;
     }
 
-    final previousMyReactions = Set<String>.from(_myReactions[messageId] ?? {});
-    final previousReactions =
-        Map<String, int>.from(_messageReactions[messageId] ?? {});
-
-    setState(() {
-      final mySet = _myReactions.putIfAbsent(messageId, () => <String>{});
-      final reactions =
-          _messageReactions.putIfAbsent(messageId, () => <String, int>{});
-
-      final isCurrentlySelected = mySet.contains(emoji);
-      if (isCurrentlySelected) {
-        mySet.remove(emoji);
-        if (mySet.isEmpty) {
-          _myReactions.remove(messageId);
-        }
-        reactions[emoji] = (reactions[emoji] ?? 1) - 1;
-        if (reactions[emoji]! <= 0) {
-          reactions.remove(emoji);
-        }
-      } else {
-        mySet.add(emoji);
-        reactions[emoji] = (reactions[emoji] ?? 0) + 1;
-      }
-
-      final idx = _messages.indexWhere((m) => m.id == messageId);
-      if (idx != -1) {
-        _messages[idx] = _messages[idx].copyWith(
-          reactions: Map.from(reactions),
-          myReactions: Set.from(mySet),
-        );
-        _updateFeedItems();
-      }
-    });
-
-    try {
-      AppDatabase().updateMessageReactions(
-        messageId,
-        _messageReactions[messageId] ?? {},
-        _myReactions[messageId] ?? {},
-      );
-    } catch (_) {}
-
-    unawaited(_sendReactionToggle(
-        messageId, emoji, previousMyReactions, previousReactions));
+    final optimistic = previousSnap.applyOptimisticToggle(
+      emoji,
+      maxPerUser: settings?.maxReactionsPerPost ?? 11,
+      hideReactors: true,
+    );
+    _applyReactionSnapshot(messageId, optimistic);
+    unawaited(_sendReactionToggle(messageId, emoji, previousSnap));
   }
 
   Future<void> _sendReactionToggle(
     String messageId,
     String emoji,
-    Set<String> previousMyReactions,
-    Map<String, int> previousReactions,
+    ParsedMessageReactions previousSnap,
   ) async {
     try {
       final res = await ChatService.toggleReaction(
@@ -2322,43 +2351,28 @@ class _ChannelScreenState extends State<ChannelScreen>
         messageId: messageId,
         emoji: emoji,
       );
-      if (res['success'] != true) {
-        _rollbackReaction(messageId, previousMyReactions, previousReactions);
+      if (res['success'] == true) {
+        if (res['reactions'] is List) {
+          final parsed = ParsedMessageReactions.parse(res['reactions']);
+          _applyReactionSnapshot(
+            messageId,
+            ParsedMessageReactions(
+              counts: parsed.counts,
+              myReactions: parsed.myReactions,
+              users: const {},
+              customMeta: parsed.customMeta,
+            ),
+          );
+        }
+      } else {
+        _applyReactionSnapshot(messageId, previousSnap);
         if (res['message'] != null && mounted) {
           GlassToastService().show(context, res['message'].toString());
         }
       }
     } catch (_) {
-      _rollbackReaction(messageId, previousMyReactions, previousReactions);
+      _applyReactionSnapshot(messageId, previousSnap);
     }
-  }
-
-  void _rollbackReaction(
-    String messageId,
-    Set<String> previousMyReactions,
-    Map<String, int> previousReactions,
-  ) {
-    if (!mounted) return;
-    setState(() {
-      if (previousMyReactions.isEmpty) {
-        _myReactions.remove(messageId);
-      } else {
-        _myReactions[messageId] = Set.from(previousMyReactions);
-      }
-      if (previousReactions.isEmpty) {
-        _messageReactions.remove(messageId);
-      } else {
-        _messageReactions[messageId] = Map.from(previousReactions);
-      }
-      final idx = _messages.indexWhere((m) => m.id == messageId);
-      if (idx != -1) {
-        _messages[idx] = _messages[idx].copyWith(
-          reactions: Map.from(previousReactions),
-          myReactions: Set.from(previousMyReactions),
-        );
-        _updateFeedItems();
-      }
-    });
   }
 
   Future<void> _loadPinnedMessagesList() async {
@@ -2669,6 +2683,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         for (final id in deletedIds) {
           _messageReactions.remove(id);
           _myReactions.remove(id);
+          _messageReactionCustomMeta.remove(id);
           _selectedMessageIds.remove(id);
         }
         _advanceFirstUnreadAnchorIfNeeded(deletedIds);
@@ -6647,6 +6662,7 @@ class _ChannelScreenState extends State<ChannelScreen>
       reactionSettings: _reactionSettings,
       reactionsOverride: _messageReactions[message.id],
       myReactionsOverride: _myReactions[message.id],
+      reactionCustomMetaOverride: _messageReactionCustomMeta[message.id],
       isHighlighted: isHighlighted,
       isSelected: isSelected,
       isSelectionMode: _isSelectionMode,
@@ -6730,9 +6746,12 @@ class _ChannelScreenState extends State<ChannelScreen>
                 album: album,
                 enableBlur: true,
               ),
+      onDoubleTapDown: _isSelectionMode
+          ? null
+          : (details) => _lastDoubleTapGlobalPosition = details.globalPosition,
       onDoubleTap: _isSelectionMode
           ? null
-          : () => _toggleReaction(message.id, '❤️'),
+          : () => _handleDoubleTapReaction(message),
     );
 
     postWidget = SwipeToReplyWrapper(
@@ -6771,9 +6790,13 @@ class _ChannelScreenState extends State<ChannelScreen>
             );
           }
         },
+        onDoubleTapDown: _isSelectionMode
+            ? null
+            : (details) =>
+                _lastDoubleTapGlobalPosition = details.globalPosition,
         onDoubleTap: _isSelectionMode
             ? null
-            : () => _toggleReaction(message.id, '❤️'),
+            : () => _handleDoubleTapReaction(message),
         onLongPress: isDesktop
             ? null
             : () {
@@ -7285,6 +7308,13 @@ class _ChannelScreenState extends State<ChannelScreen>
           : null,
       onReaction: (msgId, emoji) => _toggleReaction(msgId, emoji),
       selectedEmojis: _myReactions[message.id] ?? message.myReactions,
+      reactionSettings: _reactionSettings,
+      canReact: message.sendStatus == 1 &&
+          !message.id.startsWith('local_') &&
+          message.messageType != 'system',
+      messageReactions: _messageReactions[message.id] ?? message.reactions,
+      reactionCustomMeta:
+          _messageReactionCustomMeta[message.id] ?? message.reactionCustomMeta,
     );
   }
 

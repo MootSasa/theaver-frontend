@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:open_file/open_file.dart';
+import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
@@ -22,6 +25,9 @@ class DocumentMessageWidget extends StatefulWidget {
   final String? localId;
   final String? chatType;
   final int sendStatus;
+  final Color? textColor;
+  final bool isMe;
+  final String? thumbBase64;
   final VoidCallback? onCancelUpload;
   final VoidCallback? onRetry;
 
@@ -33,6 +39,9 @@ class DocumentMessageWidget extends StatefulWidget {
     this.localId,
     this.chatType,
     this.sendStatus = 1,
+    this.textColor,
+    this.isMe = false,
+    this.thumbBase64,
     this.onCancelUpload,
     this.onRetry,
   }) : super(key: key);
@@ -213,8 +222,113 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
   }
 
+  Color _badgeColorForExtension(String ext) {
+    switch (ext) {
+      case 'PDF':
+        return const Color(0xFFE53935);
+      case 'DOC':
+      case 'DOCX':
+      case 'RTF':
+      case 'ODT':
+        return const Color(0xFF1E88E5);
+      case 'XLS':
+      case 'XLSX':
+      case 'CSV':
+        return const Color(0xFF2E7D32);
+      case 'PPT':
+      case 'PPTX':
+        return const Color(0xFFEF6C00);
+      case 'ZIP':
+      case 'RAR':
+      case '7Z':
+      case 'TAR':
+      case 'GZ':
+        return const Color(0xFFF9A825);
+      case 'APK':
+      case 'IPA':
+        return const Color(0xFF43A047);
+      case 'MP3':
+      case 'FLAC':
+      case 'WAV':
+      case 'OGG':
+      case 'M4A':
+        return const Color(0xFF8E24AA);
+      case 'MP4':
+      case 'MOV':
+      case 'MKV':
+      case 'WEBM':
+        return const Color(0xFF00897B);
+      case 'JPG':
+      case 'JPEG':
+      case 'PNG':
+      case 'WEBP':
+      case 'HEIC':
+      case 'GIF':
+        return const Color(0xFF039BE5);
+      default:
+        return const Color(0xFF5C6BC0);
+    }
+  }
+
+  Uint8List? _decodeThumb() {
+    final raw = widget.thumbBase64?.trim() ?? '';
+    if (raw.isEmpty) return null;
+    try {
+      final clean = raw.contains(',') ? raw.split(',').last : raw;
+      return base64Decode(clean);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _buildLeadingBadge(Color resolvedTextColor) {
+    final extRaw = p.extension(widget.fileName).replaceFirst('.', '').toUpperCase();
+    final ext = extRaw.length > 4 ? extRaw.substring(0, 4) : extRaw;
+    final thumbBytes = _decodeThumb();
+
+    if (thumbBytes != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: SizedBox(
+          width: 42,
+          height: 42,
+          child: Image.memory(thumbBytes, fit: BoxFit.cover, gaplessPlayback: true),
+        ),
+      );
+    }
+
+    final badgeColor = widget.isMe
+        ? resolvedTextColor.withValues(alpha: 0.22)
+        : _badgeColorForExtension(ext);
+    final labelColor = widget.isMe ? resolvedTextColor : Colors.white;
+
+    return Container(
+      width: 42,
+      height: 42,
+      decoration: BoxDecoration(
+        color: badgeColor,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      alignment: Alignment.center,
+      child: ext.isNotEmpty
+          ? Text(
+              ext,
+              maxLines: 1,
+              style: TextStyle(
+                color: labelColor,
+                fontSize: ext.length >= 4 ? 9.5 : 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.2,
+              ),
+            )
+          : iconoir.Page(width: 22, height: 22, color: labelColor),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final resolvedTextColor =
+        widget.textColor ?? Theme.of(context).colorScheme.onSurface;
     if (_isUploadingOrFailed) {
       final lid = widget.localId;
       if (lid != null && lid.isNotEmpty) {
@@ -228,6 +342,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
           builder: (context, progress, _) => _buildUploadingCard(
             context,
             progress,
+            resolvedTextColor,
           ),
         );
       }
@@ -243,12 +358,14 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
               ? OutgoingUploadPhase.failed
               : OutgoingUploadPhase.uploading,
         ),
+        resolvedTextColor,
       );
     }
 
     final effectiveSize = widget.fileSize > 0 ? widget.fileSize : _resolvedFileSize;
     final formattedSize = _formatSize(effectiveSize);
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
         if (_status == DownloadStatus.downloaded) {
           _openDownloadedFile();
@@ -259,17 +376,12 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
         }
       },
       onLongPress: _status == DownloadStatus.downloaded ? _showFileOptions : null,
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.05),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
-          borderRadius: BorderRadius.circular(10),
-        ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const iconoir.Page(width: 32, height: 32, color: Color(0xFF0088CC)),
+            _buildLeadingBadge(resolvedTextColor),
             const SizedBox(width: 10),
             Flexible(
               child: Column(
@@ -278,9 +390,10 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
                 children: [
                   Text(
                     widget.fileName,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontWeight: FontWeight.w600,
-                      fontSize: 13,
+                      fontSize: 13.5,
+                      color: resolvedTextColor,
                     ),
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
@@ -290,16 +403,16 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
                     Text(
                       formattedSize,
                       style: TextStyle(
-                        fontSize: 11,
-                        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
+                        fontSize: 11.5,
+                        color: resolvedTextColor.withValues(alpha: 0.68),
                       ),
                     ),
                   ],
                 ],
               ),
             ),
-            const SizedBox(width: 10),
-            _buildActionButton(context),
+            const SizedBox(width: 8),
+            _buildActionButton(context, resolvedTextColor),
           ],
         ),
       ),
@@ -309,6 +422,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   Widget _buildUploadingCard(
     BuildContext context,
     OutgoingUploadProgress progress,
+    Color resolvedTextColor,
   ) {
     final totalBytes = progress.totalBytes > 0
         ? progress.totalBytes
@@ -330,19 +444,14 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
       subtitle = _formatSize(widget.fileSize);
     }
 
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.05),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
-        borderRadius: BorderRadius.circular(10),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           TheavRadialUploadIndicator(
             progress: progress,
-            size: 38,
+            size: 42,
             onCancel: widget.onCancelUpload ??
                 (widget.localId != null
                     ? () => MediaSendCoordinator.instance.cancelUpload(
@@ -364,9 +473,10 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
               children: [
                 Text(
                   widget.fileName,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    fontSize: 13,
+                    fontSize: 13.5,
+                    color: resolvedTextColor,
                   ),
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1,
@@ -376,13 +486,10 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
                   Text(
                     subtitle,
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 11.5,
                       color: progress.isFailed
                           ? const Color(0xFFFF6B6B)
-                          : Theme.of(context)
-                              .colorScheme
-                              .onSurface
-                              .withValues(alpha: 0.65),
+                          : resolvedTextColor.withValues(alpha: 0.68),
                     ),
                   ),
                 ],
@@ -394,7 +501,8 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
     );
   }
 
-  Widget _buildActionButton(BuildContext context) {
+  Widget _buildActionButton(BuildContext context, Color resolvedTextColor) {
+    final Color iconColor = resolvedTextColor.withValues(alpha: 0.86);
     if (_status == DownloadStatus.downloading) {
       return GestureDetector(
         onTap: _cancelDownload,
@@ -407,11 +515,12 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
               CircularProgressIndicator(
                 value: _progress > 0 ? _progress : null,
                 strokeWidth: 2.0,
+                color: iconColor,
               ),
-              const Icon(
+              Icon(
                 Icons.close_rounded,
                 size: 15,
-                color: Color(0xFF0088CC),
+                color: iconColor,
               ),
             ],
           ),
@@ -420,7 +529,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
     } else if (_status == DownloadStatus.failed) {
       return IconButton(
         onPressed: () => _startDownload(),
-        icon: const iconoir.Refresh(width: 20, height: 20),
+        icon: iconoir.Refresh(width: 20, height: 20, color: iconColor),
         tooltip: context.l10n.translate('chat_file_not_found'),
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
@@ -431,7 +540,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
         icon: Icon(
           Icons.more_vert_rounded,
           size: 20,
-          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
+          color: resolvedTextColor.withValues(alpha: 0.72),
         ),
         tooltip: widget.fileName,
         padding: EdgeInsets.zero,
@@ -440,7 +549,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
     } else {
       return IconButton(
         onPressed: () => _startDownload(),
-        icon: const iconoir.Download(width: 20, height: 20, color: Color(0xFF0088CC)),
+        icon: iconoir.Download(width: 20, height: 20, color: iconColor),
         tooltip: context.l10n.translate('chat_download'),
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints(minWidth: 32, minHeight: 32),

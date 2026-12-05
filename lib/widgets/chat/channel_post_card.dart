@@ -75,6 +75,7 @@ class ChannelPostCard extends StatelessWidget {
   final ReactionSettings? reactionSettings;
   final Map<String, int>? reactionsOverride;
   final Set<String>? myReactionsOverride;
+  final Map<String, ReactionCustomMeta>? reactionCustomMetaOverride;
   final bool isHighlighted;
   final bool isSelected;
   final bool isSelectionMode;
@@ -89,6 +90,7 @@ class ChannelPostCard extends StatelessWidget {
   final void Function(Message post, {String? localFilePath})? onMediaTap;
   final ValueChanged<Message>? onRetry;
   final VoidCallback? onBodyTap;
+  final GestureTapDownCallback? onDoubleTapDown;
   final VoidCallback? onDoubleTap;
   final bool hasProtectedContent;
   final ValueChanged<String>? onInsertInlineQuery;
@@ -113,6 +115,7 @@ class ChannelPostCard extends StatelessWidget {
     this.reactionSettings,
     this.reactionsOverride,
     this.myReactionsOverride,
+    this.reactionCustomMetaOverride,
     this.isHighlighted = false,
     this.isSelected = false,
     this.isSelectionMode = false,
@@ -127,6 +130,7 @@ class ChannelPostCard extends StatelessWidget {
     this.onMediaTap,
     this.onRetry,
     this.onBodyTap,
+    this.onDoubleTapDown,
     this.onDoubleTap,
     this.hasProtectedContent = false,
     this.onInsertInlineQuery,
@@ -490,6 +494,7 @@ class ChannelPostCard extends StatelessWidget {
           hasCommentsBar: hasCommentsBar,
         );
 
+        final double cardRadius = themeExt?.bubbleRadius ?? 16.0;
         final Widget cardContainer = MetaData(
           metaData: 'message_bubble_box',
           child: Container(
@@ -502,7 +507,7 @@ class ChannelPostCard extends StatelessWidget {
             width: cardWidth,
             decoration: BoxDecoration(
               color: useGradient ? null : cardBgColor,
-              borderRadius: BorderRadius.circular(16.0),
+              borderRadius: BorderRadius.circular(cardRadius),
               border: Border.all(
                 color: isDark
                     ? Colors.white.withValues(alpha: 0.06)
@@ -520,9 +525,14 @@ class ChannelPostCard extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             child: useGradient
                 ? ViewportGradientBox(
-                    borderRadius: BorderRadius.circular(16.0),
+                    borderRadius: BorderRadius.circular(cardRadius),
                     gradientColors: activeGradientColors,
                     solidColor: cardBgColor,
+                    overlayTintColor: (showHighlighted &&
+                            themeExt?.palette.chatBubbleIncomingSelectedGradient ==
+                                null)
+                        ? theme.colorScheme.primary.withValues(alpha: 0.22)
+                        : null,
                     child: cardColumn,
                   )
                 : cardColumn,
@@ -534,6 +544,7 @@ class ChannelPostCard extends StatelessWidget {
             ? GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: onBodyTap,
+                onDoubleTapDown: onDoubleTapDown,
                 onDoubleTap: onDoubleTap,
                 child: cardContainer,
               )
@@ -862,9 +873,12 @@ class ChannelPostCard extends StatelessWidget {
 
     final bool hasTopHeader =
         showTopAuthorHeader || replyOrForwardWidget != null;
+    final double cardRadius = themeExt?.bubbleRadius ?? 16.0;
 
     // 3. Album OR Single Message body
     if (album != null) {
+      final bool albumTopCovered =
+          hasTopHeader || (msg.invertMedia && album!.hasCaption);
       final albumWidget = MediaAlbumWidget(
         album: album!,
         isMe: false,
@@ -904,9 +918,9 @@ class ChannelPostCard extends StatelessWidget {
         suppressFooter: true,
         overrideWidth: cardWidth,
         hasProtectedContent: hasProtectedContent,
-        overrideBorderRadius: hasTopHeader
+        overrideBorderRadius: albumTopCovered
             ? BorderRadius.zero
-            : const BorderRadius.vertical(top: Radius.circular(16.0)),
+            : BorderRadius.vertical(top: Radius.circular(cardRadius)),
       );
 
       final Widget? albumCaptionWidget = album!.hasCaption
@@ -959,19 +973,21 @@ class ChannelPostCard extends StatelessWidget {
       );
     }
 
-    // 4. Reactions row inside card below text
-    if (hasReactions) {
-      children.add(
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12.0, 6.0, 12.0, 2.0),
-          child: MessageReactionsRow(
-            reactions: effectiveReactions!,
-            myReactions: effectiveMyReactions,
-            onTap: onReactionTap,
-          ),
-        ),
-      );
-    }
+    // 4. Reactions row inside card below text (kept mounted for smooth 1st/last animation)
+    children.add(
+      MessageReactionsRow(
+        messageId: msg.id,
+        chatId: msg.chatId,
+        reactions: effectiveReactions ?? const <String, int>{},
+        myReactions: effectiveMyReactions,
+        customMeta: reactionCustomMetaOverride ?? msg.reactionCustomMeta,
+        surfaceContext: ReactionSurfaceContext.insideChannelCard,
+        onBubbleColor: textColor,
+        showAvatars: false,
+        padding: const EdgeInsets.fromLTRB(12.0, 6.0, 12.0, 2.0),
+        onTap: onReactionTap,
+      ),
+    );
 
     // 5. Footer metadata row: [Eye 14dp] 1.4K · <authorSignature> · (изм.) · HH:mm
     children.add(
@@ -1207,6 +1223,7 @@ class ChannelPostCard extends StatelessWidget {
     if (hasMedia) {
       if (_isImage || _isVideo) {
         final String itemLocalId = msg.localId ?? msg.id;
+        final double cardRadius = themeExt?.bubbleRadius ?? 16.0;
         final double mediaHeight = _computeSingleMediaHeight(msg, cardWidth);
         final String heroTag = TheavMediaItem.heroTagForMessage(
           messageId: msg.id,
@@ -1231,7 +1248,8 @@ class ChannelPostCard extends StatelessWidget {
             isVideo: _isVideo,
             width: cardWidth,
             height: mediaHeight,
-            topRadius: hasTopHeader ? 0.0 : 16.0,
+            topRadius:
+                (hasTopHeader || (msg.invertMedia && hasCaption)) ? 0.0 : cardRadius,
             heroTag: heroTag,
             autoDownload: MediaCacheManager.instance.shouldAutoDownload(
               messageType: _isVideo ? 'video' : 'image',

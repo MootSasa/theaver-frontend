@@ -463,7 +463,7 @@ class RenderBubbleLayout extends RenderBox
       return;
     }
 
-    const double gap = 4.0;
+    const double gap = 6.0;
     const double senderSpacing = 2.0;
     const double replySpacing = 4.0;
     const double rowGap = 2.0;
@@ -665,6 +665,15 @@ class MessageBubbleLayout extends StatelessWidget {
         return emojiStack;
       }
 
+      final themeExt = Theme.of(context).extension<TheavThemeExtension>();
+      final Color pillBg = isMe
+          ? (themeExt?.palette.chatBubbleOutgoing ??
+                  Theme.of(context).colorScheme.primary)
+              .withValues(alpha: 0.92)
+          : (themeExt?.palette.chatBubbleIncoming ??
+                  Theme.of(context).colorScheme.secondaryContainer)
+              .withValues(alpha: 0.92);
+
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -674,9 +683,7 @@ class MessageBubbleLayout extends StatelessWidget {
             margin: const EdgeInsets.only(bottom: 4.0),
             padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 5.0),
             decoration: BoxDecoration(
-              color: isMe
-                  ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.9)
-                  : Theme.of(context).colorScheme.secondaryContainer.withValues(alpha: 0.9),
+              color: pillBg,
               borderRadius: BorderRadius.circular(14.0),
             ),
             child: Column(
@@ -722,6 +729,8 @@ class MessageBubble extends StatelessWidget {
   final Map<String, int>? reactions;
   final String? myReaction;
   final Set<String>? myReactions;
+  final Map<String, List<ReactionUser>>? reactionUsers;
+  final Map<String, ReactionCustomMeta>? reactionCustomMeta;
   final Function(String emoji)? onReactionTap;
   final Function(Message message)? onRetry;
   final Function(String replyToId, String? chatId)? onReplyTap;
@@ -761,6 +770,8 @@ class MessageBubble extends StatelessWidget {
     this.reactions,
     this.myReaction,
     this.myReactions,
+    this.reactionUsers,
+    this.reactionCustomMeta,
     this.onReactionTap,
     this.onRetry,
     this.onReplyTap,
@@ -802,6 +813,8 @@ class MessageBubble extends StatelessWidget {
       reactions: reactions,
       myReaction: myReaction,
       myReactions: myReactions,
+      reactionUsers: reactionUsers,
+      reactionCustomMeta: reactionCustomMeta,
       onReactionTap: onReactionTap,
       onRetry: onRetry,
       onReplyTap: onReplyTap,
@@ -1565,12 +1578,26 @@ class MessageBubble extends StatelessWidget {
     final bool isPureMedia = hasMedia &&
         !isViewOnceOrTtlMedia &&
         !hasCaption &&
-        !_isAudio &&
-        !_isVoice &&
-        ((_isSticker || _isGif) || (!hasSenderInBubble && replyWidget == null));
+        (_isSticker ||
+            _isGif ||
+            ((_isImage || _isVideo) &&
+                !hasSenderInBubble &&
+                replyWidget == null));
     final Color backgroundColor = (isBigEmoji || _isRoundVideo || isPureMedia)
         ? Colors.transparent
         : bubbleColor;
+
+    final bool hasBubbleBackground = backgroundColor != Colors.transparent;
+    final bool showTail = isLastInCluster && hasBubbleBackground;
+    final BorderRadius clusterBorderRadius = computeClusterBubbleBorderRadius(
+      isMe: isMe,
+      isFirstInCluster: isFirstInCluster,
+      isLastInCluster: isLastInCluster,
+      outerRadius: effectiveBubbleRadius,
+      innerRadius: 5.0,
+      tailCornerRadius: 4.0,
+      hasTail: showTail,
+    );
 
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -1837,20 +1864,62 @@ class MessageBubble extends StatelessWidget {
       );
     }
 
+    // Framed single photo/video (with caption, sender header, or reply) uses
+    // Telegram's crisp 2dp outer frame around the image/video instead of bulky 12x8dp padding.
+    final bool isFramedVisualMedia = hasMedia &&
+        (_isImage || _isVideo) &&
+        !isViewOnceOrTtlMedia &&
+        !isPureMedia;
+
     Widget? mediaContentWidget;
     if (hasMedia) {
       final double maxMediaWidth = math.min(maxBubbleWidth, 340.0);
+      final double visualFrameInset = isFramedVisualMedia ? 2.0 : 0.0;
       final Size singleMediaSize = (_isImage || _isVideo)
-          ? _computeSingleMediaSize(maxMediaWidth)
+          ? _computeSingleMediaSize(
+              math.max(120.0, maxMediaWidth - visualFrameInset * 2),
+            )
           : Size(maxMediaWidth, 220.0);
       final double mediaWidth = (_isImage || _isVideo)
           ? singleMediaSize.width
           : maxMediaWidth;
+
+      Radius shrinkForFrame(Radius r) => visualFrameInset <= 0.0
+          ? r
+          : Radius.circular(math.max(0.0, r.x - visualFrameInset));
+
+      final bool mediaTopExposed =
+          isPureMedia || (!hasSenderInBubble && replyWidget == null && !(hasCaption && message.invertMedia));
+      final bool mediaBottomExposed =
+          isPureMedia || (!hasCaption || message.invertMedia);
+      final Radius tailVisualCorner = Radius.circular(
+        math.min(10.0, math.max(4.0, effectiveBubbleRadius - 6.0)),
+      );
+      final BorderRadius resolvedMediaRadius = BorderRadius.only(
+        topLeft: mediaTopExposed
+            ? shrinkForFrame(clusterBorderRadius.topLeft)
+            : Radius.zero,
+        topRight: mediaTopExposed
+            ? shrinkForFrame(clusterBorderRadius.topRight)
+            : Radius.zero,
+        bottomLeft: mediaBottomExposed
+            ? ((!isMe && showTail && isFramedVisualMedia)
+                ? tailVisualCorner
+                : shrinkForFrame(clusterBorderRadius.bottomLeft))
+            : Radius.zero,
+        bottomRight: mediaBottomExposed
+            ? ((isMe && showTail && isFramedVisualMedia)
+                ? tailVisualCorner
+                : shrinkForFrame(clusterBorderRadius.bottomRight))
+            : Radius.zero,
+      );
+
       final Widget mediaWidget = _buildMediaWidget(
         context,
         mediaWidth,
         resolvedFileUrl,
         mediaHeight: singleMediaSize.height,
+        mediaBorderRadius: (_isImage || _isVideo) ? resolvedMediaRadius : null,
         textColor: bubbleTextColor,
         subtextColor: bubbleSubtextColor,
         accentColor: effectivePreset.primaryColor,
@@ -1883,29 +1952,95 @@ class MessageBubble extends StatelessWidget {
         }
 
         final bool invertMedia = message.invertMedia;
-        innerContent = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: invertMedia
-              ? [
-                  captionWidget,
-                  if (translationWidget != null) translationWidget,
-                  const SizedBox(height: 6.0),
-                  mediaWidget,
+        if (isFramedVisualMedia) {
+          final Widget framedMedia = Padding(
+            padding: EdgeInsets.fromLTRB(
+              visualFrameInset,
+              (invertMedia || hasSenderInBubble || replyWidget != null)
+                  ? 0.0
+                  : visualFrameInset,
+              visualFrameInset,
+              invertMedia ? visualFrameInset : 0.0,
+            ),
+            child: mediaWidget,
+          );
+          final Widget captionBlock = Padding(
+            padding: EdgeInsets.fromLTRB(
+              10.0,
+              invertMedia ? (hasSenderInBubble || replyWidget != null ? 2.0 : 6.0) : 6.0,
+              10.0,
+              invertMedia ? 4.0 : 7.0,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                captionWidget,
+                if (translationWidget != null) translationWidget,
+                if (!invertMedia) ...[
                   const SizedBox(height: 3.0),
-                  metadataWidget,
-                ]
-              : [
-                  mediaWidget,
-                  const SizedBox(height: 6.0),
-                  captionWidget,
-                  if (translationWidget != null) translationWidget,
-                  const SizedBox(height: 3.0),
-                  metadataWidget,
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: metadataWidget,
+                  ),
                 ],
-        );
+              ],
+            ),
+          );
+          innerContent = SizedBox(
+            width: mediaWidth + visualFrameInset * 2,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: invertMedia
+                  ? [
+                      captionBlock,
+                      framedMedia,
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10.0, 3.0, 10.0, 6.0),
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: metadataWidget,
+                        ),
+                      ),
+                    ]
+                  : [
+                      framedMedia,
+                      captionBlock,
+                    ],
+            ),
+          );
+        } else {
+          innerContent = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: invertMedia
+                ? [
+                    captionWidget,
+                    if (translationWidget != null) translationWidget,
+                    const SizedBox(height: 6.0),
+                    mediaWidget,
+                    const SizedBox(height: 3.0),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: metadataWidget,
+                    ),
+                  ]
+                : [
+                    mediaWidget,
+                    const SizedBox(height: 6.0),
+                    captionWidget,
+                    if (translationWidget != null) translationWidget,
+                    const SizedBox(height: 3.0),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: metadataWidget,
+                    ),
+                  ],
+          );
+        }
       } else if ((_isImage || _isVideo) && !isViewOnceOrTtlMedia) {
-        innerContent = Stack(
+        final Widget mediaWithFloatingTime = Stack(
           alignment: Alignment.bottomRight,
           children: [
             mediaWidget,
@@ -1923,22 +2058,48 @@ class MessageBubble extends StatelessWidget {
             ),
           ],
         );
+        innerContent = isFramedVisualMedia
+            ? Padding(
+                padding: EdgeInsets.fromLTRB(
+                  visualFrameInset,
+                  (hasSenderInBubble || replyWidget != null)
+                      ? 0.0
+                      : visualFrameInset,
+                  visualFrameInset,
+                  visualFrameInset,
+                ),
+                child: mediaWithFloatingTime,
+              )
+            : mediaWithFloatingTime;
       } else {
-        innerContent = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: [
-            mediaWidget,
-            const SizedBox(height: 3.0),
-            metadataWidget,
-          ],
+        innerContent = IntrinsicWidth(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              mediaWidget,
+              const SizedBox(height: 3.0),
+              Align(
+                alignment: Alignment.centerRight,
+                child: metadataWidget,
+              ),
+            ],
+          ),
         );
       }
 
       if (replyWidget != null || hasSenderInBubble) {
+        final Color floatingPillColor = bubbleColor.withValues(alpha: 0.92);
+        final double headerBoxWidth = _isVoice
+            ? 240.0
+            : (isFramedVisualMedia
+                ? mediaWidth + visualFrameInset * 2
+                : mediaWidth);
         mediaContentWidget = Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          crossAxisAlignment: (_isRoundVideo || _isSticker || _isGif)
+              ? (isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start)
+              : CrossAxisAlignment.start,
           children: [
             if (hasSenderInBubble)
               if (_isRoundVideo || _isSticker || _isGif)
@@ -1947,15 +2108,27 @@ class MessageBubble extends StatelessWidget {
                   margin: const EdgeInsets.only(bottom: 4.0),
                   padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 5.0),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.secondaryContainer.withValues(alpha: 0.9),
+                    color: floatingPillColor,
                     borderRadius: BorderRadius.circular(14.0),
                   ),
                   child: senderNameWidget,
                 )
               else
-                SizedBox(
-                  width: _isVoice ? 240.0 : mediaWidth,
-                  child: senderNameWidget,
+                Padding(
+                  padding: isFramedVisualMedia
+                      ? EdgeInsets.fromLTRB(
+                          10.0,
+                          6.0,
+                          10.0,
+                          replyWidget != null ? 2.0 : 4.0,
+                        )
+                      : EdgeInsets.zero,
+                  child: SizedBox(
+                    width: isFramedVisualMedia
+                        ? math.max(100.0, headerBoxWidth - 20.0)
+                        : headerBoxWidth,
+                    child: senderNameWidget,
+                  ),
                 ),
             if (replyWidget != null) ...[
               if (_isRoundVideo || _isSticker || _isGif)
@@ -1964,14 +2137,29 @@ class MessageBubble extends StatelessWidget {
                   margin: const EdgeInsets.only(bottom: 6.0),
                   padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
                   decoration: BoxDecoration(
-                    color: bubbleColor.withValues(alpha: 0.92),
+                    color: floatingPillColor,
                     borderRadius: BorderRadius.circular(14.0),
                   ),
                   child: replyWidget,
                 )
               else ...[
-                SizedBox(width: _isVoice ? 240.0 : mediaWidth, child: replyWidget),
-                const SizedBox(height: 4.0),
+                Padding(
+                  padding: isFramedVisualMedia
+                      ? EdgeInsets.fromLTRB(
+                          8.0,
+                          hasSenderInBubble ? 2.0 : 6.0,
+                          8.0,
+                          6.0,
+                        )
+                      : EdgeInsets.zero,
+                  child: SizedBox(
+                    width: isFramedVisualMedia
+                        ? math.max(100.0, headerBoxWidth - 16.0)
+                        : headerBoxWidth,
+                    child: replyWidget,
+                  ),
+                ),
+                if (!isFramedVisualMedia) const SizedBox(height: 4.0),
               ],
             ],
             innerContent,
@@ -1982,33 +2170,22 @@ class MessageBubble extends StatelessWidget {
       }
     }
 
-    final EdgeInsets bubblePadding = (isBigEmoji || _isRoundVideo || _isSticker)
-        ? EdgeInsets.zero
-        : _isVoice
-            ? const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0)
-            : (hasMedia &&
-                    !hasCaption &&
-                    !isViewOnceOrTtlMedia &&
-                    replyWidget == null &&
-                    !hasSenderInBubble)
-                ? const EdgeInsets.all(4.0)
-                : const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0);
+    final EdgeInsets bubblePadding =
+        (isBigEmoji || _isRoundVideo || _isSticker || isPureMedia || isFramedVisualMedia)
+            ? EdgeInsets.zero
+            : _isVoice
+                ? const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0)
+                : (_isAudio || _isExplicitDocument)
+                    ? const EdgeInsets.symmetric(horizontal: 10.0, vertical: 8.0)
+                    : const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0);
 
-    final List<Color>? activeGradientColors = useSelectedBubbleStyle
-        ? (isMe
-            ? (themeExt?.palette.chatBubbleOutgoingSelectedGradient ??
-                themeExt?.palette.chatBubbleOutgoingGradient)
-            : (themeExt?.palette.chatBubbleIncomingSelectedGradient ??
-                themeExt?.palette.chatBubbleIncomingGradient))
-        : (isMe
-            ? themeExt?.palette.chatBubbleOutgoingGradient
-            : themeExt?.palette.chatBubbleIncomingGradient);
-
-    final bool useBubbleGradient = activeGradientColors != null &&
-        activeGradientColors.length >= 2 &&
-        !isPureMedia &&
-        !isBigEmoji &&
-        !_isRoundVideo;
+    final BubbleSurfaceStyle surfaceStyle = BubbleSurfaceStyle.resolve(
+      theme: Theme.of(context),
+      themeExt: themeExt,
+      isMe: isMe,
+      isHighlighted: useSelectedBubbleStyle,
+    );
+    final bool useBubbleGradient = surfaceStyle.hasGradient && hasBubbleBackground;
 
     final Widget bubbleContent = hasMedia
         ? mediaContentWidget!
@@ -2039,75 +2216,90 @@ class MessageBubble extends StatelessWidget {
                 metadataWidth: metadataWidthEstimate,
               ));
 
+    // Reactions state + placement (Telegram-style: inside regular bubbles,
+    // frosted translucent pills outside pure media / stickers / round videos).
+    final Map<String, int> effectiveReactionsMap =
+        reactions ?? message.reactions;
+    final Set<String> effectiveMyReactions = myReactions ??
+        (myReaction != null && myReaction!.isNotEmpty
+            ? {myReaction!}
+            : message.myReactions);
+    final Map<String, List<ReactionUser>> effectiveReactionUsers =
+        reactionUsers ?? message.reactionUsers;
+    final Map<String, ReactionCustomMeta> effectiveReactionMeta =
+        reactionCustomMeta ?? message.reactionCustomMeta;
+    final bool showReactionAvatars =
+        chatType != 'channel' && !message.isMirroredChannelPost;
+    final bool reactionsInsideBubble = hasBubbleBackground &&
+        !(isFramedVisualMedia && !hasCaption);
+
+    final Widget reactionsRowWidget = MessageReactionsRow(
+      messageId: message.id,
+      chatId: message.chatId,
+      reactions: effectiveReactionsMap,
+      myReactions: effectiveMyReactions,
+      myReaction: myReaction,
+      reactionUsers: effectiveReactionUsers,
+      customMeta: effectiveReactionMeta,
+      surfaceContext: reactionsInsideBubble
+          ? (isMe
+              ? ReactionSurfaceContext.insideOutgoing
+              : ReactionSurfaceContext.insideIncoming)
+          : ReactionSurfaceContext.outsideMedia,
+      bubbleBaseColor: surfaceStyle.backgroundColor,
+      onBubbleColor: bubbleTextColor,
+      wrapEnd: !reactionsInsideBubble && isMe,
+      showAvatars: showReactionAvatars,
+      padding: reactionsInsideBubble
+          ? (isFramedVisualMedia
+              ? const EdgeInsets.fromLTRB(10.0, 2.0, 10.0, 7.0)
+              : const EdgeInsets.only(top: 6.0))
+          : EdgeInsets.only(
+              top: 4.0,
+              left: hasAvatarGutter ? 0.0 : 10.0,
+              right: 10.0,
+            ),
+      onTap: onReactionTap,
+      onUserTap: onOpenContactUser,
+    );
+
     final Widget paddedContent = Padding(
       padding: bubblePadding,
-      child: bubbleContent,
-    );
-
-    final bool hasBubbleBackground = backgroundColor != Colors.transparent;
-    final bool showTail = isLastInCluster && hasBubbleBackground;
-    final BorderRadius clusterBorderRadius = computeClusterBubbleBorderRadius(
-      isMe: isMe,
-      isFirstInCluster: isFirstInCluster,
-      isLastInCluster: isLastInCluster,
-      outerRadius: effectiveBubbleRadius,
-      innerRadius: 6.0,
-      tailCornerRadius: 4.0,
-      hasTail: showTail,
-    );
-    final Color tailColor =
-        useBubbleGradient ? activeGradientColors.last : backgroundColor;
-
-    final Widget bubbleBox = MetaData(
-      metaData: 'message_bubble_box',
-      child: useBubbleGradient
-          ? ViewportGradientBox(
-              borderRadius: clusterBorderRadius,
-              gradientColors: activeGradientColors,
-              solidColor: backgroundColor,
-              child: paddedContent,
+      child: reactionsInsideBubble
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                bubbleContent,
+                reactionsRowWidget,
+              ],
             )
-          : (!hasBubbleBackground
-              ? paddedContent
-              : DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: backgroundColor,
-                    borderRadius: clusterBorderRadius,
-                  ),
-                  child: paddedContent,
-                )),
+          : bubbleContent,
     );
 
-    final Widget decoratedBubble = showTail
-        ? Stack(
-            clipBehavior: Clip.none,
-            children: [
-              bubbleBox,
-              Positioned(
-                right: isMe ? -BubbleTailPainter.horizontalOutset : null,
-                left: isMe ? null : -BubbleTailPainter.horizontalOutset,
-                bottom: 0.0,
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    size: BubbleTailPainter.defaultSize,
-                    painter: BubbleTailPainter(
-                      color: tailColor,
-                      isMe: isMe,
-                      cornerRadius: math.min(effectiveBubbleRadius, 4.0),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          )
-        : bubbleBox;
+    final Widget decoratedBubble = MetaData(
+      metaData: 'message_bubble_box',
+      child: !hasBubbleBackground
+          ? paddedContent
+          : ViewportGradientBox(
+              borderRadius: clusterBorderRadius,
+              gradientColors: useBubbleGradient ? surfaceStyle.gradientColors : null,
+              solidColor: backgroundColor,
+              overlayTintColor: useBubbleGradient
+                  ? surfaceStyle.selectionOverlayTint
+                  : null,
+              hasTail: showTail,
+              isMe: isMe,
+              child: paddedContent,
+            ),
+    );
 
     Widget bubbleCore = Container(
       margin: EdgeInsets.only(
         top: isFirstInCluster ? 4.0 : 2.0,
         bottom: isLastInCluster ? 4.0 : 2.0,
-        left: hasAvatarGutter ? 0.0 : 8.0,
-        right: 8.0,
+        left: hasAvatarGutter ? 0.0 : 10.0,
+        right: 10.0,
       ),
       constraints: BoxConstraints(
         maxWidth: maxOuterBubbleWidth,
@@ -2120,25 +2312,35 @@ class MessageBubble extends StatelessWidget {
       child: bubbleCore,
     );
 
-    // Reactions row, Saved Tags, and/or Inline Keyboard below message bubble if present
-    final effectiveReactions = reactions ?? (message.reactions.isNotEmpty ? message.reactions : null);
-    final hasReactions = effectiveReactions != null && effectiveReactions.isNotEmpty;
-    final hasSavedTags = message.savedTags.isNotEmpty;
-    final hasInlineKeyboard = message.inlineKeyboard.isNotEmpty && message.id.isNotEmpty;
-    if (hasReactions || hasSavedTags || hasInlineKeyboard) {
-      final effectiveMyReactions = myReactions ?? (myReaction != null && myReaction!.isNotEmpty ? {myReaction!} : message.myReactions);
+    // Deduplicate Saved Messages tags already represented in reactions
+    final List<String> displaySavedTags = chatType == 'saved'
+        ? message.savedTags
+            .where((t) => !effectiveReactionsMap.containsKey(t))
+            .toList(growable: false)
+        : message.savedTags;
+    final bool hasSavedTags = displaySavedTags.isNotEmpty;
+    final bool hasInlineKeyboard =
+        message.inlineKeyboard.isNotEmpty && message.id.isNotEmpty;
+    final bool hasOutsideReactionsSlot = !reactionsInsideBubble;
+
+    if (hasOutsideReactionsSlot || hasSavedTags || hasInlineKeyboard) {
       alignedBubble = Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
           alignedBubble,
           if (hasSavedTags)
             Padding(
-              padding: const EdgeInsets.only(top: 4.0, left: 12, right: 12),
+              padding: EdgeInsets.only(
+                top: 4.0,
+                left: hasAvatarGutter ? 0.0 : 10.0,
+                right: 10.0,
+              ),
               child: Wrap(
                 spacing: 6,
                 runSpacing: 4,
                 children: [
-                  for (final tag in message.savedTags)
+                  for (final tag in displaySavedTags)
                     GestureDetector(
                       onTap: onSavedTagTap != null
                           ? () => onSavedTagTap!(tag)
@@ -2169,19 +2371,18 @@ class MessageBubble extends StatelessWidget {
                 ],
               ),
             ),
-          if (hasReactions)
-            Padding(
-              padding: const EdgeInsets.only(top: 4.0, left: 12, right: 12),
-              child: MessageReactionsRow(
-                reactions: effectiveReactions,
-                myReactions: effectiveMyReactions,
-                myReaction: myReaction,
-                onTap: onReactionTap,
-              ),
+          if (hasOutsideReactionsSlot)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxOuterBubbleWidth + 20.0),
+              child: reactionsRowWidget,
             ),
           if (hasInlineKeyboard)
             Padding(
-              padding: const EdgeInsets.only(top: 2.0, left: 8.0, right: 8.0),
+              padding: EdgeInsets.only(
+                top: 2.0,
+                left: hasAvatarGutter ? 0.0 : 10.0,
+                right: 10.0,
+              ),
               child: InlineKeyboardWidget(
                 chatId: message.chatId,
                 messageId: message.id,
@@ -2308,6 +2509,7 @@ class MessageBubble extends StatelessWidget {
     double maxWidth,
     String resolvedUrl, {
     double mediaHeight = 220.0,
+    BorderRadius? mediaBorderRadius,
     Color? textColor,
     Color? subtextColor,
     Color? accentColor,
@@ -2561,6 +2763,7 @@ class MessageBubble extends StatelessWidget {
           isVideo: false,
           maxWidth: maxWidth,
           height: mediaHeight,
+          borderRadiusOverride: mediaBorderRadius,
           autoDownload: autoDownload,
           heroTag: heroTag,
           onCancelUpload: () =>
@@ -2621,6 +2824,7 @@ class MessageBubble extends StatelessWidget {
           isVideo: true,
           maxWidth: maxWidth,
           height: mediaHeight,
+          borderRadiusOverride: mediaBorderRadius,
           autoDownload: autoDownload,
           heroTag: heroTag,
           onCancelUpload: () =>
@@ -2699,6 +2903,9 @@ class MessageBubble extends StatelessWidget {
       localId: docLocalId,
       chatType: chatType,
       sendStatus: message.sendStatus,
+      textColor: textColor,
+      isMe: isMe,
+      thumbBase64: message.thumbBase64,
       onCancelUpload: () =>
           MediaSendCoordinator.instance.cancelUpload(docLocalId),
       onRetry: onRetry != null ? () => onRetry!(message) : null,
@@ -2769,8 +2976,12 @@ class MessageBubble extends StatelessWidget {
     // Fast estimation avoiding synchronous TextPainter.layout() during build.
     // RenderBubbleLayout.performLayout also measures the actual metadata widget during layout.
     double width = 0.0;
+    final eff = message.effectId?.trim();
+    if (eff != null && eff.isNotEmpty) {
+      width += 16.0;
+    }
     if (message.isEdited) {
-      width += 40.0; // "изм." / "edited" label + padding
+      width += 28.0; // "изм." / "edited" label + padding
     }
 
     final timeStr = formatTime(message.createdAt);
@@ -2806,6 +3017,7 @@ class _SingleMediaBubbleWidget extends StatefulWidget {
   final bool isVideo;
   final double maxWidth;
   final double height;
+  final BorderRadius? borderRadiusOverride;
   final bool autoDownload;
   final String heroTag;
   final VoidCallback? onCancelUpload;
@@ -2827,6 +3039,7 @@ class _SingleMediaBubbleWidget extends StatefulWidget {
     required this.isVideo,
     required this.maxWidth,
     this.height = 220.0,
+    this.borderRadiusOverride,
     required this.autoDownload,
     required this.heroTag,
     this.onCancelUpload,
@@ -2950,7 +3163,8 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
         widget.onTap(_cachedFile?.path);
       },
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(effectiveRadius),
+        borderRadius:
+            widget.borderRadiusOverride ?? BorderRadius.circular(effectiveRadius),
         child: Container(
           width: widget.maxWidth,
           height: widget.height,

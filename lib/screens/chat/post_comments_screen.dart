@@ -34,6 +34,7 @@ import '../../services/media_send_coordinator.dart';
 import '../../services/message_context_menu_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/peer_customization_cache.dart';
+import '../../services/profile_instant_cache.dart';
 import '../../services/screen_protection_service.dart';
 import '../../services/sticker_service.dart';
 import '../../services/sync_service.dart';
@@ -54,6 +55,8 @@ import '../../widgets/chat/floating_glass_app_bar.dart';
 import '../../widgets/chat/forward_chat_picker_sheet.dart';
 import '../../widgets/chat/groups_channels_parity_widgets.dart';
 import '../../widgets/chat/liquid_glass_input_field.dart';
+import '../../widgets/chat/message_reply_info.dart';
+import '../../widgets/chat/reactions_panel.dart';
 import '../../widgets/chat/swipe_to_reply_wrapper.dart';
 import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import '../../widgets/chat/unread_separator.dart';
@@ -146,6 +149,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   );
   final Map<String, GlobalKey> _commentKeys = {};
   final Set<String> _selectedCommentIds = <String>{};
+  Offset? _lastDoubleTapGlobalPosition;
 
   late Message _rootPost;
   MediaAlbum? _rootPostAlbum;
@@ -1276,60 +1280,104 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
   }
 
+  ParsedMessageReactions _snapshotForMessage(Message m, {bool hideReactors = false}) {
+    return ParsedMessageReactions(
+      counts: Map<String, int>.from(m.reactions),
+      myReactions: Set<String>.from(m.myReactions),
+      users: hideReactors
+          ? const {}
+          : {
+              for (final e in m.reactionUsers.entries)
+                e.key: List<ReactionUser>.from(e.value),
+            },
+      customMeta: Map<String, ReactionCustomMeta>.from(m.reactionCustomMeta),
+    );
+  }
+
+  ReactionUser? _selfReactionUser() {
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return null;
+    final me = ProfileInstantCache.instance.getSelfSnapshotSync();
+    final name = [me?.name ?? '', me?.surname ?? '']
+        .where((s) => s.trim().isNotEmpty)
+        .join(' ')
+        .trim();
+    return ReactionUser(
+      userId: uid,
+      displayName: name.isNotEmpty
+          ? name
+          : ((me?.username ?? '').trim().isNotEmpty ? me!.username : 'Вы'),
+      avatarUrl: me?.avatarUrl,
+    );
+  }
+
+  void _openReactionUserById(String userId) {
+    if (userId.isEmpty || !mounted) return;
+    Navigator.of(context).push(
+      SwipeBackPageRoute(
+        builder: (_) => ProfileScreen(
+          entityType: ProfileEntityType.user,
+          userId: userId,
+        ),
+      ),
+    );
+  }
+
   void _onLinkedGroupReactionUpdated(WebSocketEvent event) {
     final msgId = event.data['message_id']?.toString();
     if (msgId == null || !mounted) return;
     final idx = _comments.indexWhere((c) => c.id == msgId);
     if (idx == -1) return;
 
-    final parsed = _parseReactionPayload(event.data, _comments[idx]);
+    final current = _comments[idx];
+    final merged = ParsedMessageReactions.mergeFromWebSocket(
+      event.data,
+      currentUserId: _currentUserId,
+      existingMyReactions: current.myReactions,
+    );
+    final resolvedUsers = <String, List<ReactionUser>>{
+      for (final e in merged.users.entries)
+        e.key: e.value.map((u) => u.withResolvedContact()).toList(),
+    };
     setState(() {
-      _comments[idx] = _comments[idx].copyWith(
-        reactions: parsed.$1,
-        myReactions: parsed.$2,
+      _comments[idx] = current.copyWith(
+        reactions: merged.counts,
+        myReactions: merged.myReactions,
+        reactionUsers: resolvedUsers,
+        reactionCustomMeta: merged.customMeta,
       );
     });
+    try {
+      AppDatabase().updateMessageReactionsJson(msgId, merged.toDriftJson());
+    } catch (_) {}
   }
 
   void _applyReactionEventToPost(WebSocketEvent event) {
     if (!mounted) return;
-    final parsed = _parseReactionPayload(event.data, _rootPost);
+    final merged = ParsedMessageReactions.mergeFromWebSocket(
+      event.data,
+      currentUserId: _currentUserId,
+      existingMyReactions: _rootPost.myReactions,
+    );
     setState(() {
       _rootPost = _rootPost.copyWith(
-        reactions: parsed.$1,
-        myReactions: parsed.$2,
+        reactions: merged.counts,
+        myReactions: merged.myReactions,
+        reactionUsers: const {},
+        reactionCustomMeta: merged.customMeta,
       );
     });
-  }
-
-  (Map<String, int>, Set<String>) _parseReactionPayload(
-    Map<String, dynamic> data,
-    Message current,
-  ) {
-    final reactionsMap = <String, int>{};
-    if (data['reactions'] is List) {
-      for (final r in data['reactions'] as List) {
-        if (r is Map && r['emoji'] != null && r['count'] != null) {
-          final cnt = (r['count'] as num).toInt();
-          if (cnt > 0) {
-            reactionsMap[r['emoji'].toString()] = cnt;
-          }
-        }
-      }
-    }
-    final mySet = Set<String>.from(current.myReactions);
-    final userId = data['user_id']?.toString();
-    final emoji = data['emoji']?.toString();
-    final action = data['action']?.toString();
-    final bool? active = data['active'] is bool ? data['active'] as bool : null;
-    if (userId != null && userId == _currentUserId && emoji != null) {
-      if (action == 'added' || active == true) {
-        mySet.add(emoji);
-      } else if (action == 'removed' || active == false) {
-        mySet.remove(emoji);
-      }
-    }
-    return (reactionsMap, mySet);
+    try {
+      AppDatabase().updateMessageReactionsJson(
+        _rootPost.id,
+        ParsedMessageReactions(
+          counts: merged.counts,
+          myReactions: merged.myReactions,
+          users: const {},
+          customMeta: merged.customMeta,
+        ).toDriftJson(),
+      );
+    } catch (_) {}
   }
 
   void _promoteCommentKey({String? fromLocalId, required String toId}) {
@@ -2059,121 +2107,207 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
   }
 
+  void _handleDoubleTapCommentReaction(Message comment) {
+    if (comment.sendStatus != 1 ||
+        comment.id.isEmpty ||
+        comment.id.startsWith('local_') ||
+        comment.messageType == 'system') {
+      return;
+    }
+    final settings = widget.reactionSettings ?? const ReactionSettings();
+    final quickEmoji = settings.resolveQuickReactionEmoji();
+    if (quickEmoji == null) return;
+    if (!comment.myReactions.contains(quickEmoji)) {
+      HapticUtils.tap();
+      ReactionRecentsService.instance.recordReaction(quickEmoji);
+      if (_lastDoubleTapGlobalPosition != null) {
+        ReactionAnimationBus.recordOrigin(
+          messageId: comment.id,
+          emoji: quickEmoji,
+          globalOrigin: _lastDoubleTapGlobalPosition!,
+        );
+      }
+    } else {
+      HapticUtils.selection();
+    }
+    unawaited(_toggleCommentReaction(comment.id, quickEmoji));
+  }
+
+  void _handleDoubleTapRootPostReaction() {
+    if (_rootPost.sendStatus != 1 ||
+        _rootPost.id.isEmpty ||
+        _rootPost.id.startsWith('local_')) {
+      return;
+    }
+    final settings = widget.reactionSettings ?? const ReactionSettings();
+    final quickEmoji = settings.resolveQuickReactionEmoji();
+    if (quickEmoji == null) return;
+    if (!_rootPost.myReactions.contains(quickEmoji)) {
+      HapticUtils.tap();
+      ReactionRecentsService.instance.recordReaction(quickEmoji);
+      if (_lastDoubleTapGlobalPosition != null) {
+        ReactionAnimationBus.recordOrigin(
+          messageId: _rootPost.id,
+          emoji: quickEmoji,
+          globalOrigin: _lastDoubleTapGlobalPosition!,
+        );
+      }
+    } else {
+      HapticUtils.selection();
+    }
+    unawaited(_toggleRootPostReaction(quickEmoji));
+  }
+
   Future<void> _toggleCommentReaction(String messageId, String emoji) async {
+    if (messageId.isEmpty || messageId.startsWith('local_')) return;
     final idx = _comments.indexWhere((c) => c.id == messageId);
     if (idx == -1) return;
     final current = _comments[idx];
-    final prevMy = Set<String>.from(current.myReactions);
-    final prevReactions = Map<String, int>.from(current.reactions);
-    final bool isRemoving = prevMy.contains(emoji);
+    final prevSnap = _snapshotForMessage(current);
+    final bool isRemoving = prevSnap.myReactions.contains(emoji);
 
     final settings = widget.reactionSettings;
-    if (!isRemoving && settings != null && !settings.isReactionAllowed(emoji)) {
+    if ((settings?.isNone ?? false) ||
+        (!isRemoving &&
+            settings != null &&
+            !settings.isReactionAllowed(emoji))) {
       GlassToastService().show(
         context,
-        settings.isNone
+        settings?.isNone == true
             ? 'Реакции отключены'
             : 'Эта реакция отключена администратором',
       );
       return;
     }
 
-    final nextMy = Set<String>.from(prevMy);
-    final nextReactions = Map<String, int>.from(prevReactions);
-    if (isRemoving) {
-      nextMy.remove(emoji);
-      final left = (nextReactions[emoji] ?? 1) - 1;
-      if (left <= 0) {
-        nextReactions.remove(emoji);
-      } else {
-        nextReactions[emoji] = left;
+    final optimistic = prevSnap.applyOptimisticToggle(
+      emoji,
+      maxPerUser: settings?.maxReactionsPerPost ?? 11,
+      selfUser: _selfReactionUser(),
+      hideReactors: current.isMirroredChannelPost,
+    );
+
+    void applyToComment(ParsedMessageReactions snap) {
+      final resolvedUsers = <String, List<ReactionUser>>{
+        for (final e in snap.users.entries)
+          e.key: e.value.map((u) => u.withResolvedContact()).toList(),
+      };
+      if (mounted) {
+        setState(() {
+          final targetIdx = _comments.indexWhere((c) => c.id == messageId);
+          if (targetIdx != -1) {
+            _comments[targetIdx] = _comments[targetIdx].copyWith(
+              reactions: Map<String, int>.from(snap.counts),
+              myReactions: Set<String>.from(snap.myReactions),
+              reactionUsers: resolvedUsers,
+              reactionCustomMeta:
+                  Map<String, ReactionCustomMeta>.from(snap.customMeta),
+            );
+          }
+        });
       }
-    } else {
-      nextMy.add(emoji);
-      nextReactions[emoji] = (nextReactions[emoji] ?? 0) + 1;
+      try {
+        AppDatabase().updateMessageReactionsJson(messageId, snap.toDriftJson());
+      } catch (_) {}
     }
 
-    setState(() {
-      _comments[idx] = current.copyWith(
-        reactions: nextReactions,
-        myReactions: nextMy,
-      );
-    });
+    applyToComment(optimistic);
 
     final targetChatId = current.chatId.isNotEmpty
         ? current.chatId
         : (_linkedChatId ?? widget.channelId);
-    final res = await ChatService.toggleReaction(
-      chatId: targetChatId,
-      messageId: messageId,
-      emoji: emoji,
-    );
-    if (res['success'] != true && mounted) {
-      setState(() {
-        final rollbackIdx = _comments.indexWhere((c) => c.id == messageId);
-        if (rollbackIdx != -1) {
-          _comments[rollbackIdx] = _comments[rollbackIdx].copyWith(
-            reactions: prevReactions,
-            myReactions: prevMy,
-          );
+    try {
+      final res = await ChatService.toggleReaction(
+        chatId: targetChatId,
+        messageId: messageId,
+        emoji: emoji,
+      );
+      if (res['success'] == true) {
+        if (res['reactions'] is List) {
+          applyToComment(ParsedMessageReactions.parse(res['reactions']));
         }
-      });
-      if (res['message'] != null) {
-        GlassToastService().show(context, res['message'].toString());
+      } else {
+        applyToComment(prevSnap);
+        if (res['message'] != null && mounted) {
+          GlassToastService().show(context, res['message'].toString());
+        }
       }
+    } catch (_) {
+      applyToComment(prevSnap);
     }
   }
 
   Future<void> _toggleRootPostReaction(String emoji) async {
-    final prevMy = Set<String>.from(_rootPost.myReactions);
-    final prevReactions = Map<String, int>.from(_rootPost.reactions);
-    final bool isRemoving = prevMy.contains(emoji);
+    if (_rootPost.id.isEmpty || _rootPost.id.startsWith('local_')) return;
+    final prevSnap = _snapshotForMessage(_rootPost, hideReactors: true);
+    final bool isRemoving = prevSnap.myReactions.contains(emoji);
 
     final settings = widget.reactionSettings;
-    if (!isRemoving && settings != null && !settings.isReactionAllowed(emoji)) {
+    if ((settings?.isNone ?? false) ||
+        (!isRemoving &&
+            settings != null &&
+            !settings.isReactionAllowed(emoji))) {
       GlassToastService().show(
         context,
-        settings.isNone
+        settings?.isNone == true
             ? 'Реакции отключены в этом канале'
             : 'Эта реакция отключена администратором',
       );
       return;
     }
 
-    final nextMy = Set<String>.from(prevMy);
-    final nextReactions = Map<String, int>.from(prevReactions);
-    if (isRemoving) {
-      nextMy.remove(emoji);
-      final left = (nextReactions[emoji] ?? 1) - 1;
-      if (left <= 0) {
-        nextReactions.remove(emoji);
-      } else {
-        nextReactions[emoji] = left;
+    final optimistic = prevSnap.applyOptimisticToggle(
+      emoji,
+      maxPerUser: settings?.maxReactionsPerPost ?? 11,
+      hideReactors: true,
+    );
+
+    void applyToRoot(ParsedMessageReactions snap) {
+      final channelSnap = ParsedMessageReactions(
+        counts: snap.counts,
+        myReactions: snap.myReactions,
+        users: const {},
+        customMeta: snap.customMeta,
+      );
+      if (mounted) {
+        setState(() {
+          _rootPost = _rootPost.copyWith(
+            reactions: Map<String, int>.from(channelSnap.counts),
+            myReactions: Set<String>.from(channelSnap.myReactions),
+            reactionUsers: const {},
+            reactionCustomMeta:
+                Map<String, ReactionCustomMeta>.from(channelSnap.customMeta),
+          );
+        });
       }
-    } else {
-      nextMy.add(emoji);
-      nextReactions[emoji] = (nextReactions[emoji] ?? 0) + 1;
+      try {
+        AppDatabase().updateMessageReactionsJson(
+          _rootPost.id,
+          channelSnap.toDriftJson(),
+        );
+      } catch (_) {}
     }
 
-    setState(() {
-      _rootPost = _rootPost.copyWith(
-        reactions: nextReactions,
-        myReactions: nextMy,
-      );
-    });
+    applyToRoot(optimistic);
 
-    final res = await ChatService.toggleReaction(
-      chatId: widget.channelId,
-      messageId: _rootPost.id,
-      emoji: emoji,
-    );
-    if (res['success'] != true && mounted) {
-      setState(() {
-        _rootPost = _rootPost.copyWith(
-          reactions: prevReactions,
-          myReactions: prevMy,
-        );
-      });
+    try {
+      final res = await ChatService.toggleReaction(
+        chatId: widget.channelId,
+        messageId: _rootPost.id,
+        emoji: emoji,
+      );
+      if (res['success'] == true) {
+        if (res['reactions'] is List) {
+          applyToRoot(ParsedMessageReactions.parse(res['reactions']));
+        }
+      } else {
+        applyToRoot(prevSnap);
+        if (res['message'] != null && mounted) {
+          GlassToastService().show(context, res['message'].toString());
+        }
+      }
+    } catch (_) {
+      applyToRoot(prevSnap);
     }
   }
 
@@ -3156,6 +3290,14 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       onDelete: (isMe || _canDeleteOthers) ? _confirmDeleteComment : null,
       onReaction: (msgId, emoji) => _toggleCommentReaction(msgId, emoji),
       selectedEmojis: comment.myReactions,
+      reactionSettings: widget.reactionSettings,
+      canReact: comment.sendStatus == 1 &&
+          !comment.id.startsWith('local_') &&
+          comment.messageType != 'system',
+      messageReactions: comment.reactions,
+      reactionUsers: comment.reactionUsers,
+      reactionCustomMeta: comment.reactionCustomMeta,
+      onOpenReactionUser: _openReactionUserById,
     );
   }
 
@@ -3361,6 +3503,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
                       reactionSettings: widget.reactionSettings,
                       hasProtectedContent: _hasProtectedContent,
                       onReactionTap: _toggleRootPostReaction,
+                      onDoubleTapDown: (details) =>
+                          _lastDoubleTapGlobalPosition = details.globalPosition,
+                      onDoubleTap: _handleDoubleTapRootPostReaction,
                       onFileTap: (url, name, type) => _openFile(
                         url,
                         name,
@@ -3718,9 +3863,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
     final item = feedItems[feedIndex];
     if (item is FeedSingleItem) {
-      final rawIdx = _comments.indexWhere((c) => c.id == item.message.id);
-      if (rawIdx == -1) return const SizedBox.shrink();
-      return _buildCommentRow(rawIdx);
+      return _buildCommentRow(item.message, feedItems, feedIndex);
     }
     if (item is FeedAlbumItem) {
       return _buildCommentAlbumRow(item.album, feedItems, feedIndex);
@@ -3826,6 +3969,32 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       });
     }
 
+    final displayComment = PostCommentsScreen.stripRootPostReplyForThreadView(
+      comment,
+      rootMessageId: _rootMessageId,
+      rootPostId: _rootPost.id,
+    );
+    final Widget? replyOrForwardWidget = displayComment.hasReply
+        ? MessageReplyInfo(
+            replyInfo: displayComment.replyInfo,
+            isQuote: displayComment.isQuote,
+            quoteText: displayComment.quoteText,
+            quoteOffset: displayComment.quoteOffset,
+            quoteLength: displayComment.quoteLength,
+            isMe: isMe,
+            currentUserId: _currentUserId,
+            replySenderChatId: displayComment.replyInfo?.senderChatId ??
+                (displayComment.replyToChatType == 'channel'
+                    ? displayComment.replyToChatId
+                    : null),
+            replyIsFromAnonymousAdmin:
+                displayComment.replyInfo?.isFromAnonymousAdmin ?? false,
+            onTap: _isSelectionMode
+                ? null
+                : () => _scrollToComment(displayComment.replyToMessageId!),
+          )
+        : null;
+
     Widget rowWidget = MediaAlbumWidget(
       key: key,
       album: album,
@@ -3835,11 +4004,17 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       chatTitle: widget.channelName,
       senderName: (isMe || showAvatarGutter) ? null : resolvedSenderName,
       senderHeaderWidget: senderHeaderWidget,
+      replyOrForwardWidget: replyOrForwardWidget,
       hasAvatarGutter: showAvatarGutter,
       isFirstInCluster: firstInCluster,
       isLastInCluster: lastInCluster,
       reactions: comment.reactions.isNotEmpty ? comment.reactions : null,
       myReactions: comment.myReactions.isNotEmpty ? comment.myReactions : null,
+      reactionUsers:
+          comment.reactionUsers.isNotEmpty ? comment.reactionUsers : null,
+      reactionCustomMeta: comment.reactionCustomMeta.isNotEmpty
+          ? comment.reactionCustomMeta
+          : null,
       onReactionTap: (emoji) {
         if (_isSelectionMode) {
           toggleWholeAlbum();
@@ -3936,6 +4111,12 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           _showCommentContextMenu(comment, key, isMe);
         }
       },
+      onDoubleTapDown: _isSelectionMode
+          ? null
+          : (details) => _lastDoubleTapGlobalPosition = details.globalPosition,
+      onDoubleTap: _isSelectionMode
+          ? null
+          : () => _handleDoubleTapCommentReaction(comment),
       onLongPress: isDesktop ? null : toggleWholeAlbum,
       onSecondaryTapUp: (_) {
         if (_isSelectionMode) {
@@ -3948,11 +4129,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     );
   }
 
-  Widget _buildCommentRow(int index) {
-    if (index < 0 || index >= _comments.length) {
-      return const SizedBox.shrink();
-    }
-    final comment = _comments[index];
+  Widget _buildCommentRow(
+    Message comment,
+    List<FeedItem> feedItems,
+    int feedIndex,
+  ) {
     _promoteCommentKey(fromLocalId: comment.localId, toId: comment.id);
     final key = _commentKeys.putIfAbsent(comment.id, () => GlobalKey());
     final displayComment = PostCommentsScreen.stripRootPostReplyForThreadView(
@@ -3961,18 +4142,22 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       rootPostId: _rootPost.id,
     );
     final bool isMe = _isOwnComment(comment);
-    final Message? olderNeighbor = index > 0 ? _comments[index - 1] : null;
-    final Message? newerNeighbor = index + 1 < _comments.length
-        ? _comments[index + 1]
-        : null;
+
+    Message? neighborMessage(int idx) {
+      if (idx < 0 || idx >= feedItems.length) return null;
+      final f = feedItems[idx];
+      if (f is FeedSingleItem) return f.message;
+      if (f is FeedAlbumItem) return f.album.primaryMessage;
+      return null;
+    }
 
     final bool firstInCluster = isFirstInSenderCluster(
       current: comment,
-      olderNeighbor: olderNeighbor,
+      olderNeighbor: neighborMessage(feedIndex - 1),
     );
     final bool lastInCluster = isLastInSenderCluster(
       current: comment,
-      newerNeighbor: newerNeighbor,
+      newerNeighbor: neighborMessage(feedIndex + 1),
     );
 
     final bool showAvatarGutter = !isMe && comment.messageType != 'system';
@@ -4112,6 +4297,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       hasProtectedContent: _hasProtectedContent,
       reactions: comment.reactions.isNotEmpty ? comment.reactions : null,
       myReactions: comment.myReactions.isNotEmpty ? comment.myReactions : null,
+      reactionUsers:
+          comment.reactionUsers.isNotEmpty ? comment.reactionUsers : null,
+      reactionCustomMeta: comment.reactionCustomMeta.isNotEmpty
+          ? comment.reactionCustomMeta
+          : null,
       onRetry: (msg) => _retryComment(msg),
       onReplyTap: (replyToId, _) => _scrollToComment(replyToId),
       onReactionTap: (emoji) {
@@ -4220,6 +4410,12 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           _showCommentContextMenu(comment, key, isMe);
         }
       },
+      onDoubleTapDown: _isSelectionMode
+          ? null
+          : (details) => _lastDoubleTapGlobalPosition = details.globalPosition,
+      onDoubleTap: _isSelectionMode
+          ? null
+          : () => _handleDoubleTapCommentReaction(comment),
       onLongPress: isDesktop
           ? null
           : () => setState(() => _selectedCommentIds.add(comment.id)),

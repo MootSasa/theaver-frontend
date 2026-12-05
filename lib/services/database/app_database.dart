@@ -1819,21 +1819,60 @@ class AppDatabase extends _$AppDatabase {
         .write(MessagesCompanion(savedTagsJson: Value(encoded)));
   }
 
-  /// Обновить реакции на сообщении по serverId или localId
+  /// Прочитать сохранённый набор `my_reactions` для сообщения из локальной БД
+  /// (нужно при слиянии WS-событий от других участников, где `is_mine` всегда `false`).
+  Future<Set<String>> getMessageMyReactions(String messageId) async {
+    if (messageId.isEmpty) return const <String>{};
+    await ensureInitialized();
+    final row = await (select(messages)
+          ..where((t) =>
+              t.serverId.equals(messageId) | t.localId.equals(messageId))
+          ..limit(1))
+        .getSingleOrNull();
+    final raw = row?.reactions;
+    if (raw == null || raw.isEmpty) return const <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map && decoded['my_reactions'] is List) {
+        return (decoded['my_reactions'] as List)
+            .map((e) => e?.toString() ?? '')
+            .where((s) => s.isNotEmpty)
+            .toSet();
+      }
+    } catch (_) {}
+    return const <String>{};
+  }
+
+  /// Обновить реакции на сообщении по serverId или localId (с опциональными профилями и метаданными)
   Future<void> updateMessageReactions(
     String messageId,
     Map<String, int> reactions,
-    Set<String> myReactions,
-  ) async {
+    Set<String> myReactions, {
+    Map<String, List<Map<String, dynamic>>>? users,
+    Map<String, Map<String, String>>? customMeta,
+  }) async {
     await ensureInitialized();
     final jsonStr = jsonEncode({
       'reactions': reactions,
       'my_reactions': myReactions.toList(),
+      if (users != null && users.isNotEmpty) 'users': users,
+      if (customMeta != null && customMeta.isNotEmpty) 'custom_meta': customMeta,
     });
+    await updateMessageReactionsJson(messageId, jsonStr);
+  }
+
+  /// Записать готовый JSON-снимок реакций в столбец `messages.reactions`.
+  Future<void> updateMessageReactionsJson(
+    String messageId,
+    String reactionsJson,
+  ) async {
+    if (messageId.isEmpty) return;
+    await ensureInitialized();
     await (update(messages)
-          ..where((t) => t.serverId.equals(messageId) | t.localId.equals(messageId)))
+          ..where((t) =>
+              t.serverId.equals(messageId) | t.localId.equals(messageId)))
         .write(MessagesCompanion(
-      reactions: Value(jsonStr),
+      reactions: Value(reactionsJson),
     ));
   }
 

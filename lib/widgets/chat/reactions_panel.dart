@@ -1,62 +1,414 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:lottie/lottie.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../../models/theav_theme.dart';
+import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
+import '../../services/emoji_effect_cache_service.dart';
 import '../../utils/emoji_utils.dart';
-import '../design_system/theav_design_system.dart';
+import '../../utils/haptic_utils.dart';
 import '../user/avatar_with_status.dart';
 import 'sticker_item_widget.dart';
+import 'theav_avatar_stack.dart';
 
-/// Панель реакций — появляется при длинном нажатии на сообщение.
-class ReactionsPanel extends StatelessWidget {
-  final Function(String emoji) onReactionSelected;
+/// Visual surface context in which [MessageReactionsRow] is rendered so pill
+/// fill, active contrast, and border legibility automatically harmonize with
+/// outgoing gradients, incoming surfaces, channel cards, or raw chat wallpapers.
+enum ReactionSurfaceContext {
+  /// Rendered inside an outgoing message bubble (often a vibrant gradient).
+  insideOutgoing,
 
-  static const _defaultReactions = ['❤️', '👍', '😱', '😂', '😢', '🔥', '👏', '🎉'];
+  /// Rendered inside an incoming message bubble.
+  insideIncoming,
 
-  const ReactionsPanel({Key? key, required this.onReactionSelected}) : super(key: key);
+  /// Rendered inside a [ChannelPostCard].
+  insideChannelCard,
+
+  /// Rendered outside below bubble-less / pure-media items over chat wallpaper.
+  outsideMedia,
+}
+
+/// Persists and surfaces adaptive recent/frequent reactions for quick strips
+/// and double-tap fallbacks.
+class ReactionRecentsService {
+  ReactionRecentsService._();
+  static final ReactionRecentsService instance = ReactionRecentsService._();
+
+  static const String _prefsKey = 'recent_reactions_v1';
+  static const int _maxStored = 18;
+
+  List<String> _recents = const [];
+  bool _loaded = false;
+  Future<void>? _loadFuture;
+
+  Future<void> ensureLoaded() {
+    if (_loaded) return Future<void>.value();
+    return _loadFuture ??= _loadFromPrefs();
+  }
+
+  Future<void> _loadFromPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = prefs.getStringList(_prefsKey);
+      if (list != null && list.isNotEmpty) {
+        _recents = List<String>.unmodifiable(
+          list.map((e) => e.trim()).where((e) => e.isNotEmpty),
+        );
+      }
+    } catch (_) {}
+    _loaded = true;
+    _loadFuture = null;
+  }
+
+  Future<void> recordReaction(String emoji) async {
+    final trimmed = emoji.trim();
+    if (trimmed.isEmpty) return;
+    await ensureLoaded();
+    final norm = ReactionSettings.normalizeEmoji(trimmed);
+    final next = <String>[
+      trimmed,
+      ..._recents.where((e) => ReactionSettings.normalizeEmoji(e) != norm),
+    ];
+    if (next.length > _maxStored) {
+      next.removeRange(_maxStored, next.length);
+    }
+    _recents = List<String>.unmodifiable(next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefsKey, next);
+    } catch (_) {}
+  }
+
+  /// Builds an ordered quick-reaction strip honoring [settings] and surfacing
+  /// any non-default emojis already selected on the target message.
+  List<String> getQuickEmojis({
+    ReactionSettings? settings,
+    Set<String> selectedEmojis = const {},
+    int maxCount = 10,
+  }) {
+    if (settings != null && settings.isNone) return const [];
+
+    final List<String> candidates = <String>[];
+    final Set<String> seenNorm = <String>{};
+
+    void tryAdd(String raw) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) return;
+      final norm = ReactionSettings.normalizeEmoji(trimmed);
+      if (seenNorm.contains(norm)) return;
+      if (settings != null &&
+          !settings.isReactionAllowed(trimmed) &&
+          !selectedEmojis.contains(trimmed)) {
+        return;
+      }
+      seenNorm.add(norm);
+      candidates.add(trimmed);
+    }
+
+    if (settings != null && settings.isSelected) {
+      // Selected-only chat: put currently selected first, then recents that are
+      // allowed, then the rest of allowedReactions.
+      for (final em in selectedEmojis) {
+        tryAdd(em);
+      }
+      for (final em in _recents) {
+        if (settings.isReactionAllowed(em)) tryAdd(em);
+      }
+      for (final em in settings.allowedReactions) {
+        tryAdd(em);
+      }
+      return candidates;
+    }
+
+    // All-reactions chat: surface user recents, then defaults, then any active
+    // selections not yet present.
+    for (final em in _recents) {
+      tryAdd(em);
+    }
+    for (final em in EmojiUtils.getFrequentEmojis()) {
+      tryAdd(em);
+    }
+    for (final em in selectedEmojis) {
+      tryAdd(em);
+    }
+    return candidates.take(maxCount).toList(growable: false);
+  }
+}
+
+class _PendingFlightOrigin {
+  final Offset globalOrigin;
+  final DateTime recordedAt;
+  const _PendingFlightOrigin(this.globalOrigin, this.recordedAt);
+}
+
+/// Coordinates Telegram-style flying emoji arc animations from a tap or context
+/// menu selection straight into the destination reaction pill on the message.
+class ReactionAnimationBus {
+  ReactionAnimationBus._();
+
+  static final Map<String, _PendingFlightOrigin> _pendingOrigins = {};
+
+  static String _key(String messageId, String emoji) =>
+      '$messageId::${ReactionSettings.normalizeEmoji(emoji)}';
+
+  static void recordOrigin({
+    required String messageId,
+    required String emoji,
+    required Offset globalOrigin,
+  }) {
+    if (messageId.isEmpty || emoji.isEmpty) return;
+    _pruneStale();
+    _pendingOrigins[_key(messageId, emoji)] =
+        _PendingFlightOrigin(globalOrigin, DateTime.now());
+  }
+
+  static Offset? consumeOrigin(String? messageId, String emoji) {
+    if (messageId == null || messageId.isEmpty || emoji.isEmpty) return null;
+    _pruneStale();
+    final entry = _pendingOrigins.remove(_key(messageId, emoji));
+    return entry?.globalOrigin;
+  }
+
+  static void _pruneStale() {
+    final now = DateTime.now();
+    _pendingOrigins.removeWhere(
+      (_, v) => now.difference(v.recordedAt).inMilliseconds > 1600,
+    );
+  }
+
+  /// Launches a parabolic flying emoji arc in the nearest [Overlay] from [from]
+  /// to [to], invoking [onLanded] when the emoji arrives at the target pill.
+  static void launchFlyingEmoji({
+    required BuildContext context,
+    required Offset from,
+    required Offset to,
+    required String emoji,
+    ReactionCustomMeta? customMeta,
+    VoidCallback? onLanded,
+  }) {
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) {
+      onLanded?.call();
+      return;
+    }
+    late OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (_) => _FlyingReactionArcOverlay(
+        from: from,
+        to: to,
+        emoji: emoji,
+        customMeta: customMeta,
+        onComplete: () {
+          if (entry.mounted) {
+            entry.remove();
+          }
+          onLanded?.call();
+        },
+      ),
+    );
+    overlay.insert(entry);
+  }
+}
+
+class _FlyingReactionArcOverlay extends StatefulWidget {
+  final Offset from;
+  final Offset to;
+  final String emoji;
+  final ReactionCustomMeta? customMeta;
+  final VoidCallback onComplete;
+
+  const _FlyingReactionArcOverlay({
+    required this.from,
+    required this.to,
+    required this.emoji,
+    this.customMeta,
+    required this.onComplete,
+  });
+
+  @override
+  State<_FlyingReactionArcOverlay> createState() =>
+      _FlyingReactionArcOverlayState();
+}
+
+class _FlyingReactionArcOverlayState extends State<_FlyingReactionArcOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _progress;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 340),
+    );
+    _progress = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+    );
+    _controller.addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        widget.onComplete();
+      }
+    });
+    _controller.forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 48,
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(color: Colors.black.withValues(alpha: 0.15), blurRadius: 8, offset: const Offset(0, 2)),
-        ],
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: _defaultReactions.map((emoji) => InkWell(
-          onTap: () => onReactionSelected(emoji),
-          borderRadius: BorderRadius.circular(20),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            child: EmojiUtils.appleEmoji(emoji, size: 22),
-          ),
-        )).toList(),
+    final Offset p0 = widget.from;
+    final Offset p2 = widget.to;
+    final double dist = (p2 - p0).distance;
+    final double arcLift = math.min(72.0, math.max(24.0, dist * 0.28));
+    final Offset p1 = Offset(
+      (p0.dx + p2.dx) * 0.5,
+      math.min(p0.dy, p2.dy) - arcLift,
+    );
+
+    final bool isCustom = widget.emoji.startsWith('custom:');
+    final Widget iconWidget = isCustom
+        ? InlineCustomEmojiWidget(
+            customEmojiId: widget.emoji.substring(7),
+            directUrl: widget.customMeta?.url,
+            directFormat: widget.customMeta?.format,
+            size: 24,
+          )
+        : EmojiUtils.appleEmoji(widget.emoji, size: 24);
+
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: _progress,
+        builder: (context, child) {
+          final double t = _progress.value;
+          final double omt = 1.0 - t;
+          // Quadratic Bezier P(t) = (1-t)^2 P0 + 2(1-t)t P1 + t^2 P2
+          final double x = omt * omt * p0.dx + 2 * omt * t * p1.dx + t * t * p2.dx;
+          final double y = omt * omt * p0.dy + 2 * omt * t * p1.dy + t * t * p2.dy;
+          // Slight peak enlargement mid-flight then settle cleanly to pill icon size
+          final double scale = t < 0.45
+              ? (1.25 + 0.35 * (t / 0.45))
+              : (1.60 - 0.82 * ((t - 0.45) / 0.55));
+          final double opacity = t > 0.88 ? ((1.0 - t) / 0.12).clamp(0.0, 1.0) : 1.0;
+
+          return Stack(
+            children: [
+              Positioned(
+                left: x - 14.0,
+                top: y - 14.0,
+                child: Opacity(
+                  opacity: opacity,
+                  child: Transform.scale(
+                    scale: scale,
+                    child: SizedBox(width: 28, height: 28, child: Center(child: child)),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+        child: iconWidget,
       ),
     );
   }
 }
 
-/// Отображение реакций под сообщением с плавной анимацией добавления и удаления
+/// Telegram-style reaction pills row supporting adaptive bubble contrast,
+/// overlapping mini reactor avatars, smooth 1st-add & last-remove collapse,
+/// vertical odometer counters, spring bounce, flying emoji arc, 1-cycle cached
+/// Lottie playback (without synthetic Flutter particles), and haptics.
 class MessageReactionsRow extends StatefulWidget {
-  final Map<String, int> reactions; // emoji (or 'custom:<id>') → count
-  final Set<String>? myReactions; // emoji, выбранные текущим пользователем
-  final String? myReaction; // обратная совместимость для одиночной реакции
+  final String? messageId;
+  final String? chatId;
+  final Map<String, int> reactions; // emoji (or 'custom:<id>') -> count
+  final Set<String>? myReactions; // emojis selected by current user
+  final String? myReaction; // legacy single-reaction compat
   final Function(String emoji)? onTap;
-  final Map<String, List<Map<String, dynamic>>>? reactionUsers;
+  final Map<String, List<ReactionUser>>? reactionUsers;
+  final Map<String, ReactionCustomMeta>? customMeta;
+  final ReactionSurfaceContext surfaceContext;
+  final Color? bubbleBaseColor;
+  final Color? onBubbleColor;
+  final bool wrapEnd;
+  final bool showAvatars;
+  final EdgeInsetsGeometry padding;
+  final Widget? trailingMetadata;
+  final ValueChanged<String>? onUserTap;
+  final ValueChanged<String>? onOpenCustomEmojiPack;
 
   const MessageReactionsRow({
     Key? key,
+    this.messageId,
+    this.chatId,
     required this.reactions,
     this.myReactions,
     this.myReaction,
     this.onTap,
     this.reactionUsers,
+    this.customMeta,
+    this.surfaceContext = ReactionSurfaceContext.outsideMedia,
+    this.bubbleBaseColor,
+    this.onBubbleColor,
+    this.wrapEnd = false,
+    this.showAvatars = true,
+    this.padding = EdgeInsets.zero,
+    this.trailingMetadata,
+    this.onUserTap,
+    this.onOpenCustomEmojiPack,
   }) : super(key: key);
+
+  /// Formats large reaction counts compactly (`1.4K`, `12K`, `1.2M`).
+  static String formatCount(int count) {
+    if (count < 1000) return '$count';
+    if (count < 10000) {
+      final k = count / 1000.0;
+      final str = k.toStringAsFixed(1);
+      return str.endsWith('.0') ? '${str.substring(0, str.length - 2)}K' : '${str}K';
+    }
+    if (count < 1000000) {
+      return '${(count / 1000).floor()}K';
+    }
+    final m = count / 1000000.0;
+    final str = m.toStringAsFixed(1);
+    return str.endsWith('.0') ? '${str.substring(0, str.length - 2)}M' : '${str}M';
+  }
+
+  /// Opens the interactive "Who reacted" bottom sheet with emoji filter tabs,
+  /// user avatars, and optional lazy fetch via [ChatService.getReactions].
+  static Future<void> showReactorsSheet(
+    BuildContext context, {
+    required Map<String, int> reactions,
+    Map<String, List<ReactionUser>>? reactionUsers,
+    Map<String, ReactionCustomMeta>? customMeta,
+    String? initialEmoji,
+    String? chatId,
+    String? messageId,
+    ValueChanged<String>? onUserTap,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _ReactorsBottomSheet(
+        reactions: reactions,
+        initialUsers: reactionUsers ?? const {},
+        customMeta: customMeta ?? const {},
+        initialEmoji: initialEmoji,
+        chatId: chatId,
+        messageId: messageId,
+        onUserTap: onUserTap,
+      ),
+    );
+  }
 
   @override
   State<MessageReactionsRow> createState() => _MessageReactionsRowState();
@@ -65,16 +417,67 @@ class MessageReactionsRow extends StatefulWidget {
 class _ReactionItemEntry {
   final String emoji;
   int count;
+  int prevCount;
   bool isMine;
-  final AnimationController controller;
   bool isExiting = false;
+  final GlobalKey pillKey = GlobalKey();
+  final AnimationController enterController;
+  final Animation<double> scaleAnimation;
+  final Animation<double> opacityAnimation;
+  final Animation<double> sizeAnimation;
+  final AnimationController bounceController;
+  final Animation<double> bounceAnimation;
+
+  LottieComposition? activeLottie;
+  AnimationController? lottieController;
+  bool hideIconDuringFlight = false;
 
   _ReactionItemEntry({
     required this.emoji,
     required this.count,
     required this.isMine,
-    required this.controller,
-  });
+    required this.enterController,
+    required this.bounceController,
+  })  : prevCount = count,
+        scaleAnimation = CurvedAnimation(
+          parent: enterController,
+          curve: Curves.easeOutBack,
+          reverseCurve: Curves.easeInCubic,
+        ),
+        opacityAnimation = CurvedAnimation(
+          parent: enterController,
+          curve: const Interval(0.0, 0.72, curve: Curves.easeOut),
+          reverseCurve: Curves.easeIn,
+        ),
+        sizeAnimation = CurvedAnimation(
+          parent: enterController,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        ),
+        bounceAnimation = TweenSequence<double>([
+          TweenSequenceItem(
+            tween: Tween<double>(begin: 1.0, end: 1.24)
+                .chain(CurveTween(curve: Curves.easeOut)),
+            weight: 38,
+          ),
+          TweenSequenceItem(
+            tween: Tween<double>(begin: 1.24, end: 0.94)
+                .chain(CurveTween(curve: Curves.easeInOut)),
+            weight: 32,
+          ),
+          TweenSequenceItem(
+            tween: Tween<double>(begin: 0.94, end: 1.0)
+                .chain(CurveTween(curve: Curves.easeOut)),
+            weight: 30,
+          ),
+        ]).animate(bounceController);
+
+  void dispose() {
+    enterController.dispose();
+    bounceController.dispose();
+    lottieController?.dispose();
+    lottieController = null;
+  }
 }
 
 class _MessageReactionsRowState extends State<MessageReactionsRow>
@@ -91,23 +494,53 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
     return const {};
   }
 
+  _ReactionItemEntry _createEntry(
+    String emoji,
+    int count,
+    bool isMine, {
+    required double initialValue,
+  }) {
+    final enterController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      reverseDuration: const Duration(milliseconds: 210),
+      value: initialValue,
+    );
+    final bounceController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 360),
+    );
+    return _ReactionItemEntry(
+      emoji: emoji,
+      count: count,
+      isMine: isMine,
+      enterController: enterController,
+      bounceController: bounceController,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     final myReactions = _getEffectiveMyReactions();
     for (final entry in widget.reactions.entries) {
       if (entry.value > 0) {
-        final controller = AnimationController(
-          vsync: this,
-          duration: const Duration(milliseconds: 250),
-          value: 1.0,
+        final isMine = myReactions.contains(entry.key);
+        // Check if this freshly mounted row corresponds to a pending flight/tap
+        // (e.g. adding the very first reaction to a message).
+        final pendingOrigin =
+            ReactionAnimationBus.consumeOrigin(widget.messageId, entry.key);
+        final item = _createEntry(
+          entry.key,
+          entry.value,
+          isMine,
+          initialValue: pendingOrigin != null ? 0.0 : 1.0,
         );
-        _items.add(_ReactionItemEntry(
-          emoji: entry.key,
-          count: entry.value,
-          isMine: myReactions.contains(entry.key),
-          controller: controller,
-        ));
+        _items.add(item);
+        if (pendingOrigin != null) {
+          item.enterController.forward();
+          _scheduleFlightAndLottie(item, pendingOrigin);
+        }
       }
     }
   }
@@ -118,234 +551,786 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
     final myReactions = _getEffectiveMyReactions();
     final newMap = widget.reactions;
 
-    // 1. Пометить на удаление отсутствующие реакции
-    for (final item in _items) {
+    // 1. Update existing items, revive any exiting item re-added within 250ms,
+    //    or animate removal of deleted items (preventing duplicate ValueKey!).
+    for (final item in List<_ReactionItemEntry>.from(_items)) {
       final newCount = newMap[item.emoji] ?? 0;
       if (newCount <= 0) {
         if (!item.isExiting) {
           item.isExiting = true;
-          item.controller.reverse().then((_) {
-            if (mounted) {
+          item.enterController.reverse().then((_) {
+            if (!mounted) return;
+            // Only remove if it wasn't revived during exit animation.
+            if (item.isExiting) {
               setState(() {
                 _items.remove(item);
-                item.controller.dispose();
+                item.dispose();
               });
             }
           });
         }
       } else {
+        final bool wasExiting = item.isExiting;
+        final bool wasMine = item.isMine;
+        final int oldCount = item.count;
+        final bool nowMine = myReactions.contains(item.emoji);
+
+        item.isExiting = false;
+        item.prevCount = oldCount;
         item.count = newCount;
-        item.isMine = myReactions.contains(item.emoji);
+        item.isMine = nowMine;
+
+        if (wasExiting) {
+          item.enterController.forward();
+        }
+        final bool freshlyActivated =
+            (!wasMine && nowMine) || (wasExiting && nowMine);
+        if (freshlyActivated) {
+          final origin =
+              ReactionAnimationBus.consumeOrigin(widget.messageId, item.emoji);
+          if (origin != null) {
+            _scheduleFlightAndLottie(item, origin);
+          } else {
+            _triggerPillReactionEffect(item);
+          }
+        } else if (newCount > oldCount) {
+          item.bounceController.forward(from: 0.0);
+        }
       }
     }
 
-    // 2. Добавить новые реакции в начало списка (слева первой строки)
-    final existingEmojis = _items.where((i) => !i.isExiting).map((i) => i.emoji).toSet();
+    // 2. Append newly added reactions in chronological order (matching backend
+    //    `ORDER BY created_at ASC` so pill ordering stays stable across reloads).
+    final existingEmojis = _items.map((i) => i.emoji).toSet();
     for (final entry in newMap.entries) {
       if (entry.value > 0 && !existingEmojis.contains(entry.key)) {
-        final controller = AnimationController(
-          vsync: this,
-          duration: const Duration(milliseconds: 250),
+        final isMine = myReactions.contains(entry.key);
+        final item = _createEntry(
+          entry.key,
+          entry.value,
+          isMine,
+          initialValue: 0.0,
         );
-        final newEntry = _ReactionItemEntry(
-          emoji: entry.key,
-          count: entry.value,
-          isMine: myReactions.contains(entry.key),
-          controller: controller,
-        );
-        // Новый бейдж всегда вставляется слева (индекс 0)
-        _items.insert(0, newEntry);
-        controller.forward();
+        _items.add(item);
+        item.enterController.forward();
+        if (isMine) {
+          final origin =
+              ReactionAnimationBus.consumeOrigin(widget.messageId, item.emoji);
+          if (origin != null) {
+            _scheduleFlightAndLottie(item, origin);
+          } else {
+            _triggerPillReactionEffect(item);
+          }
+        }
       }
     }
+  }
+
+  void _scheduleFlightAndLottie(_ReactionItemEntry item, Offset origin) {
+    if (!mounted) return;
+    item.hideIconDuringFlight = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || item.isExiting) {
+        item.hideIconDuringFlight = false;
+        return;
+      }
+      final ro = item.pillKey.currentContext?.findRenderObject();
+      if (ro is RenderBox && ro.attached && ro.hasSize) {
+        final targetCenter = ro.localToGlobal(
+          Offset(17.0, ro.size.height * 0.5),
+        );
+        ReactionAnimationBus.launchFlyingEmoji(
+          context: context,
+          from: origin,
+          to: targetCenter,
+          emoji: item.emoji,
+          customMeta: widget.customMeta?[item.emoji],
+          onLanded: () {
+            if (!mounted) return;
+            setState(() => item.hideIconDuringFlight = false);
+            _triggerPillReactionEffect(item);
+          },
+        );
+      } else {
+        setState(() => item.hideIconDuringFlight = false);
+        _triggerPillReactionEffect(item);
+      }
+    });
+  }
+
+  /// Plays spring bounce + 1-cycle cached Lottie animated emoji playback when
+  /// available in [EmojiEffectCacheService] (without synthetic Flutter particles).
+  void _triggerPillReactionEffect(_ReactionItemEntry item) {
+    if (!mounted || item.isExiting) return;
+    item.bounceController.forward(from: 0.0);
+
+    if (item.emoji.startsWith('custom:')) return;
+
+    final cachedComp =
+        EmojiEffectCacheService.instance.getCachedAnimatedEmojiSync(item.emoji);
+    if (cachedComp != null) {
+      _playSingleLottieCycle(item, cachedComp);
+    } else if (EmojiEffectCacheService.instance.hasAnimatedEmoji(item.emoji)) {
+      // Warm cache quietly in background for subsequent toggles (no fallback particles).
+      EmojiEffectCacheService.instance.prefetchAnimatedEmoji(item.emoji);
+    }
+  }
+
+  void _playSingleLottieCycle(
+    _ReactionItemEntry item,
+    LottieComposition composition,
+  ) {
+    if (!mounted || item.isExiting) return;
+    item.lottieController?.dispose();
+    final duration = composition.duration > Duration.zero
+        ? composition.duration
+        : const Duration(milliseconds: 900);
+    final controller = AnimationController(
+      vsync: this,
+      duration: duration,
+    );
+    item.activeLottie = composition;
+    item.lottieController = controller;
+    setState(() {});
+
+    controller.addStatusListener((status) {
+      if (status == AnimationStatus.completed ||
+          status == AnimationStatus.dismissed) {
+        if (!mounted) return;
+        if (item.lottieController == controller) {
+          setState(() {
+            item.activeLottie = null;
+            item.lottieController = null;
+          });
+          controller.dispose();
+        }
+      }
+    });
+    controller.forward(from: 0.0);
   }
 
   @override
   void dispose() {
     for (final item in _items) {
-      item.controller.dispose();
+      item.dispose();
     }
     super.dispose();
   }
 
+  ({Color bg, Color text, Color? border}) _resolvePillColors(
+    BuildContext context, {
+    required bool isMine,
+  }) {
+    final theme = Theme.of(context);
+    final themeExt = theme.extension<TheavThemeExtension>();
+    final bool isDark = theme.brightness == Brightness.dark;
+    final Color primary = themeExt?.palette.primary ?? theme.colorScheme.primary;
+    final Color onPrimary =
+        themeExt?.palette.onPrimary ?? theme.colorScheme.onPrimary;
+
+    switch (widget.surfaceContext) {
+      case ReactionSurfaceContext.insideOutgoing:
+        final Color onBubble = widget.onBubbleColor ??
+            themeExt?.palette.chatBubbleOutgoingText ??
+            onPrimary;
+        final Color bubbleBase = widget.bubbleBaseColor ??
+            themeExt?.palette.chatBubbleOutgoing ??
+            primary;
+        if (isMine) {
+          // High-contrast crisp light/inverted pill over outgoing gradient/fill
+          return (
+            bg: onBubble.withValues(alpha: 0.94),
+            text: bubbleBase.withValues(alpha: 1.0),
+            border: null,
+          );
+        }
+        return (
+          bg: onBubble.withValues(alpha: 0.17),
+          text: onBubble.withValues(alpha: 0.94),
+          border: null,
+        );
+
+      case ReactionSurfaceContext.insideIncoming:
+      case ReactionSurfaceContext.insideChannelCard:
+        final Color onBubble = widget.onBubbleColor ??
+            themeExt?.palette.chatBubbleIncomingText ??
+            theme.colorScheme.onSurface;
+        if (isMine) {
+          return (
+            bg: primary,
+            text: onPrimary,
+            border: null,
+          );
+        }
+        return (
+          bg: isDark
+              ? Colors.white.withValues(alpha: 0.09)
+              : primary.withValues(alpha: 0.10),
+          text: isDark
+              ? onBubble.withValues(alpha: 0.88)
+              : primary.withValues(alpha: 0.92),
+          border: null,
+        );
+
+      case ReactionSurfaceContext.outsideMedia:
+        if (isMine) {
+          return (
+            bg: primary,
+            text: onPrimary,
+            border: null,
+          );
+        }
+        return (
+          bg: Colors.black.withValues(alpha: isDark ? 0.56 : 0.46),
+          text: Colors.white.withValues(alpha: 0.94),
+          border: Colors.white.withValues(alpha: 0.14),
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_items.isEmpty) return const SizedBox.shrink();
+    final bool hasAny = _items.isNotEmpty;
+    if (!hasAny && widget.trailingMetadata == null) {
+      return const SizedBox.shrink();
+    }
 
-    return Wrap(
-      spacing: 4,
-      runSpacing: 4,
-      children: _items.map((item) {
-        return KeyedSubtree(
-          key: ValueKey(item.emoji),
-          child: AnimatedBuilder(
-            animation: item.controller,
-            builder: (context, child) {
-              if (item.controller.value == 0 && item.isExiting) {
-                return const SizedBox.shrink();
-              }
-              return SizeTransition(
-                sizeFactor: CurvedAnimation(
-                  parent: item.controller,
-                  curve: Curves.easeInOutCubic,
-                ),
-                axis: Axis.horizontal,
-                axisAlignment: -1.0, // раскрывается слева направо, сжимается влево
-                child: ScaleTransition(
-                  scale: CurvedAnimation(
-                    parent: item.controller,
-                    curve: Curves.easeOutBack,
-                  ),
-                  child: FadeTransition(
-                    opacity: CurvedAnimation(
-                      parent: item.controller,
-                      curve: Curves.easeIn,
+    final int totalReactors =
+        _items.fold<int>(0, (acc, it) => acc + (it.isExiting ? 0 : it.count));
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      alignment: widget.wrapEnd ? Alignment.topRight : Alignment.topLeft,
+      child: !hasAny
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: widget.padding,
+              child: Wrap(
+                spacing: 5,
+                runSpacing: 5,
+                alignment:
+                    widget.wrapEnd ? WrapAlignment.end : WrapAlignment.start,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final item in _items)
+                    KeyedSubtree(
+                      key: ValueKey(item.emoji),
+                      child: AnimatedBuilder(
+                        animation: Listenable.merge([
+                          item.enterController,
+                          item.bounceController,
+                        ]),
+                        builder: (context, child) {
+                          return SizeTransition(
+                            sizeFactor: item.sizeAnimation,
+                            axis: Axis.horizontal,
+                            alignment: Alignment.centerLeft,
+                            child: FadeTransition(
+                              opacity: item.opacityAnimation,
+                              child: ScaleTransition(
+                                scale: item.scaleAnimation,
+                                child: Transform.scale(
+                                  scale: item.bounceAnimation.value,
+                                  child: child,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                        child: _buildBadge(context, item, totalReactors),
+                      ),
                     ),
-                    child: child,
-                  ),
-                ),
-              );
-            },
-            child: _buildBadge(item),
-          ),
-        );
-      }).toList(),
+                  if (widget.trailingMetadata != null) widget.trailingMetadata!,
+                ],
+              ),
+            ),
     );
   }
 
-  Widget _buildBadge(_ReactionItemEntry item) {
-    final theme = Theme.of(context);
-    final themeExt = theme.extension<TheavThemeExtension>();
-    final p = themeExt?.palette;
-    final colorScheme = theme.colorScheme;
-    final isMine = item.isMine;
+  Widget _buildEmojiIcon(_ReactionItemEntry item) {
+    if (item.hideIconDuringFlight) {
+      return const SizedBox(width: 18, height: 18);
+    }
 
-    final activeBg = p?.reactionActiveBackground ?? colorScheme.primaryContainer;
-    final inactiveBg = p?.reactionInactiveBackground ?? colorScheme.surfaceContainerHighest;
-    final activeText = p?.reactionActiveText ?? colorScheme.primary;
-    final inactiveText = p?.subtext ?? (theme.brightness == Brightness.dark ? Colors.white60 : Colors.grey[600]!);
-
-    final isCustom = item.emoji.startsWith('custom:');
-    final customStickerId =
-        isCustom ? item.emoji.substring('custom:'.length).trim() : '';
-
-    return InkWell(
-      onTap: () => widget.onTap?.call(item.emoji),
-      onLongPress: () => _showReactionUsersSheet(context, item),
-      borderRadius: BorderRadius.circular(12),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        decoration: BoxDecoration(
-          color: isMine ? activeBg : inactiveBg,
-          borderRadius: BorderRadius.circular(12),
-          border: isMine
-              ? Border.all(color: activeText, width: 1.2)
-              : null,
+    if (item.activeLottie != null && item.lottieController != null) {
+      return SizedBox(
+        width: 20,
+        height: 20,
+        child: Lottie(
+          composition: item.activeLottie!,
+          controller: item.lottieController!,
+          width: 20,
+          height: 20,
+          fit: BoxFit.contain,
+          renderCache: RenderCache.drawingCommands,
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            isCustom
-                ? InlineCustomEmojiWidget(
-                    customEmojiId: customStickerId,
-                    size: 16,
-                    adaptiveTextColor: isMine ? activeText : inactiveText,
-                  )
-                : EmojiUtils.appleEmoji(item.emoji, size: 14),
-            if (item.count > 1) ...[
-              const SizedBox(width: 3),
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 200),
-                transitionBuilder: (child, anim) =>
-                    ScaleTransition(scale: anim, child: child),
-                child: Text(
-                  '${item.count}',
-                  key: ValueKey<int>(item.count),
+      );
+    }
+
+    final bool isCustom = item.emoji.startsWith('custom:');
+    if (isCustom) {
+      final meta = widget.customMeta?[item.emoji];
+      return SizedBox(
+        width: 18,
+        height: 18,
+        child: Center(
+          child: InlineCustomEmojiWidget(
+            customEmojiId: item.emoji.substring(7),
+            directUrl: meta?.url,
+            directFormat: meta?.format,
+            size: 18,
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      width: 18,
+      height: 18,
+      child: Center(child: EmojiUtils.appleEmoji(item.emoji, size: 17)),
+    );
+  }
+
+  Widget _buildBadge(
+    BuildContext context,
+    _ReactionItemEntry item,
+    int totalReactors,
+  ) {
+    final colors = _resolvePillColors(context, isMine: item.isMine);
+    final List<ReactionUser> users =
+        widget.reactionUsers?[item.emoji] ?? const <ReactionUser>[];
+    final bool showMiniAvatars = widget.showAvatars &&
+        users.isNotEmpty &&
+        item.count <= 3 &&
+        totalReactors <= 5;
+    final bool showCounter = !showMiniAvatars &&
+        (item.count > 1 ||
+            widget.surfaceContext == ReactionSurfaceContext.insideChannelCard ||
+            !widget.showAvatars);
+
+    return Material(
+      key: item.pillKey,
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: widget.onTap != null
+            ? () {
+                if (item.isMine) {
+                  HapticUtils.selection();
+                } else {
+                  HapticUtils.tap();
+                  ReactionRecentsService.instance.recordReaction(item.emoji);
+                }
+                widget.onTap!(item.emoji);
+              }
+            : null,
+        onLongPress: () {
+          HapticUtils.selection();
+          MessageReactionsRow.showReactorsSheet(
+            context,
+            reactions: widget.reactions,
+            reactionUsers: widget.reactionUsers,
+            customMeta: widget.customMeta,
+            initialEmoji: item.emoji,
+            chatId: widget.chatId,
+            messageId: widget.messageId,
+            onUserTap: widget.onUserTap,
+          );
+        },
+        borderRadius: BorderRadius.circular(14),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          height: 28,
+          padding: EdgeInsets.only(
+            left: 8,
+            right: showMiniAvatars ? 6 : (showCounter ? 9 : 8),
+          ),
+          decoration: BoxDecoration(
+            color: colors.bg,
+            borderRadius: BorderRadius.circular(14),
+            border: colors.border != null
+                ? Border.all(color: colors.border!, width: 0.6)
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _buildEmojiIcon(item),
+              if (showMiniAvatars) ...[
+                const SizedBox(width: 5),
+                TheavAvatarStack(
+                  users: users.map((u) => u.toJson()).toList(growable: false),
+                  maxCount: 3,
+                  size: 17.0,
+                  gap: 1.5,
+                ),
+              ] else if (showCounter) ...[
+                const SizedBox(width: 4),
+                _ReactionOdometerCount(
+                  count: item.count,
+                  previousCount: item.prevCount,
                   style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: isMine ? activeText : inactiveText,
+                    fontSize: 12,
+                    fontWeight: item.isMine ? FontWeight.w700 : FontWeight.w600,
+                    color: colors.text,
+                    height: 1.1,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Vertical odometer digit roll for reaction counters: slides upward when the
+/// count increases and downward when it decreases.
+class _ReactionOdometerCount extends StatelessWidget {
+  final int count;
+  final int previousCount;
+  final TextStyle style;
+
+  const _ReactionOdometerCount({
+    required this.count,
+    required this.previousCount,
+    required this.style,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isIncreasing = count >= previousCount;
+    final String label = MessageReactionsRow.formatCount(count);
+    return ClipRect(
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, animation) {
+          final isIncoming = child.key == ValueKey<String>(label);
+          final double beginY = isIncoming
+              ? (isIncreasing ? 0.65 : -0.65)
+              : (isIncreasing ? -0.65 : 0.65);
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: Offset(0, beginY),
+              end: Offset.zero,
+            ).animate(animation),
+            child: FadeTransition(
+              opacity: animation,
+              child: child,
+            ),
+          );
+        },
+        child: Text(
+          label,
+          key: ValueKey<String>(label),
+          style: style,
+        ),
+      ),
+    );
+  }
+}
+
+/// Interactive Telegram-style bottom sheet showing who reacted to a message,
+/// with emoji filter tabs and lazy fallback fetch from `/reactions`.
+class _ReactorsBottomSheet extends StatefulWidget {
+  final Map<String, int> reactions;
+  final Map<String, List<ReactionUser>> initialUsers;
+  final Map<String, ReactionCustomMeta> customMeta;
+  final String? initialEmoji;
+  final String? chatId;
+  final String? messageId;
+  final ValueChanged<String>? onUserTap;
+
+  const _ReactorsBottomSheet({
+    required this.reactions,
+    required this.initialUsers,
+    required this.customMeta,
+    this.initialEmoji,
+    this.chatId,
+    this.messageId,
+    this.onUserTap,
+  });
+
+  @override
+  State<_ReactorsBottomSheet> createState() => _ReactorsBottomSheetState();
+}
+
+class _ReactorsBottomSheetState extends State<_ReactorsBottomSheet> {
+  late Map<String, List<ReactionUser>> _usersByEmoji;
+  late Map<String, ReactionCustomMeta> _customMeta;
+  String? _selectedEmoji; // null == All
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _usersByEmoji = {
+      for (final e in widget.initialUsers.entries)
+        e.key: List<ReactionUser>.from(e.value),
+    };
+    _customMeta = Map<String, ReactionCustomMeta>.from(widget.customMeta);
+    _selectedEmoji = widget.initialEmoji;
+    if (_usersByEmoji.isEmpty &&
+        widget.chatId != null &&
+        widget.chatId!.isNotEmpty &&
+        widget.messageId != null &&
+        widget.messageId!.isNotEmpty) {
+      _fetchFreshReactors();
+    }
+  }
+
+  Future<void> _fetchFreshReactors() async {
+    setState(() => _loading = true);
+    try {
+      final res = await ChatService.getReactions(
+        chatId: widget.chatId!,
+        messageId: widget.messageId!,
+      );
+      final parsed = ParsedMessageReactions.parse(res['reactions']);
+      if (!mounted) return;
+      setState(() {
+        _usersByEmoji = {
+          for (final e in parsed.users.entries)
+            e.key: e.value.map((u) => u.withResolvedContact()).toList(),
+        };
+        _customMeta.addAll(parsed.customMeta);
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  List<(ReactionUser user, String emoji)> _filteredRows() {
+    final rows = <(ReactionUser, String)>[];
+    if (_selectedEmoji != null) {
+      for (final u in _usersByEmoji[_selectedEmoji!] ?? const <ReactionUser>[]) {
+        rows.add((u, _selectedEmoji!));
+      }
+      return rows;
+    }
+    for (final emoji in widget.reactions.keys) {
+      for (final u in _usersByEmoji[emoji] ?? const <ReactionUser>[]) {
+        rows.add((u, emoji));
+      }
+    }
+    return rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final emojis = widget.reactions.entries.where((e) => e.value > 0).toList();
+    final totalCount = emojis.fold<int>(0, (acc, e) => acc + e.value);
+    final rows = _filteredRows();
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.56,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
               ),
+              Text(
+                'Реакции ($totalCount)',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (emojis.length > 1) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 32,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      _buildFilterChip(
+                        theme: theme,
+                        selected: _selectedEmoji == null,
+                        label: 'Все $totalCount',
+                        emoji: null,
+                        onTap: () => setState(() => _selectedEmoji = null),
+                      ),
+                      const SizedBox(width: 6),
+                      for (final entry in emojis) ...[
+                        _buildFilterChip(
+                          theme: theme,
+                          selected: _selectedEmoji == entry.key,
+                          label: '${entry.value}',
+                          emoji: entry.key,
+                          onTap: () => setState(() => _selectedEmoji = entry.key),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: Center(child: CircularProgressIndicator(strokeWidth: 2.2)),
+                )
+              else if (rows.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Text(
+                    'Нет данных об участниках',
+                    style: TextStyle(
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+                    ),
+                  ),
+                )
+              else
+                Flexible(
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: ContactsService.revisionNotifier,
+                    builder: (context, _, __) {
+                      return ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: rows.length,
+                        separatorBuilder: (_, __) => Divider(
+                          height: 1,
+                          indent: 52,
+                          color: theme.colorScheme.onSurface
+                              .withValues(alpha: 0.08),
+                        ),
+                        itemBuilder: (context, idx) {
+                          final (user, emoji) = rows[idx];
+                          final name = user.userId.isNotEmpty
+                              ? ContactsService.resolvePeerName(
+                                  user.userId,
+                                  user.displayName,
+                                )
+                              : user.displayName;
+                          final avatar = user.userId.isNotEmpty
+                              ? ContactsService.resolvePeerAvatarUrl(
+                                  user.userId,
+                                  user.avatarUrl,
+                                )
+                              : user.avatarUrl;
+                          final isCustom = emoji.startsWith('custom:');
+                          final meta = _customMeta[emoji];
+                          return ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            leading: AvatarWithStatus(
+                              userId: user.userId.isNotEmpty ? user.userId : null,
+                              avatarUrl: avatar,
+                              name: name,
+                              radius: 18,
+                              isOnline: false,
+                              resolveContactOverride: false,
+                            ),
+                            title: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w500,
+                                fontSize: 14.5,
+                              ),
+                            ),
+                            trailing: isCustom
+                                ? InlineCustomEmojiWidget(
+                                    customEmojiId: emoji.substring(7),
+                                    directUrl: meta?.url,
+                                    directFormat: meta?.format,
+                                    size: 20,
+                                  )
+                                : EmojiUtils.appleEmoji(emoji, size: 20),
+                            onTap: (widget.onUserTap != null &&
+                                    user.userId.isNotEmpty)
+                                ? () {
+                                    Navigator.of(context).pop();
+                                    widget.onUserTap!(user.userId);
+                                  }
+                                : null,
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
             ],
-          ],
+          ),
         ),
       ),
     );
   }
 
-  void _showReactionUsersSheet(BuildContext context, _ReactionItemEntry item) {
-    HapticFeedback.selectionClick();
-    final users = widget.reactionUsers?[item.emoji] ?? const [];
-    final isCustom = item.emoji.startsWith('custom:');
-    final customId = isCustom ? item.emoji.substring('custom:'.length) : '';
-
-    showTheavModalSheet<void>(
-      context: context,
-      title: 'Реакции: ${item.count}',
-      trailing: isCustom
-          ? InlineCustomEmojiWidget(customEmojiId: customId, size: 22)
-          : EmojiUtils.appleEmoji(item.emoji, size: 22),
-      showCloseButton: true,
-      padding: const EdgeInsets.fromLTRB(0, 10, 0, 20),
-      builder: (ctx) {
-        final palette = ctx.theav;
-        if (users.isEmpty) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-            child: Text(
-              'Нет данных об участниках',
-              style: TextStyle(fontSize: 14, color: palette.subtext),
-            ),
-          );
-        }
-        return ValueListenableBuilder<int>(
-          valueListenable: ContactsService.revisionNotifier,
-          builder: (_, __, ___) {
-            return SingleChildScrollView(
-              child: TheavInsetGroup(
-                children: [
-                  for (final u in users.take(25))
-                    () {
-                      final uid =
-                          (u['user_id'] ?? u['id'] ?? '').toString().trim();
-                      final isBot = u['is_bot'] == true || u['is_bot'] == 1;
-                      final rawName = (u['display_name'] ??
-                              u['username'] ??
-                              'Пользователь')
-                          .toString();
-                      final name = ContactsService.resolvePeerName(
-                        uid,
-                        rawName,
-                        isBot: isBot,
-                      );
-                      final rawAvatar = u['avatar_url']?.toString();
-                      final avatarUrl = ContactsService.resolvePeerAvatarUrl(
-                        uid,
-                        rawAvatar,
-                        isBot: isBot,
-                      );
-                      return TheavListRow(
-                        leading: AvatarWithStatus(
-                          userId: uid.isNotEmpty && uid != '0' ? uid : null,
-                          avatarUrl: avatarUrl,
-                          name: name,
-                          radius: 14,
-                          isOnline: false,
-                          showDecoration: false,
-                          resolveContactOverride: false,
-                        ),
-                        title: name,
-                      );
-                    }(),
-                ],
+  Widget _buildFilterChip({
+    required ThemeData theme,
+    required bool selected,
+    required String label,
+    required String? emoji,
+    required VoidCallback onTap,
+  }) {
+    final bg = selected
+        ? theme.colorScheme.primary
+        : theme.colorScheme.onSurface.withValues(alpha: 0.08);
+    final fg = selected
+        ? theme.colorScheme.onPrimary
+        : theme.colorScheme.onSurface.withValues(alpha: 0.85);
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (emoji != null) ...[
+                emoji.startsWith('custom:')
+                    ? InlineCustomEmojiWidget(
+                        customEmojiId: emoji.substring(7),
+                        directUrl: _customMeta[emoji]?.url,
+                        directFormat: _customMeta[emoji]?.format,
+                        size: 16,
+                      )
+                    : EmojiUtils.appleEmoji(emoji, size: 16),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
               ),
-            );
-          },
-        );
-      },
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

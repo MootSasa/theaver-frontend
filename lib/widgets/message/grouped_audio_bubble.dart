@@ -11,6 +11,7 @@ import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
 import '../../services/media_playback_coordinator.dart';
 import '../chat/reactions_panel.dart';
+import '../theme/viewport_gradient_box.dart';
 import '../tiling/tile_viewport_scope.dart';
 import 'audio_message_widget.dart';
 import 'bubble_tail_painter.dart';
@@ -36,6 +37,8 @@ class GroupedAudioBubble extends StatelessWidget {
   final Widget? replyOrForwardWidget;
   final Map<String, int>? reactions;
   final Set<String>? myReactions;
+  final Map<String, List<ReactionUser>>? reactionUsers;
+  final Map<String, ReactionCustomMeta>? reactionCustomMeta;
   final ValueChanged<String>? onReactionTap;
   final bool hasAvatarGutter;
   final String Function(String)? formatTime;
@@ -69,6 +72,8 @@ class GroupedAudioBubble extends StatelessWidget {
     this.replyOrForwardWidget,
     this.reactions,
     this.myReactions,
+    this.reactionUsers,
+    this.reactionCustomMeta,
     this.onReactionTap,
     this.hasAvatarGutter = false,
     this.formatTime,
@@ -198,7 +203,7 @@ class GroupedAudioBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final screenWidth = TileViewportScope.widthOf(context) -
         (hasAvatarGutter ? GroupMessageAvatarRow.gutterWidth : 0.0);
-    final double minWidth = math.min(240.0, math.max(210.0, screenWidth - 16.0));
+    final double minWidth = math.min(240.0, math.max(210.0, screenWidth - 20.0));
     final double bubbleWidth = (overrideWidth != null && overrideWidth! > 0)
         ? overrideWidth!
         : (screenWidth * 0.78).clamp(minWidth, 360.0);
@@ -213,19 +218,12 @@ class GroupedAudioBubble extends StatelessWidget {
         (highlightItemId != null &&
             album.items.any((it) => it.id == highlightItemId));
 
-    final Color bubbleColor = isChannelCard
-        ? Colors.transparent
-        : (shouldHighlight
-            ? (isMe
-                ? (themeExt?.palette.chatBubbleOutgoingSelected ??
-                    theme.colorScheme.primary)
-                : (themeExt?.palette.chatBubbleIncomingSelected ??
-                    theme.colorScheme.secondaryContainer))
-            : (isMe
-                ? (themeExt?.palette.chatBubbleOutgoing ??
-                    theme.colorScheme.primary)
-                : (themeExt?.palette.chatBubbleIncoming ??
-                    theme.colorScheme.secondaryContainer)));
+    final BubbleSurfaceStyle surfaceStyle = BubbleSurfaceStyle.resolve(
+      theme: theme,
+      themeExt: themeExt,
+      isMe: isMe,
+      isHighlighted: shouldHighlight,
+    );
     final Color onBubbleColor = isChannelCard
         ? (themeExt?.palette.onSurface ?? theme.colorScheme.onSurface)
         : (isMe
@@ -252,96 +250,153 @@ class GroupedAudioBubble extends StatelessWidget {
                 isFirstInCluster: isFirstInCluster,
                 isLastInCluster: isLastInCluster,
                 outerRadius: baseBubbleRadius,
-                innerRadius: 6.0,
+                innerRadius: 5.0,
                 tailCornerRadius: 4.0,
                 hasTail: showTail,
               ));
 
     final bool usePerRowSelection =
         isSelectionMode && onToggleItemSelect != null && !isChannelCard;
+    final primaryMsg = album.primaryMessage;
+    final bool isEdited = primaryMsg.isEdited;
+    final String? effectId = primaryMsg.effectId;
+    final bool hasEffect = effectId != null && effectId.isNotEmpty;
+    final Map<String, int> effectiveReactions =
+        reactions ?? primaryMsg.reactions;
+    final Set<String> effectiveMyReactions =
+        myReactions ?? primaryMsg.myReactions;
+    final Map<String, List<ReactionUser>> effectiveReactionUsers =
+        reactionUsers ?? primaryMsg.reactionUsers;
+    final Map<String, ReactionCustomMeta> effectiveReactionMeta =
+        reactionCustomMeta ?? primaryMsg.reactionCustomMeta;
+    final bool showReactionAvatars =
+        chatType != 'channel' && !primaryMsg.isMirroredChannelPost;
+
+    final Widget innerColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showSender)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              10,
+              6,
+              10,
+              showReplyOrForward ? 2 : 2,
+            ),
+            child: resolvedHeaderWidget ?? _buildFallbackSenderName(theme),
+          ),
+        if (showReplyOrForward)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              8,
+              showSender ? 2 : 6,
+              8,
+              4,
+            ),
+            child: replyOrForwardWidget!,
+          ),
+        for (int i = 0; i < album.items.length; i++) ...[
+          if (i > 0)
+            Divider(
+              height: 1,
+              thickness: 0.6,
+              indent: 64,
+              endIndent: 12,
+              color: onBubbleColor.withValues(alpha: 0.14),
+            ),
+          _buildTrackRow(context, i, usePerRowSelection),
+        ],
+        if (!isChannelCard && album.hasCaption)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+            child: MetaData(
+              metaData: 'message_selectable_content',
+              child: TextMessageWidget(
+                text: album.caption!,
+                entities: album.entities,
+                isMe: isMe,
+                style: TextStyle(color: onBubbleColor, fontSize: 15),
+                onMentionTap: onMentionTap,
+                onCommandTap: onCommandTap,
+                onHashtagTap: onHashtagTap,
+              ),
+            ),
+          ),
+        if (!isChannelCard)
+          MessageReactionsRow(
+            messageId: primaryMsg.id,
+            chatId: primaryMsg.chatId,
+            reactions: effectiveReactions,
+            myReactions: effectiveMyReactions,
+            reactionUsers: effectiveReactionUsers,
+            customMeta: effectiveReactionMeta,
+            surfaceContext: isMe
+                ? ReactionSurfaceContext.insideOutgoing
+                : ReactionSurfaceContext.insideIncoming,
+            bubbleBaseColor: surfaceStyle.backgroundColor,
+            onBubbleColor: onBubbleColor,
+            showAvatars: showReactionAvatars,
+            padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+            onTap: onReactionTap,
+          ),
+        if (!isChannelCard && !suppressFooter)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (hasEffect) ...[
+                  Icon(
+                    Icons.auto_awesome,
+                    size: 11,
+                    color: onBubbleColor.withValues(alpha: 0.7),
+                  ),
+                  const SizedBox(width: 3),
+                ],
+                if (isEdited) ...[
+                  Text(
+                    'изм.',
+                    style: TextStyle(
+                      color: onBubbleColor.withValues(alpha: 0.65),
+                      fontSize: 10.5,
+                      fontStyle: FontStyle.italic,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Text(
+                  _getTimeString(),
+                  style: TextStyle(
+                    color: onBubbleColor.withValues(alpha: 0.7),
+                    fontSize: 11,
+                  ),
+                ),
+                if (isMe) ...[
+                  const SizedBox(width: 4),
+                  _buildStatusIcon(color: onBubbleColor),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
 
     final Widget bubbleBox = MetaData(
       metaData: 'message_bubble_box',
-      child: Container(
+      child: SizedBox(
         width: bubbleWidth,
-        decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: effectiveBorderRadius,
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (showSender)
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  10,
-                  6,
-                  10,
-                  showReplyOrForward ? 2 : 2,
-                ),
-                child: resolvedHeaderWidget ?? _buildFallbackSenderName(theme),
+        child: isChannelCard
+            ? innerColumn
+            : ViewportGradientBox(
+                borderRadius: effectiveBorderRadius,
+                gradientColors: surfaceStyle.gradientColors,
+                solidColor: surfaceStyle.backgroundColor,
+                overlayTintColor: surfaceStyle.selectionOverlayTint,
+                hasTail: showTail,
+                isMe: isMe,
+                child: innerColumn,
               ),
-            if (showReplyOrForward)
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  8,
-                  showSender ? 2 : 6,
-                  8,
-                  4,
-                ),
-                child: replyOrForwardWidget!,
-              ),
-            for (int i = 0; i < album.items.length; i++) ...[
-              if (i > 0)
-                Divider(
-                  height: 1,
-                  thickness: 0.6,
-                  indent: 64,
-                  endIndent: 12,
-                  color: onBubbleColor.withValues(alpha: 0.14),
-                ),
-              _buildTrackRow(context, i, usePerRowSelection),
-            ],
-            if (!isChannelCard && album.hasCaption)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
-                child: MetaData(
-                  metaData: 'message_selectable_content',
-                  child: TextMessageWidget(
-                    text: album.caption!,
-                    entities: album.entities,
-                    isMe: isMe,
-                    style: TextStyle(color: onBubbleColor, fontSize: 15),
-                    onMentionTap: onMentionTap,
-                    onCommandTap: onCommandTap,
-                    onHashtagTap: onHashtagTap,
-                  ),
-                ),
-              ),
-            if (!isChannelCard && !suppressFooter)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Text(
-                      _getTimeString(),
-                      style: TextStyle(
-                        color: onBubbleColor.withValues(alpha: 0.7),
-                        fontSize: 11,
-                      ),
-                    ),
-                    if (isMe) ...[
-                      const SizedBox(width: 4),
-                      _buildStatusIcon(color: onBubbleColor),
-                    ],
-                  ],
-                ),
-              ),
-          ],
-        ),
       ),
     );
 
@@ -350,38 +405,15 @@ class GroupedAudioBubble extends StatelessWidget {
         : EdgeInsets.only(
             top: isFirstInCluster ? 4.0 : 2.0,
             bottom: isLastInCluster ? 4.0 : 2.0,
-            left: hasAvatarGutter ? 0.0 : 8.0,
-            right: 8.0,
+            left: hasAvatarGutter ? 0.0 : 10.0,
+            right: 10.0,
           );
 
     final Widget bubbleContent = Padding(
       padding: effectiveMargin,
-      child: showTail
-          ? Stack(
-              clipBehavior: Clip.none,
-              children: [
-                bubbleBox,
-                Positioned(
-                  right: isMe ? -BubbleTailPainter.horizontalOutset : null,
-                  left: isMe ? null : -BubbleTailPainter.horizontalOutset,
-                  bottom: 0.0,
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      size: BubbleTailPainter.defaultSize,
-                      painter: BubbleTailPainter(
-                        color: bubbleColor,
-                        isMe: isMe,
-                        cornerRadius: math.min(baseBubbleRadius, 4.0),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : bubbleBox,
+      child: bubbleBox,
     );
 
-    final primaryMsg = album.primaryMessage;
     final String interactiveKey =
         (primaryMsg.localId != null && primaryMsg.localId!.isNotEmpty)
             ? primaryMsg.localId!
@@ -396,42 +428,9 @@ class GroupedAudioBubble extends StatelessWidget {
       );
     }
 
-    final Map<String, int> effectiveReactions =
-        reactions ?? primaryMsg.reactions;
-    final Set<String> effectiveMyReactions =
-        myReactions ?? primaryMsg.myReactions;
-    final bool hasReactions = effectiveReactions.isNotEmpty;
-
-    final Widget withReactions = hasReactions
-        ? Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment:
-                isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-            children: [
-              bubbleContent,
-              Padding(
-                padding: EdgeInsets.only(
-                  top: 2.0,
-                  bottom: 2.0,
-                  left: hasAvatarGutter ? 4.0 : 12.0,
-                  right: 12.0,
-                ),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: bubbleWidth),
-                  child: MessageReactionsRow(
-                    reactions: effectiveReactions,
-                    myReactions: effectiveMyReactions,
-                    onTap: onReactionTap,
-                  ),
-                ),
-              ),
-            ],
-          )
-        : bubbleContent;
-
     final Widget aligned = Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-      child: withReactions,
+      child: bubbleContent,
     );
 
     final Color rowHighlightColor = themeExt?.palette.messageSelectionOverlay ??
@@ -446,9 +445,11 @@ class GroupedAudioBubble extends StatelessWidget {
             padding: const EdgeInsets.only(left: 10.0, right: 2.0),
             child: MessageSelectionCheckbox(isSelected: isSelected),
           ),
-          Expanded(child: aligned),
+          Expanded(child: IgnorePointer(child: aligned)),
         ],
       );
+    } else if (isSelectionMode && !usePerRowSelection) {
+      rowContent = IgnorePointer(child: aligned);
     }
 
     return MessageInteractiveScope(

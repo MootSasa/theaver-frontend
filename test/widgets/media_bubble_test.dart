@@ -173,7 +173,7 @@ void main() {
 
       expect(find.text('annual_report.pdf'), findsOneWidget);
       expect(find.text('2.50 MB'), findsOneWidget);
-      expect(find.byType(iconoir.Page), findsOneWidget);
+      expect(find.text('PDF'), findsOneWidget);
       expect(find.byType(iconoir.Download), findsOneWidget);
     });
   });

@@ -16,11 +16,23 @@ import '../user/emoji_status_badge.dart';
 import 'media_album_widget.dart' show MediaAlbumWidget;
 import 'message_bubble.dart';
 
+/// Whether [message] renders as a floating bubble-less item (sticker, round
+/// video note, GIF/animation, dice) that should not merge visually into a
+/// contiguous text/media bubble stack.
+bool isFloatingBubblelessMessage(Message message) {
+  if (message.isRound) return true;
+  final t = message.messageType.trim().toLowerCase();
+  return t == 'sticker' || t == 'dice' || t == 'gif' || t == 'animation';
+}
+
 /// Whether two adjacent messages belong to the same continuous sender visual cluster
-/// (non-system, matching sender / anonymous admin / send-as channel persona & admin title,
-/// same local calendar day, within 5 minutes).
+/// (non-system, non-floating, matching sender / anonymous admin / send-as channel
+/// persona & admin title, same local calendar day, within 5 minutes).
 bool areMessagesInSameSenderCluster(Message a, Message b) {
   if (a.messageType == 'system' || b.messageType == 'system') return false;
+  if (isFloatingBubblelessMessage(a) || isFloatingBubblelessMessage(b)) {
+    return false;
+  }
   final senderChatA = (a.senderChatId ?? '').trim();
   final senderChatB = (b.senderChatId ?? '').trim();
   if (senderChatA != senderChatB) return false;
@@ -56,15 +68,17 @@ bool isFirstInSenderCluster({
   Message? olderNeighbor,
 }) {
   if (olderNeighbor == null) return true;
+  if (olderNeighbor.inlineKeyboard.isNotEmpty) return true;
   return !areMessagesInSameSenderCluster(olderNeighbor, current);
 }
 
-/// Returns true if [current] ends a sender cluster (its 34dp avatar should show beside the bottom edge).
+/// Returns true if [current] ends a sender cluster (its 34dp avatar & tail should show).
 bool isLastInSenderCluster({
   required Message current,
   Message? newerNeighbor,
 }) {
   if (newerNeighbor == null) return true;
+  if (current.inlineKeyboard.isNotEmpty) return true;
   return !areMessagesInSameSenderCluster(current, newerNeighbor);
 }
 
@@ -629,7 +643,7 @@ class GroupMessageAvatarRow extends StatelessWidget {
     this.isBot = false,
   });
 
-  static const double gutterWidth = 40.0;
+  static const double gutterWidth = 52.0;
 
   @override
   Widget build(BuildContext context) {
@@ -726,13 +740,46 @@ class GroupMessageAvatarRow extends StatelessWidget {
       );
     }
 
+    // Keep avatar aligned with the bottom of the message bubble itself even when
+    // external inline buttons or external reactions (on bubble-less items) sit
+    // underneath the bubble.
+    double avatarBottomPadding = 4.0;
+    if (wrappedMessage != null && wrappedMessage.inlineKeyboard.isNotEmpty) {
+      final rows = wrappedMessage.inlineKeyboard.length;
+      avatarBottomPadding += rows * 40.0 + math.max(0, rows - 1) * 4.0 + 4.0;
+    }
+    if (child is MessageBubble) {
+      final mb = child as MessageBubble;
+      final bool isFloatingMsg = isFloatingBubblelessMessage(mb.message) ||
+          ((mb.message.messageType == 'image' ||
+                  mb.message.messageType == 'video') &&
+              mb.message.content.trim().isEmpty &&
+              mb.message.replyToMessageId == null &&
+              mb.senderHeaderWidget == null);
+      final hasExtReactions = isFloatingMsg &&
+          ((mb.reactions != null && mb.reactions!.isNotEmpty) ||
+              mb.message.reactions.isNotEmpty);
+      if (hasExtReactions) {
+        avatarBottomPadding += 34.0;
+      }
+    } else if (child is MediaAlbumWidget) {
+      final ma = child as MediaAlbumWidget;
+      final bool hasExtReactions = ma.album.isVisual &&
+          !ma.album.hasCaption &&
+          ((ma.reactions != null && ma.reactions!.isNotEmpty) ||
+              ma.album.primaryMessage.reactions.isNotEmpty);
+      if (hasExtReactions) {
+        avatarBottomPadding += 34.0;
+      }
+    }
+
     final Widget avatarAndBubble = Padding(
       padding: const EdgeInsets.only(left: 8.0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Padding(
-            padding: const EdgeInsets.only(bottom: 4.0),
+            padding: EdgeInsets.only(bottom: avatarBottomPadding),
             child: SizedBox(
               width: diameter,
               child: showAvatar
@@ -745,13 +792,18 @@ class GroupMessageAvatarRow extends StatelessWidget {
                   : const SizedBox.shrink(),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 10),
           Expanded(child: child),
         ],
       ),
     );
 
-    final Widget rowContent = isSelectionMode
+    // Avoid duplicate selection checkboxes when MediaAlbumWidget handles
+    // per-tile / per-row selection internally.
+    final bool childHandlesPerItemSelection = child is MediaAlbumWidget &&
+        (child as MediaAlbumWidget).onToggleItemSelect != null;
+
+    final Widget rowContent = (isSelectionMode && !childHandlesPerItemSelection)
         ? Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [

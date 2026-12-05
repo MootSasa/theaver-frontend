@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import '../message/bubble_tail_painter.dart';
 
 /// Provides a scoped ancestor [GlobalKey] to anchor viewport gradients
 /// inside custom preview widgets (such as [ChatPreviewCard]).
@@ -107,7 +108,10 @@ class ViewportGradientBox extends StatefulWidget {
   final List<Color>? gradientColors;
   final List<double>? gradientStops;
   final Color? solidColor;
+  final Color? overlayTintColor;
   final BorderRadius borderRadius;
+  final bool hasTail;
+  final bool isMe;
   final GlobalKey? viewportScopeKey;
   final Widget child;
 
@@ -117,7 +121,10 @@ class ViewportGradientBox extends StatefulWidget {
     this.gradientColors,
     this.gradientStops,
     this.solidColor,
+    this.overlayTintColor,
     this.borderRadius = BorderRadius.zero,
+    this.hasTail = false,
+    this.isMe = true,
     this.viewportScopeKey,
   }) : super(key: key);
 
@@ -180,7 +187,7 @@ class _ViewportGradientBoxState extends State<ViewportGradientBox> {
     final pos = _scrollPosition;
     if (pos != null && pos.hasPixels) {
       final pixels = pos.pixels;
-      if (!_lastScrollPixels.isNaN && (pixels - _lastScrollPixels).abs() < 10.0) {
+      if (!_lastScrollPixels.isNaN && (pixels - _lastScrollPixels).abs() < 1.0) {
         return;
       }
       _lastScrollPixels = pixels;
@@ -210,7 +217,10 @@ class _ViewportGradientBoxState extends State<ViewportGradientBox> {
       gradientColors: hasGradient ? widget.gradientColors : null,
       gradientStops: hasGradient ? widget.gradientStops : null,
       solidColor: effectiveSolidColor,
+      overlayTintColor: widget.overlayTintColor,
       borderRadius: widget.borderRadius,
+      hasTail: widget.hasTail,
+      isMe: widget.isMe,
       viewportScopeKey: effectiveScopeKey,
       globalGradientBounds: globalGradientBounds,
       fallbackScreenSize: mediaQuerySize,
@@ -223,7 +233,10 @@ class _RawViewportGradientBox extends SingleChildRenderObjectWidget {
   final List<Color>? gradientColors;
   final List<double>? gradientStops;
   final Color? solidColor;
+  final Color? overlayTintColor;
   final BorderRadius borderRadius;
+  final bool hasTail;
+  final bool isMe;
   final GlobalKey? viewportScopeKey;
   final Rect? globalGradientBounds;
   final Size? fallbackScreenSize;
@@ -234,7 +247,10 @@ class _RawViewportGradientBox extends SingleChildRenderObjectWidget {
     this.gradientColors,
     this.gradientStops,
     this.solidColor,
+    this.overlayTintColor,
     this.borderRadius = BorderRadius.zero,
+    this.hasTail = false,
+    this.isMe = true,
     this.viewportScopeKey,
     this.globalGradientBounds,
     this.fallbackScreenSize,
@@ -246,7 +262,10 @@ class _RawViewportGradientBox extends SingleChildRenderObjectWidget {
       gradientColors: gradientColors,
       gradientStops: gradientStops,
       solidColor: solidColor,
+      overlayTintColor: overlayTintColor,
       borderRadius: borderRadius,
+      hasTail: hasTail,
+      isMe: isMe,
       viewportScopeKey: viewportScopeKey,
       globalGradientBounds: globalGradientBounds,
       fallbackScreenSize: fallbackScreenSize,
@@ -262,7 +281,10 @@ class _RawViewportGradientBox extends SingleChildRenderObjectWidget {
       ..gradientColors = gradientColors
       ..gradientStops = gradientStops
       ..solidColor = solidColor
+      ..overlayTintColor = overlayTintColor
       ..borderRadius = borderRadius
+      ..hasTail = hasTail
+      ..isMe = isMe
       ..viewportScopeKey = viewportScopeKey
       ..globalGradientBounds = globalGradientBounds
       ..fallbackScreenSize = fallbackScreenSize;
@@ -274,13 +296,17 @@ class RenderViewportGradientBox extends RenderProxyBox {
   List<double>? _gradientStops;
   List<double>? _effectiveStops;
   Color? _solidColor;
+  Color? _overlayTintColor;
   BorderRadius _borderRadius;
+  bool _hasTail;
+  bool _isMe;
   GlobalKey? _viewportScopeKey;
   Rect? _globalGradientBounds;
   Size? _fallbackScreenSize;
 
   final Paint _gradientPaint = Paint()..isAntiAlias = true;
   final Paint _solidPaint = Paint()..isAntiAlias = true;
+  final Paint _tintPaint = Paint()..isAntiAlias = true;
 
   RenderBox? _cachedViewportBox;
   RenderSliverPadding? _cachedSliverPadding;
@@ -291,14 +317,20 @@ class RenderViewportGradientBox extends RenderProxyBox {
     List<Color>? gradientColors,
     List<double>? gradientStops,
     Color? solidColor,
+    Color? overlayTintColor,
     BorderRadius borderRadius = BorderRadius.zero,
+    bool hasTail = false,
+    bool isMe = true,
     GlobalKey? viewportScopeKey,
     Rect? globalGradientBounds,
     Size? fallbackScreenSize,
   })  : _gradientColors = gradientColors,
         _gradientStops = gradientStops,
         _solidColor = solidColor,
+        _overlayTintColor = overlayTintColor,
         _borderRadius = borderRadius,
+        _hasTail = hasTail,
+        _isMe = isMe,
         _viewportScopeKey = viewportScopeKey,
         _globalGradientBounds = globalGradientBounds,
         _fallbackScreenSize = fallbackScreenSize,
@@ -387,10 +419,31 @@ class RenderViewportGradientBox extends RenderProxyBox {
     markNeedsPaint();
   }
 
+  Color? get overlayTintColor => _overlayTintColor;
+  set overlayTintColor(Color? val) {
+    if (_overlayTintColor == val) return;
+    _overlayTintColor = val;
+    markNeedsPaint();
+  }
+
   BorderRadius get borderRadius => _borderRadius;
   set borderRadius(BorderRadius val) {
     if (_borderRadius == val) return;
     _borderRadius = val;
+    markNeedsPaint();
+  }
+
+  bool get hasTail => _hasTail;
+  set hasTail(bool val) {
+    if (_hasTail == val) return;
+    _hasTail = val;
+    markNeedsPaint();
+  }
+
+  bool get isMe => _isMe;
+  set isMe(bool val) {
+    if (_isMe == val) return;
+    _isMe = val;
     markNeedsPaint();
   }
 
@@ -415,11 +468,27 @@ class RenderViewportGradientBox extends RenderProxyBox {
     markNeedsPaint();
   }
 
+  void _drawShape(Canvas canvas, Rect rect, RRect rrect, Path? tailPath, Paint paint) {
+    if (tailPath != null) {
+      canvas.drawPath(tailPath, paint);
+    } else {
+      canvas.drawRRect(rrect, paint);
+    }
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
     final canvas = context.canvas;
     final Rect rect = offset & size;
     final RRect rrect = _borderRadius.toRRect(rect);
+    final Path? tailPath = _hasTail
+        ? buildTelegramBubblePath(
+            rect,
+            _borderRadius,
+            isMe: _isMe,
+            hasTail: true,
+          )
+        : null;
 
     try {
       final bool hasValidGradient = _gradientColors != null && _gradientColors!.length >= 2;
@@ -516,16 +585,21 @@ class RenderViewportGradientBox extends RenderProxyBox {
         );
 
         _gradientPaint.shader = shader;
-        canvas.drawRRect(rrect, _gradientPaint);
+        _drawShape(canvas, rect, rrect, tailPath, _gradientPaint);
       } else if (_solidColor != null && _solidColor != Colors.transparent) {
         _solidPaint.color = _solidColor!;
-        canvas.drawRRect(rrect, _solidPaint);
+        _drawShape(canvas, rect, rrect, tailPath, _solidPaint);
+      }
+
+      if (_overlayTintColor != null && _overlayTintColor!.a > 0.0) {
+        _tintPaint.color = _overlayTintColor!;
+        _drawShape(canvas, rect, rrect, tailPath, _tintPaint);
       }
     } catch (e) {
       debugPrint('ViewportGradientBox.paint error: $e');
       if (_solidColor != null && _solidColor != Colors.transparent) {
         _solidPaint.color = _solidColor!;
-        canvas.drawRRect(rrect, _solidPaint);
+        _drawShape(canvas, rect, rrect, tailPath, _solidPaint);
       }
     } finally {
       // Paint child content (text, timestamp, sender, icons) over the bubble background.
