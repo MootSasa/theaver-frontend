@@ -18,6 +18,7 @@ import 'scheduled_messages_screen.dart';
 import 'settings/invite_links_screen.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/link_opener.dart';
+import '../../utils/local_media_inspector.dart';
 import '../../services/chat_service.dart';
 import '../../services/community_service.dart';
 import '../../services/contacts_service.dart';
@@ -90,7 +91,6 @@ import 'channel_screen.dart';
 import 'forum_topics_screen.dart';
 import '../../utils/date_time_utils.dart';
 import 'group_info_screen.dart';
-import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../widgets/chat/attachment_picker_bottom_sheet.dart';
 import '../../widgets/chat/emoji_sticker_panel.dart';
@@ -2265,6 +2265,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     _chatSubscription = ChatRealtimeManager().bindChat(
       chatId: widget.chatId,
       onNewMessage: _onNewMessage,
+      onNewAlbum: _onNewAlbum,
       onMessageEdited: _onMessageEdited,
       onMessageDeleted: _onMessageDeleted,
       onReactionUpdated: _onMessageReactionUpdated,
@@ -4237,6 +4238,100 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     }
   }
 
+  void _onNewAlbum(WebSocketEvent event) {
+    final rawList = event.data['messages'];
+    if (rawList is! List || rawList.isEmpty || !mounted) return;
+
+    final incoming = <Message>[];
+    for (final raw in rawList) {
+      if (raw is Map) {
+        try {
+          incoming.add(Message.fromJson(Map<String, dynamic>.from(raw)));
+        } catch (_) {}
+      }
+    }
+    if (incoming.isEmpty) return;
+
+    final isNearBottom = !_isDetachedHistoryWindow &&
+        (!_scrollController.hasClients || _scrollController.offset <= 150.0);
+    final isActivelyViewingBottom = isNearBottom && _canActivelyRead;
+    final visibleToMark = <String>[];
+    bool anyOtherTopic = false;
+
+    setState(() {
+      for (final message in incoming) {
+        if (!_belongsToActiveTopic(message)) {
+          anyOtherTopic = true;
+          continue;
+        }
+        final existingIndex = _messages.indexWhere((m) =>
+            m.id == message.id ||
+            (message.localId != null &&
+                message.localId!.isNotEmpty &&
+                (m.localId == message.localId || m.id == message.localId)));
+        if (existingIndex != -1) {
+          final existing = _messages[existingIndex];
+          _messages[existingIndex] = message.copyWith(
+            localId: existing.localId ?? message.localId,
+            sendStatus: 1,
+            replyInfo: message.replyInfo ?? existing.replyInfo,
+            groupedId: message.groupedId ?? existing.groupedId,
+            mediaPayload: (message.mediaPayload != null &&
+                    message.mediaPayload!.isNotEmpty)
+                ? message.mediaPayload
+                : existing.mediaPayload,
+            isOwn: message.isOwn || existing.isOwn,
+          );
+          continue;
+        }
+
+        final bool isFromOther = !_isOwnMessage(message);
+        if (!isFromOther && _showUnreadDivider) {
+          _clearUnreadDividerState();
+        }
+        if (_typingUserId == message.senderId || _isTyping) {
+          _typingTimer?.cancel();
+          _isTyping = false;
+          _typingUserId = null;
+          _typingUserName = null;
+        }
+        if (_isDetachedHistoryWindow) {
+          if (!_detachedLatestBackup.any((m) => m.id == message.id)) {
+            _detachedLatestBackup.insert(0, message);
+          }
+          if (isFromOther && !_isGuestViewer) {
+            _unreadCount = (_unreadCount < 0 ? 0 : _unreadCount) + 1;
+            if (!_showUnreadDivider) {
+              _firstUnreadMessageId = message.id;
+              _showUnreadDivider = true;
+            }
+          }
+        } else {
+          _messages.insert(0, message);
+          if (isFromOther && !isActivelyViewingBottom && !_isGuestViewer) {
+            _unreadCount = (_unreadCount < 0 ? 0 : _unreadCount) + 1;
+            if (!_showUnreadDivider) {
+              _firstUnreadMessageId = message.id;
+              _showUnreadDivider = true;
+            }
+          } else if (isFromOther && isActivelyViewingBottom) {
+            visibleToMark.add(message.id);
+          }
+        }
+      }
+      if (!_isDetachedHistoryWindow) {
+        _updateFeedItems();
+      }
+    });
+
+    if (anyOtherTopic && _isForum) {
+      unawaited(_loadForumTopics());
+    }
+    for (final mid in visibleToMark) {
+      _onMessageVisible(mid);
+    }
+  }
+
   void _onTypingIndicator(WebSocketEvent event) {
     final chatId = event.data['chat_id']?.toString();
     if (chatId != widget.chatId) return;
@@ -5309,6 +5404,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     bool isSilent = false,
     bool hasMediaSpoiler = false,
     bool asDocument = false,
+    bool groupItems = true,
     bool? compressImages,
     bool preserveComposerDraft = false,
     List<File>? filesOverride,
@@ -5528,6 +5624,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           chatId: widget.chatId,
           files: filesToSend,
           asDocument: asDocument,
+          groupItems: groupItems,
           compressImages: compressImages,
           caption: effectiveContentText,
           captionsByPath: captionsByPath,
@@ -5930,26 +6027,16 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     if (result == null || !mounted) return;
 
     if (result.files != null && result.files!.isNotEmpty) {
-      if (result.asDocument) {
-        setState(() {
-          for (final file in result.files!) {
-            _attachedFiles.add(file);
-            _attachedFileNames.add(p.basename(file.path));
-          }
-        });
-        if (result.sendImmediately) {
-          _sendMessage(asDocument: true);
-        }
-      } else if (result.sendImmediately) {
-        setState(() {
-          for (final file in result.files!) {
-            _attachedFiles.add(file);
-            _attachedFileNames.add(p.basename(file.path));
-          }
-        });
-        _sendMessage();
+      if (result.sendImmediately) {
+        await _sendMessage(
+          asDocument: result.asDocument,
+          filesOverride: result.files!,
+        );
       } else {
-        await _openMediaSendScreen(result.files!);
+        await _openMediaSendScreen(
+          result.files!,
+          initialAsDocument: result.asDocument,
+        );
       }
       return;
     }
@@ -6023,14 +6110,15 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         allowMultiple: true,
       );
       if (result != null && result.files.isNotEmpty) {
-        setState(() {
-          for (final file in result.files) {
-            if (file.path != null) {
-              _attachedFiles.add(File(file.path!));
-              _attachedFileNames.add(file.name);
-            }
+        final picked = <File>[];
+        for (final file in result.files) {
+          if (file.path != null) {
+            picked.add(File(file.path!));
           }
-        });
+        }
+        if (picked.isNotEmpty && mounted) {
+          await _openMediaSendScreen(picked, initialAsDocument: false);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -6039,12 +6127,18 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     }
   }
 
-  Future<void> _openMediaSendScreen(List<File> files) async {
+  Future<void> _openMediaSendScreen(
+    List<File> files, {
+    bool initialAsDocument = false,
+  }) async {
     if (files.isEmpty) return;
     final result = await Navigator.push<MediaSendResult>(
       context,
       MaterialPageRoute(
-        builder: (context) => MediaSendScreen(initialFiles: files),
+        builder: (context) => MediaSendScreen(
+          initialFiles: files,
+          initialAsDocument: initialAsDocument,
+        ),
       ),
     );
 
@@ -6053,37 +6147,102 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     if (result.scheduleAt != null) {
       setState(() => _isUploading = true);
       try {
+        final uploaded =
+            <({File file, UploadResult upload, String msgType, String caption})>[];
         for (int i = 0; i < result.files.length; i++) {
           final file = result.files[i];
+          final isVideo = _isVideoFile(file.path);
+          final isAudio = LocalMediaInspector.isAudioExtension(file.path);
+          final preliminaryType = result.asDocument
+              ? 'file'
+              : (isVideo
+                  ? 'video'
+                  : (_isImageFile(file.path)
+                      ? 'image'
+                      : (isAudio ? 'audio' : 'file')));
           final uploadResult = await _fileService.uploadFileChunked(
             file,
             compressImage: false,
+            asDocument: result.asDocument || preliminaryType == 'file',
+            mediaKind: preliminaryType,
           );
-          final isVideo = _isVideoFile(file.path);
           final msgType = result.asDocument
               ? 'file'
               : (isVideo
                   ? 'video'
                   : (_isImageFile(file.path)
                       ? 'image'
-                      : _getMessageTypeFromMimeType(uploadResult.mimeType)));
+                      : (isAudio
+                          ? 'audio'
+                          : _getMessageTypeFromMimeType(uploadResult.mimeType))));
           final caption = result.captionsByPath[file.path] ??
               (i == 0 ? (result.caption ?? '') : '');
-          await ChatService.createScheduledMessage(
-            chatId: widget.chatId,
-            content: caption,
-            messageType: msgType,
-            scheduleAt: result.scheduleAt,
-            fileUrl: uploadResult.url,
-            fileName: uploadResult.fileName,
-            hasMediaSpoiler: result.hasMediaSpoiler,
-            mediaPayload: uploadResult.toMediaPayload(),
-            isSilent: result.isSilent,
-            topicId: _activeTopicId,
-            sendAsMode: _effectiveSendAsMode,
-            sendAsChatId: _effectiveSendAsChannelId,
-            sendAsAnonymous: _effectiveSendAsAnon,
-          );
+          uploaded.add((
+            file: file,
+            upload: uploadResult,
+            msgType: msgType,
+            caption: caption,
+          ));
+        }
+
+        final batches = MediaSendCoordinator.batchHomogeneousItems(
+          uploaded,
+          (entry) => albumKindForMessageType(entry.msgType),
+          groupItems: result.groupItems,
+        );
+
+        for (int bIdx = 0; bIdx < batches.length; bIdx++) {
+          final batch = batches[bIdx];
+          if (batch.length >= 2) {
+            final albumItems = batch
+                .map((e) => <String, dynamic>{
+                      'file_url': e.upload.url,
+                      'file_name': e.upload.fileName,
+                      'file_size': e.upload.size,
+                      if (e.upload.width > 0) 'width': e.upload.width,
+                      if (e.upload.height > 0) 'height': e.upload.height,
+                      if (e.upload.duration > 0) 'duration': e.upload.duration,
+                      'message_type': e.msgType,
+                      if (e.caption.isNotEmpty) 'content': e.caption,
+                      'media_payload': e.upload.toMediaPayload(),
+                    })
+                .toList();
+            await ChatService.createScheduledAlbum(
+              chatId: widget.chatId,
+              items: albumItems,
+              groupedId:
+                  'sched_album_${DateTime.now().microsecondsSinceEpoch}_$bIdx',
+              caption: bIdx == 0 ? result.caption : null,
+              scheduleAt: result.scheduleAt,
+              hasMediaSpoiler: result.hasMediaSpoiler,
+              isSilent: result.isSilent,
+              topicId: _activeTopicId,
+              sendAsMode: _effectiveSendAsMode,
+              sendAsChatId: _effectiveSendAsChannelId,
+              sendAsAnonymous: _effectiveSendAsAnon,
+            );
+          } else {
+            final single = batch.first;
+            await ChatService.createScheduledMessage(
+              chatId: widget.chatId,
+              content: single.caption,
+              messageType: single.msgType,
+              scheduleAt: result.scheduleAt,
+              fileUrl: single.upload.url,
+              fileName: single.upload.fileName,
+              fileSize: single.upload.size,
+              width: single.upload.width > 0 ? single.upload.width : null,
+              height: single.upload.height > 0 ? single.upload.height : null,
+              duration: single.upload.duration,
+              hasMediaSpoiler: result.hasMediaSpoiler,
+              mediaPayload: single.upload.toMediaPayload(),
+              isSilent: result.isSilent,
+              topicId: _activeTopicId,
+              sendAsMode: _effectiveSendAsMode,
+              sendAsChatId: _effectiveSendAsChannelId,
+              sendAsAnonymous: _effectiveSendAsAnon,
+            );
+          }
         }
         unawaited(_loadScheduledCount());
         if (mounted) {
@@ -6101,6 +6260,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       isSilent: result.isSilent,
       hasMediaSpoiler: result.hasMediaSpoiler,
       asDocument: result.asDocument,
+      groupItems: result.groupItems,
       compressImages: false,
       preserveComposerDraft: true,
       filesOverride: result.files,
@@ -6182,13 +6342,14 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       );
 
       if (result != null && result.files.isNotEmpty) {
-        for (var file in result.files) {
+        final picked = <File>[];
+        for (final file in result.files) {
           if (file.path != null) {
-            setState(() {
-              _attachedFiles.add(File(file.path!));
-              _attachedFileNames.add(file.name);
-            });
+            picked.add(File(file.path!));
           }
+        }
+        if (picked.isNotEmpty && mounted) {
+          await _openMediaSendScreen(picked, initialAsDocument: true);
         }
       }
     } catch (e) {
@@ -7267,6 +7428,22 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             chatTitle: widget.groupName,
             duration: m.duration != null && m.duration! > 0 ? Duration(seconds: m.duration!) : null,
             waveform: m.waveform,
+          ));
+        } else if (m.messageType == 'audio' || m.messageType == 'music') {
+          final durSec = m.duration ?? m.mediaDuration;
+          playlist.add(PlaybackTrack(
+            messageId: m.id,
+            chatId: widget.chatId,
+            chatType: 'group',
+            mediaType: 'audio',
+            mediaUrl: resolvedUrl,
+            senderId: canResolveSender ? m.senderId : null,
+            senderName: trackSenderName,
+            chatTitle: widget.groupName,
+            title: m.mediaTitle ?? m.fileName,
+            artist: m.mediaArtist,
+            coverUrl: m.thumbUrl,
+            duration: durSec != null && durSec > 0 ? Duration(seconds: durSec) : null,
           ));
         } else if (m.isRound || (m.messageType == 'video' && m.isRound)) {
           playlist.add(PlaybackTrack(
@@ -8594,6 +8771,17 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             unawaited(_scrollToMessage(mid));
           }
         },
+        onReplyItem: !_canSendMessages
+            ? null
+            : (viewerCtx, item) {
+                Navigator.of(viewerCtx).pop();
+                final mid = item.messageId;
+                if (mid == null || mid.isEmpty) return;
+                final idx = _messages.indexWhere((m) => m.id == mid);
+                if (idx != -1) {
+                  _startReply(_messages[idx]);
+                }
+              },
         onForwardItem: _hasProtectedContent
             ? null
             : (viewerCtx, item) async {
@@ -8606,6 +8794,16 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                   );
                 }
               },
+        onDeleteItem: (viewerCtx, item, _) async {
+          final mid = item.messageId;
+          if (mid == null || mid.isEmpty) return false;
+          final idx = _messages.indexWhere((m) => m.id == mid);
+          if (idx == -1) return false;
+          final target = _messages[idx];
+          if (!_isOwnMessage(target) && !_canDeleteOthers) return false;
+          await _deleteMessagesWithSheet([target]);
+          return !_messages.any((m) => m.id == mid);
+        },
       ),
     );
   }
@@ -8772,6 +8970,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       isMe: isMe,
       currentUserId: _currentUserId ?? '',
       chatType: 'group',
+      chatTitle: _groupName.isNotEmpty ? _groupName : widget.groupName,
       senderName: (isMe || showGroupSenderAvatar) ? null : resolvedSenderName,
       headerWidget: senderHeaderWidget,
       senderHeaderWidget: senderHeaderWidget,
@@ -8809,6 +9008,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       highlightItemId: _highlightMessageId,
       isSelected: isSelected,
       isSelectionMode: _isSelectionMode,
+      selectedMessageIds: _selectedMessageIds,
+      onToggleItemSelect: _toggleSingleItemSelection,
       hasProtectedContent: _hasProtectedContent,
     );
 
@@ -10827,6 +11028,17 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     final ids = _resolveSelectionIdsForMessage(message);
     setState(() {
       _selectedMessageIds.addAll(ids);
+    });
+  }
+
+  void _toggleSingleItemSelection(Message message) {
+    HapticUtils.selection();
+    setState(() {
+      if (_selectedMessageIds.contains(message.id)) {
+        _selectedMessageIds.remove(message.id);
+      } else {
+        _selectedMessageIds.add(message.id);
+      }
     });
   }
 

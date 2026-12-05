@@ -45,6 +45,7 @@ import '../message/theme_link_preview_card.dart';
 import '../message/unsupported_message_widget.dart';
 import '../message/video_message_widget.dart';
 import '../message/voice_message_widget.dart';
+import '../message/audio_message_widget.dart';
 import '../message/link_preview_card.dart';
 import '../theme/viewport_gradient_box.dart';
 import '../tiling/tile_viewport_scope.dart';
@@ -257,6 +258,11 @@ class ChannelPostCard extends StatelessWidget {
       (effectiveMessage.messageType == 'gif' ||
           effectiveMessage.messageType == 'animation');
 
+  bool get _isExplicitDocument =>
+      _hasSingleMedia &&
+      (effectiveMessage.messageType == 'file' ||
+          effectiveMessage.messageType == 'document');
+
   bool get _isRoundVideo =>
       _hasSingleMedia &&
       (effectiveMessage.isRound || effectiveMessage.messageType == 'round');
@@ -266,12 +272,15 @@ class ChannelPostCard extends StatelessWidget {
 
   bool get _isAudio =>
       _hasSingleMedia &&
+      !_isExplicitDocument &&
       !_isVoice &&
       (effectiveMessage.messageType == 'audio' ||
+          effectiveMessage.messageType == 'music' ||
           _isAudioUrl(effectiveMessage.fileUrl!));
 
   bool get _isImage =>
       _hasSingleMedia &&
+      !_isExplicitDocument &&
       !_isSticker &&
       !_isGif &&
       (effectiveMessage.messageType == 'image' ||
@@ -280,6 +289,7 @@ class ChannelPostCard extends StatelessWidget {
 
   bool get _isVideo =>
       _hasSingleMedia &&
+      !_isExplicitDocument &&
       !_isSticker &&
       !_isGif &&
       !_isRoundVideo &&
@@ -860,6 +870,7 @@ class ChannelPostCard extends StatelessWidget {
         isMe: false,
         currentUserId: currentUserId,
         chatType: 'channel',
+        chatTitle: channelName,
         formatTime: formatTime,
         onFileTap: onFileTap,
         onAlbumItemTap: isSelectionMode
@@ -1410,29 +1421,59 @@ class ChannelPostCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                VoiceMessageWidget(
-                  key: ValueKey('ch_audio_$audioLocalId'),
-                  messageId: msg.id,
-                  localId: audioLocalId,
-                  audioUrl: resolvedFileUrl,
-                  title: _isAudio ? (msg.fileName ?? 'Audio') : null,
-                  duration: effectiveDurSec != null && effectiveDurSec > 0
-                      ? Duration(seconds: effectiveDurSec)
-                      : null,
-                  waveform: msg.waveform,
-                  fileSize: msg.mediaFileSize,
-                  isMe: false,
-                  isRead: true,
-                  isListened: true,
-                  sendStatus: msg.sendStatus,
-                  timeText: null,
-                  onCancelUpload: () =>
-                      MediaSendCoordinator.instance.cancelUpload(audioLocalId),
-                  onRetry: onRetry != null ? () => onRetry!(msg) : null,
-                  chatId: msg.chatId,
-                  chatType: 'channel',
-                  chatTitle: channelName,
-                ),
+                if (_isAudio)
+                  AudioMessageWidget(
+                    key: ValueKey('ch_audio_$audioLocalId'),
+                    messageId: msg.id,
+                    localId: audioLocalId,
+                    audioUrl: resolvedFileUrl,
+                    fileName: msg.fileName,
+                    title: msg.mediaTitle,
+                    artist: msg.mediaArtist,
+                    albumName: msg.mediaAlbum,
+                    thumbUrl: msg.thumbUrl,
+                    thumbBase64: msg.thumbBase64,
+                    codec: msg.mediaCodec,
+                    bitrate: msg.mediaBitrate,
+                    duration: effectiveDurSec != null && effectiveDurSec > 0
+                        ? Duration(seconds: effectiveDurSec)
+                        : null,
+                    fileSize: msg.mediaFileSize,
+                    isMe: false,
+                    isRead: true,
+                    sendStatus: msg.sendStatus,
+                    timeText: null,
+                    onCancelUpload: () =>
+                        MediaSendCoordinator.instance.cancelUpload(audioLocalId),
+                    onRetry: onRetry != null ? () => onRetry!(msg) : null,
+                    chatId: msg.chatId,
+                    chatType: 'channel',
+                    chatTitle: channelName,
+                  )
+                else
+                  VoiceMessageWidget(
+                    key: ValueKey('ch_audio_$audioLocalId'),
+                    messageId: msg.id,
+                    localId: audioLocalId,
+                    audioUrl: resolvedFileUrl,
+                    title: null,
+                    duration: effectiveDurSec != null && effectiveDurSec > 0
+                        ? Duration(seconds: effectiveDurSec)
+                        : null,
+                    waveform: msg.waveform,
+                    fileSize: msg.mediaFileSize,
+                    isMe: false,
+                    isRead: true,
+                    isListened: true,
+                    sendStatus: msg.sendStatus,
+                    timeText: null,
+                    onCancelUpload: () =>
+                        MediaSendCoordinator.instance.cancelUpload(audioLocalId),
+                    onRetry: onRetry != null ? () => onRetry!(msg) : null,
+                    chatId: msg.chatId,
+                    chatType: 'channel',
+                    chatTitle: channelName,
+                  ),
                 if (hasCaption)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4.0, 6.0, 4.0, 0.0),

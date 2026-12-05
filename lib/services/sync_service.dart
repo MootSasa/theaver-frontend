@@ -280,6 +280,21 @@ class SyncService {
       case 'new_message':
         await _applyNewMessage(payload);
         break;
+      case 'new_album':
+        final rawMsgs = payload['messages'];
+        if (rawMsgs is List) {
+          for (final item in rawMsgs) {
+            if (item is Map) {
+              final m = Map<String, dynamic>.from(item);
+              if (chatId != null &&
+                  (m['chat_id'] == null || m['chat_id'].toString().isEmpty)) {
+                m['chat_id'] = chatId;
+              }
+              await _applyNewMessage(m);
+            }
+          }
+        }
+        break;
       case 'edit_message':
       case 'message_edited':
         await _applyEditMessage(payload);

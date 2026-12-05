@@ -14,8 +14,9 @@ class OutboxStagedFile {
   final File file;
   final String fileName;
   final int fileSize;
-  final String messageType; // 'image' | 'video' | 'gif' | 'file'
+  final String messageType; // 'image' | 'video' | 'gif' | 'audio' | 'file'
   final String mimeType;
+  final bool asDocument;
   final int? width;
   final int? height;
   final int? durationSeconds;
@@ -27,6 +28,7 @@ class OutboxStagedFile {
     required this.fileSize,
     required this.messageType,
     required this.mimeType,
+    this.asDocument = false,
     this.width,
     this.height,
     this.durationSeconds,
@@ -63,7 +65,35 @@ class LocalMediaInspector {
     '.heic',
     '.heif',
     '.bmp',
+    '.tif',
+    '.tiff',
+    '.avif',
   };
+
+  static const Set<String> _audioExtensions = {
+    '.mp3',
+    '.flac',
+    '.m4a',
+    '.aac',
+    '.ogg',
+    '.opus',
+    '.wav',
+    '.wma',
+    '.aiff',
+    '.aif',
+  };
+
+  static bool isAudioExtension(String fileNameOrPath) {
+    final ext = p.extension(fileNameOrPath).toLowerCase();
+    return _audioExtensions.contains(ext);
+  }
+
+  static bool isVisualExtension(String fileNameOrPath) {
+    final ext = p.extension(fileNameOrPath).toLowerCase();
+    return ext == '.gif' ||
+        _imageExtensions.contains(ext) ||
+        _videoExtensions.contains(ext);
+  }
 
   /// Returns `true` when [path] lives inside the app-owned outbox staging area.
   static bool isOutboxFilePath(String? path) {
@@ -106,6 +136,8 @@ class LocalMediaInspector {
       messageType = 'gif';
     } else if (_imageExtensions.contains(ext)) {
       messageType = 'image';
+    } else if (_audioExtensions.contains(ext)) {
+      messageType = 'audio';
     } else {
       messageType = 'file';
     }
@@ -154,6 +186,7 @@ class LocalMediaInspector {
       fileSize: fileSize,
       messageType: messageType,
       mimeType: mimeType,
+      asDocument: asDocument || messageType == 'file',
       width: width,
       height: height,
       durationSeconds: durationSeconds,
@@ -210,6 +243,17 @@ class LocalMediaInspector {
         return 'image/webp';
       case '.gif':
         return 'image/gif';
+      case '.heic':
+        return 'image/heic';
+      case '.heif':
+        return 'image/heif';
+      case '.bmp':
+        return 'image/bmp';
+      case '.tif':
+      case '.tiff':
+        return 'image/tiff';
+      case '.avif':
+        return 'image/avif';
       case '.mp4':
       case '.m4v':
         return 'video/mp4';
@@ -219,12 +263,46 @@ class LocalMediaInspector {
         return 'video/webm';
       case '.mkv':
         return 'video/x-matroska';
+      case '.avi':
+        return 'video/x-msvideo';
+      case '.3gp':
+        return 'video/3gpp';
+      case '.mp3':
+        return 'audio/mpeg';
+      case '.flac':
+        return 'audio/flac';
+      case '.m4a':
+        return 'audio/mp4';
+      case '.aac':
+        return 'audio/aac';
+      case '.ogg':
+        return 'audio/ogg';
+      case '.opus':
+        return 'audio/opus';
+      case '.wav':
+        return 'audio/wav';
+      case '.wma':
+        return 'audio/x-ms-wma';
+      case '.aiff':
+      case '.aif':
+        return 'audio/aiff';
       case '.pdf':
         return 'application/pdf';
+      case '.zip':
+        return 'application/zip';
+      case '.txt':
+        return 'text/plain';
+      case '.json':
+        return 'application/json';
+      case '.csv':
+        return 'text/csv';
+      case '.md':
+        return 'text/markdown';
       default:
         if (messageType == 'image') return 'image/jpeg';
         if (messageType == 'video') return 'video/mp4';
         if (messageType == 'gif') return 'image/gif';
+        if (messageType == 'audio') return 'audio/mpeg';
         return 'application/octet-stream';
     }
   }

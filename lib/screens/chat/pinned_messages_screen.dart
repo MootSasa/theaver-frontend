@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
+import '../../models/media_album.dart';
 import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
@@ -10,8 +11,8 @@ import '../../utils/haptic_utils.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 
-/// Displays all pinned messages in a chat/group/channel with tap-to-jump and
-/// optional individual unpin / unpin-all actions.
+/// Displays all pinned messages (grouping pinned media/document/audio albums)
+/// in a chat/group/channel with tap-to-jump and optional individual unpin / unpin-all actions.
 class PinnedMessagesScreen extends StatefulWidget {
   final String chatId;
   final String chatTitle;
@@ -92,27 +93,39 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
     }
   }
 
-  Future<void> _unpinOne(Message msg) async {
-    if (_mutating) return;
+  Future<void> _unpinMessages(List<Message> targets) async {
+    if (_mutating || targets.isEmpty) return;
     setState(() => _mutating = true);
-    final res = await ChatService.unpinMessage(
-      chatId: widget.chatId,
-      messageId: msg.id,
-    );
+    final removedIds = <String>{};
+    String? lastError;
+    for (final msg in targets) {
+      final res = await ChatService.unpinMessage(
+        chatId: widget.chatId,
+        messageId: msg.id,
+      );
+      if (res['success'] == true) {
+        removedIds.add(msg.id);
+      } else {
+        lastError = res['message']?.toString();
+      }
+    }
     if (!mounted) return;
-    setState(() => _mutating = false);
-    if (res['success'] == true) {
-      setState(() {
-        _pinned.removeWhere((m) => m.id == msg.id);
-      });
-      GlassToastService().show(context, 'Сообщение откреплено');
+    setState(() {
+      _mutating = false;
+      _pinned.removeWhere((m) => removedIds.contains(m.id));
+    });
+    if (removedIds.isNotEmpty) {
+      GlassToastService().show(
+        context,
+        targets.length > 1 ? 'Группа откреплена' : 'Сообщение откреплено',
+      );
       if (_pinned.isEmpty && mounted) {
         Navigator.of(context).pop();
       }
     } else {
       GlassToastService().showError(
         context,
-        res['message']?.toString() ?? 'Не удалось открепить сообщение',
+        lastError ?? 'Не удалось открепить сообщение',
       );
     }
   }
@@ -163,7 +176,8 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
       case 'voice':
         return 'Голосовое сообщение';
       case 'audio':
-        return 'Аудиозапись';
+      case 'music':
+        return msg.mediaTitle ?? msg.fileName ?? 'Аудиозапись';
       case 'poll':
         return 'Опрос';
       case 'file':
@@ -171,6 +185,32 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
         return msg.fileName ?? 'Документ';
       default:
         return 'Сообщение';
+    }
+  }
+
+  String _describeAlbum(MediaAlbum album) {
+    final count = album.items.length;
+    final prefix = switch (album.kind) {
+      MediaAlbumKind.documents => 'Документы ($count)',
+      MediaAlbumKind.audio => 'Аудио ($count)',
+      MediaAlbumKind.visual => 'Альбом ($count)',
+    };
+    final cap = album.caption?.trim() ?? '';
+    return cap.isNotEmpty ? '$prefix • $cap' : prefix;
+  }
+
+  Widget _iconForAlbum(MediaAlbum album, TheavPalette palette) {
+    switch (album.kind) {
+      case MediaAlbumKind.documents:
+        return iconoir.Page(width: 20, height: 20, color: palette.primary);
+      case MediaAlbumKind.audio:
+        return iconoir.MusicDoubleNote(
+          width: 20,
+          height: 20,
+          color: palette.primary,
+        );
+      case MediaAlbumKind.visual:
+        return iconoir.MediaImage(width: 20, height: 20, color: palette.primary);
     }
   }
 
@@ -182,8 +222,14 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
       case 'video':
         return iconoir.VideoCamera(width: 20, height: 20, color: palette.primary);
       case 'voice':
-      case 'audio':
         return iconoir.Microphone(width: 20, height: 20, color: palette.primary);
+      case 'audio':
+      case 'music':
+        return iconoir.MusicDoubleNote(
+          width: 20,
+          height: 20,
+          color: palette.primary,
+        );
       case 'poll':
         return iconoir.StatsReport(width: 20, height: 20, color: palette.primary);
       case 'file':
@@ -194,10 +240,26 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
     }
   }
 
+  String _resolveSender(Message msg) {
+    final rawSender = msg.senderName.trim().isNotEmpty
+        ? msg.senderName.trim()
+        : widget.chatTitle;
+    return (msg.isChannelOrPersonaAuthored || msg.isMirroredChannelPost)
+        ? msg.resolveEffectiveAuthorTitle(chatName: widget.chatTitle)
+        : ContactsService.resolvePeerName(
+            msg.senderId,
+            rawSender,
+            senderChatId: msg.senderChatId,
+            isAnonymousAdmin: msg.isFromAnonymousAdmin,
+            isMirroredChannelPost: msg.isMirroredChannelPost,
+          );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.theav;
     final topClearance = SettingsFloatingHeader.topClearanceOf(context);
+    final feedItems = groupMessagesIntoFeedItems(_pinned, isReversed: false);
 
     return Scaffold(
       backgroundColor: palette.background,
@@ -235,23 +297,44 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
               padding: EdgeInsets.fromLTRB(0, topClearance + 8, 0, 28),
               children: [
                 TheavInsetGroup(
-                  header: 'Закреплено: ${_pinned.length}',
-                  children: _pinned.map((msg) {
-                    final rawSender = msg.senderName.trim().isNotEmpty
-                        ? msg.senderName.trim()
-                        : widget.chatTitle;
-                    final sender = (msg.isChannelOrPersonaAuthored ||
-                            msg.isMirroredChannelPost)
-                        ? msg.resolveEffectiveAuthorTitle(
-                            chatName: widget.chatTitle,
-                          )
-                        : ContactsService.resolvePeerName(
-                            msg.senderId,
-                            rawSender,
-                            senderChatId: msg.senderChatId,
-                            isAnonymousAdmin: msg.isFromAnonymousAdmin,
-                            isMirroredChannelPost: msg.isMirroredChannelPost,
-                          );
+                  header: 'Закреплено: ${feedItems.length}',
+                  children: feedItems.map((entry) {
+                    if (entry is FeedAlbumItem) {
+                      final album = entry.album;
+                      final primary = album.primaryMessage;
+                      final sender = _resolveSender(primary);
+                      final timeStr = DateTimeUtils.formatTimeHHmm(
+                        primary.createdAt,
+                      );
+                      return TheavListRow(
+                        leading: _iconForAlbum(album, palette),
+                        title: '$sender • $timeStr',
+                        subtitle: _describeAlbum(album),
+                        trailing: widget.canPinMessages
+                            ? IconButton(
+                                tooltip: 'Открепить',
+                                icon: iconoir.Xmark(
+                                  width: 18,
+                                  height: 18,
+                                  color: palette.subtext,
+                                ),
+                                onPressed: _mutating
+                                    ? null
+                                    : () => _unpinMessages(
+                                          album.items
+                                              .map((it) => it.message)
+                                              .toList(),
+                                        ),
+                              )
+                            : null,
+                        onTap: () {
+                          HapticUtils.tap();
+                          Navigator.of(context).pop<String>(primary.id);
+                        },
+                      );
+                    }
+                    final msg = (entry as FeedSingleItem).message;
+                    final sender = _resolveSender(msg);
                     final timeStr = DateTimeUtils.formatTimeHHmm(msg.createdAt);
                     return TheavListRow(
                       leading: _iconForMessage(msg, palette),
@@ -266,7 +349,7 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
                                 color: palette.subtext,
                               ),
                               onPressed:
-                                  _mutating ? null : () => _unpinOne(msg),
+                                  _mutating ? null : () => _unpinMessages([msg]),
                             )
                           : null,
                       onTap: () {

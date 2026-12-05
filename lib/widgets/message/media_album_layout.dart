@@ -1,7 +1,8 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../models/media_album.dart';
 
-/// Position and corner radii for an item inside an album mosaic
+/// Position and corner radii for an item inside an album mosaic.
 class AlbumTilePosition {
   final double left;
   final double top;
@@ -18,311 +19,510 @@ class AlbumTilePosition {
   });
 }
 
-/// Calculates Theaver mosaic layout for 2 to 10 media items.
+/// Complete aspect-ratio-aware layout result for a visual album mosaic.
+class AlbumLayoutResult {
+  final double totalWidth;
+  final double totalHeight;
+  final List<AlbumTilePosition> positions;
+
+  const AlbumLayoutResult({
+    required this.totalWidth,
+    required this.totalHeight,
+    required this.positions,
+  });
+}
+
+/// Calculates Telegram-style proportional mosaic layouts for 2 to 10 media items
+/// based on each item's real aspect ratio.
 class MediaAlbumLayoutCalculator {
   static const double spacing = 2.0;
   static const double outerRadius = 14.0;
 
-  /// Computes tile positions for [items] within [totalWidth] x [totalHeight].
+  static AlbumTilePosition _makeTile({
+    required double x,
+    required double y,
+    required double w,
+    required double h,
+    bool isTop = false,
+    bool isBottom = false,
+    bool isLeft = false,
+    bool isRight = false,
+  }) {
+    return AlbumTilePosition(
+      left: x,
+      top: y,
+      width: math.max(1.0, w),
+      height: math.max(1.0, h),
+      borderRadius: BorderRadius.only(
+        topLeft:
+            (isTop && isLeft) ? const Radius.circular(outerRadius) : Radius.zero,
+        topRight: (isTop && isRight)
+            ? const Radius.circular(outerRadius)
+            : Radius.zero,
+        bottomLeft: (isBottom && isLeft)
+            ? const Radius.circular(outerRadius)
+            : Radius.zero,
+        bottomRight: (isBottom && isRight)
+            ? const Radius.circular(outerRadius)
+            : Radius.zero,
+      ),
+    );
+  }
+
+  static double _clampedAspect(MediaAlbumItem item) =>
+      item.aspectRatio.clamp(0.45, 2.4);
+
+  /// Computes both the optimal container height and exact tile rectangles for
+  /// 2–10 items inside [maxWidth], preserving each item's aspect ratio as closely
+  /// as possible (Telegram mosaic algorithm).
+  static AlbumLayoutResult computeLayout({
+    required List<MediaAlbumItem> items,
+    required double maxWidth,
+    required bool isMe,
+    double? maxHeight,
+  }) {
+    final count = items.length.clamp(2, 10);
+    final sliced = items.take(count).toList(growable: false);
+    final ratios = sliced.map(_clampedAspect).toList(growable: false);
+
+    AlbumLayoutResult result;
+    if (count == 2) {
+      result = _layoutTwo(ratios, maxWidth);
+    } else if (count == 3) {
+      result = _layoutThree(ratios, maxWidth);
+    } else if (count == 4) {
+      result = _layoutFour(ratios, maxWidth);
+    } else {
+      result = _layoutRowsOptimal(ratios, maxWidth);
+    }
+
+    final double effectiveMaxHeight =
+        maxHeight ?? math.min(maxWidth * 1.25, 420.0);
+    if (effectiveMaxHeight > 0 && result.totalHeight > effectiveMaxHeight) {
+      final scaleY = effectiveMaxHeight / result.totalHeight;
+      return AlbumLayoutResult(
+        totalWidth: result.totalWidth,
+        totalHeight: effectiveMaxHeight,
+        positions: result.positions
+            .map(
+              (pos) => AlbumTilePosition(
+                left: pos.left,
+                top: pos.top * scaleY,
+                width: pos.width,
+                height: math.max(1.0, pos.height * scaleY),
+                borderRadius: pos.borderRadius,
+              ),
+            )
+            .toList(growable: false),
+      );
+    }
+    return result;
+  }
+
+  /// Backward-compatible API computing tile positions scaled to a fixed
+  /// [totalWidth] x [totalHeight] box.
   static List<AlbumTilePosition> computePositions({
     required List<MediaAlbumItem> items,
     required double totalWidth,
     required double totalHeight,
     required bool isMe,
   }) {
-    final count = items.length.clamp(2, 10);
-    final List<AlbumTilePosition> result = [];
+    final layout = computeLayout(
+      items: items,
+      maxWidth: totalWidth,
+      isMe: isMe,
+    );
+    if (layout.totalHeight <= 0 ||
+        (layout.totalHeight - totalHeight).abs() < 0.5) {
+      return layout.positions;
+    }
+    final scaleY = totalHeight / layout.totalHeight;
+    return layout.positions
+        .map(
+          (pos) => AlbumTilePosition(
+            left: pos.left,
+            top: pos.top * scaleY,
+            width: pos.width,
+            height: math.max(1.0, pos.height * scaleY),
+            borderRadius: pos.borderRadius,
+          ),
+        )
+        .toList(growable: false);
+  }
 
-    // Helper to build tile with appropriate corner radii
-    AlbumTilePosition makeTile({
-      required double x,
-      required double y,
-      required double w,
-      required double h,
-      bool isTop = false,
-      bool isBottom = false,
-      bool isLeft = false,
-      bool isRight = false,
-    }) {
-      return AlbumTilePosition(
-        left: x,
-        top: y,
-        width: w,
-        height: h,
-        borderRadius: BorderRadius.only(
-          topLeft: (isTop && isLeft) ? const Radius.circular(outerRadius) : Radius.zero,
-          topRight: (isTop && isRight) ? const Radius.circular(outerRadius) : Radius.zero,
-          bottomLeft: (isBottom && isLeft) ? const Radius.circular(outerRadius) : Radius.zero,
-          bottomRight: (isBottom && isRight) ? const Radius.circular(outerRadius) : Radius.zero,
-        ),
+  static AlbumLayoutResult _layoutTwo(List<double> r, double w) {
+    final a0 = r[0];
+    final a1 = r[1];
+    final bothWide = a0 >= 1.4 && a1 >= 1.4;
+    if (bothWide) {
+      // 2 stacked landscape rows with heights proportional to 1/a_i
+      final rawH0 = (w / a0).clamp(w * 0.28, w * 0.62);
+      final rawH1 = (w / a1).clamp(w * 0.28, w * 0.62);
+      final totalH = (rawH0 + rawH1 + spacing).clamp(w * 0.6, w * 1.24);
+      final availH = totalH - spacing;
+      final h0 = availH * (rawH0 / (rawH0 + rawH1));
+      final h1 = availH - h0;
+      return AlbumLayoutResult(
+        totalWidth: w,
+        totalHeight: totalH,
+        positions: [
+          _makeTile(
+            x: 0,
+            y: 0,
+            w: w,
+            h: h0,
+            isTop: true,
+            isLeft: true,
+            isRight: true,
+          ),
+          _makeTile(
+            x: 0,
+            y: h0 + spacing,
+            w: w,
+            h: h1,
+            isBottom: true,
+            isLeft: true,
+            isRight: true,
+          ),
+        ],
       );
     }
 
-    if (count == 2) {
-      final firstAspect = items.first.aspectRatio;
-      final secondAspect = items.last.aspectRatio;
-      final bothLandscape = firstAspect > 1.2 && secondAspect > 1.2;
-
-      if (bothLandscape) {
-        // 2 horizontal rows
-        final h = (totalHeight - spacing) / 2;
-        result.add(makeTile(
+    // 2 side-by-side columns with proportional widths
+    final availW = w - spacing;
+    final ratioShare = (a0 / (a0 + a1)).clamp(0.35, 0.65);
+    final w0 = availW * ratioShare;
+    final w1 = availW - w0;
+    final idealH = (availW / (a0 + a1)).clamp(w * 0.48, w * 1.12);
+    return AlbumLayoutResult(
+      totalWidth: w,
+      totalHeight: idealH,
+      positions: [
+        _makeTile(
           x: 0,
           y: 0,
-          w: totalWidth,
-          h: h,
-          isTop: true,
-          isLeft: true,
-          isRight: true,
-        ));
-        result.add(makeTile(
-          x: 0,
-          y: h + spacing,
-          w: totalWidth,
-          h: h,
-          isBottom: true,
-          isLeft: true,
-          isRight: true,
-        ));
-      } else {
-        // 2 vertical columns
-        final w = (totalWidth - spacing) / 2;
-        result.add(makeTile(
-          x: 0,
-          y: 0,
-          w: w,
-          h: totalHeight,
+          w: w0,
+          h: idealH,
           isTop: true,
           isBottom: true,
           isLeft: true,
-        ));
-        result.add(makeTile(
-          x: w + spacing,
+        ),
+        _makeTile(
+          x: w0 + spacing,
           y: 0,
-          w: w,
-          h: totalHeight,
+          w: w1,
+          h: idealH,
           isTop: true,
           isBottom: true,
           isRight: true,
-        ));
-      }
-      return result;
-    }
+        ),
+      ],
+    );
+  }
 
-    if (count == 3) {
-      // 1 large on left, 2 stacked on right
-      final leftW = (totalWidth - spacing) * 0.62;
-      final rightW = totalWidth - spacing - leftW;
-      final rightH = (totalHeight - spacing) / 2;
-
-      result.add(makeTile(
-        x: 0,
-        y: 0,
-        w: leftW,
-        h: totalHeight,
-        isTop: true,
-        isBottom: true,
-        isLeft: true,
-      ));
-      result.add(makeTile(
-        x: leftW + spacing,
-        y: 0,
-        w: rightW,
-        h: rightH,
-        isTop: true,
-        isRight: true,
-      ));
-      result.add(makeTile(
-        x: leftW + spacing,
-        y: rightH + spacing,
-        w: rightW,
-        h: rightH,
-        isBottom: true,
-        isRight: true,
-      ));
-      return result;
-    }
-
-    if (count == 4) {
-      // 2x2 grid
-      final w = (totalWidth - spacing) / 2;
-      final h = (totalHeight - spacing) / 2;
-
-      result.add(makeTile(x: 0, y: 0, w: w, h: h, isTop: true, isLeft: true));
-      result.add(makeTile(x: w + spacing, y: 0, w: w, h: h, isTop: true, isRight: true));
-      result.add(makeTile(x: 0, y: h + spacing, w: w, h: h, isBottom: true, isLeft: true));
-      result.add(makeTile(x: w + spacing, y: h + spacing, w: w, h: h, isBottom: true, isRight: true));
-      return result;
-    }
-
-    if (count == 5) {
-      // 2 on top, 3 on bottom
-      final topH = (totalHeight - spacing) * 0.52;
-      final bottomH = totalHeight - spacing - topH;
-      final topW = (totalWidth - spacing) / 2;
-      final bottomW = (totalWidth - 2 * spacing) / 3;
-
-      // Top row
-      result.add(makeTile(x: 0, y: 0, w: topW, h: topH, isTop: true, isLeft: true));
-      result.add(makeTile(x: topW + spacing, y: 0, w: topW, h: topH, isTop: true, isRight: true));
-
-      // Bottom row
-      result.add(makeTile(x: 0, y: topH + spacing, w: bottomW, h: bottomH, isBottom: true, isLeft: true));
-      result.add(makeTile(x: bottomW + spacing, y: topH + spacing, w: bottomW, h: bottomH, isBottom: true));
-      result.add(makeTile(x: (bottomW + spacing) * 2, y: topH + spacing, w: bottomW, h: bottomH, isBottom: true, isRight: true));
-      return result;
-    }
-
-    if (count == 6) {
-      // 3 on top, 3 on bottom
-      final rowH = (totalHeight - spacing) / 2;
-      final colW = (totalWidth - 2 * spacing) / 3;
-
-      for (int r = 0; r < 2; r++) {
-        for (int c = 0; c < 3; c++) {
-          result.add(makeTile(
-            x: c * (colW + spacing),
-            y: r * (rowH + spacing),
-            w: colW,
-            h: rowH,
-            isTop: r == 0,
-            isBottom: r == 1,
-            isLeft: c == 0,
-            isRight: c == 2,
-          ));
-        }
-      }
-      return result;
-    }
-
-    if (count == 7) {
-      // 1 large top, 3 middle, 3 bottom
-      final topH = (totalHeight - 2 * spacing) * 0.44;
-      final restH = (totalHeight - 2 * spacing - topH) / 2;
-      final colW = (totalWidth - 2 * spacing) / 3;
-
-      result.add(makeTile(
-        x: 0,
-        y: 0,
-        w: totalWidth,
-        h: topH,
-        isTop: true,
-        isLeft: true,
-        isRight: true,
-      ));
-
-      for (int r = 0; r < 2; r++) {
-        for (int c = 0; c < 3; c++) {
-          result.add(makeTile(
-            x: c * (colW + spacing),
-            y: topH + spacing + r * (restH + spacing),
-            w: colW,
-            h: restH,
-            isBottom: r == 1,
-            isLeft: c == 0,
-            isRight: c == 2,
-          ));
-        }
-      }
-      return result;
-    }
-
-    if (count == 8) {
-      // 2 top, 3 middle, 3 bottom
-      final topH = (totalHeight - 2 * spacing) * 0.36;
-      final restH = (totalHeight - 2 * spacing - topH) / 2;
-      final topW = (totalWidth - spacing) / 2;
-      final restW = (totalWidth - 2 * spacing) / 3;
-
-      // Top row (2 items)
-      result.add(makeTile(x: 0, y: 0, w: topW, h: topH, isTop: true, isLeft: true));
-      result.add(makeTile(x: topW + spacing, y: 0, w: topW, h: topH, isTop: true, isRight: true));
-
-      // Middle row (3 items)
-      for (int c = 0; c < 3; c++) {
-        result.add(makeTile(
-          x: c * (restW + spacing),
-          y: topH + spacing,
-          w: restW,
-          h: restH,
-          isLeft: c == 0,
-          isRight: c == 2,
-        ));
-      }
-
-      // Bottom row (3 items)
-      for (int c = 0; c < 3; c++) {
-        result.add(makeTile(
-          x: c * (restW + spacing),
-          y: topH + 2 * spacing + restH,
-          w: restW,
-          h: restH,
-          isBottom: true,
-          isLeft: c == 0,
-          isRight: c == 2,
-        ));
-      }
-      return result;
-    }
-
-    if (count == 9) {
-      // 3x3 grid
-      final h = (totalHeight - 2 * spacing) / 3;
-      final w = (totalWidth - 2 * spacing) / 3;
-
-      for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 3; c++) {
-          result.add(makeTile(
-            x: c * (w + spacing),
-            y: r * (h + spacing),
+  static AlbumLayoutResult _layoutThree(List<double> r, double w) {
+    final a0 = r[0];
+    final a1 = r[1];
+    final a2 = r[2];
+    if (a0 >= 1.25) {
+      // 1 wide hero on top, 2 side-by-side below
+      final availW = w - spacing;
+      final hTop = (w / a0).clamp(w * 0.36, w * 0.62);
+      final hBot = (availW / (a1 + a2)).clamp(w * 0.28, w * 0.54);
+      final totalH = (hTop + spacing + hBot).clamp(w * 0.68, w * 1.22);
+      final scale = (totalH - spacing) / (hTop + hBot);
+      final topH = hTop * scale;
+      final botH = totalH - spacing - topH;
+      final share1 = (a1 / (a1 + a2)).clamp(0.35, 0.65);
+      final w1 = availW * share1;
+      final w2 = availW - w1;
+      return AlbumLayoutResult(
+        totalWidth: w,
+        totalHeight: totalH,
+        positions: [
+          _makeTile(
+            x: 0,
+            y: 0,
             w: w,
-            h: h,
-            isTop: r == 0,
-            isBottom: r == 2,
-            isLeft: c == 0,
-            isRight: c == 2,
-          ));
-        }
+            h: topH,
+            isTop: true,
+            isLeft: true,
+            isRight: true,
+          ),
+          _makeTile(
+            x: 0,
+            y: topH + spacing,
+            w: w1,
+            h: botH,
+            isBottom: true,
+            isLeft: true,
+          ),
+          _makeTile(
+            x: w1 + spacing,
+            y: topH + spacing,
+            w: w2,
+            h: botH,
+            isBottom: true,
+            isRight: true,
+          ),
+        ],
+      );
+    }
+
+    // 1 tall hero on left, 2 stacked on right
+    final availW = w - spacing;
+    final rightCombinedRatio = 1.0 / ((1.0 / a1) + (1.0 / a2));
+    final leftShare = (a0 / (a0 + rightCombinedRatio)).clamp(0.50, 0.66);
+    final leftW = availW * leftShare;
+    final rightW = availW - leftW;
+    final totalH = (leftW / a0).clamp(w * 0.66, w * 1.18);
+    final availH = totalH - spacing;
+    final r1Inv = 1.0 / a1;
+    final r2Inv = 1.0 / a2;
+    final topRightShare = (r1Inv / (r1Inv + r2Inv)).clamp(0.35, 0.65);
+    final rightH0 = availH * topRightShare;
+    final rightH1 = availH - rightH0;
+
+    return AlbumLayoutResult(
+      totalWidth: w,
+      totalHeight: totalH,
+      positions: [
+        _makeTile(
+          x: 0,
+          y: 0,
+          w: leftW,
+          h: totalH,
+          isTop: true,
+          isBottom: true,
+          isLeft: true,
+        ),
+        _makeTile(
+          x: leftW + spacing,
+          y: 0,
+          w: rightW,
+          h: rightH0,
+          isTop: true,
+          isRight: true,
+        ),
+        _makeTile(
+          x: leftW + spacing,
+          y: rightH0 + spacing,
+          w: rightW,
+          h: rightH1,
+          isBottom: true,
+          isRight: true,
+        ),
+      ],
+    );
+  }
+
+  static AlbumLayoutResult _layoutFour(List<double> r, double w) {
+    final a0 = r[0];
+    if (a0 >= 1.35) {
+      return _buildRowPartitionLayout(r, w, const [1, 3]);
+    }
+    if (a0 <= 0.78) {
+      // 1 tall hero left + 3 stacked on right
+      final availW = w - spacing;
+      final rightStackRatio =
+          1.0 / ((1.0 / r[1]) + (1.0 / r[2]) + (1.0 / r[3]));
+      final leftShare = (a0 / (a0 + rightStackRatio)).clamp(0.52, 0.66);
+      final leftW = availW * leftShare;
+      final rightW = availW - leftW;
+      final totalH = (leftW / a0).clamp(w * 0.76, w * 1.24);
+      final availH = totalH - 2 * spacing;
+      final invs = [1.0 / r[1], 1.0 / r[2], 1.0 / r[3]];
+      final sumInv = invs[0] + invs[1] + invs[2];
+      final h0 = (availH * (invs[0] / sumInv)).clamp(availH * 0.24, availH * 0.46);
+      final h1 = (availH * (invs[1] / sumInv)).clamp(availH * 0.24, availH * 0.46);
+      final h2 = math.max(availH * 0.20, availH - h0 - h1);
+      final norm = availH / (h0 + h1 + h2);
+      final rh0 = h0 * norm;
+      final rh1 = h1 * norm;
+      final rh2 = availH - rh0 - rh1;
+
+      return AlbumLayoutResult(
+        totalWidth: w,
+        totalHeight: totalH,
+        positions: [
+          _makeTile(
+            x: 0,
+            y: 0,
+            w: leftW,
+            h: totalH,
+            isTop: true,
+            isBottom: true,
+            isLeft: true,
+          ),
+          _makeTile(
+            x: leftW + spacing,
+            y: 0,
+            w: rightW,
+            h: rh0,
+            isTop: true,
+            isRight: true,
+          ),
+          _makeTile(
+            x: leftW + spacing,
+            y: rh0 + spacing,
+            w: rightW,
+            h: rh1,
+            isRight: true,
+          ),
+          _makeTile(
+            x: leftW + spacing,
+            y: rh0 + rh1 + 2 * spacing,
+            w: rightW,
+            h: rh2,
+            isBottom: true,
+            isRight: true,
+          ),
+        ],
+      );
+    }
+    return _buildRowPartitionLayout(r, w, const [2, 2]);
+  }
+
+  static AlbumLayoutResult _layoutRowsOptimal(List<double> r, double w) {
+    final candidates = switch (r.length) {
+      5 => const <List<int>>[
+          [2, 3],
+          [3, 2],
+        ],
+      6 => const <List<int>>[
+          [3, 3],
+          [2, 2, 2],
+          [1, 2, 3],
+        ],
+      7 => const <List<int>>[
+          [1, 3, 3],
+          [2, 2, 3],
+          [2, 3, 2],
+        ],
+      8 => const <List<int>>[
+          [2, 3, 3],
+          [3, 2, 3],
+          [3, 3, 2],
+        ],
+      9 => const <List<int>>[
+          [3, 3, 3],
+        ],
+      _ => const <List<int>>[
+          [2, 3, 3, 2],
+          [2, 4, 4],
+          [3, 3, 4],
+        ],
+    };
+
+    AlbumLayoutResult? best;
+    double bestScore = double.infinity;
+    for (final partition in candidates) {
+      final candidate = _buildRowPartitionLayout(r, w, partition);
+      final score = _distortionScore(candidate, r, w);
+      if (score < bestScore) {
+        bestScore = score;
+        best = candidate;
       }
-      return result;
+    }
+    return best ?? _buildRowPartitionLayout(r, w, candidates.first);
+  }
+
+  static double _distortionScore(
+    AlbumLayoutResult layout,
+    List<double> targetRatios,
+    double maxWidth,
+  ) {
+    double penalty = 0.0;
+    for (int i = 0; i < layout.positions.length && i < targetRatios.length; i++) {
+      final p = layout.positions[i];
+      final actual = p.width / math.max(1.0, p.height);
+      final target = targetRatios[i];
+      final logDiff = math.log(actual / target).abs();
+      penalty += logDiff * logDiff;
+    }
+    // Slight preference for compact overall aspect ratio around 0.9–1.15
+    final overallRatio = layout.totalHeight / math.max(1.0, maxWidth);
+    if (overallRatio > 1.25) {
+      penalty += (overallRatio - 1.25) * 1.4;
+    }
+    return penalty;
+  }
+
+  static AlbumLayoutResult _buildRowPartitionLayout(
+    List<double> r,
+    double w,
+    List<int> rowCounts,
+  ) {
+    final rawRowHeights = <double>[];
+    final rowSlices = <List<double>>[];
+    int cursor = 0;
+    for (final count in rowCounts) {
+      final end = math.min(r.length, cursor + count);
+      if (cursor >= end) break;
+      final slice = r.sublist(cursor, end);
+      cursor = end;
+      rowSlices.add(slice);
+      final availW = w - (slice.length - 1) * spacing;
+      final sumR = slice.fold<double>(0.0, (acc, v) => acc + v);
+      final idealH = (availW / math.max(0.25, sumR)).clamp(w * 0.22, w * 0.60);
+      rawRowHeights.add(idealH);
     }
 
-    // count == 10
-    // 1 large top, 3 middle, 3 lower-middle, 3 bottom (or 2 top, 4 middle, 4 bottom)
-    final topH = (totalHeight - 2 * spacing) * 0.36;
-    final rowH = (totalHeight - 2 * spacing - topH) / 2;
-    final topW = (totalWidth - spacing) / 2;
-    final quadW = (totalWidth - 3 * spacing) / 4;
+    final totalSpacingH = math.max(0, rowSlices.length - 1) * spacing;
+    final rawTotalH =
+        rawRowHeights.fold<double>(0.0, (a, b) => a + b) + totalSpacingH;
+    final clampedTotalH = rawTotalH.clamp(w * 0.58, w * 1.36);
+    final rawContentH = math.max(1.0, rawTotalH - totalSpacingH);
+    final targetContentH = math.max(1.0, clampedTotalH - totalSpacingH);
+    final heightScale = targetContentH / rawContentH;
 
-    // Top row (2 items)
-    result.add(makeTile(x: 0, y: 0, w: topW, h: topH, isTop: true, isLeft: true));
-    result.add(makeTile(x: topW + spacing, y: 0, w: topW, h: topH, isTop: true, isRight: true));
+    final positions = <AlbumTilePosition>[];
+    double y = 0.0;
+    for (int rowIdx = 0; rowIdx < rowSlices.length; rowIdx++) {
+      final slice = rowSlices[rowIdx];
+      final isFirstRow = rowIdx == 0;
+      final isLastRow = rowIdx == rowSlices.length - 1;
+      final rowH = isLastRow
+          ? math.max(1.0, clampedTotalH - y)
+          : rawRowHeights[rowIdx] * heightScale;
 
-    // Middle row (4 items)
-    for (int c = 0; c < 4; c++) {
-      result.add(makeTile(
-        x: c * (quadW + spacing),
-        y: topH + spacing,
-        w: quadW,
-        h: rowH,
-        isLeft: c == 0,
-        isRight: c == 3,
-      ));
+      final availW = w - (slice.length - 1) * spacing;
+      final minTileW = availW * (slice.length >= 4 ? 0.16 : 0.22);
+      final sumR = slice.fold<double>(0.0, (acc, v) => acc + v);
+      final rawWidths = slice
+          .map((ratio) => math.max(minTileW, availW * (ratio / sumR)))
+          .toList();
+      final sumRawW = rawWidths.fold<double>(0.0, (a, b) => a + b);
+      final widthNorm = availW / math.max(1.0, sumRawW);
+
+      double x = 0.0;
+      for (int colIdx = 0; colIdx < slice.length; colIdx++) {
+        final isFirstCol = colIdx == 0;
+        final isLastCol = colIdx == slice.length - 1;
+        final tileW = isLastCol
+            ? math.max(1.0, w - x)
+            : rawWidths[colIdx] * widthNorm;
+        positions.add(
+          _makeTile(
+            x: x,
+            y: y,
+            w: tileW,
+            h: rowH,
+            isTop: isFirstRow,
+            isBottom: isLastRow,
+            isLeft: isFirstCol,
+            isRight: isLastCol,
+          ),
+        );
+        x += tileW + spacing;
+      }
+      y += rowH + spacing;
     }
 
-    // Bottom row (4 items)
-    for (int c = 0; c < 4; c++) {
-      result.add(makeTile(
-        x: c * (quadW + spacing),
-        y: topH + 2 * spacing + rowH,
-        w: quadW,
-        h: rowH,
-        isBottom: true,
-        isLeft: c == 0,
-        isRight: c == 3,
-      ));
-    }
-
-    return result;
+    return AlbumLayoutResult(
+      totalWidth: w,
+      totalHeight: clampedTotalH,
+      positions: positions,
+    );
   }
 }

@@ -348,9 +348,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Should render MusicNote icon and audio file name
-      expect(find.byType(iconoir.MusicNote), findsOneWidget);
-      expect(find.text('audio_record.mp3'), findsOneWidget);
+      // Should render Telegram-style AudioMessageWidget with play button & title
+      expect(find.byType(iconoir.Play), findsOneWidget);
+      expect(find.text('audio_record'), findsOneWidget);
       expect(find.text('12:15'), findsOneWidget);
     });
   });

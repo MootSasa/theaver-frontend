@@ -8,6 +8,7 @@ import '../../config/app_config.dart';
 import '../../models/media_album.dart';
 import '../../models/theav_media_item.dart';
 import '../../models/theav_theme.dart';
+import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
 import '../../services/media_cache_manager.dart';
@@ -16,6 +17,8 @@ import '../media_viewer/theav_media_viewer.dart';
 import 'blurred_media_placeholder.dart';
 import 'bubble_tail_painter.dart';
 import 'group_message_avatar_row.dart' show GroupMessageAvatarRow;
+import 'grouped_audio_bubble.dart';
+import 'grouped_documents_bubble.dart';
 import 'media_album_layout.dart';
 import 'media_download_button.dart';
 import 'media_spoiler_overlay.dart';
@@ -33,6 +36,7 @@ class MediaAlbumWidget extends StatelessWidget {
   final bool isMe;
   final String currentUserId;
   final String? chatType;
+  final String? chatTitle;
   final String? senderName;
   final Widget? senderHeaderWidget;
   final Widget? headerWidget;
@@ -48,6 +52,8 @@ class MediaAlbumWidget extends StatelessWidget {
   final bool isHighlighted;
   final bool isSelected;
   final bool isSelectionMode;
+  final Set<String>? selectedMessageIds;
+  final ValueChanged<Message>? onToggleItemSelect;
   final String? highlightItemId;
   final bool isFirstInCluster;
   final bool isLastInCluster;
@@ -67,6 +73,7 @@ class MediaAlbumWidget extends StatelessWidget {
     required this.isMe,
     required this.currentUserId,
     this.chatType,
+    this.chatTitle,
     this.senderName,
     this.senderHeaderWidget,
     this.headerWidget,
@@ -81,6 +88,8 @@ class MediaAlbumWidget extends StatelessWidget {
     this.isHighlighted = false,
     this.isSelected = false,
     this.isSelectionMode = false,
+    this.selectedMessageIds,
+    this.onToggleItemSelect,
     this.highlightItemId,
     this.isFirstInCluster = true,
     this.isLastInCluster = true,
@@ -140,6 +149,7 @@ class MediaAlbumWidget extends StatelessWidget {
       isMe: isMe,
       currentUserId: currentUserId,
       chatType: chatType,
+      chatTitle: chatTitle,
       senderName: senderName,
       senderHeaderWidget: senderHeaderWidget,
       headerWidget: headerWidget,
@@ -224,6 +234,76 @@ class MediaAlbumWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (album.kind == MediaAlbumKind.documents) {
+      return GroupedDocumentsBubble(
+        album: album,
+        isMe: isMe,
+        currentUserId: currentUserId,
+        chatType: chatType,
+        senderName: senderName,
+        senderHeaderWidget: senderHeaderWidget,
+        headerWidget: headerWidget,
+        replyOrForwardWidget: replyOrForwardWidget,
+        reactions: reactions,
+        myReactions: myReactions,
+        onReactionTap: onReactionTap,
+        hasAvatarGutter: hasAvatarGutter,
+        formatTime: formatTime,
+        onFileTap: onFileTap,
+        isHighlighted: isHighlighted,
+        isSelected: isSelected,
+        isSelectionMode: isSelectionMode,
+        selectedMessageIds: selectedMessageIds,
+        onToggleItemSelect: onToggleItemSelect,
+        highlightItemId: highlightItemId,
+        isFirstInCluster: isFirstInCluster,
+        isLastInCluster: isLastInCluster,
+        isChannelCard: isChannelCard,
+        suppressMargin: suppressMargin,
+        suppressFooter: suppressFooter,
+        overrideWidth: overrideWidth,
+        overrideBorderRadius: overrideBorderRadius,
+        onMentionTap: onMentionTap,
+        onCommandTap: onCommandTap,
+        onHashtagTap: onHashtagTap,
+      );
+    }
+
+    if (album.kind == MediaAlbumKind.audio) {
+      return GroupedAudioBubble(
+        album: album,
+        isMe: isMe,
+        currentUserId: currentUserId,
+        chatType: chatType,
+        chatTitle: chatTitle,
+        senderName: senderName,
+        senderHeaderWidget: senderHeaderWidget,
+        headerWidget: headerWidget,
+        replyOrForwardWidget: replyOrForwardWidget,
+        reactions: reactions,
+        myReactions: myReactions,
+        onReactionTap: onReactionTap,
+        hasAvatarGutter: hasAvatarGutter,
+        formatTime: formatTime,
+        isHighlighted: isHighlighted,
+        isSelected: isSelected,
+        isSelectionMode: isSelectionMode,
+        selectedMessageIds: selectedMessageIds,
+        onToggleItemSelect: onToggleItemSelect,
+        highlightItemId: highlightItemId,
+        isFirstInCluster: isFirstInCluster,
+        isLastInCluster: isLastInCluster,
+        isChannelCard: isChannelCard,
+        suppressMargin: suppressMargin,
+        suppressFooter: suppressFooter,
+        overrideWidth: overrideWidth,
+        overrideBorderRadius: overrideBorderRadius,
+        onMentionTap: onMentionTap,
+        onCommandTap: onCommandTap,
+        onHashtagTap: onHashtagTap,
+      );
+    }
+
     final screenWidth = TileViewportScope.widthOf(context) -
         (hasAvatarGutter ? GroupMessageAvatarRow.gutterWidth : 0.0);
     final double minAlbumWidth =
@@ -231,21 +311,21 @@ class MediaAlbumWidget extends StatelessWidget {
     final double albumWidth = (overrideWidth != null && overrideWidth! > 0)
         ? overrideWidth!
         : (screenWidth * 0.76).clamp(minAlbumWidth, 380.0);
-    // Dynamic height based on count
-    final albumHeight = album.items.length <= 2
-        ? albumWidth * 0.72
-        : (album.items.length <= 4 ? albumWidth * 0.88 : albumWidth * 1.05);
 
-    final positions = MediaAlbumLayoutCalculator.computePositions(
+    final layoutResult = MediaAlbumLayoutCalculator.computeLayout(
       items: album.items,
-      totalWidth: albumWidth,
-      totalHeight: albumHeight,
+      maxWidth: albumWidth,
       isMe: isMe,
     );
+    final albumHeight = layoutResult.totalHeight;
+    final positions = layoutResult.positions;
 
     final theme = Theme.of(context);
     final themeExt = theme.extension<TheavThemeExtension>();
+    final bool anyTileSelected = selectedMessageIds != null &&
+        album.items.any((it) => selectedMessageIds!.contains(it.id));
     final bool shouldHighlightAlbum = isSelected ||
+        anyTileSelected ||
         isHighlighted ||
         (highlightItemId != null &&
             album.items.any((it) => it.id == highlightItemId));
@@ -541,8 +621,10 @@ class MediaAlbumWidget extends StatelessWidget {
     final Color rowHighlightColor = themeExt?.palette.messageSelectionOverlay ??
         theme.colorScheme.primary.withValues(alpha: 0.18);
 
+    final bool usePerTileSelection =
+        isSelectionMode && onToggleItemSelect != null && !isChannelCard;
     Widget rowContent = alignedAlbum;
-    if (isSelectionMode && !hasAvatarGutter) {
+    if (isSelectionMode && !usePerTileSelection && !hasAvatarGutter) {
       rowContent = Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -553,7 +635,7 @@ class MediaAlbumWidget extends StatelessWidget {
           Expanded(child: alignedAlbum),
         ],
       );
-    } else if (isSelectionMode) {
+    } else if (isSelectionMode && !usePerTileSelection) {
       rowContent = IgnorePointer(
         child: alignedAlbum,
       );
@@ -580,6 +662,10 @@ class MediaAlbumWidget extends StatelessWidget {
     int index,
   ) {
     final stableId = item.message.localId ?? item.id;
+    final bool perTileSelect =
+        isSelectionMode && onToggleItemSelect != null && !isChannelCard;
+    final bool isTileSelected =
+        perTileSelect && (selectedMessageIds?.contains(item.id) ?? false);
     return _AlbumTileWidget(
       key: ValueKey('album_tile_$stableId'),
       item: item,
@@ -588,7 +674,11 @@ class MediaAlbumWidget extends StatelessWidget {
       chatType: chatType,
       saveToGallery: !isMe,
       isHighlighted: highlightItemId != null && item.id == highlightItemId,
-      onTap: () => _openViewer(context, index),
+      isSelectionMode: perTileSelect,
+      isTileSelected: isTileSelected,
+      onTap: perTileSelect
+          ? () => onToggleItemSelect!(item.message)
+          : () => _openViewer(context, index),
     );
   }
 
@@ -630,6 +720,8 @@ class _AlbumTileWidget extends StatefulWidget {
   final String? chatType;
   final bool saveToGallery;
   final bool isHighlighted;
+  final bool isSelectionMode;
+  final bool isTileSelected;
   final VoidCallback onTap;
 
   const _AlbumTileWidget({
@@ -640,6 +732,8 @@ class _AlbumTileWidget extends StatefulWidget {
     this.chatType,
     this.saveToGallery = false,
     this.isHighlighted = false,
+    this.isSelectionMode = false,
+    this.isTileSelected = false,
     required this.onTap,
   }) : super(key: key);
 
@@ -818,6 +912,10 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
           color: const Color(0xFF181818),
           child: GestureDetector(
             onTap: () {
+              if (widget.isSelectionMode) {
+                widget.onTap();
+                return;
+              }
               if (!isUploadingOrFailed && !isCached && !item.isVideo) {
                 _downloadButtonKey.currentState?.handleTap();
                 return;
@@ -905,16 +1003,40 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
                     ),
                   ),
 
-                // 6. Highlight border & glow overlay when this specific tile is targeted
-                if (widget.isHighlighted)
+                // 6. Per-tile selection circle (Telegram parity)
+                if (widget.isSelectionMode)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.35),
+                            blurRadius: 4,
+                          ),
+                        ],
+                      ),
+                      child: MessageSelectionCheckbox(
+                        isSelected: widget.isTileSelected,
+                      ),
+                    ),
+                  ),
+
+                // 7. Highlight border & glow overlay when this specific tile is targeted
+                if (widget.isHighlighted || widget.isTileSelected)
                   Positioned.fill(
                     child: IgnorePointer(
                       child: Container(
                         decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.35),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: widget.isHighlighted ? 0.35 : 0.18),
                           border: Border.all(
                             color: Theme.of(context).colorScheme.primary,
-                            width: 3.0,
+                            width: widget.isHighlighted ? 3.0 : 2.0,
                           ),
                           borderRadius: pos.borderRadius,
                         ),

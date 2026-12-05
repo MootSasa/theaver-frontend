@@ -27,6 +27,7 @@ import 'document_message_widget.dart';
 import 'dart:io';
 import 'video_message_widget.dart';
 import 'voice_message_widget.dart';
+import 'audio_message_widget.dart';
 import 'link_preview_card.dart';
 import 'theme_link_preview_card.dart';
 import '../../services/theav_theme_service.dart';
@@ -919,15 +920,21 @@ class MessageBubble extends StatelessWidget {
         clean.endsWith('.aac');
   }
 
+  bool get _isExplicitDocument =>
+      _hasMedia &&
+      (message.messageType == 'file' || message.messageType == 'document');
+
   bool get _isSticker =>
       _hasMedia && message.messageType == 'sticker';
 
   bool get _isGif =>
       _hasMedia &&
+      !_isExplicitDocument &&
       (message.messageType == 'gif' || message.messageType == 'animation');
 
   bool get _isImage =>
       _hasMedia &&
+      !_isExplicitDocument &&
       !_isSticker &&
       !_isGif &&
       (message.messageType == 'image' ||
@@ -936,6 +943,7 @@ class MessageBubble extends StatelessWidget {
 
   bool get _isVideo =>
       _hasMedia &&
+      !_isExplicitDocument &&
       !_isSticker &&
       !_isGif &&
       !_isRoundVideo &&
@@ -946,8 +954,10 @@ class MessageBubble extends StatelessWidget {
 
   bool get _isAudio =>
       _hasMedia &&
+      !_isExplicitDocument &&
       !_isVoice &&
       (message.messageType == 'audio' ||
+          message.messageType == 'music' ||
           _isAudioUrl(message.fileUrl!));
 
   bool get _isRoundVideo =>
@@ -2639,22 +2649,28 @@ class MessageBubble extends StatelessWidget {
     if (_isAudio) {
       final effectiveDurSec = message.duration ?? message.mediaDuration;
       final String itemLocalId = message.localId ?? message.id;
-      Widget buildAudioWidget(String? effectiveSender) => VoiceMessageWidget(
+      Widget buildAudioWidget(String? effectiveSender) => AudioMessageWidget(
         key: ValueKey('audio_$itemLocalId'),
         messageId: message.id,
         localId: itemLocalId,
         audioUrl: resolvedUrl,
-        title: message.fileName ?? 'Audio',
+        fileName: message.fileName,
+        title: message.mediaTitle,
+        artist: message.mediaArtist,
+        albumName: message.mediaAlbum,
+        thumbUrl: message.thumbUrl,
+        thumbBase64: message.thumbBase64,
+        codec: message.mediaCodec,
+        bitrate: message.mediaBitrate,
         duration: effectiveDurSec != null && effectiveDurSec > 0
             ? Duration(seconds: effectiveDurSec)
             : null,
-        waveform: message.waveform,
         fileSize: message.mediaFileSize,
         isMe: isMe,
-        isRead: true,
-        isListened: true,
+        isRead: message.isRead,
         sendStatus: message.sendStatus,
         timeText: _hasCaption ? null : formatTime(message.createdAt),
+        senderId: message.senderId,
         senderName: isMe ? null : effectiveSender,
         onRetry: onRetry != null ? () => onRetry!(message) : null,
         onCancelUpload: () =>

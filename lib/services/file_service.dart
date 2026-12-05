@@ -38,6 +38,7 @@ class FileService {
   /// (e.g. a server-transcoded `.mov`/`.webm` normalized to `.mp4`).
   static bool shouldSeedUploadedFile(File sourceFile, UploadResult result) {
     if (result.url.isEmpty) return false;
+    if (result.asDocument) return true;
     final srcExt = path.extension(sourceFile.path).toLowerCase();
     final resPath = (Uri.tryParse(result.url)?.path ?? result.url).toLowerCase();
     final mime = result.mimeType.toLowerCase();
@@ -164,6 +165,8 @@ class FileService {
     bool seedCache = true,
     bool allowDeleteTempSource = false,
     bool compressImage = true,
+    bool asDocument = false,
+    String? mediaKind,
     String? overrideFileName,
   }) async {
     if (cancelToken?.isCancelled == true) {
@@ -182,7 +185,7 @@ class FileService {
 
     final prepared = await _maybeCompressImageForUpload(
       file,
-      compressImage: compressImage,
+      compressImage: compressImage && !asDocument,
     );
     final uploadSource = prepared.file;
     final fileName = _resolveUploadFileName(
@@ -204,6 +207,8 @@ class FileService {
           cancelToken: cancelToken,
           seedCache: seedCache,
           allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
+          asDocument: asDocument,
+          mediaKind: mediaKind,
           overrideFileName: fileName,
         );
       } finally {
@@ -225,6 +230,9 @@ class FileService {
         filename: fileName,
         contentType: MediaType.parse(mimeType),
       ),
+      if (asDocument) 'as_document': 'true',
+      if (mediaKind != null && mediaKind.trim().isNotEmpty)
+        'media_kind': mediaKind.trim(),
     });
 
     try {
@@ -301,6 +309,8 @@ class FileService {
     bool seedCache = true,
     bool allowDeleteTempSource = false,
     bool compressImage = true,
+    bool asDocument = false,
+    String? mediaKind,
     String? overrideFileName,
   }) async {
     if (cancelToken?.isCancelled == true) {
@@ -319,7 +329,7 @@ class FileService {
 
     final prepared = await _maybeCompressImageForUpload(
       file,
-      compressImage: compressImage,
+      compressImage: compressImage && !asDocument,
     );
     final uploadSource = prepared.file;
     final effectiveFileName = _resolveUploadFileName(
@@ -340,6 +350,8 @@ class FileService {
           seedCache: seedCache,
           allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
           compressImage: false,
+          asDocument: asDocument,
+          mediaKind: mediaKind,
           overrideFileName: effectiveFileName,
         );
       }
@@ -352,6 +364,8 @@ class FileService {
         chunkSize: chunkSize,
         seedCache: seedCache,
         allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
+        asDocument: asDocument,
+        mediaKind: mediaKind,
         overrideFileName: effectiveFileName,
       );
     } finally {
@@ -478,6 +492,8 @@ class FileService {
     int chunkSize = 4 * 1024 * 1024,
     bool seedCache = true,
     bool allowDeleteTempSource = false,
+    bool asDocument = false,
+    String? mediaKind,
     String? overrideFileName,
   }) async {
     final fileName =
@@ -509,6 +525,9 @@ class FileService {
           'total_size': totalSize,
           'parts_count': partsCount,
           'mime_type': mimeType,
+          if (asDocument) 'as_document': true,
+          if (mediaKind != null && mediaKind.trim().isNotEmpty)
+            'media_kind': mediaKind.trim(),
         },
         cancelToken: cancelToken,
         options: Options(headers: headers),
@@ -1196,10 +1215,12 @@ class FileService {
       '.webp': 'image/webp',
       '.heic': 'image/heic',
       '.heif': 'image/heif',
+      '.avif': 'image/avif',
       '.svg': 'image/svg+xml',
       '.bmp': 'image/bmp',
       '.tiff': 'image/tiff',
       '.tif': 'image/tiff',
+      '.ico': 'image/x-icon',
       // Videos
       '.mp4': 'video/mp4',
       '.m4v': 'video/mp4',
@@ -1217,7 +1238,10 @@ class FileService {
       '.opus': 'audio/opus',
       '.flac': 'audio/flac',
       '.amr': 'audio/amr',
-      // Documents
+      '.wma': 'audio/x-ms-wma',
+      '.aiff': 'audio/aiff',
+      '.aif': 'audio/aiff',
+      // Documents & Text
       '.pdf': 'application/pdf',
       '.doc': 'application/msword',
       '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -1225,13 +1249,36 @@ class FileService {
       '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       '.ppt': 'application/vnd.ms-powerpoint',
       '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      '.odt': 'application/vnd.oasis.opendocument.text',
+      '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
+      '.odp': 'application/vnd.oasis.opendocument.presentation',
+      '.rtf': 'application/rtf',
+      '.epub': 'application/epub+zip',
+      '.apk': 'application/vnd.android.package-archive',
       '.txt': 'text/plain',
+      '.md': 'text/markdown',
+      '.csv': 'text/csv',
+      '.json': 'application/json',
+      '.xml': 'application/xml',
+      '.yaml': 'application/x-yaml',
+      '.yml': 'application/x-yaml',
+      '.html': 'text/html',
+      '.htm': 'text/html',
+      '.css': 'text/css',
+      '.js': 'application/javascript',
+      '.ts': 'text/plain',
+      '.dart': 'text/plain',
+      '.py': 'text/plain',
+      '.go': 'text/plain',
       // Archives
       '.zip': 'application/zip',
       '.rar': 'application/x-rar-compressed',
       '.7z': 'application/x-7z-compressed',
       '.gz': 'application/gzip',
-      '.tar': 'application/gzip',
+      '.tgz': 'application/gzip',
+      '.tar': 'application/x-tar',
+      '.bz2': 'application/x-bzip2',
+      '.xz': 'application/x-xz',
     };
     return mimeTypes[ext] ?? 'application/octet-stream';
   }
@@ -1250,6 +1297,16 @@ class UploadResult {
   final int width;
   final int height;
   final int duration;
+  final String? sha256;
+  final bool asDocument;
+  final String? artist;
+  final String? title;
+  final String? album;
+  final int bitrate;
+  final String? codec;
+  final List<int>? waveform;
+  final bool exifStripped;
+  final Map<String, dynamic>? mediaMetadata;
 
   UploadResult({
     required this.fileId,
@@ -1263,6 +1320,16 @@ class UploadResult {
     this.width = 0,
     this.height = 0,
     this.duration = 0,
+    this.sha256,
+    this.asDocument = false,
+    this.artist,
+    this.title,
+    this.album,
+    this.bitrate = 0,
+    this.codec,
+    this.waveform,
+    this.exifStripped = false,
+    this.mediaMetadata,
   });
 
   int get fileSize => size;
@@ -1271,27 +1338,85 @@ class UploadResult {
     return {
       if (fileId > 0) 'file_id': fileId,
       if (size > 0) 'file_size': size,
+      if (fileName.isNotEmpty) 'file_name': fileName,
+      if (mimeType.isNotEmpty) 'mime_type': mimeType,
+      if (sha256 != null && sha256!.isNotEmpty) 'sha256': sha256,
+      if (asDocument) 'as_document': true,
       if (thumbBase64 != null && thumbBase64!.isNotEmpty) 'thumb_base64': thumbBase64,
       if (thumbUrl != null && thumbUrl!.isNotEmpty) 'thumb_url': thumbUrl,
       if (width > 0) 'width': width,
       if (height > 0) 'height': height,
       if (duration > 0) 'duration': duration,
+      if (artist != null && artist!.isNotEmpty) 'artist': artist,
+      if (title != null && title!.isNotEmpty) 'title': title,
+      if (album != null && album!.isNotEmpty) 'album': album,
+      if (bitrate > 0) 'bitrate': bitrate,
+      if (codec != null && codec!.isNotEmpty) 'codec': codec,
+      if (waveform != null && waveform!.isNotEmpty) 'waveform': waveform,
+      if (exifStripped) 'exif_stripped': true,
     };
   }
 
+  static String? _nonEmpty(dynamic raw) {
+    if (raw == null) return null;
+    final s = raw.toString().trim();
+    return s.isNotEmpty ? s : null;
+  }
+
+  static int _toInt(dynamic raw) {
+    if (raw is num) return raw.toInt();
+    return int.tryParse(raw?.toString() ?? '') ?? 0;
+  }
+
+  static List<int>? _parseWaveform(dynamic raw) {
+    if (raw is! List) return null;
+    final out = <int>[];
+    for (final v in raw) {
+      if (v is num) {
+        out.add(v.toInt());
+      } else {
+        final parsed = int.tryParse(v.toString());
+        if (parsed != null) out.add(parsed);
+      }
+    }
+    return out.isNotEmpty ? out : null;
+  }
+
   factory UploadResult.fromJson(Map<String, dynamic> json) {
+    final Map<String, dynamic>? meta = json['media_metadata'] is Map
+        ? Map<String, dynamic>.from(json['media_metadata'] as Map)
+        : null;
+    final rawAsDoc = json['as_document'] ?? meta?['as_document'];
+    final asDoc = rawAsDoc == true || rawAsDoc == 1 || rawAsDoc == 'true';
+    final rawExif = json['exif_stripped'] ?? meta?['exif_stripped'];
+    final exifStripped = rawExif == true || rawExif == 1 || rawExif == 'true';
     return UploadResult(
-      fileId: json['file_id'] ?? 0,
-      objectName: json['object_name'] ?? '',
-      url: json['url'] ?? '',
-      fileName: json['file_name'] ?? '',
-      mimeType: json['mime_type'] ?? '',
-      size: json['size'] ?? 0,
-      thumbBase64: json['thumb_base64'] as String?,
-      thumbUrl: json['thumb_url'] as String? ?? json['thumbnail_url'] as String?,
-      width: (json['width'] as num?)?.toInt() ?? 0,
-      height: (json['height'] as num?)?.toInt() ?? 0,
-      duration: (json['duration'] as num?)?.toInt() ?? 0,
+      fileId: _toInt(json['file_id']),
+      objectName: (json['object_name'] ?? '').toString(),
+      url: (json['url'] ?? '').toString(),
+      fileName: (json['file_name'] ?? '').toString(),
+      mimeType: (json['mime_type'] ?? '').toString(),
+      size: _toInt(json['size']),
+      thumbBase64: _nonEmpty(json['thumb_base64'] ?? meta?['thumb_base64']),
+      thumbUrl: _nonEmpty(
+        json['thumb_url'] ??
+            json['thumbnail_url'] ??
+            meta?['thumb_url'] ??
+            meta?['thumbnail_url'],
+      ),
+      width: _toInt(json['width'] ?? meta?['width']),
+      height: _toInt(json['height'] ?? meta?['height']),
+      duration: _toInt(json['duration'] ?? meta?['duration']),
+      sha256: _nonEmpty(json['sha256'] ?? meta?['sha256']),
+      asDocument: asDoc,
+      artist: _nonEmpty(json['artist'] ?? meta?['artist']),
+      title: _nonEmpty(json['title'] ?? meta?['title']),
+      album: _nonEmpty(json['album'] ?? meta?['album']),
+      bitrate: _toInt(json['bitrate'] ?? meta?['bitrate']),
+      codec: _nonEmpty(json['codec'] ?? meta?['codec']),
+      waveform: _parseWaveform(json['waveform'] ?? meta?['waveform']),
+      exifStripped: exifStripped,
+      mediaMetadata: meta,
     );
   }
 }

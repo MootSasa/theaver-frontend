@@ -581,6 +581,22 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
                   unawaited(_shareCurrentItem());
                 },
               ),
+            if (widget.config.onReplyItem != null &&
+                item.messageId != null &&
+                item.messageId!.isNotEmpty &&
+                !item.id.startsWith('local_'))
+              TheavListRow(
+                leading: iconoir.Reply(
+                  color: palette.primary,
+                  width: 20,
+                  height: 20,
+                ),
+                title: _tr('reply', 'Ответить'),
+                onTap: () async {
+                  Navigator.pop(sheetCtx);
+                  await widget.config.onReplyItem!(context, item);
+                },
+              ),
             if (!item.hasProtectedContent &&
                 widget.config.onForwardItem != null &&
                 !item.id.startsWith('local_') &&

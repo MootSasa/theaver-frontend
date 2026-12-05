@@ -16,6 +16,7 @@ import 'network_usage_service.dart';
 enum WebSocketEventType {
   connected,
   newMessage,
+  newAlbum,
   newChat,
   chatUpdate,
   userStatus,
@@ -136,6 +137,8 @@ class WebSocketEvent {
         return WebSocketEventType.connected;
       case 'new_message':
         return WebSocketEventType.newMessage;
+      case 'new_album':
+        return WebSocketEventType.newAlbum;
       case 'new_chat':
         return WebSocketEventType.newChat;
       case 'chat_update':

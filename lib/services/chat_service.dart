@@ -1027,6 +1027,7 @@ class LinkedChatSummary {
 /// Result returned when fetching comments for a channel post.
 class PostCommentsResult {
   final Message? rootPost;
+  final List<Message> rootAlbum;
   final String? rootMessageId;
   final List<Message> comments;
   final String? linkedChatId;
@@ -1037,6 +1038,7 @@ class PostCommentsResult {
 
   const PostCommentsResult({
     this.rootPost,
+    this.rootAlbum = const [],
     this.rootMessageId,
     this.comments = const [],
     this.linkedChatId,
@@ -1053,6 +1055,14 @@ class PostCommentsResult {
         Map<String, dynamic>.from(json['root_post'] as Map),
       );
     }
+    final parsedRootAlbum = <Message>[];
+    if (json['root_album'] is List) {
+      for (final item in json['root_album'] as List) {
+        if (item is Map) {
+          parsedRootAlbum.add(Message.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
     final parsedComments = <Message>[];
     if (json['comments'] is List) {
       for (final item in json['comments'] as List) {
@@ -1063,6 +1073,7 @@ class PostCommentsResult {
     }
     return PostCommentsResult(
       rootPost: parsedRoot,
+      rootAlbum: parsedRootAlbum,
       rootMessageId: _nonEmptyString(json['root_message_id']),
       comments: parsedComments,
       linkedChatId: _nonEmptyString(json['linked_chat_id']),
@@ -1316,6 +1327,14 @@ class ScheduledMessage {
   }
 
   Message toMessage({String senderName = ''}) {
+    final mergedPayload = <String, dynamic>{
+      if (mediaPayload != null) ...mediaPayload!,
+      if (fileSize != null && fileSize! > 0) 'file_size': fileSize,
+      if (width != null && width! > 0) 'width': width,
+      if (height != null && height! > 0) 'height': height,
+      if (duration > 0) 'duration': duration,
+      if (fileName != null && fileName!.isNotEmpty) 'file_name': fileName,
+    };
     return Message(
       id: 'sched_$id',
       chatId: chatId,
@@ -1338,7 +1357,7 @@ class ScheduledMessage {
       invertMedia: invertMedia,
       isRound: isRound,
       duration: duration > 0 ? duration : null,
-      mediaPayload: mediaPayload,
+      mediaPayload: mergedPayload.isNotEmpty ? mergedPayload : mediaPayload,
       groupedId: groupedId,
       isSilent: isSilent,
       hasMediaSpoiler: hasMediaSpoiler,
@@ -2851,6 +2870,17 @@ class Message {
   int? get mediaHeight => _parseNullableInt(mediaPayload?['height']);
   int? get mediaDuration => _parseNullableInt(mediaPayload?['duration']);
   int? get mediaFileSize => _parseNullableInt(mediaPayload?['file_size']);
+  String? get mediaArtist => _nonEmptyString(mediaPayload?['artist']);
+  String? get mediaTitle => _nonEmptyString(mediaPayload?['title']);
+  String? get mediaAlbum => _nonEmptyString(mediaPayload?['album']);
+  int? get mediaBitrate => _parseNullableInt(mediaPayload?['bitrate']);
+  String? get mediaCodec => _nonEmptyString(mediaPayload?['codec']);
+  String? get mediaMimeType => _nonEmptyString(mediaPayload?['mime_type']);
+  String? get mediaSha256 => _nonEmptyString(mediaPayload?['sha256']);
+  bool get isAsDocument =>
+      _parseBoolFlag(mediaPayload?['as_document']) ||
+      messageType == 'file' ||
+      messageType == 'document';
 
   Map<String, dynamic>? get replyMarkup {
     final raw = mediaPayload?['reply_markup'];
@@ -7491,6 +7521,99 @@ class ChatService {
     }
   }
 
+  /// Posts a homogeneous media/document/audio album (2–10 items) as a comment
+  /// under a channel post (`POST /api/chats/:id/messages/:messageId/comments/album`).
+  static Future<Map<String, dynamic>> sendPostCommentAlbum({
+    required String channelId,
+    required String messageId,
+    required List<Map<String, dynamic>> items,
+    String? groupedId,
+    String? caption,
+    List<MessageEntity>? entities,
+    bool invertMedia = false,
+    String? replyToMessageId,
+    bool isSilent = false,
+    bool sendAsAnonymous = false,
+    bool hasMediaSpoiler = false,
+    String? sendAsChatId,
+    String? sendAsMode,
+  }) async {
+    try {
+      final headers = await _authHeaders();
+      if (headers == null) {
+        return {'success': false, 'message': 'Not authenticated'};
+      }
+
+      final body = <String, dynamic>{
+        'items': items,
+        if (groupedId != null && groupedId.isNotEmpty) 'grouped_id': groupedId,
+        if (caption != null && caption.isNotEmpty) 'caption': caption,
+        if (entities != null && entities.isNotEmpty)
+          'entities': entities.map((e) => e.toJson()).toList(),
+        if (invertMedia) 'invert_media': true,
+        if (replyToMessageId != null && replyToMessageId.isNotEmpty)
+          'reply_to_message_id': replyToMessageId,
+        if (isSilent) 'is_silent': true,
+        if (hasMediaSpoiler) 'has_media_spoiler': true,
+      };
+      _applySendAsPayload(
+        body,
+        sendAsMode: sendAsMode,
+        sendAsChatId: sendAsChatId,
+        sendAsAnonymous: sendAsAnonymous,
+      );
+
+      final response = await http.post(
+        Uri.parse(
+          '${AppConfig.baseUrl}/api/chats/$channelId/messages/$messageId/comments/album',
+        ),
+        headers: headers,
+        body: jsonEncode(body),
+      );
+
+      final data = _tryDecodeJson(response.body);
+      if ((response.statusCode == 200 || response.statusCode == 201) &&
+          data is Map &&
+          data['success'] == true) {
+        final rawMessages =
+            (data['messages'] ?? data['comments']) as List<dynamic>? ?? [];
+        final parsedMessages = <Message>[];
+        for (final m in rawMessages) {
+          if (m is Map) {
+            try {
+              parsedMessages.add(Message.fromJson(Map<String, dynamic>.from(m)));
+            } catch (_) {}
+          }
+        }
+        try {
+          if (parsedMessages.isNotEmpty) {
+            await AppDatabase().saveMessages(
+              parsedMessages.map((m) => m.toCompanion()).toList(),
+            );
+          }
+          if (data['comments_count'] != null) {
+            await AppDatabase().updatePostCommentsMeta(
+              messageId: messageId,
+              commentsCount: _parseIntValue(data['comments_count']),
+            );
+          }
+        } catch (_) {}
+        return {
+          'success': true,
+          'grouped_id': data['grouped_id'] ?? groupedId,
+          'messages': parsedMessages,
+        };
+      }
+      return {
+        'success': false,
+        'message': _extractErrorMessage(data, 'Failed to post comment album'),
+      };
+    } catch (e) {
+      debugPrint('Send post comment album error: $e');
+      return {'success': false, 'message': 'Network error: ${e.toString()}'};
+    }
+  }
+
   /// Links, creates, or unlinks a channel discussion group (`PUT /api/chats/:id/discussion-group`).
   static Future<Map<String, dynamic>> updateChannelDiscussionGroup({
     required String channelId,
@@ -8073,6 +8196,90 @@ class ChatService {
       };
     } catch (e) {
       debugPrint('Create scheduled message error: $e');
+      return {'success': false, 'message': 'Network error: ${e.toString()}'};
+    }
+  }
+
+  /// Creates a scheduled homogeneous album (2–10 items) (`POST /api/chats/:id/scheduled/album`).
+  static Future<Map<String, dynamic>> createScheduledAlbum({
+    required String chatId,
+    required List<Map<String, dynamic>> items,
+    String? groupedId,
+    String? caption,
+    List<MessageEntity>? entities,
+    bool invertMedia = false,
+    DateTime? scheduleAt,
+    bool sendWhenOnline = false,
+    String? replyToMessageId,
+    bool hasMediaSpoiler = false,
+    bool isSilent = false,
+    bool sendAsAnonymous = false,
+    String? sendAsChatId,
+    String? sendAsMode,
+    int? topicId,
+  }) async {
+    try {
+      final headers = await _authHeaders();
+      if (headers == null) {
+        return {'success': false, 'message': 'Not authenticated'};
+      }
+
+      final body = <String, dynamic>{
+        'items': items,
+        if (groupedId != null && groupedId.isNotEmpty) 'grouped_id': groupedId,
+        if (caption != null && caption.isNotEmpty) 'caption': caption,
+        if (entities != null && entities.isNotEmpty)
+          'entities': entities.map((e) => e.toJson()).toList(),
+        if (invertMedia) 'invert_media': true,
+        if (replyToMessageId != null && replyToMessageId.isNotEmpty)
+          'reply_to_message_id':
+              int.tryParse(replyToMessageId) ?? replyToMessageId,
+        if (hasMediaSpoiler) 'has_media_spoiler': true,
+        if (isSilent) 'is_silent': true,
+        if (topicId != null && topicId > 0) 'topic_id': topicId,
+        'send_when_online': sendWhenOnline,
+        if (!sendWhenOnline && scheduleAt != null)
+          'schedule_at': scheduleAt.toUtc().toIso8601String(),
+      };
+      _applySendAsPayload(
+        body,
+        sendAsMode: sendAsMode,
+        sendAsChatId: sendAsChatId,
+        sendAsAnonymous: sendAsAnonymous,
+      );
+
+      final response = await http.post(
+        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/scheduled/album'),
+        headers: headers,
+        body: jsonEncode(body),
+      );
+      final data = _tryDecodeJson(response.body);
+      if ((response.statusCode == 200 || response.statusCode == 201) &&
+          data is Map &&
+          data['success'] == true) {
+        final rawSched = data['scheduled_messages'] as List<dynamic>? ?? [];
+        final parsed = <ScheduledMessage>[];
+        for (final item in rawSched) {
+          if (item is Map) {
+            parsed.add(
+              ScheduledMessage.fromJson(Map<String, dynamic>.from(item)),
+            );
+          }
+        }
+        return {
+          'success': true,
+          'delivered_immediately': data['delivered_immediately'] == true,
+          'grouped_id': data['grouped_id'] ?? groupedId,
+          'scheduled_messages': parsed,
+        };
+      }
+      return {
+        'success': false,
+        'status_code': response.statusCode,
+        'message': _extractErrorMessage(data, 'Не удалось запланировать альбом'),
+      };
+    } catch (e) {
+      debugPrint('Create scheduled album error: $e');
       return {'success': false, 'message': 'Network error: ${e.toString()}'};
     }
   }

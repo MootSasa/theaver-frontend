@@ -1272,6 +1272,8 @@ class _RecordingFileService extends FileService {
     bool seedCache = true,
     bool allowDeleteTempSource = false,
     bool compressImage = true,
+    bool asDocument = false,
+    String? mediaKind,
     String? overrideFileName,
   }) {
     return onUpload(

@@ -625,7 +625,7 @@ class _AttachmentPickerBottomSheetState
           AttachmentPickerResult.files(
             files,
             asDocument: _sendAsDocument,
-            sendImmediately: true,
+            sendImmediately: false,
           ),
         );
       }
