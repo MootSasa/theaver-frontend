@@ -181,11 +181,13 @@ class ReactionAnimationBus {
   }
 
   /// Launches a parabolic flying emoji arc in the nearest [Overlay] from [from]
-  /// to [to], invoking [onLanded] when the emoji arrives at the target pill.
+  /// to the live position of [targetPillKey] (falling back to [to] if detached),
+  /// invoking [onLanded] when the emoji arrives at the target pill.
   static void launchFlyingEmoji({
     required BuildContext context,
     required Offset from,
-    required Offset to,
+    Offset? to,
+    GlobalKey? targetPillKey,
     required String emoji,
     ReactionCustomMeta? customMeta,
     VoidCallback? onLanded,
@@ -199,7 +201,8 @@ class ReactionAnimationBus {
     entry = OverlayEntry(
       builder: (_) => _FlyingReactionArcOverlay(
         from: from,
-        to: to,
+        fallbackTo: to ?? from,
+        targetPillKey: targetPillKey,
         emoji: emoji,
         customMeta: customMeta,
         onComplete: () {
@@ -216,14 +219,16 @@ class ReactionAnimationBus {
 
 class _FlyingReactionArcOverlay extends StatefulWidget {
   final Offset from;
-  final Offset to;
+  final Offset fallbackTo;
+  final GlobalKey? targetPillKey;
   final String emoji;
   final ReactionCustomMeta? customMeta;
   final VoidCallback onComplete;
 
   const _FlyingReactionArcOverlay({
     required this.from,
-    required this.to,
+    required this.fallbackTo,
+    this.targetPillKey,
     required this.emoji,
     this.customMeta,
     required this.onComplete,
@@ -238,13 +243,14 @@ class _FlyingReactionArcOverlayState extends State<_FlyingReactionArcOverlay>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _progress;
+  late Offset _liveTarget = widget.fallbackTo;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 340),
+      duration: const Duration(milliseconds: 320),
     );
     _progress = CurvedAnimation(
       parent: _controller,
@@ -264,17 +270,24 @@ class _FlyingReactionArcOverlayState extends State<_FlyingReactionArcOverlay>
     super.dispose();
   }
 
+  /// Dynamically resolves the live global center of the target emoji slot on
+  /// every animation frame so the arc tracks bubble expansion and reversed
+  /// ListView shifts seamlessly without drifting off-target.
+  Offset _resolveLiveTarget() {
+    final ro = widget.targetPillKey?.currentContext?.findRenderObject();
+    if (ro is RenderBox && ro.attached && ro.hasSize && ro.size.height > 2.0) {
+      final double localX = math.min(17.0, ro.size.width * 0.5);
+      final double localY = ro.size.height * 0.5;
+      final Offset resolved = ro.localToGlobal(Offset(localX, localY));
+      if (resolved.dx.isFinite && resolved.dy.isFinite) {
+        _liveTarget = resolved;
+      }
+    }
+    return _liveTarget;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final Offset p0 = widget.from;
-    final Offset p2 = widget.to;
-    final double dist = (p2 - p0).distance;
-    final double arcLift = math.min(72.0, math.max(24.0, dist * 0.28));
-    final Offset p1 = Offset(
-      (p0.dx + p2.dx) * 0.5,
-      math.min(p0.dy, p2.dy) - arcLift,
-    );
-
     final bool isCustom = widget.emoji.startsWith('custom:');
     final Widget iconWidget = isCustom
         ? InlineCustomEmojiWidget(
@@ -291,25 +304,44 @@ class _FlyingReactionArcOverlayState extends State<_FlyingReactionArcOverlay>
         builder: (context, child) {
           final double t = _progress.value;
           final double omt = 1.0 - t;
+          final Offset p0 = widget.from;
+          final Offset p2 = _resolveLiveTarget();
+          final double dist = (p2 - p0).distance;
+          final double arcLift = (dist * 0.22).clamp(18.0, 56.0);
+          final Offset p1 = Offset(
+            (p0.dx + p2.dx) * 0.5,
+            math.min(p0.dy, p2.dy) - arcLift,
+          );
+
           // Quadratic Bezier P(t) = (1-t)^2 P0 + 2(1-t)t P1 + t^2 P2
-          final double x = omt * omt * p0.dx + 2 * omt * t * p1.dx + t * t * p2.dx;
-          final double y = omt * omt * p0.dy + 2 * omt * t * p1.dy + t * t * p2.dy;
-          // Slight peak enlargement mid-flight then settle cleanly to pill icon size
-          final double scale = t < 0.45
-              ? (1.25 + 0.35 * (t / 0.45))
-              : (1.60 - 0.82 * ((t - 0.45) / 0.55));
-          final double opacity = t > 0.88 ? ((1.0 - t) / 0.12).clamp(0.0, 1.0) : 1.0;
+          final double x =
+              omt * omt * p0.dx + 2 * omt * t * p1.dx + t * t * p2.dx;
+          final double y =
+              omt * omt * p0.dy + 2 * omt * t * p1.dy + t * t * p2.dy;
+
+          // Smooth peak lift mid-flight, settling cleanly to exact 18dp pill
+          // icon scale (18 / 24 = 0.75) at t = 1.0 with zero premature fadeout.
+          final double scale;
+          if (t < 0.35) {
+            final double rise = Curves.easeOut.transform(t / 0.35);
+            scale = 1.25 + 0.27 * rise;
+          } else {
+            final double fall =
+                Curves.easeInOutCubic.transform((t - 0.35) / 0.65);
+            scale = 1.52 - 0.77 * fall;
+          }
 
           return Stack(
             children: [
               Positioned(
                 left: x - 14.0,
                 top: y - 14.0,
-                child: Opacity(
-                  opacity: opacity,
-                  child: Transform.scale(
-                    scale: scale,
-                    child: SizedBox(width: 28, height: 28, child: Center(child: child)),
+                child: Transform.scale(
+                  scale: scale,
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: Center(child: child),
                   ),
                 ),
               ),
@@ -441,7 +473,7 @@ class _ReactionItemEntry {
   })  : prevCount = count,
         scaleAnimation = CurvedAnimation(
           parent: enterController,
-          curve: Curves.easeOutBack,
+          curve: Curves.easeOutCubic,
           reverseCurve: Curves.easeInCubic,
         ),
         opacityAnimation = CurvedAnimation(
@@ -456,17 +488,17 @@ class _ReactionItemEntry {
         ),
         bounceAnimation = TweenSequence<double>([
           TweenSequenceItem(
-            tween: Tween<double>(begin: 1.0, end: 1.24)
+            tween: Tween<double>(begin: 1.0, end: 1.28)
                 .chain(CurveTween(curve: Curves.easeOut)),
-            weight: 38,
+            weight: 36,
           ),
           TweenSequenceItem(
-            tween: Tween<double>(begin: 1.24, end: 0.94)
+            tween: Tween<double>(begin: 1.28, end: 0.92)
                 .chain(CurveTween(curve: Curves.easeInOut)),
-            weight: 32,
+            weight: 34,
           ),
           TweenSequenceItem(
-            tween: Tween<double>(begin: 0.94, end: 1.0)
+            tween: Tween<double>(begin: 0.92, end: 1.0)
                 .chain(CurveTween(curve: Curves.easeOut)),
             weight: 30,
           ),
@@ -483,6 +515,11 @@ class _ReactionItemEntry {
 class _MessageReactionsRowState extends State<MessageReactionsRow>
     with TickerProviderStateMixin {
   final List<_ReactionItemEntry> _items = [];
+  late final AnimationController _rowController;
+  late final Animation<double> _rowSizeAnimation;
+  late final Animation<double> _rowOpacityAnimation;
+
+  bool get _hasActiveItems => _items.any((it) => !it.isExiting);
 
   Set<String> _getEffectiveMyReactions() {
     if (widget.myReactions != null) {
@@ -502,8 +539,8 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
   }) {
     final enterController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 260),
-      reverseDuration: const Duration(milliseconds: 210),
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 190),
       value: initialValue,
     );
     final bounceController = AnimationController(
@@ -519,15 +556,28 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
     );
   }
 
+  void _pruneExitingAfterRowCollapse() {
+    if (!mounted) return;
+    if (!_hasActiveItems && widget.trailingMetadata == null && _items.isNotEmpty) {
+      setState(() {
+        for (final it in _items) {
+          it.dispose();
+        }
+        _items.clear();
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     final myReactions = _getEffectiveMyReactions();
+    bool hasPendingFlight = false;
+    final List<(_ReactionItemEntry, Offset)> pendingFlights = [];
+
     for (final entry in widget.reactions.entries) {
       if (entry.value > 0) {
         final isMine = myReactions.contains(entry.key);
-        // Check if this freshly mounted row corresponds to a pending flight/tap
-        // (e.g. adding the very first reaction to a message).
         final pendingOrigin =
             ReactionAnimationBus.consumeOrigin(widget.messageId, entry.key);
         final item = _createEntry(
@@ -538,9 +588,41 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
         );
         _items.add(item);
         if (pendingOrigin != null) {
-          item.enterController.forward();
-          _scheduleFlightAndLottie(item, pendingOrigin);
+          hasPendingFlight = true;
+          pendingFlights.add((item, pendingOrigin));
         }
+      }
+    }
+
+    final bool initiallyVisible =
+        _items.isNotEmpty || widget.trailingMetadata != null;
+    _rowController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 210),
+      value: (initiallyVisible && !hasPendingFlight) ? 1.0 : 0.0,
+    );
+    _rowSizeAnimation = CurvedAnimation(
+      parent: _rowController,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    _rowOpacityAnimation = CurvedAnimation(
+      parent: _rowController,
+      curve: const Interval(0.0, 0.72, curve: Curves.easeOut),
+      reverseCurve: const Interval(0.15, 1.0, curve: Curves.easeIn),
+    );
+    _rowController.addStatusListener((status) {
+      if (status == AnimationStatus.dismissed) {
+        _pruneExitingAfterRowCollapse();
+      }
+    });
+
+    if (hasPendingFlight) {
+      _rowController.forward();
+      for (final (item, origin) in pendingFlights) {
+        item.enterController.forward();
+        _scheduleFlightAndLottie(item, origin);
       }
     }
   }
@@ -550,8 +632,12 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
     super.didUpdateWidget(oldWidget);
     final myReactions = _getEffectiveMyReactions();
     final newMap = widget.reactions;
+    final bool hadVisibleRow = _hasActiveItems || oldWidget.trailingMetadata != null;
+    final bool willHaveActiveReactions = newMap.values.any((c) => c > 0);
+    final bool willHaveVisibleRow =
+        willHaveActiveReactions || widget.trailingMetadata != null;
 
-    // 1. Update existing items, revive any exiting item re-added within 250ms,
+    // 1. Update existing items, revive exiting items if re-added mid-exit,
     //    or animate removal of deleted items (preventing duplicate ValueKey!).
     for (final item in List<_ReactionItemEntry>.from(_items)) {
       final newCount = newMap[item.emoji] ?? 0;
@@ -560,8 +646,11 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
           item.isExiting = true;
           item.enterController.reverse().then((_) {
             if (!mounted) return;
-            // Only remove if it wasn't revived during exit animation.
-            if (item.isExiting) {
+            // Only remove individual pill if the row itself stays open; when
+            // the whole row is collapsing to 0, keep it mounted until
+            // _rowController finishes so the pill shrinks seamlessly inside
+            // the collapsing bubble.
+            if (item.isExiting && (_hasActiveItems || widget.trailingMetadata != null)) {
               setState(() {
                 _items.remove(item);
                 item.dispose();
@@ -599,6 +688,16 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
       }
     }
 
+    // If the row is reopening from a collapsing state (0 -> 1), immediately
+    // drop any stale exiting pills that were not revived so they don't flash.
+    if (!hadVisibleRow && willHaveVisibleRow) {
+      final stale = _items.where((it) => it.isExiting).toList();
+      for (final it in stale) {
+        _items.remove(it);
+        it.dispose();
+      }
+    }
+
     // 2. Append newly added reactions in chronological order (matching backend
     //    `ORDER BY created_at ASC` so pill ordering stays stable across reloads).
     final existingEmojis = _items.map((i) => i.emoji).toSet();
@@ -624,6 +723,19 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
         }
       }
     }
+
+    // 3. Drive smooth bubble height & width expansion/collapse immediately.
+    if (willHaveVisibleRow) {
+      if (_rowController.status != AnimationStatus.completed &&
+          _rowController.status != AnimationStatus.forward) {
+        _rowController.forward();
+      }
+    } else {
+      if (_rowController.status != AnimationStatus.dismissed &&
+          _rowController.status != AnimationStatus.reverse) {
+        _rowController.reverse();
+      }
+    }
   }
 
   void _scheduleFlightAndLottie(_ReactionItemEntry item, Offset origin) {
@@ -635,14 +747,18 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
         return;
       }
       final ro = item.pillKey.currentContext?.findRenderObject();
+      Offset fallbackTarget = origin;
       if (ro is RenderBox && ro.attached && ro.hasSize) {
-        final targetCenter = ro.localToGlobal(
-          Offset(17.0, ro.size.height * 0.5),
+        fallbackTarget = ro.localToGlobal(
+          Offset(math.min(17.0, ro.size.width * 0.5), ro.size.height * 0.5),
         );
+      }
+      if (ro is RenderBox && ro.attached) {
         ReactionAnimationBus.launchFlyingEmoji(
           context: context,
           from: origin,
-          to: targetCenter,
+          to: fallbackTarget,
+          targetPillKey: item.pillKey,
           emoji: item.emoji,
           customMeta: widget.customMeta?[item.emoji],
           onLanded: () {
@@ -711,6 +827,7 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
 
   @override
   void dispose() {
+    _rowController.dispose();
     for (final item in _items) {
       item.dispose();
     }
@@ -790,19 +907,16 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
 
   @override
   Widget build(BuildContext context) {
-    final bool hasAny = _items.isNotEmpty;
-    if (!hasAny && widget.trailingMetadata == null) {
-      return const SizedBox.shrink();
-    }
-
     final int totalReactors =
         _items.fold<int>(0, (acc, it) => acc + (it.isExiting ? 0 : it.count));
+    final bool usePerPillWidthSlot = _items.length > 1 || widget.trailingMetadata != null;
 
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 240),
+    final Widget rowInner = AnimatedSize(
+      duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
+      clipBehavior: Clip.none,
       alignment: widget.wrapEnd ? Alignment.topRight : Alignment.topLeft,
-      child: !hasAny
+      child: (_items.isEmpty && widget.trailingMetadata == null)
           ? const SizedBox.shrink()
           : Padding(
               padding: widget.padding,
@@ -817,25 +931,35 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
                     KeyedSubtree(
                       key: ValueKey(item.emoji),
                       child: AnimatedBuilder(
-                        animation: Listenable.merge([
-                          item.enterController,
-                          item.bounceController,
-                        ]),
+                        animation: item.enterController,
                         builder: (context, child) {
-                          return SizeTransition(
-                            sizeFactor: item.sizeAnimation,
-                            axis: Axis.horizontal,
-                            alignment: Alignment.centerLeft,
-                            child: FadeTransition(
-                              opacity: item.opacityAnimation,
-                              child: ScaleTransition(
-                                scale: item.scaleAnimation,
-                                child: Transform.scale(
-                                  scale: item.bounceAnimation.value,
-                                  child: child,
-                                ),
-                              ),
+                          final double sizeFactor =
+                              item.sizeAnimation.value.clamp(0.0, 1.0);
+                          // When the whole row is opening/closing (0 <-> 1),
+                          // _rowController already drives 1:1 scale & opacity
+                          // so avoid squaring the animation on the sole pill.
+                          if (!usePerPillWidthSlot) {
+                            return child!;
+                          }
+                          final Widget scaled = FadeTransition(
+                            opacity: item.opacityAnimation,
+                            child: ScaleTransition(
+                              scale: item.scaleAnimation,
+                              alignment: widget.wrapEnd
+                                  ? Alignment.centerRight
+                                  : Alignment.centerLeft,
+                              child: child,
                             ),
+                          );
+                          if (sizeFactor >= 0.999) {
+                            return scaled;
+                          }
+                          // Unclipped horizontal slot (unlike SizeTransition's
+                          // ClipRect) so pills slide smoothly without slicing.
+                          return Align(
+                            alignment: Alignment.centerLeft,
+                            widthFactor: sizeFactor,
+                            child: scaled,
                           );
                         },
                         child: _buildBadge(context, item, totalReactors),
@@ -846,6 +970,37 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
               ),
             ),
     );
+
+    return AnimatedBuilder(
+      animation: _rowController,
+      child: rowInner,
+      builder: (context, child) {
+        final double factor = _rowSizeAnimation.value.clamp(0.0, 1.0);
+        if (factor <= 0.001 &&
+            _items.isEmpty &&
+            widget.trailingMetadata == null) {
+          return const SizedBox.shrink();
+        }
+        if (factor >= 0.999) {
+          return child!;
+        }
+        final Alignment anchor =
+            widget.wrapEnd ? Alignment.topRight : Alignment.topLeft;
+        return Align(
+          alignment: anchor,
+          widthFactor: factor,
+          heightFactor: factor,
+          child: Opacity(
+            opacity: _rowOpacityAnimation.value.clamp(0.0, 1.0),
+            child: Transform.scale(
+              scale: factor,
+              alignment: anchor,
+              child: child,
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildEmojiIcon(_ReactionItemEntry item) {
@@ -853,8 +1008,9 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
       return const SizedBox(width: 18, height: 18);
     }
 
+    final Widget rawIcon;
     if (item.activeLottie != null && item.lottieController != null) {
-      return SizedBox(
+      rawIcon = SizedBox(
         width: 20,
         height: 20,
         child: Lottie(
@@ -866,12 +1022,9 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
           renderCache: RenderCache.drawingCommands,
         ),
       );
-    }
-
-    final bool isCustom = item.emoji.startsWith('custom:');
-    if (isCustom) {
+    } else if (item.emoji.startsWith('custom:')) {
       final meta = widget.customMeta?[item.emoji];
-      return SizedBox(
+      rawIcon = SizedBox(
         width: 18,
         height: 18,
         child: Center(
@@ -883,12 +1036,22 @@ class _MessageReactionsRowState extends State<MessageReactionsRow>
           ),
         ),
       );
+    } else {
+      rawIcon = SizedBox(
+        width: 18,
+        height: 18,
+        child: Center(child: EmojiUtils.appleEmoji(item.emoji, size: 17)),
+      );
     }
 
-    return SizedBox(
-      width: 18,
-      height: 18,
-      child: Center(child: EmojiUtils.appleEmoji(item.emoji, size: 17)),
+    return AnimatedBuilder(
+      animation: item.bounceController,
+      child: rawIcon,
+      builder: (context, child) {
+        final double scale = item.bounceAnimation.value;
+        if ((scale - 1.0).abs() < 0.001) return child!;
+        return Transform.scale(scale: scale, child: child);
+      },
     );
   }
 
@@ -1006,30 +1169,33 @@ class _ReactionOdometerCount extends StatelessWidget {
     final bool isIncreasing = count >= previousCount;
     final String label = MessageReactionsRow.formatCount(count);
     return ClipRect(
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 220),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, animation) {
-          final isIncoming = child.key == ValueKey<String>(label);
-          final double beginY = isIncoming
-              ? (isIncreasing ? 0.65 : -0.65)
-              : (isIncreasing ? -0.65 : 0.65);
-          return SlideTransition(
-            position: Tween<Offset>(
-              begin: Offset(0, beginY),
-              end: Offset.zero,
-            ).animate(animation),
-            child: FadeTransition(
-              opacity: animation,
-              child: child,
-            ),
-          );
-        },
-        child: Text(
-          label,
-          key: ValueKey<String>(label),
-          style: style,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, animation) {
+            final isIncoming = child.key == ValueKey<String>(label);
+            final double beginY = isIncoming
+                ? (isIncreasing ? 0.65 : -0.65)
+                : (isIncreasing ? -0.65 : 0.65);
+            return SlideTransition(
+              position: Tween<Offset>(
+                begin: Offset(0, beginY),
+                end: Offset.zero,
+              ).animate(animation),
+              child: FadeTransition(
+                opacity: animation,
+                child: child,
+              ),
+            );
+          },
+          child: Text(
+            label,
+            key: ValueKey<String>(label),
+            style: style,
+          ),
         ),
       ),
     );

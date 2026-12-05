@@ -3741,18 +3741,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     Message targetMessage, {
     String? localFilePath,
   }) {
-    final timeline = buildChatMediaTimeline(
-      <Message>[_rootPost, ..._comments],
-      isReversed: false,
-      hasProtectedContent: _hasProtectedContent,
-    );
-    int initialIndex = timeline.indexWhere(
-      (it) =>
-          it.messageId == targetMessage.id ||
-          (targetMessage.localId != null && it.id == targetMessage.localId),
-    );
+    final bool isStandaloneGif =
+        TheavMediaItem.classifyMessageKind(targetMessage) == TheavMediaKind.gif;
     final List<TheavMediaItem> items;
-    if (initialIndex == -1 || timeline.isEmpty) {
+    int initialIndex = 0;
+    if (isStandaloneGif) {
       items = <TheavMediaItem>[
         TheavMediaItem.fromMessage(
           targetMessage,
@@ -3760,9 +3753,29 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           hasProtectedContent: _hasProtectedContent,
         ),
       ];
-      initialIndex = 0;
     } else {
-      items = timeline;
+      final timeline = buildChatMediaTimeline(
+        <Message>[_rootPost, ..._comments],
+        isReversed: false,
+        hasProtectedContent: _hasProtectedContent,
+      );
+      initialIndex = timeline.indexWhere(
+        (it) =>
+            it.messageId == targetMessage.id ||
+            (targetMessage.localId != null && it.id == targetMessage.localId),
+      );
+      if (initialIndex == -1 || timeline.isEmpty) {
+        items = <TheavMediaItem>[
+          TheavMediaItem.fromMessage(
+            targetMessage,
+            localFilePathOverride: localFilePath,
+            hasProtectedContent: _hasProtectedContent,
+          ),
+        ];
+        initialIndex = 0;
+      } else {
+        items = timeline;
+      }
     }
 
     TheavMediaViewer.open<void>(
@@ -4393,46 +4406,47 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         platform == TargetPlatform.linux ||
         platform == TargetPlatform.macOS;
 
-    rowWidget = GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (_isSelectionMode) {
-          setState(() {
-            if (isSelected) {
-              _selectedCommentIds.remove(comment.id);
-            } else {
-              _selectedCommentIds.add(comment.id);
-            }
-          });
-          return;
-        }
-        if (!isDesktop) {
+    rowWidget = ScopedDoubleTapReactionDetector(
+      targetKey: key,
+      enabled: !_isSelectionMode,
+      onDoubleTapDown: (details) =>
+          _lastDoubleTapGlobalPosition = details.globalPosition,
+      onDoubleTap: () => _handleDoubleTapCommentReaction(comment),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (_isSelectionMode) {
+            setState(() {
+              if (isSelected) {
+                _selectedCommentIds.remove(comment.id);
+              } else {
+                _selectedCommentIds.add(comment.id);
+              }
+            });
+            return;
+          }
+          if (!isDesktop) {
+            _showCommentContextMenu(comment, key, isMe);
+          }
+        },
+        onLongPress: isDesktop
+            ? null
+            : () => setState(() => _selectedCommentIds.add(comment.id)),
+        onSecondaryTapUp: (_) {
+          if (_isSelectionMode) {
+            setState(() {
+              if (isSelected) {
+                _selectedCommentIds.remove(comment.id);
+              } else {
+                _selectedCommentIds.add(comment.id);
+              }
+            });
+            return;
+          }
           _showCommentContextMenu(comment, key, isMe);
-        }
-      },
-      onDoubleTapDown: _isSelectionMode
-          ? null
-          : (details) => _lastDoubleTapGlobalPosition = details.globalPosition,
-      onDoubleTap: _isSelectionMode
-          ? null
-          : () => _handleDoubleTapCommentReaction(comment),
-      onLongPress: isDesktop
-          ? null
-          : () => setState(() => _selectedCommentIds.add(comment.id)),
-      onSecondaryTapUp: (_) {
-        if (_isSelectionMode) {
-          setState(() {
-            if (isSelected) {
-              _selectedCommentIds.remove(comment.id);
-            } else {
-              _selectedCommentIds.add(comment.id);
-            }
-          });
-          return;
-        }
-        _showCommentContextMenu(comment, key, isMe);
-      },
-      child: rowWidget,
+        },
+        child: rowWidget,
+      ),
     );
 
     return rowWidget;

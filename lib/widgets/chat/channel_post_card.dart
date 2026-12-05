@@ -257,10 +257,19 @@ class ChannelPostCard extends StatelessWidget {
   bool get _isSticker =>
       _hasSingleMedia && effectiveMessage.messageType == 'sticker';
 
+  bool _isGifUrl(String url) {
+    final clean = url.split('?').first.split('#').first.toLowerCase();
+    return clean.endsWith('.gif');
+  }
+
   bool get _isGif =>
       _hasSingleMedia &&
+      !_isExplicitDocument &&
+      !_isSticker &&
+      !_isRoundVideo &&
       (effectiveMessage.messageType == 'gif' ||
-          effectiveMessage.messageType == 'animation');
+          effectiveMessage.messageType == 'animation' ||
+          _isGifUrl(effectiveMessage.fileUrl!));
 
   bool get _isExplicitDocument =>
       _hasSingleMedia &&
@@ -541,12 +550,17 @@ class ChannelPostCard extends StatelessWidget {
 
         final Widget decoratedCard =
             (!isSelectionMode && (onBodyTap != null || onDoubleTap != null))
-            ? GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: onBodyTap,
+            ? ScopedDoubleTapReactionDetector(
+                enabled: !isSelectionMode && onDoubleTap != null,
                 onDoubleTapDown: onDoubleTapDown,
                 onDoubleTap: onDoubleTap,
-                child: cardContainer,
+                child: onBodyTap != null
+                    ? GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: onBodyTap,
+                        child: cardContainer,
+                      )
+                    : cardContainer,
               )
             : cardContainer;
 
@@ -1319,33 +1333,36 @@ class ChannelPostCard extends StatelessWidget {
               2.0,
             ),
             child: Center(
-              child: GifMessageWidget(
-                key: ValueKey('ch_gif_${msg.localId ?? msg.id}'),
-                gifUrl: resolvedFileUrl,
-                previewUrl: meta['preview_url']?.toString(),
-                width: msg.mediaWidth,
-                height: msg.mediaHeight,
-                heroTag: TheavMediaItem.heroTagForMessage(
-                  messageId: msg.id,
-                  rawOrResolvedUrl: resolvedFileUrl,
+              child: MetaData(
+                metaData: MessageBubble.noDoubleTapReactionMeta,
+                child: GifMessageWidget(
+                  key: ValueKey('ch_gif_${msg.localId ?? msg.id}'),
+                  gifUrl: resolvedFileUrl,
+                  previewUrl: meta['preview_url']?.toString(),
+                  width: msg.mediaWidth,
+                  height: msg.mediaHeight,
+                  heroTag: TheavMediaItem.heroTagForMessage(
+                    messageId: msg.id,
+                    rawOrResolvedUrl: resolvedFileUrl,
+                  ),
+                  onTap: isSelectionMode
+                      ? null
+                      : () {
+                          if (onMediaTap != null) {
+                            onMediaTap!(msg);
+                          } else {
+                            TheavMediaViewer.open<void>(
+                              context,
+                              items: <TheavMediaItem>[
+                                TheavMediaItem.fromMessage(
+                                  msg,
+                                  hasProtectedContent: hasProtectedContent,
+                                ),
+                              ],
+                            );
+                          }
+                        },
                 ),
-                onTap: isSelectionMode
-                    ? null
-                    : () {
-                        if (onMediaTap != null) {
-                          onMediaTap!(msg);
-                        } else {
-                          TheavMediaViewer.open<void>(
-                            context,
-                            items: <TheavMediaItem>[
-                              TheavMediaItem.fromMessage(
-                                msg,
-                                hasProtectedContent: hasProtectedContent,
-                              ),
-                            ],
-                          );
-                        }
-                      },
               ),
             ),
           ),
@@ -1364,20 +1381,23 @@ class ChannelPostCard extends StatelessWidget {
             ),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: StickerMessageWidget(
-                key: ValueKey('ch_sticker_${msg.localId ?? msg.id}'),
-                imageUrl: resolvedFileUrl,
-                thumbnailUrl: meta['thumbnail_url']?.toString(),
-                format: meta['format']?.toString() ?? 'webp',
-                stickerId: meta['sticker_id']?.toString(),
-                packId: meta['pack_id']?.toString(),
-                effectAnimationUrl: meta['effect_animation_url']?.toString(),
-                fallbackEmoji: msg.content.trim().isNotEmpty
-                    ? msg.content.trim()
-                    : null,
-                isSentByMe: false,
-                autoPlayEffect: false,
-                messageKeyId: msg.localId ?? msg.id,
+              child: MetaData(
+                metaData: MessageBubble.noDoubleTapReactionMeta,
+                child: StickerMessageWidget(
+                  key: ValueKey('ch_sticker_${msg.localId ?? msg.id}'),
+                  imageUrl: resolvedFileUrl,
+                  thumbnailUrl: meta['thumbnail_url']?.toString(),
+                  format: meta['format']?.toString() ?? 'webp',
+                  stickerId: meta['sticker_id']?.toString(),
+                  packId: meta['pack_id']?.toString(),
+                  effectAnimationUrl: meta['effect_animation_url']?.toString(),
+                  fallbackEmoji: msg.content.trim().isNotEmpty
+                      ? msg.content.trim()
+                      : null,
+                  isSentByMe: false,
+                  autoPlayEffect: false,
+                  messageKeyId: msg.localId ?? msg.id,
+                ),
               ),
             ),
           ),
@@ -1580,13 +1600,16 @@ class ChannelPostCard extends StatelessWidget {
             4.0,
           ),
           child: Center(
-            child: DiceMessageWidget(
-              key: ValueKey('ch_dice_${msg.localId ?? msg.id}'),
-              emoji: msg.content,
-              value: val is num ? val.toInt() : null,
-              isMe: false,
-              size: 112.0,
-              autoPlay: false,
+            child: MetaData(
+              metaData: MessageBubble.noDoubleTapReactionMeta,
+              child: DiceMessageWidget(
+                key: ValueKey('ch_dice_${msg.localId ?? msg.id}'),
+                emoji: msg.content,
+                value: val is num ? val.toInt() : null,
+                isMe: false,
+                size: 112.0,
+                autoPlay: false,
+              ),
             ),
           ),
         ),

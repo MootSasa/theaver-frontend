@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -842,6 +843,25 @@ class MessageBubble extends StatelessWidget {
 
   /// Checks whether [globalPosition] falls inside the visual message bubble/album box
   /// (as opposed to the empty horizontal space beside the bubble in the row).
+  /// MetaData tag marking interactive message widgets (stickers, GIFs,
+  /// big/animated/custom emoji-only blocks, dice/slots) where double-tap quick
+  /// reactions must be suppressed so single/repeated taps fire immediately
+  /// without a 300ms double-tap delay.
+  static const String noDoubleTapReactionMeta = 'no_double_tap_reaction';
+
+  /// Checks whether [globalPosition] falls inside a widget tagged with
+  /// [noDoubleTapReactionMeta].
+  static bool isGlobalPointInsideNoDoubleTapTarget(
+    BuildContext? rootContext,
+    Offset globalPosition,
+  ) {
+    return _hitTestMetaData(
+      rootContext,
+      globalPosition,
+      noDoubleTapReactionMeta,
+    );
+  }
+
   static bool isGlobalPointInsideBubble(
     BuildContext? rootContext,
     Offset globalPosition,
@@ -933,6 +953,11 @@ class MessageBubble extends StatelessWidget {
         clean.endsWith('.aac');
   }
 
+  bool _isGifUrl(String url) {
+    final clean = url.split('?').first.split('#').first.toLowerCase();
+    return clean.endsWith('.gif');
+  }
+
   bool get _isExplicitDocument =>
       _hasMedia &&
       (message.messageType == 'file' || message.messageType == 'document');
@@ -943,7 +968,11 @@ class MessageBubble extends StatelessWidget {
   bool get _isGif =>
       _hasMedia &&
       !_isExplicitDocument &&
-      (message.messageType == 'gif' || message.messageType == 'animation');
+      !_isSticker &&
+      !_isRoundVideo &&
+      (message.messageType == 'gif' ||
+          message.messageType == 'animation' ||
+          _isGifUrl(message.fileUrl!));
 
   bool get _isImage =>
       _hasMedia &&
@@ -1664,15 +1693,18 @@ class MessageBubble extends StatelessWidget {
           (DateTimeUtils.parseUtcDateTime(message.createdAt)
                   ?.isAfter(DateTime.now().subtract(const Duration(seconds: 3))) ??
               false);
-      textBodyWidget = Padding(
-        padding: const EdgeInsets.only(top: 4.0, bottom: 16.0, left: 4.0, right: 4.0),
-        child: DiceMessageWidget(
-          key: ValueKey('dice_$stableKey'),
-          emoji: message.content,
-          value: diceValue,
-          isMe: isMe,
-          size: 130.0,
-          autoPlay: shouldAutoPlay,
+      textBodyWidget = MetaData(
+        metaData: noDoubleTapReactionMeta,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 4.0, bottom: 16.0, left: 4.0, right: 4.0),
+          child: DiceMessageWidget(
+            key: ValueKey('dice_$stableKey'),
+            emoji: message.content,
+            value: diceValue,
+            isMe: isMe,
+            size: 130.0,
+            autoPlay: shouldAutoPlay,
+          ),
         ),
       );
     } else if (isBigEmoji) {
@@ -1681,21 +1713,24 @@ class MessageBubble extends StatelessWidget {
       if (emojiCount == 1 && customEntities.isNotEmpty) {
         final ent = customEntities.first;
         final double singleSize = EmojiUtils.emojiTierSize(1);
-        textBodyWidget = Padding(
-          padding: const EdgeInsets.only(
-            top: 4.0,
-            bottom: 18.0,
-            left: 4.0,
-            right: 4.0,
-          ),
-          child: InlineCustomEmojiWidget(
-            customEmojiId: ent.customEmojiId ?? '',
-            directUrl: ent.documentUrl,
-            directFormat: ent.format,
-            fallbackEmoji: message.content,
-            size: singleSize,
-            isMe: isMe,
-            enableTapEffect: true,
+        textBodyWidget = MetaData(
+          metaData: noDoubleTapReactionMeta,
+          child: Padding(
+            padding: const EdgeInsets.only(
+              top: 4.0,
+              bottom: 18.0,
+              left: 4.0,
+              right: 4.0,
+            ),
+            child: InlineCustomEmojiWidget(
+              customEmojiId: ent.customEmojiId ?? '',
+              directUrl: ent.documentUrl,
+              directFormat: ent.format,
+              fallbackEmoji: message.content,
+              size: singleSize,
+              isMe: isMe,
+              enableTapEffect: true,
+            ),
           ),
         );
       } else if (emojiCount == 1) {
@@ -1705,38 +1740,44 @@ class MessageBubble extends StatelessWidget {
             (DateTimeUtils.parseUtcDateTime(message.createdAt)
                     ?.isAfter(DateTime.now().subtract(const Duration(seconds: 3))) ??
                 false);
-        textBodyWidget = Padding(
-          padding: const EdgeInsets.only(top: 4.0, bottom: 16.0, left: 4.0, right: 4.0),
-          child: LottieEmoji(
-            key: ValueKey('lottie_$stableKey'),
-            emoji: message.content,
-            width: emojiFontSize * 1.8,
-            height: emojiFontSize * 1.8,
-            style: textStyle,
-            isMe: isMe,
-            autoPlay: shouldAutoPlay,
-            autoPlayId: stableKey,
-            messageId: message.id,
-            onTap: () {
-              WebSocketService().sendEmojiInteraction(
-                message.chatId,
-                messageId: message.id,
-                emoji: message.content,
-              );
-            },
+        textBodyWidget = MetaData(
+          metaData: noDoubleTapReactionMeta,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4.0, bottom: 16.0, left: 4.0, right: 4.0),
+            child: LottieEmoji(
+              key: ValueKey('lottie_$stableKey'),
+              emoji: message.content,
+              width: emojiFontSize * 1.8,
+              height: emojiFontSize * 1.8,
+              style: textStyle,
+              isMe: isMe,
+              autoPlay: shouldAutoPlay,
+              autoPlayId: stableKey,
+              messageId: message.id,
+              onTap: () {
+                WebSocketService().sendEmojiInteraction(
+                  message.chatId,
+                  messageId: message.id,
+                  emoji: message.content,
+                );
+              },
+            ),
           ),
         );
       } else {
         final double multiEmojiFontSize = EmojiUtils.emojiTierSize(emojiCount);
-        textBodyWidget = Padding(
-          padding: const EdgeInsets.only(top: 4.0, bottom: 22.0, left: 4.0, right: 4.0),
-          child: EmojiUtils.buildEmojiOnlyMessageWidget(
-            message.content,
-            fontSize: multiEmojiFontSize,
-            entities: message.entities,
-            isMe: isMe,
-            fallbackStyle: textStyle,
-            textAlign: isMe ? TextAlign.end : TextAlign.start,
+        textBodyWidget = MetaData(
+          metaData: noDoubleTapReactionMeta,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4.0, bottom: 22.0, left: 4.0, right: 4.0),
+            child: EmojiUtils.buildEmojiOnlyMessageWidget(
+              message.content,
+              fontSize: multiEmojiFontSize,
+              entities: message.entities,
+              isMe: isMe,
+              fallbackStyle: textStyle,
+              textAlign: isMe ? TextAlign.end : TextAlign.start,
+            ),
           ),
         );
       }
@@ -2543,25 +2584,28 @@ class MessageBubble extends StatelessWidget {
                   ?.isAfter(DateTime.now().subtract(const Duration(seconds: 3))) ??
               false);
 
-      return StickerMessageWidget(
-        key: ValueKey('sticker_$stableKey'),
-        imageUrl: resolvedUrl,
-        thumbnailUrl: thumbUrl,
-        format: format,
-        stickerId: stickerId,
-        packId: packId,
-        effectAnimationUrl: effectUrl,
-        fallbackEmoji: message.content.trim().isNotEmpty ? message.content.trim() : null,
-        isSentByMe: isMe,
-        autoPlayEffect: shouldAutoPlay,
-        messageKeyId: stableKey,
-        floatingTimestampBadge: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.45),
-            borderRadius: BorderRadius.circular(10),
+      return MetaData(
+        metaData: noDoubleTapReactionMeta,
+        child: StickerMessageWidget(
+          key: ValueKey('sticker_$stableKey'),
+          imageUrl: resolvedUrl,
+          thumbnailUrl: thumbUrl,
+          format: format,
+          stickerId: stickerId,
+          packId: packId,
+          effectAnimationUrl: effectUrl,
+          fallbackEmoji: message.content.trim().isNotEmpty ? message.content.trim() : null,
+          isSentByMe: isMe,
+          autoPlayEffect: shouldAutoPlay,
+          messageKeyId: stableKey,
+          floatingTimestampBadge: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: _buildFloatingMetadata(context),
           ),
-          child: _buildFloatingMetadata(context),
         ),
       );
     }
@@ -2570,7 +2614,9 @@ class MessageBubble extends StatelessWidget {
       final meta = message.mediaPayload ?? const <String, dynamic>{};
       final previewUrl = meta['preview_url']?.toString();
       final String itemLocalId = message.localId ?? message.id;
-      final Widget gifWidget = GifMessageWidget(
+      final Widget gifWidget = MetaData(
+        metaData: noDoubleTapReactionMeta,
+        child: GifMessageWidget(
         key: ValueKey('gif_$itemLocalId'),
         gifUrl: resolvedUrl,
         previewUrl: previewUrl,
@@ -2605,6 +2651,7 @@ class MessageBubble extends StatelessWidget {
           ),
           child: _buildFloatingMetadata(context),
         ),
+      ),
       );
       if (message.sendStatus != 1) {
         return Stack(
@@ -3321,6 +3368,85 @@ class MessageSelectionCheckbox extends StatelessWidget {
         activeColor: primaryColor,
         inactiveBorderColor: isDark ? Colors.white60 : Colors.black45,
       ),
+    );
+  }
+}
+
+class _ScopedDoubleTapGestureRecognizer extends DoubleTapGestureRecognizer {
+  bool Function(PointerDownEvent event)? shouldBlockPointer;
+
+  _ScopedDoubleTapGestureRecognizer({
+    this.shouldBlockPointer,
+    super.debugOwner,
+  });
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    if (shouldBlockPointer != null && shouldBlockPointer!(event)) {
+      return false;
+    }
+    return super.isPointerAllowed(event);
+  }
+}
+
+/// Scoped double-tap reaction recognizer that ignores pointer-downs landing on
+/// interactive widgets tagged with [MessageBubble.noDoubleTapReactionMeta]
+/// (stickers, GIFs, big/animated/custom emoji-only blocks, dice/slots).
+///
+/// Because pointers are rejected in [isPointerAllowed] before entering the
+/// gesture arena, single and repeated taps on those widgets fire immediately
+/// with zero 300ms double-tap delay, while double-tapping empty space beside
+/// them (or regular message bubbles) continues to trigger quick reactions.
+class ScopedDoubleTapReactionDetector extends StatelessWidget {
+  final GlobalKey? targetKey;
+  final bool enabled;
+  final GestureTapDownCallback? onDoubleTapDown;
+  final VoidCallback? onDoubleTap;
+  final Widget child;
+
+  const ScopedDoubleTapReactionDetector({
+    super.key,
+    this.targetKey,
+    this.enabled = true,
+    this.onDoubleTapDown,
+    this.onDoubleTap,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled || onDoubleTap == null) return child;
+    return Builder(
+      builder: (scopedContext) {
+        bool isBlocked(PointerDownEvent event) {
+          final ctx = targetKey?.currentContext ?? scopedContext;
+          return MessageBubble.isGlobalPointInsideNoDoubleTapTarget(
+            ctx,
+            event.position,
+          );
+        }
+
+        return RawGestureDetector(
+          behavior: HitTestBehavior.translucent,
+          gestures: <Type, GestureRecognizerFactory>{
+            _ScopedDoubleTapGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                    _ScopedDoubleTapGestureRecognizer>(
+              () => _ScopedDoubleTapGestureRecognizer(
+                debugOwner: this,
+                shouldBlockPointer: isBlocked,
+              ),
+              (_ScopedDoubleTapGestureRecognizer instance) {
+                instance
+                  ..shouldBlockPointer = isBlocked
+                  ..onDoubleTapDown = onDoubleTapDown
+                  ..onDoubleTap = onDoubleTap;
+              },
+            ),
+          },
+          child: child,
+        );
+      },
     );
   }
 }

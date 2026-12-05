@@ -857,6 +857,51 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
     );
   }
 
+  Widget? _buildGifQuickActionsBar(BuildContext context, TheavMediaItem item) {
+    if (item.kind != TheavMediaKind.gif || item.hasProtectedContent) {
+      return null;
+    }
+    final bool canForward = widget.config.onForwardItem != null &&
+        item.messageId != null &&
+        item.messageId!.isNotEmpty &&
+        !item.id.startsWith('local_');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          _GifActionPillButton(
+            icon: const Icon(
+              Icons.gif_box_outlined,
+              color: Colors.white,
+              size: 19,
+            ),
+            label: _tr('media_viewer_save_gif', 'Сохранить в GIF'),
+            onTap: () {
+              HapticUtils.tap();
+              unawaited(_saveCurrentGifToFavorites());
+            },
+          ),
+          if (canForward) ...[
+            const SizedBox(width: 10),
+            _GifActionPillButton(
+              icon: const iconoir.ShareAndroid(
+                color: Colors.white,
+                width: 17,
+                height: 17,
+              ),
+              label: _tr('forward', 'Переслать'),
+              onTap: () async {
+                HapticUtils.tap();
+                await widget.config.onForwardItem!(context, item);
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildPage(BuildContext context, int index) {
     final item = _items[index];
     final bool isActive = index == _currentIndex;
@@ -995,7 +1040,8 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
                         ? _bridgeForIndex(_currentIndex)
                         : null,
                     bottomAccessory: widget.config.bottomAccessoryBuilder
-                        ?.call(context, currentItem, _currentIndex),
+                            ?.call(context, currentItem, _currentIndex) ??
+                        _buildGifQuickActionsBar(context, currentItem),
                     hasJumpToMessage: widget.config.onJumpToMessage != null &&
                         currentItem.messageId != null &&
                         currentItem.messageId!.isNotEmpty,
@@ -1024,6 +1070,57 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
           ],
         ),
       ),
+      ),
+    );
+  }
+}
+
+class _GifActionPillButton extends StatelessWidget {
+  final Widget icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _GifActionPillButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: const Color(0xB3101218),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.14),
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              icon,
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

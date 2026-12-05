@@ -3,17 +3,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/models/media_album.dart';
+import 'package:theaver/models/theav_media_item.dart';
 import 'package:theaver/models/theav_theme.dart';
 import 'package:theaver/services/chat_instant_cache.dart';
 import 'package:theaver/services/chat_service.dart';
 import 'package:theaver/widgets/chat/reactions_panel.dart';
 import 'package:theaver/widgets/chat/theav_avatar_stack.dart';
+import 'package:theaver/widgets/media_viewer/theav_media_viewer.dart';
 import 'package:theaver/widgets/message/bubble_tail_painter.dart';
 import 'package:theaver/widgets/message/document_message_widget.dart';
 import 'package:theaver/widgets/message/group_message_avatar_row.dart';
 import 'package:theaver/widgets/message/media_album_layout.dart';
 import 'package:theaver/widgets/message/media_album_widget.dart';
 import 'package:theaver/widgets/message/message_bubble.dart';
+import 'package:theaver/widgets/message/sticker_message_widget.dart';
 import 'package:theaver/widgets/theme/viewport_gradient_box.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -656,5 +659,200 @@ void main() {
       expect(consumed, const Offset(120, 240));
       expect(ReactionAnimationBus.consumeOrigin('m42', '❤️'), isNull);
     });
+
+    testWidgets(
+      'MessageBubble smoothly animates height on 1st reaction add & last reaction remove without ClipRect slicing',
+      (tester) async {
+        Map<String, int> reactions = const {};
+        Set<String> myReactions = const {};
+        late StateSetter outerSetState;
+
+        await tester.pumpWidget(
+          StatefulBuilder(
+            builder: (context, setState) {
+              outerSetState = setState;
+              return _wrapApp(
+                MessageBubble(
+                  message: _msg(
+                    id: 'smooth_1',
+                    content: 'Hi',
+                    reactions: reactions,
+                    myReactions: myReactions,
+                  ),
+                  isMe: true,
+                  currentUserId: 'u1',
+                  formatTime: (_) => '12:00',
+                  reactions: reactions,
+                  myReactions: myReactions,
+                ),
+              );
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final double emptyHeight =
+            tester.getSize(find.byType(ViewportGradientBox)).height;
+
+        // Add 1st reaction -> must grow gradually, not snap instantly on frame 1
+        outerSetState(() {
+          reactions = const {'❤️': 1};
+          myReactions = const {'❤️'};
+        });
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+
+        final double midAddHeight =
+            tester.getSize(find.byType(ViewportGradientBox)).height;
+        expect(midAddHeight, greaterThan(emptyHeight + 1.0));
+
+        // Verify zero SizeTransition clipping and Clip.none on AnimatedSize
+        expect(
+          find.descendant(
+            of: find.byType(MessageReactionsRow),
+            matching: find.byType(SizeTransition),
+          ),
+          findsNothing,
+        );
+        final animatedSize = tester.widget<AnimatedSize>(
+          find.descendant(
+            of: find.byType(MessageReactionsRow),
+            matching: find.byType(AnimatedSize),
+          ),
+        );
+        expect(animatedSize.clipBehavior, Clip.none);
+
+        await tester.pumpAndSettle();
+        final double fullHeight =
+            tester.getSize(find.byType(ViewportGradientBox)).height;
+        expect(fullHeight, greaterThan(midAddHeight + 1.0));
+
+        // Remove last reaction -> must start collapsing immediately, not snap
+        outerSetState(() {
+          reactions = const {};
+          myReactions = const {};
+        });
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+
+        final double midRemoveHeight =
+            tester.getSize(find.byType(ViewportGradientBox)).height;
+        expect(midRemoveHeight, lessThan(fullHeight - 1.0));
+        expect(midRemoveHeight, greaterThan(emptyHeight + 1.0));
+
+        await tester.pumpAndSettle();
+        final double finalHeight =
+            tester.getSize(find.byType(ViewportGradientBox)).height;
+        expect(finalHeight, closeTo(emptyHeight, 0.5));
+      },
+    );
+
+    testWidgets(
+      'ScopedDoubleTapReactionDetector blocks double-tap on interactive emoji/sticker/GIF while allowing empty side space',
+      (tester) async {
+        int doubleTapCount = 0;
+        int gifTapCount = 0;
+        final bubbleKey = GlobalKey();
+
+        final gifMsg = _msg(
+          id: 'gif_1',
+          messageType: 'gif',
+          content: '',
+          fileUrl: 'https://example.com/funny.gif',
+          mediaWidth: 200,
+          mediaHeight: 150,
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SizedBox(
+              width: 400,
+              child: ScopedDoubleTapReactionDetector(
+                targetKey: bubbleKey,
+                onDoubleTap: () => doubleTapCount++,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {},
+                  child: MessageBubble(
+                    key: bubbleKey,
+                    message: gifMsg,
+                    isMe: false,
+                    currentUserId: 'me',
+                    formatTime: (_) => '12:00',
+                    onMediaTap: (_, {localFilePath}) => gifTapCount++,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(GifMessageWidget), findsOneWidget);
+
+        // Single tap ON the GIF fires immediately on frame 0 without waiting 300ms
+        final Offset gifCenter = tester.getCenter(find.byType(GifMessageWidget));
+        await tester.tapAt(gifCenter);
+        await tester.pump();
+        expect(gifTapCount, 1);
+
+        // Rapid double-tap ON the GIF must NOT trigger double-tap reaction
+        await tester.tapAt(gifCenter);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(gifCenter);
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(doubleTapCount, 0);
+        expect(gifTapCount, greaterThanOrEqualTo(3));
+
+        // Double-tap on empty space to the RIGHT of the GIF MUST trigger reaction
+        final Rect rowRect = tester.getRect(find.byType(MessageBubble));
+        final Offset emptySidePoint = Offset(rowRect.right - 12.0, rowRect.center.dy);
+        await tester.tapAt(emptySidePoint);
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tapAt(emptySidePoint);
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(doubleTapCount, 1);
+      },
+    );
+
+    testWidgets(
+      'Standalone GIF viewer renders Save-to-GIF and Forward quick action pills without swipe strip',
+      (tester) async {
+        bool forwarded = false;
+        final gifItem = TheavMediaItem.fromMessage(
+          _msg(
+            id: 'gif_standalone',
+            messageType: 'gif',
+            content: '',
+            fileUrl: 'https://example.com/cat.gif',
+            mediaWidth: 320,
+            mediaHeight: 240,
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            TheavMediaViewer(
+              items: [gifItem],
+              initialIndex: 0,
+              config: TheavMediaViewerConfig(
+                onForwardItem: (_, __) {
+                  forwarded = true;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('GIF'), findsOneWidget);
+        expect(find.text('Сохранить в GIF'), findsOneWidget);
+        expect(find.text('Переслать'), findsOneWidget);
+
+        await tester.tap(find.text('Переслать'));
+        await tester.pump();
+        expect(forwarded, isTrue);
+      },
+    );
   });
 }

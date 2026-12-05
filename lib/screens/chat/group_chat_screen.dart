@@ -8706,18 +8706,11 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     Message targetMessage, {
     String? localFilePath,
   }) {
-    final timeline = buildChatMediaTimeline(
-      _messages,
-      isReversed: true,
-      hasProtectedContent: _hasProtectedContent,
-    );
-    int initialIndex = timeline.indexWhere(
-      (it) =>
-          it.messageId == targetMessage.id ||
-          (targetMessage.localId != null && it.id == targetMessage.localId),
-    );
+    final bool isStandaloneGif =
+        TheavMediaItem.classifyMessageKind(targetMessage) == TheavMediaKind.gif;
     final List<TheavMediaItem> items;
-    if (initialIndex == -1 || timeline.isEmpty) {
+    int initialIndex = 0;
+    if (isStandaloneGif) {
       items = <TheavMediaItem>[
         TheavMediaItem.fromMessage(
           targetMessage,
@@ -8725,9 +8718,29 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           hasProtectedContent: _hasProtectedContent,
         ),
       ];
-      initialIndex = 0;
     } else {
-      items = timeline;
+      final timeline = buildChatMediaTimeline(
+        _messages,
+        isReversed: true,
+        hasProtectedContent: _hasProtectedContent,
+      );
+      initialIndex = timeline.indexWhere(
+        (it) =>
+            it.messageId == targetMessage.id ||
+            (targetMessage.localId != null && it.id == targetMessage.localId),
+      );
+      if (initialIndex == -1 || timeline.isEmpty) {
+        items = <TheavMediaItem>[
+          TheavMediaItem.fromMessage(
+            targetMessage,
+            localFilePathOverride: localFilePath,
+            hasProtectedContent: _hasProtectedContent,
+          ),
+        ];
+        initialIndex = 0;
+      } else {
+        items = timeline;
+      }
     }
 
     TheavMediaViewer.open<void>(
@@ -9581,49 +9594,50 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       onPointerDown: (event) =>
           _handleRowPointerDown(event, index, message, isMe, key),
       behavior: HitTestBehavior.translucent,
-      child: GestureDetector(
-        onTap: _isSelectionMode
-            ? () => _toggleMessageSelection(message)
-            : (isDesktop
-                ? null
-                : () {
-                    _showContextMenu(
-                      message,
-                      isMe,
-                      key,
-                      enableBlur: true,
-                    );
-                  }),
-        onDoubleTapDown: _isSelectionMode
-            ? null
-            : (details) => _lastDoubleTapGlobalPosition = details.globalPosition,
-        onDoubleTap: _isSelectionMode
-            ? null
-            : () => _handleDoubleTapReaction(message),
-        onLongPress: isDesktop
-            ? null
-            : () {
-                _enterSelectionMode(message);
-              },
-        onSecondaryTapUp: (details) {
-          if (_isSelectionMode) {
-            _toggleMessageSelection(message);
-            return;
-          }
-          final insideBubble = MessageBubble.isGlobalPointInsideBubble(
-            key.currentContext,
-            details.globalPosition,
-          );
-          _showContextMenu(
-            message,
-            isMe,
-            key,
-            forceOpen: true,
-            enableBlur: insideBubble,
-          );
-        },
-        behavior: HitTestBehavior.opaque,
-        child: messageWidget,
+      child: ScopedDoubleTapReactionDetector(
+        targetKey: key,
+        enabled: !_isSelectionMode,
+        onDoubleTapDown: (details) =>
+            _lastDoubleTapGlobalPosition = details.globalPosition,
+        onDoubleTap: () => _handleDoubleTapReaction(message),
+        child: GestureDetector(
+          onTap: _isSelectionMode
+              ? () => _toggleMessageSelection(message)
+              : (isDesktop
+                  ? null
+                  : () {
+                      _showContextMenu(
+                        message,
+                        isMe,
+                        key,
+                        enableBlur: true,
+                      );
+                    }),
+          onLongPress: isDesktop
+              ? null
+              : () {
+                  _enterSelectionMode(message);
+                },
+          onSecondaryTapUp: (details) {
+            if (_isSelectionMode) {
+              _toggleMessageSelection(message);
+              return;
+            }
+            final insideBubble = MessageBubble.isGlobalPointInsideBubble(
+              key.currentContext,
+              details.globalPosition,
+            );
+            _showContextMenu(
+              message,
+              isMe,
+              key,
+              forceOpen: true,
+              enableBlur: insideBubble,
+            );
+          },
+          behavior: HitTestBehavior.opaque,
+          child: messageWidget,
+        ),
       ),
     );
 

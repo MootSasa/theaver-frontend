@@ -178,6 +178,7 @@ class MessageContextMenuState extends State<MessageContextMenu>
   VoidCallback? _releaseBackdropIsolation;
 
   bool _isDismissing = false;
+  bool _hideFocusedCloneForReaction = false;
 
   // Read / Listened status & group readers sub-view state
   bool _showingReadersList = false;
@@ -1136,7 +1137,9 @@ class MessageContextMenuState extends State<MessageContextMenu>
                 ),
 
                 // 2. Sharp Focused Message rendered ON TOP of the blur layer, with interactive text selection
-                if (widget.enableBlur && widget.focusedMessageBuilder != null)
+                if (widget.enableBlur &&
+                    widget.focusedMessageBuilder != null &&
+                    !_hideFocusedCloneForReaction)
                   Positioned(
                     left: widget.messageOffset.dx,
                     top: targetMessageTop,
@@ -1417,6 +1420,7 @@ class MessageContextMenuState extends State<MessageContextMenu>
     String emoji,
     bool isAlreadySelected,
   ) {
+    if (_isDismissing) return;
     if (!isAlreadySelected) {
       HapticUtils.tap();
       ReactionRecentsService.instance.recordReaction(emoji);
@@ -1435,7 +1439,13 @@ class MessageContextMenuState extends State<MessageContextMenu>
     } else {
       HapticUtils.selection();
     }
-    _handleDismiss(() => widget.onReaction(emoji));
+    // Hand visibility back to the real in-list message immediately and apply
+    // the reaction in parallel with menu dismissal so bubble growth and emoji
+    // flight begin with zero pause.
+    setState(() => _hideFocusedCloneForReaction = true);
+    MessageContextMenuService().clearActiveBlurMessage();
+    widget.onReaction(emoji);
+    _handleDismiss();
   }
 
   Widget _buildEmojiPanel(ThemeData theme, double maxHeight) {
