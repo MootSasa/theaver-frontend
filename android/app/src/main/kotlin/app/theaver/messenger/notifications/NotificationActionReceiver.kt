@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.RemoteInput
+import app.theaver.messenger.CallForegroundService
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -24,6 +25,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val appContext = context.applicationContext
+        if (intent.action == CallForegroundService.ACTION_TOGGLE_MUTE) {
+            CallForegroundService.handleToggleMuteAction()
+            return
+        }
+        if (intent.action == CallForegroundService.ACTION_HANG_UP) {
+            CallForegroundService.handleHangUpAction(appContext)
+            return
+        }
         if (intent.action == CallNotificationRenderer.ACTION_DECLINE_CALL) {
             val callId = intent.getStringExtra(CallNotificationRenderer.EXTRA_CALL_ID).orEmpty()
             val chatId = intent.getStringExtra(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()

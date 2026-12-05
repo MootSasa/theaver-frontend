@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/models/call_models.dart';
 import 'package:theaver/models/community_models.dart';
+import 'package:theaver/screens/call/incoming_call_screen.dart';
 import 'package:theaver/services/call_state_provider.dart';
 import 'package:theaver/services/community_service.dart';
 import 'package:theaver/services/notification_settings_provider.dart';
@@ -11,15 +12,16 @@ import 'package:theaver/services/notifications/message_notification_presenter.da
 import 'package:theaver/services/notifications/notification_payload.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/unread_count_provider.dart';
-import 'package:theaver/widgets/call/incoming_call_overlay.dart';
 
 class _FakeCallStateProvider extends CallStateProvider {
   CallSession? _mockIncoming;
+  bool _mockShowIncomingScreen = false;
   bool declinedCalled = false;
   bool? acceptedWithVideo;
 
-  void setMockIncoming(CallSession? call) {
+  void setMockIncoming(CallSession? call, {bool showFullScreen = false}) {
     _mockIncoming = call;
+    _mockShowIncomingScreen = call != null && showFullScreen;
     notifyListeners();
   }
 
@@ -27,12 +29,22 @@ class _FakeCallStateProvider extends CallStateProvider {
   bool get hasIncomingCall => _mockIncoming != null;
 
   @override
+  bool get showIncomingCallScreen => _mockShowIncomingScreen && hasIncomingCall;
+
+  @override
   CallSession? get incomingCall => _mockIncoming;
+
+  @override
+  void dismissIncomingCallScreen() {
+    _mockShowIncomingScreen = false;
+    notifyListeners();
+  }
 
   @override
   Future<void> declineIncomingCall() async {
     declinedCalled = true;
     _mockIncoming = null;
+    _mockShowIncomingScreen = false;
     notifyListeners();
   }
 
@@ -41,6 +53,7 @@ class _FakeCallStateProvider extends CallStateProvider {
     final prev = _mockIncoming;
     acceptedWithVideo = isVideo ?? prev?.isVideo ?? false;
     _mockIncoming = null;
+    _mockShowIncomingScreen = false;
     notifyListeners();
     return prev;
   }
@@ -242,22 +255,22 @@ void main() {
     });
   });
 
-  group('IncomingCallOverlay widget', () {
-    testWidgets('IncomingCallOverlay shows Decline, Audio Accept, and Video Accept for video calls',
+  group('IncomingCallScreenHost widget', () {
+    testWidgets('hides in-app UI during OS ringing and opens full-screen screen only on open_call',
         (tester) async {
       final fakeCalls = _FakeCallStateProvider();
-      fakeCalls.setMockIncoming(
-        CallSession(
-          id: 'call-vid-1',
-          chatId: 'dm-42',
-          initiatorId: 'user-99',
-          title: 'Alice',
-          callType: 'video',
-          isVideo: true,
-          status: 'ringing',
-          startedAt: DateTime(2026, 12, 2, 12, 0),
-        ),
+      final sampleVideoCall = CallSession(
+        id: 'call-vid-1',
+        chatId: 'dm-42',
+        initiatorId: 'user-99',
+        title: 'Alice',
+        callType: 'video',
+        isVideo: true,
+        status: 'ringing',
+        startedAt: DateTime(2026, 12, 2, 12, 0),
       );
+      // Incoming call ringing via OS notification only: NO in-app card should appear.
+      fakeCalls.setMockIncoming(sampleVideoCall, showFullScreen: false);
       bool acceptedCallbackFired = false;
 
       await tester.pumpWidget(
@@ -268,7 +281,7 @@ void main() {
             builder: (context, child) => Stack(
               children: [
                 if (child != null) child,
-                IncomingCallOverlay(
+                IncomingCallScreenHost(
                   onCallAccepted: () => acceptedCallbackFired = true,
                 ),
               ],
@@ -278,51 +291,52 @@ void main() {
         ),
       );
 
+      expect(find.byType(IncomingCallScreen), findsNothing);
+      expect(find.byIcon(Icons.call_end_rounded), findsNothing);
+
+      // Opening from OS notification body (open_call) / lock screen shows full-screen IncomingCallScreen.
+      fakeCalls.setMockIncoming(sampleVideoCall, showFullScreen: true);
+      await tester.pump();
+
+      expect(find.byType(IncomingCallScreen), findsOneWidget);
       expect(find.byIcon(Icons.call_end_rounded), findsOneWidget);
       expect(find.byIcon(Icons.call_rounded), findsOneWidget);
       expect(find.byIcon(Icons.videocam_rounded), findsOneWidget);
 
-      // Long-pressing without any Overlay ancestor must NOT throw No Overlay widget found
+      // Collapse button dismisses full-screen view while keeping the call ringing.
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pump();
+      expect(find.byType(IncomingCallScreen), findsNothing);
+      expect(fakeCalls.hasIncomingCall, isTrue);
+
+      // Re-open and verify long-pressing Decline without an Overlay ancestor works cleanly.
+      fakeCalls.setMockIncoming(sampleVideoCall, showFullScreen: true);
+      await tester.pump();
       await tester.longPress(find.byIcon(Icons.call_end_rounded));
       await tester.pump();
       expect(fakeCalls.declinedCalled, isTrue);
+      expect(find.byType(IncomingCallScreen), findsNothing);
 
       // Re-show and verify Audio Accept passes isVideo: false
       fakeCalls.setMockIncoming(
-        CallSession(
-          id: 'call-vid-2',
-          chatId: 'dm-42',
-          initiatorId: 'user-99',
-          title: 'Alice',
-          callType: 'video',
-          isVideo: true,
-          status: 'ringing',
-          startedAt: DateTime(2026, 12, 2, 12, 0),
-        ),
+        sampleVideoCall.copyWith(id: 'call-vid-2'),
+        showFullScreen: true,
       );
       await tester.pump();
       await tester.tap(find.byIcon(Icons.call_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump();
       expect(fakeCalls.acceptedWithVideo, isFalse);
       expect(acceptedCallbackFired, isTrue);
 
       // Re-show and verify Video Accept passes isVideo: true
       acceptedCallbackFired = false;
       fakeCalls.setMockIncoming(
-        CallSession(
-          id: 'call-vid-3',
-          chatId: 'dm-42',
-          initiatorId: 'user-99',
-          title: 'Alice',
-          callType: 'video',
-          isVideo: true,
-          status: 'ringing',
-          startedAt: DateTime(2026, 12, 2, 12, 0),
-        ),
+        sampleVideoCall.copyWith(id: 'call-vid-3'),
+        showFullScreen: true,
       );
       await tester.pump();
       await tester.tap(find.byIcon(Icons.videocam_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump();
 
       expect(fakeCalls.acceptedWithVideo, isTrue);
       expect(acceptedCallbackFired, isTrue);

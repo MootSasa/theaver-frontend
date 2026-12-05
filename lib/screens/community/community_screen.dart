@@ -755,6 +755,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
           builder: (_) => GroupCallScreen(
             callId: channel.id,
             chatId: channel.id,
+            communityId: _community.id,
             userId: 'local',
             title: '${_community.name} • ${channel.name}',
             isStage: channel.isStage,
@@ -832,8 +833,9 @@ class _CommunityScreenState extends State<CommunityScreen> {
                               key: ValueKey('voice_${selected.id}'),
                               callId: selected.id,
                               chatId: selected.id,
+                              communityId: _community.id,
                               userId: 'local',
-                              title: selected.name,
+                              title: '${_community.name} • ${selected.name}',
                               isStage: selected.isStage,
                               embedded: true,
                               onLeave: () => _onLocalVoiceLeft(selected.id),
@@ -2039,6 +2041,7 @@ class _MobileCommunityChatWrapperState
                 builder: (_) => GroupCallScreen(
                   callId: ch.id,
                   chatId: ch.id,
+                  communityId: _community.id,
                   userId: 'local',
                   title: '${_community.name} • ${ch.name}',
                   isStage: ch.isStage,

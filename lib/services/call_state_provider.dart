@@ -15,6 +15,7 @@ import 'account_manager.dart';
 import 'auth_service.dart';
 import 'call_service.dart';
 import 'chat_instant_cache.dart';
+import 'community_service.dart';
 import 'contacts_service.dart';
 import 'deep_link_service.dart';
 import 'media_cache_manager.dart';
@@ -344,6 +345,7 @@ class CallStateProvider extends ChangeNotifier {
 
   CallSession? _activeCall;
   CallSession? _incomingCall;
+  bool _showIncomingCallScreen = false;
   CallSession? _pendingOpenCallScreenSession;
   String? _currentUserId;
   StreamSubscription<WebSocketEvent>? _wsSubscription;
@@ -392,6 +394,7 @@ class CallStateProvider extends ChangeNotifier {
     _ringingTimeoutTimer = null;
     _activeCall = session;
     _incomingCall = null;
+    _showIncomingCallScreen = false;
     _currentUserId = currentUserId;
     _elapsed = elapsed;
     _isMuted = isMuted;
@@ -563,6 +566,25 @@ class CallStateProvider extends ChangeNotifier {
     final isGroup =
         data['is_group'] == true || data['is_group'] == 'true' || data['chat_type'] == 'group';
 
+    if (action == 'open_active_call') {
+      openActiveCallScreen();
+      return;
+    }
+
+    if (action == 'toggle_mute_call') {
+      if (_activeCall != null) {
+        await toggleMute();
+      }
+      return;
+    }
+
+    if (action == 'hang_up_call') {
+      if (_activeCall != null) {
+        await leaveCall();
+      }
+      return;
+    }
+
     if (action == 'callback_missed_call') {
       if (chatId.isNotEmpty) {
         final session = await startOrJoinCall(
@@ -621,7 +643,13 @@ class CallStateProvider extends ChangeNotifier {
       return;
     }
 
-    // 'open_call' or 'incoming_push': ensure incoming banner is visible
+    if (action == 'open_call') {
+      // Only tapping the OS call notification body or waking a locked screen
+      // via full-screen intent opens the full-screen IncomingCallScreen.
+      if (_incomingCall != null && _activeCall == null) {
+        _showIncomingCallScreen = true;
+      }
+    }
     notifyListeners();
   }
 
@@ -710,11 +738,39 @@ class CallStateProvider extends ChangeNotifier {
   }
 
   /// Opens the full call screen for the currently active call (used by
-  /// IncomingCallOverlay, ActiveCallTopBanner, and CallPipOverlay).
+  /// pinned call notification tap, ActiveCallTopBanner, and CallPipOverlay).
   void openActiveCallScreen() {
     final call = _activeCall;
     if (call == null) return;
+    if (!_isMinimized) return;
     _openCallScreenForSession(call);
+  }
+
+  /// Syncs the Android pinned ongoing-call notification (CallStyle.forOngoingCall)
+  /// with the current call title, mute/video/screen-share flags, community/stage
+  /// context, and stable start timestamp.
+  Future<void> _syncOngoingCallNotification({
+    bool? overrideIsVideo,
+    bool? overrideIsScreenShare,
+  }) async {
+    final call = _activeCall;
+    if (call == null) return;
+    final resolved = _resolveCallSession(call);
+    final isCommunity =
+        (resolved.communityId != null && resolved.communityId!.isNotEmpty) ||
+            CommunityService.isCommunityChannelId(resolved.chatId);
+    final isStage = resolved.callType == 'stage';
+    await NotificationService().startCallForegroundService(
+      title: resolved.title.isNotEmpty ? resolved.title : 'Активный звонок',
+      isVideo: overrideIsVideo ?? (_isVideoOn || resolved.isVideo),
+      isScreenShare: overrideIsScreenShare ?? _isScreenSharing,
+      isMuted: _isMuted,
+      isCommunity: isCommunity,
+      isStage: isStage,
+      callId: resolved.id,
+      chatId: resolved.chatId,
+      startedAtMs: resolved.startedAt.millisecondsSinceEpoch,
+    );
   }
 
   void _openCallScreenForSession(CallSession call) {
@@ -736,6 +792,7 @@ class CallStateProvider extends ChangeNotifier {
           builder: (_) => GroupCallScreen(
             callId: resolvedCall.id,
             chatId: resolvedCall.chatId,
+            communityId: resolvedCall.communityId,
             userId: _currentUserId ?? 'local',
             title: resolvedCall.title,
             isStage: resolvedCall.callType == 'stage',
@@ -844,6 +901,15 @@ class CallStateProvider extends ChangeNotifier {
   String? get currentUserId => _currentUserId;
   bool get hasActiveCall => _activeCall != null;
   bool get hasIncomingCall => _incomingCall != null && _activeCall == null;
+  bool get showIncomingCallScreen => _showIncomingCallScreen && hasIncomingCall;
+
+  /// Closes the full-screen incoming call view while keeping the OS call
+  /// notification ringing until the user accepts or declines.
+  void dismissIncomingCallScreen() {
+    if (!_showIncomingCallScreen) return;
+    _showIncomingCallScreen = false;
+    notifyListeners();
+  }
   bool get isMinimized => _isMinimized;
   bool get isMuted => _isMuted;
   bool get isDeafened => _isDeafened;
@@ -1119,10 +1185,17 @@ class CallStateProvider extends ChangeNotifier {
         : chatTitle;
     await _ensureCallPermissions(video: isVideo);
     await _configureCallAudioSession();
+    final isCommunityInitial =
+        (communityId != null && communityId.isNotEmpty) ||
+            CommunityService.isCommunityChannelId(chatId);
     await NotificationService().startCallForegroundService(
       title: foregroundTitle.isNotEmpty ? foregroundTitle : 'Активный звонок',
       isVideo: isVideo,
       isScreenShare: false,
+      isMuted: _isMuted,
+      isCommunity: isCommunityInitial,
+      isStage: callType == 'stage',
+      chatId: chatId,
     );
     await _acquireUserMedia(audio: true, video: isVideo);
 
@@ -1141,6 +1214,7 @@ class CallStateProvider extends ChangeNotifier {
     }
 
     if (session != null && session.isActiveOnOtherDevice) {
+      unawaited(NotificationService().stopCallForegroundService());
       _conflictCallId = session.id;
       notifyListeners();
       return null;
@@ -1212,6 +1286,12 @@ class CallStateProvider extends ChangeNotifier {
       }
     }
 
+    if (communityId != null &&
+        communityId.isNotEmpty &&
+        (session.communityId == null || session.communityId!.isEmpty)) {
+      session = session.copyWith(communityId: communityId);
+    }
+
     _activeCall = session;
     final myServerParticipant = session.participants
         .where((p) => p.userId == currentUserId)
@@ -1226,6 +1306,7 @@ class CallStateProvider extends ChangeNotifier {
         t.enabled = false;
       }
     }
+    unawaited(_syncOngoingCallNotification());
     if (session.iceServers != null) {
       updateIceServers(session.iceServers);
     }
@@ -1310,6 +1391,7 @@ class CallStateProvider extends ChangeNotifier {
         }
         _ringingTimeoutTimer?.cancel();
         _startTimer(session.startedAt);
+        unawaited(_syncOngoingCallNotification());
         if (session.streams.isNotEmpty) {
           _focusedStream = session.streams.first;
           for (final s in session.streams) {
@@ -1344,6 +1426,7 @@ class CallStateProvider extends ChangeNotifier {
 
     final useVideo = isVideo ?? incoming.isVideo;
     _incomingCall = null;
+    _showIncomingCallScreen = false;
     _isMuted = false;
     _isDeafened = false;
     _isVideoOn = useVideo;
@@ -1399,6 +1482,7 @@ class CallStateProvider extends ChangeNotifier {
     // BEFORE calling CallService.acceptCall so we are ready the instant caller's SDP offer arrives.
     _activeCall = session;
     _startTimer(now);
+    unawaited(_syncOngoingCallNotification());
     notifyListeners();
     await _syncPeerConnections(initiateOffers: false);
 
@@ -1444,6 +1528,7 @@ class CallStateProvider extends ChangeNotifier {
             unawaited(ensureStreamRenderer(s.streamerId));
           }
         }
+        unawaited(_syncOngoingCallNotification());
         notifyListeners();
         await _syncPeerConnections(initiateOffers: false);
       }
@@ -1482,6 +1567,7 @@ class CallStateProvider extends ChangeNotifier {
     final incoming = _incomingCall;
     if (incoming == null) return;
     _incomingCall = null;
+    _showIncomingCallScreen = false;
     notifyListeners();
     unawaited(
       NotificationService().cancelIncomingCallNotification(
@@ -2490,6 +2576,7 @@ class CallStateProvider extends ChangeNotifier {
       t.enabled = !_isMuted;
     }
     _updateLocalParticipant(isMuted: _isMuted);
+    unawaited(_syncOngoingCallNotification());
     notifyListeners();
     if (call != null) {
       if (!call.id.startsWith('local_')) {
@@ -2513,6 +2600,7 @@ class CallStateProvider extends ChangeNotifier {
       }
     }
     _updateLocalParticipant(isMuted: _isMuted, isDeafened: _isDeafened);
+    unawaited(_syncOngoingCallNotification());
     notifyListeners();
     final call = _activeCall;
     if (call != null) {
@@ -2549,12 +2637,7 @@ class CallStateProvider extends ChangeNotifier {
       final targetVideoState = !_isVideoOn;
       if (targetVideoState) {
         await _ensureCallPermissions(video: true);
-        final callTitle = _activeCall?.title ?? 'Активный звонок';
-        await NotificationService().startCallForegroundService(
-          title: callTitle,
-          isVideo: true,
-          isScreenShare: _isScreenSharing,
-        );
+        await _syncOngoingCallNotification(overrideIsVideo: true);
         final existingTracks =
             _localCameraStream?.getVideoTracks() ?? const [];
         final hadTracks = existingTracks.isNotEmpty;
@@ -2582,6 +2665,7 @@ class CallStateProvider extends ChangeNotifier {
         }
       }
       _updateLocalParticipant(isVideoOn: _isVideoOn);
+      unawaited(_syncOngoingCallNotification());
       notifyListeners();
       final call = _activeCall;
       if (call != null) {
@@ -2661,11 +2745,7 @@ class CallStateProvider extends ChangeNotifier {
     try {
       if (!kIsWeb && Platform.isAndroid) {
         // 1. Ensure CallForegroundService is running before requesting screen capture
-        await NotificationService().startCallForegroundService(
-          title: call.title.isNotEmpty ? call.title : 'Активный звонок',
-          isVideo: _isVideoOn,
-          isScreenShare: false,
-        );
+        await _syncOngoingCallNotification(overrideIsScreenShare: false);
         // 2. Arm MainActivity MediaProjection flag and request Android capture consent;
         // MainActivity.onActivityResult synchronously promotes CallForegroundService
         // to FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION only for this armed request.
@@ -2785,6 +2865,7 @@ class CallStateProvider extends ChangeNotifier {
 
     _isScreenSharing = true;
     _updateLocalParticipant(isScreenSharing: true);
+    unawaited(_syncOngoingCallNotification());
 
     CallStream? createdStream;
     if (!call.id.startsWith('local_')) {
@@ -2923,13 +3004,7 @@ class CallStateProvider extends ChangeNotifier {
     }
 
     if (call != null) {
-      unawaited(
-        NotificationService().startCallForegroundService(
-          title: call.title.isNotEmpty ? call.title : 'Активный звонок',
-          isVideo: _isVideoOn,
-          isScreenShare: false,
-        ),
-      );
+      unawaited(_syncOngoingCallNotification());
     }
 
     if (displayStream != null) {
@@ -3960,6 +4035,7 @@ class CallStateProvider extends ChangeNotifier {
         );
         if (_incomingCall?.id == callId) {
           _incomingCall = null;
+          _showIncomingCallScreen = false;
           notifyListeners();
         }
         break;
@@ -4004,6 +4080,7 @@ class CallStateProvider extends ChangeNotifier {
                 (chatId.isNotEmpty && _incomingCall!.chatId == chatId))) {
           final missedSession = _incomingCall!;
           _incomingCall = null;
+          _showIncomingCallScreen = false;
           notifyListeners();
           if (reason != 'declined' &&
               reason != 'answered_elsewhere' &&

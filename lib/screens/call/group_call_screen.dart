@@ -28,6 +28,7 @@ class GroupCallScreen extends StatefulWidget {
   final String callId;
   final String userId;
   final String? chatId;
+  final String? communityId;
   final String? title;
   final bool isStage;
   final bool embedded;
@@ -38,6 +39,7 @@ class GroupCallScreen extends StatefulWidget {
     required this.callId,
     required this.userId,
     this.chatId,
+    this.communityId,
     this.title,
     this.isStage = false,
     this.embedded = false,
@@ -334,6 +336,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
           chatTitle:
               widget.title ?? (widget.isStage ? 'Трибуна' : 'Голосовой чат'),
           callType: widget.isStage ? 'stage' : 'group',
+          communityId: widget.communityId,
           isVideo: false,
         );
       }

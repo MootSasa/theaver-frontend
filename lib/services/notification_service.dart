@@ -1152,6 +1152,12 @@ class NotificationService with WidgetsBindingObserver {
       case 'incoming_call':
         _handleIncomingCallPush(data);
         break;
+      case 'active_call_control':
+        final ctrlAction = payloadString(data, const ['action']);
+        if (ctrlAction.isNotEmpty) {
+          _dispatchCallAction(ctrlAction, data);
+        }
+        break;
       case 'call_ended':
         cancelIncomingCallNotification(
           callId: data['call_id']?.toString(),
@@ -2150,6 +2156,12 @@ class NotificationService with WidgetsBindingObserver {
     required String title,
     bool isVideo = false,
     bool isScreenShare = false,
+    bool isMuted = false,
+    bool isCommunity = false,
+    bool isStage = false,
+    String callId = '',
+    String chatId = '',
+    int? startedAtMs,
   }) async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
@@ -2157,6 +2169,12 @@ class NotificationService with WidgetsBindingObserver {
         'title': title,
         'is_video': isVideo,
         'is_screen_share': isScreenShare,
+        'is_muted': isMuted,
+        'is_community': isCommunity,
+        'is_stage': isStage,
+        if (callId.isNotEmpty) 'call_id': callId,
+        if (chatId.isNotEmpty) 'chat_id': chatId,
+        if (startedAtMs != null && startedAtMs > 0) 'started_at_ms': startedAtMs,
       });
     } catch (e) {
       debugPrint('NotificationService: startCallForegroundService error: $e');
@@ -2632,6 +2650,12 @@ class NotificationService with WidgetsBindingObserver {
     }
 
     final data = normalizePushPayload(payload);
+    if (data['type'] == 'active_call') {
+      final callAction = data['action']?.toString() ?? 'open_active_call';
+      _dispatchCallAction(callAction, data);
+      return;
+    }
+
     if (data['type'] == 'incoming_call') {
       final callAction = actionId ?? data['action']?.toString() ?? 'open_call';
       if (callAction != 'open_call') {
@@ -2653,6 +2677,12 @@ class NotificationService with WidgetsBindingObserver {
 
   Future<void> _navigateFromNotificationData(Map<String, dynamic> rawData) async {
     final data = normalizePushPayload(rawData);
+
+    if (data['type'] == 'active_call') {
+      final callAction = data['action']?.toString() ?? 'open_active_call';
+      _dispatchCallAction(callAction, data);
+      return;
+    }
 
     if (data['type'] == 'incoming_call') {
       final callAction = data['action']?.toString() ?? 'open_call';

@@ -88,7 +88,24 @@ class PushDetectorHandler(private val context: Context) {
                             ?: if (isEn) "Active call" else "Активный звонок"
                         val isVideo = call.argument<Boolean>("is_video") ?: false
                         val isScreenShare = call.argument<Boolean>("is_screen_share") ?: false
-                        CallForegroundService.startCallService(context, title, isVideo, isScreenShare)
+                        val isMuted = call.argument<Boolean>("is_muted") ?: false
+                        val isCommunity = call.argument<Boolean>("is_community") ?: false
+                        val isStage = call.argument<Boolean>("is_stage") ?: false
+                        val callId = call.argument<String>("call_id").orEmpty()
+                        val chatId = call.argument<String>("chat_id").orEmpty()
+                        val startedAtMs = call.argument<Number>("started_at_ms")?.toLong() ?: 0L
+                        CallForegroundService.startCallService(
+                            context = context,
+                            title = title,
+                            isVideo = isVideo,
+                            isScreenShare = isScreenShare,
+                            isMuted = isMuted,
+                            isCommunity = isCommunity,
+                            isStage = isStage,
+                            callId = callId,
+                            chatId = chatId,
+                            startedAtMs = startedAtMs,
+                        )
                         result.success(true)
                     }
                     "prepareScreenShare" -> {

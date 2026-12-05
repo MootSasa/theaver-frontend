@@ -260,7 +260,7 @@ object NativeNotificationsChannel {
                         obj.optString("chat_id"),
                         clearLockScreenWakeup = false,
                     )
-                } else if (type != "incoming_call" && type != "app_update") {
+                } else if (type != "incoming_call" && type != "app_update" && type != "active_call") {
                     // Android setAutoCancel(true) does NOT fire deleteIntent on tap; clear the
                     // tapped slot immediately so stale history never resurrects on the next push.
                     val tappedSlot = obj.optString("slot_key").trim()

@@ -57,7 +57,6 @@ import '../../utils/swipe_back_route.dart';
 import '../../widgets/bot/mini_app_webview_sheet.dart';
 import '../../widgets/common/glass_modal_sheet.dart';
 import '../../widgets/common/peer_badges_widget.dart';
-import '../../widgets/common/sync_banner.dart';
 import 'chat_notification_settings_screen.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/profile/profile_banner_layer.dart';
@@ -6555,10 +6554,10 @@ class ProfileScreenState extends State<ProfileScreen>
 
       if (result['synced'] == false) {
         final l10n = context.l10n;
-        SyncBanner.show(
+        GlassToastService().show(
           context,
-          title: l10n.translate('edit_profile_sync_offline_title'),
-          message: l10n.translate('edit_profile_sync_offline_msg'),
+          '${l10n.translate('edit_profile_sync_offline_title')}: ${l10n.translate('edit_profile_sync_offline_msg')}',
+          duration: const Duration(seconds: 4),
         );
       }
     }

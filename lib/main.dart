@@ -52,12 +52,12 @@ import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:theav_blur/theav_blur.dart';
 import 'widgets/design_system/theav_scroll_behavior.dart';
 import 'widgets/design_system/theav_skeleton_adapter.dart';
+import 'screens/call/incoming_call_screen.dart';
 import 'screens/call/voice_call_screen.dart';
 import 'screens/call/video_call_screen.dart';
 import 'services/call_state_provider.dart';
 import 'widgets/call/active_call_top_banner.dart';
 import 'widgets/call/call_pip_overlay.dart';
-import 'widgets/call/incoming_call_overlay.dart';
 import 'screens/chat/user_profile_screen.dart';
 import 'screens/search/search_screen.dart';
 import 'utils/swipe_back_route.dart';
@@ -303,9 +303,10 @@ class TheaverApp extends StatelessWidget {
                           ],
                         ),
                       ),
-                      // Mounted above AppLockGate so users can answer or decline
-                      // incoming calls even while the PIN/biometric lock screen is up.
-                      IncomingCallOverlay(
+                      // Mounted above AppLockGate so tapping the OS incoming-call
+                      // notification body (or lock-screen full-screen intent) opens
+                      // the full-screen IncomingCallScreen even over PIN/biometric lock.
+                      IncomingCallScreenHost(
                         onCallAccepted: () => _restoreActiveCall(context),
                       ),
                     ],

@@ -1,15 +1,15 @@
 ---
 type: fixed
-summary_ru: Надёжные системные уведомления (FCM, HMS, iOS), сохранение истории без затирания и убраны лишние внутренние баннеры
-summary_en: Reliable system notifications across FCM, HMS, and iOS with preserved message history and unified system alerts
+summary_ru: Системные уведомления без внутренних карточек, закреплённое уведомление активных звонков и созвонов, сохранение истории без затирания
+summary_en: Unified OS notifications without in-app cards, pinned ongoing call/voice notifications, and preserved message history
 ---
 
 ### ru
-- **Надёжные системные уведомления:** убран отдельный всплывающий баннер внутри приложения — все уведомления теперь приходят в едином системном стиле, исправлен показ уведомлений при открытом приложении (FCM) и стабильная доставка на Huawei и Honor (HMS), в том числе при нескольких аккаунтах на одном устройстве.
-- **Уведомления больше не затирают друг друга:** устранена причина очистки истории уведомлений между входящими сообщениями, разделены уведомления для разных топиков форума, веток комментариев и реакций, а также сохранение нескольких последних сообщений на десктопе, вебе и iOS.
-- **Исключения и синхронизация:** исправлена загрузка списка исключений для отдельных чатов, убраны повторные срабатывания напоминаний, дублирование отмены уведомлений, лишние параллельные синхронизации и шторм уведомлений для альбомов.
+- **Только системные уведомления ОС:** убраны самописные всплывающие карточки сообщений, входящих звонков и оффлайн-синхронизации внутри приложения — входящие сообщения и звонки приходят в едином системном стиле устройства, а при нажатии на уведомление звонка (или на экране блокировки) открывается полноэкранный экран входящего звонка.
+- **Закреплённое уведомление для звонков и созвонов:** при участии в любом звонке, групповом созвоне или голосовом канале / трибуне сообщества на Android отображается закреплённое системное уведомление с живым таймером, кнопками микрофона и выхода и возвратом в звонок по нажатию.
+- **Надёжная доставка и сохранение истории:** исправлены показ уведомлений при открытом приложении (FCM), доставка на Huawei/Honor (HMS) и мультиаккаунт, устранено затирание истории между сообщениями, исправлена загрузка исключений чатов, повторные напоминания и лишние параллельные синхронизации.
 
 ### en
-- **Unified system notifications:** removed the separate in-app floating banner so all alerts appear consistently as native system notifications, and fixed foreground delivery on FCM as well as reliable delivery on Huawei and Honor (HMS), including multi-account devices.
-- **No more overwritten notifications:** fixed an issue that cleared notification history between incoming messages, separated notification slots for forum topics, comment threads, and reactions, and preserved recent message history on Desktop, Web, and iOS.
-- **Exceptions and background stability:** fixed loading per-chat notification exceptions, eliminated duplicate repeat reminders, redundant notification cancellations, overlapping sync passes, and album notification bursts.
+- **Unified native OS notifications:** removed custom in-app floating cards for messages, incoming calls, and offline sync notices so alerts use native system notifications consistently, while tapping a call notification body (or waking a locked screen) opens a full-screen incoming call screen.
+- **Pinned ongoing call & voice-room notification:** active 1-on-1 calls, group calls, and community voice/stage sessions now display a pinned Android call notification with a live timer, quick Mute/Unmute and Leave/Hang up controls, and tap-to-return.
+- **Reliable delivery & preserved history:** fixed foreground FCM notifications, Huawei/Honor (HMS) delivery, and multi-account isolation; prevented message history from being wiped between messages; and fixed chat notification exceptions, repeat reminders, and overlapping sync passes.
