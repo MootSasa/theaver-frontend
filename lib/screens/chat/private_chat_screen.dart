@@ -5342,6 +5342,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     bool isSilent = false,
     bool hasMediaSpoiler = false,
     bool asDocument = false,
+    bool? compressImages,
     bool isViewOnce = false,
     int ttlSeconds = 0,
     String? effectId,
@@ -5409,7 +5410,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           final file = replacementFiles.first;
           final isVideo = _isVideoFile(file.path);
           final isImg = _isImageFile(file.path);
-          final up = await _fileService.uploadFileChunked(file);
+          final up = await _fileService.uploadFileChunked(
+            file,
+            compressImage: isImg,
+          );
           repFileUrl = up.url;
           repFileName = up.fileName;
           repMsgType = isVideo
@@ -5559,6 +5563,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           chatId: widget.chatId,
           files: filesToSend,
           asDocument: asDocument,
+          compressImages: compressImages,
           caption: effectiveContentText,
           captionsByPath: captionsByPath,
           entities: effectiveEntities,
@@ -7793,11 +7798,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       try {
         for (int i = 0; i < _attachedFiles.length; i++) {
           final file = _attachedFiles[i];
-          final uploadResult = await _fileService.uploadFileChunked(file);
           final isVideo = _isVideoFile(file.path);
+          final isImg = _isImageFile(file.path);
+          final uploadResult = await _fileService.uploadFileChunked(
+            file,
+            compressImage: isImg,
+          );
           final msgType = isVideo
               ? 'video'
-              : (_isImageFile(file.path) ? 'image' : _getMessageTypeFromMimeType(uploadResult.mimeType));
+              : (isImg ? 'image' : _getMessageTypeFromMimeType(uploadResult.mimeType));
           final res = await ChatService.createScheduledMessage(
             chatId: widget.chatId,
             content: i == 0 ? parsedText : '',
@@ -8825,7 +8834,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         bool deliveredImmediately = false;
         for (int i = 0; i < result.files.length; i++) {
           final file = result.files[i];
-          final uploadResult = await _fileService.uploadFileChunked(file);
+          final uploadResult = await _fileService.uploadFileChunked(
+            file,
+            compressImage: false,
+          );
           final isVideo = _isVideoFile(file.path);
           final msgType = result.asDocument
               ? 'file'
@@ -8883,6 +8895,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       entities: const [],
       isSilent: result.isSilent,
       hasMediaSpoiler: result.hasMediaSpoiler,
+      compressImages: false,
       asDocument: result.asDocument,
       isViewOnce: result.isViewOnce,
       ttlSeconds: result.ttlSeconds,

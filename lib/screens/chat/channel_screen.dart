@@ -4241,6 +4241,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     bool isSilent = false,
     bool hasMediaSpoiler = false,
     bool asDocument = false,
+    bool? compressImages,
     bool preserveComposerDraft = false,
     List<File>? filesOverride,
     Map<String, String>? captionsByPath,
@@ -4393,6 +4394,7 @@ class _ChannelScreenState extends State<ChannelScreen>
           chatId: widget.channelId,
           files: filesToSend,
           asDocument: asDocument,
+          compressImages: compressImages,
           caption: effectiveContent,
           captionsByPath: captionsByPath,
           entities: effectiveEntities,
@@ -4710,7 +4712,10 @@ class _ChannelScreenState extends State<ChannelScreen>
       try {
         for (int i = 0; i < result.files.length; i++) {
           final file = result.files[i];
-          final uploadResult = await _fileService.uploadFileChunked(file);
+          final uploadResult = await _fileService.uploadFileChunked(
+            file,
+            compressImage: false,
+          );
           final msgType = result.asDocument
               ? 'file'
               : _detectMessageType(p.basename(file.path));
@@ -4744,6 +4749,7 @@ class _ChannelScreenState extends State<ChannelScreen>
       isSilent: result.isSilent,
       hasMediaSpoiler: result.hasMediaSpoiler,
       asDocument: result.asDocument,
+      compressImages: false,
       preserveComposerDraft: true,
       filesOverride: result.files,
       captionsByPath: result.captionsByPath,
@@ -6941,8 +6947,11 @@ class _ChannelScreenState extends State<ChannelScreen>
       try {
         for (int i = 0; i < _attachedFiles.length; i++) {
           final file = _attachedFiles[i];
-          final uploadResult = await _fileService.uploadFileChunked(file);
           final msgType = _detectMessageType(p.basename(file.path));
+          final uploadResult = await _fileService.uploadFileChunked(
+            file,
+            compressImage: msgType == 'image',
+          );
           await ChatService.createScheduledMessage(
             chatId: widget.channelId,
             content: i == 0 ? parsedText : '',

@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:rive/rive.dart';
@@ -14,6 +15,8 @@ class MediaDownloadButton extends StatefulWidget {
   final int? fileSize;
   final bool isVideo;
   final bool autoDownload;
+  final String? chatType;
+  final bool saveToGallery;
   final VoidCallback? onDownloaded;
   final VoidCallback? onPlayVideo;
 
@@ -23,6 +26,8 @@ class MediaDownloadButton extends StatefulWidget {
     this.fileSize,
     this.isVideo = false,
     this.autoDownload = false,
+    this.chatType,
+    this.saveToGallery = false,
     this.onDownloaded,
     this.onPlayVideo,
   }) : super(key: key);
@@ -45,7 +50,21 @@ class MediaDownloadButtonState extends State<MediaDownloadButton> {
   @override
   void initState() {
     super.initState();
+    _syncImmediateStatus();
     _checkStatus();
+  }
+
+  void _syncImmediateStatus() {
+    final syncFile = MediaCacheManager.instance.getCachedFileSync(widget.url);
+    if (syncFile != null) {
+      _isDownloaded = true;
+      _isDownloading = false;
+      _progress = 1.0;
+      _progressByteText = '';
+    } else {
+      _isDownloaded = false;
+      _isDownloading = MediaCacheManager.instance.isDownloading(widget.url);
+    }
   }
 
   void _onRiveInit(Artboard artboard) {
@@ -94,35 +113,41 @@ class MediaDownloadButtonState extends State<MediaDownloadButton> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url ||
         oldWidget.autoDownload != widget.autoDownload) {
+      if (oldWidget.url != widget.url) {
+        _syncImmediateStatus();
+      }
       _checkStatus();
     }
   }
 
   Future<void> _checkStatus() async {
-    final cached = await MediaCacheManager.instance.getCachedFile(widget.url);
-    if (!mounted) return;
+    final checkedUrl = widget.url;
+    final cached = await MediaCacheManager.instance.getCachedFile(checkedUrl);
+    if (!mounted || widget.url != checkedUrl) return;
     if (cached != null) {
-      setState(() {
-        _isDownloaded = true;
-        _isDownloading = false;
-        _progress = 1.0;
-        _progressByteText = '';
-      });
+      if (!_isDownloaded || _isDownloading) {
+        setState(() {
+          _isDownloaded = true;
+          _isDownloading = false;
+          _progress = 1.0;
+          _progressByteText = '';
+        });
+      }
       return;
     }
 
-    final downloading = MediaCacheManager.instance.isDownloading(widget.url);
+    final downloading = MediaCacheManager.instance.isDownloading(checkedUrl);
     _byteNotifier?.removeListener(_onProgressListener);
-    _byteNotifier = MediaCacheManager.instance.getByteProgressNotifier(widget.url);
+    _byteNotifier = MediaCacheManager.instance.getByteProgressNotifier(checkedUrl);
     _byteNotifier?.addListener(_onProgressListener);
 
     // Also check if partial file exists on disk to show saved progress when paused
     final partial = await MediaCacheManager.instance.getPartialProgress(
-      widget.url,
+      checkedUrl,
       totalSize: widget.fileSize,
     );
 
-    if (!mounted) return;
+    if (!mounted || widget.url != checkedUrl) return;
 
     final currentFraction = downloading
         ? (_byteNotifier?.value.fraction ?? 0.0)
@@ -144,7 +169,7 @@ class MediaDownloadButtonState extends State<MediaDownloadButton> {
       _setRiveAnimation('idle_download');
       if (widget.autoDownload &&
           partial == null &&
-          !MediaCacheManager.instance.wasCancelledByUser(widget.url)) {
+          !MediaCacheManager.instance.wasCancelledByUser(checkedUrl)) {
         _startDownload(autoTriggered: true);
       }
     }
@@ -156,7 +181,8 @@ class MediaDownloadButtonState extends State<MediaDownloadButton> {
     if (bp == null) return;
 
     final val = bp.fraction;
-    final downloading = val > 0.0 && val < 1.0 && MediaCacheManager.instance.isDownloading(widget.url);
+    final downloading =
+        val < 1.0 && MediaCacheManager.instance.isDownloading(widget.url);
 
     if (_isDownloading != downloading) {
       _triggerMorph(downloading);
@@ -196,6 +222,7 @@ class MediaDownloadButtonState extends State<MediaDownloadButton> {
 
   Future<void> _startDownload({bool autoTriggered = false}) async {
     if (_isDownloading) return;
+    final startedUrl = widget.url;
     setState(() {
       _isDownloading = true;
       if (_progress <= 0.0) _progress = 0.01;
@@ -203,17 +230,17 @@ class MediaDownloadButtonState extends State<MediaDownloadButton> {
     _triggerMorph(true);
 
     final file = await MediaCacheManager.instance.downloadMedia(
-      widget.url,
+      startedUrl,
       expectedTotalSize: widget.fileSize,
       onProgress: (p) {
-        if (mounted) {
+        if (mounted && widget.url == startedUrl) {
           setState(() {
             _progress = p;
           });
         }
       },
       onByteProgress: (bp) {
-        if (mounted) {
+        if (mounted && widget.url == startedUrl) {
           setState(() {
             _progress = bp.fraction;
             _progressByteText = bp.formatProgress();
@@ -222,7 +249,7 @@ class MediaDownloadButtonState extends State<MediaDownloadButton> {
       },
     );
 
-    if (!mounted) return;
+    if (!mounted || widget.url != startedUrl) return;
     if (file != null) {
       setState(() {
         _isDownloaded = true;
@@ -230,6 +257,15 @@ class MediaDownloadButtonState extends State<MediaDownloadButton> {
         _progress = 1.0;
         _progressByteText = '';
       });
+      if (widget.saveToGallery) {
+        unawaited(
+          MediaCacheManager.instance.saveMediaToGalleryIfEnabled(
+            file,
+            mediaType: widget.isVideo ? 'video' : 'image',
+            chatType: widget.chatType ?? 'private',
+          ),
+        );
+      }
       widget.onDownloaded?.call();
     } else {
       final wasCancelled = MediaCacheManager.instance.wasCancelledByUser(

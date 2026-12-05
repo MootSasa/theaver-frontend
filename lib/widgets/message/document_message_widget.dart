@@ -20,6 +20,7 @@ class DocumentMessageWidget extends StatefulWidget {
   final String fileName;
   final double fileSize; // in bytes
   final String? localId;
+  final String? chatType;
   final int sendStatus;
   final VoidCallback? onCancelUpload;
   final VoidCallback? onRetry;
@@ -30,6 +31,7 @@ class DocumentMessageWidget extends StatefulWidget {
     required this.fileName,
     required this.fileSize,
     this.localId,
+    this.chatType,
     this.sendStatus = 1,
     this.onCancelUpload,
     this.onRetry,
@@ -69,6 +71,9 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
       _downloadedFilePath = null;
       _status = DownloadStatus.idle;
       _progress = 0.0;
+      if (!_isUploadingOrFailed) {
+        _syncCacheImmediate();
+      }
     }
     if (!_isUploadingOrFailed &&
         (oldWidget.sendStatus != widget.sendStatus ||
@@ -183,6 +188,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
               MediaCacheManager.instance.shouldAutoDownload(
                 messageType: 'file',
                 fileSize: sizeInt,
+                chatType: widget.chatType,
               );
       if (autoDownload) {
         unawaited(_startDownload(autoTriggered: true));

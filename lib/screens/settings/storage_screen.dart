@@ -223,7 +223,10 @@ class _StorageScreenState extends State<StorageScreen> {
             skeleton: TheavStorageHubSkeleton(topPadding: topClearance),
             child: ListView(
               physics: TheavScrollBehavior.settingsPhysicsOf(context),
-              padding: EdgeInsets.only(top: topClearance, bottom: 36),
+              padding: EdgeInsets.only(
+                top: topClearance,
+                bottom: MediaQuery.paddingOf(context).bottom + 36,
+              ),
               children: [
                 // 1. Compact Hub Summary Card
                 _StorageHubSummaryCard(

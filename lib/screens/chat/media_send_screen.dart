@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../services/network_usage_service.dart';
 import '../../services/settings_service.dart';
 import '../../utils/haptic_utils.dart';
 import '../../widgets/chat/send_options_popup.dart';
@@ -176,6 +177,9 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedQuality = SettingsService().storageSettings.compressImages
+        ? MediaQuality.hd
+        : MediaQuality.original;
     _files = List<File>.from(widget.initialFiles);
     _pageController = PageController(initialPage: 0);
     if (_files.isNotEmpty) {
@@ -621,6 +625,7 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
               'send_${DateTime.now().millisecondsSinceEpoch}_$i.jpg',
             );
 
+            final origLen = await file.length();
             final compressed = await FlutterImageCompress.compressAndGetFile(
               file.path,
               targetPath,
@@ -630,7 +635,23 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
               format: CompressFormat.jpeg,
             );
             if (compressed != null) {
-              outFile = File(compressed.path);
+              final cmpFile = File(compressed.path);
+              if (await cmpFile.exists()) {
+                final cmpLen = await cmpFile.length();
+                if (cmpLen > 0 && (origLen <= 0 || cmpLen < origLen)) {
+                  if (origLen > cmpLen) {
+                    NetworkUsageService.instance.recordCompressionSavings(
+                      originalBytes: origLen,
+                      compressedBytes: cmpLen,
+                    );
+                  }
+                  outFile = cmpFile;
+                } else {
+                  try {
+                    await cmpFile.delete();
+                  } catch (_) {}
+                }
+              }
             }
           }
           readyFiles.add(outFile);

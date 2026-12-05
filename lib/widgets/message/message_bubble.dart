@@ -18,6 +18,7 @@ import '../../services/websocket_service.dart';
 import '../../utils/emoji_utils.dart';
 import '../chat/message_reply_info.dart';
 import '../chat/reactions_panel.dart';
+import '../design_system/theav_design_system.dart';
 import '../media_viewer/theav_media_viewer.dart';
 import 'message_status_widget.dart';
 import '../../utils/entity_parser.dart';
@@ -2356,8 +2357,9 @@ class MessageBubble extends StatelessWidget {
     if (_isGif) {
       final meta = message.mediaPayload ?? const <String, dynamic>{};
       final previewUrl = meta['preview_url']?.toString();
-      return GifMessageWidget(
-        key: ValueKey('gif_${message.localId ?? message.id}'),
+      final String itemLocalId = message.localId ?? message.id;
+      final Widget gifWidget = GifMessageWidget(
+        key: ValueKey('gif_$itemLocalId'),
         gifUrl: resolvedUrl,
         previewUrl: previewUrl,
         width: message.mediaWidth,
@@ -2366,7 +2368,7 @@ class MessageBubble extends StatelessWidget {
           messageId: message.id,
           rawOrResolvedUrl: resolvedUrl,
         ),
-        onTap: isSelectionMode
+        onTap: isSelectionMode || message.sendStatus != 1
             ? null
             : () {
                 if (onMediaTap != null) {
@@ -2392,6 +2394,26 @@ class MessageBubble extends StatelessWidget {
           child: _buildFloatingMetadata(context),
         ),
       );
+      if (message.sendStatus != 1) {
+        return Stack(
+          alignment: Alignment.center,
+          children: [
+            gifWidget,
+            Positioned.fill(
+              child: TheavMediaUploadOverlay(
+                localId: itemLocalId,
+                chatId: message.chatId,
+                fileSize: message.mediaFileSize,
+                sendStatus: message.sendStatus,
+                onCancel: () =>
+                    MediaSendCoordinator.instance.cancelUpload(itemLocalId),
+                onRetry: onRetry != null ? () => onRetry!(message) : null,
+              ),
+            ),
+          ],
+        );
+      }
+      return gifWidget;
     }
 
     String? resolvePlaybackSenderName() {
@@ -2505,6 +2527,7 @@ class MessageBubble extends StatelessWidget {
       final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
         messageType: 'image',
         fileSize: message.mediaFileSize,
+        chatType: chatType,
       );
       final double effectiveRadius = math.max(
         4.0,
@@ -2512,13 +2535,15 @@ class MessageBubble extends StatelessWidget {
       );
 
       return MediaSpoilerOverlay(
-        messageId: message.id,
+        messageId: itemLocalId,
         hasSpoiler: message.hasMediaSpoiler,
         borderRadius: effectiveRadius,
         child: _SingleMediaBubbleWidget(
           key: ValueKey('single_img_$itemLocalId'),
           localId: itemLocalId,
           chatId: message.chatId,
+          chatType: chatType,
+          saveToGallery: !isMe,
           sendStatus: message.sendStatus,
           url: resolvedUrl,
           thumbBase64: thumbBase64,
@@ -2560,6 +2585,7 @@ class MessageBubble extends StatelessWidget {
       final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
         messageType: 'video',
         fileSize: message.mediaFileSize,
+        chatType: chatType,
       );
       final double effectiveRadius = math.max(
         4.0,
@@ -2567,13 +2593,15 @@ class MessageBubble extends StatelessWidget {
       );
 
       return MediaSpoilerOverlay(
-        messageId: message.id,
+        messageId: itemLocalId,
         hasSpoiler: message.hasMediaSpoiler,
         borderRadius: effectiveRadius,
         child: _SingleMediaBubbleWidget(
           key: ValueKey('single_vid_$itemLocalId'),
           localId: itemLocalId,
           chatId: message.chatId,
+          chatType: chatType,
+          saveToGallery: !isMe,
           sendStatus: message.sendStatus,
           url: resolvedUrl,
           thumbBase64: message.thumbBase64,
@@ -2653,6 +2681,7 @@ class MessageBubble extends StatelessWidget {
           (message.content.trim().isNotEmpty ? message.content.trim() : 'file'),
       fileSize: (message.mediaFileSize ?? 0).toDouble(),
       localId: docLocalId,
+      chatType: chatType,
       sendStatus: message.sendStatus,
       onCancelUpload: () =>
           MediaSendCoordinator.instance.cancelUpload(docLocalId),
@@ -2751,6 +2780,8 @@ class _SingleMediaBubbleWidget extends StatefulWidget {
   final String url;
   final String? localId;
   final String? chatId;
+  final String? chatType;
+  final bool saveToGallery;
   final int sendStatus;
   final String? thumbBase64;
   final String? thumbUrl;
@@ -2770,6 +2801,8 @@ class _SingleMediaBubbleWidget extends StatefulWidget {
     required this.url,
     this.localId,
     this.chatId,
+    this.chatType,
+    this.saveToGallery = false,
     this.sendStatus = 1,
     this.thumbBase64,
     this.thumbUrl,
@@ -2863,23 +2896,12 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
   }
 
   Future<void> _extractLocalFirstFrame(String filePath) async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      const channel = MethodChannel('com.example.app/media_muxer');
-      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
-        'getVideoThumbnail',
-        {'videoPath': filePath},
-      );
-      final bytes = res != null ? res['thumbnail'] as Uint8List? : null;
-      if (bytes != null) {
-        MediaCacheManager.instance.cacheVideoThumbnail(filePath, bytes);
-        if (mounted) {
-          setState(() {
-            _cachedFirstFrame = bytes;
-          });
-        }
-      }
-    } catch (_) {}
+    final bytes = await MediaCacheManager.instance.extractVideoThumbnail(filePath);
+    if (bytes != null && mounted) {
+      setState(() {
+        _cachedFirstFrame = bytes;
+      });
+    }
   }
 
   String _formatDuration(int seconds) {
@@ -2899,8 +2921,6 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
     final double effectiveRadius = math.max(4.0, (themeExt?.bubbleRadius ?? 16.0) - 2.0);
 
     final bool isUploadingOrFailed = widget.sendStatus != 1;
-    final bool hasOpaqueMedia = (!widget.isVideo && _cachedFile != null) ||
-        (widget.isVideo && _cachedFirstFrame != null);
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final int targetCacheWidth = (widget.maxWidth * dpr).round().clamp(240, 1080);
 
@@ -2922,12 +2942,12 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 1. Blurred preview placeholder (only mounted until opaque media is ready)
-              if (!hasOpaqueMedia)
-                BlurredMediaPlaceholder(
-                  thumbBase64: widget.thumbBase64,
-                  fit: BoxFit.cover,
-                ),
+              // 1. Blurred preview placeholder stays mounted underneath so sharp media
+              // crossfades in seamlessly with zero black flash during async decode.
+              BlurredMediaPlaceholder(
+                thumbBase64: widget.thumbBase64,
+                fit: BoxFit.cover,
+              ),
 
               // 2. Real video thumbnail rendered immediately (cached frame or authenticated remote thumbnail)
               if (widget.isVideo)
@@ -2941,6 +2961,7 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
                           fit: BoxFit.cover,
                           filterQuality: FilterQuality.low,
                           gaplessPlayback: true,
+                          frameBuilder: theavMediaFadeInFrameBuilder,
                         )
                       : RemoteVideoThumbnailImage(
                           thumbUrl: resolvedThumbUrl,
@@ -2962,6 +2983,7 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
                     filterQuality: FilterQuality.low,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
+                    frameBuilder: theavMediaFadeInFrameBuilder,
                   ),
                 ),
 
@@ -2987,6 +3009,8 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
                   fileSize: widget.fileSize,
                   isVideo: widget.isVideo,
                   autoDownload: widget.autoDownload,
+                  chatType: widget.chatType,
+                  saveToGallery: widget.saveToGallery,
                   onDownloaded: _checkCache,
                   onPlayVideo: () => widget.onTap(_cachedFile?.path),
                 ),
@@ -3036,6 +3060,7 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
 }
 
 /// Theaver circular checkbox for message multi-selection.
+/// Delegates to the animated stroke-draw [TheavCheckCircle].
 class MessageSelectionCheckbox extends StatelessWidget {
   final bool isSelected;
 
@@ -3049,40 +3074,22 @@ class MessageSelectionCheckbox extends StatelessWidget {
     final themeExt = Theme.of(context).extension<TheavThemeExtension>();
     final Color primaryColor =
         themeExt?.palette.primary ?? Theme.of(context).colorScheme.primary;
-    final Color onPrimaryColor =
-        themeExt?.palette.onPrimary ?? Theme.of(context).colorScheme.onPrimary;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      width: 22.0,
-      height: 22.0,
+    return DecoratedBox(
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: isSelected
-            ? primaryColor
+            ? Colors.transparent
             : (isDark
                 ? Colors.black.withValues(alpha: 0.25)
                 : Colors.white.withValues(alpha: 0.45)),
-        border: Border.all(
-          color: isSelected
-              ? Colors.white.withValues(alpha: 0.9)
-              : (isDark ? Colors.white60 : Colors.black45),
-          width: 1.6,
-        ),
       ),
-      child: AnimatedScale(
-        scale: isSelected ? 1.0 : 0.0,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutBack,
-        child: Center(
-          child: Icon(
-            Icons.check_rounded,
-            size: 15.0,
-            color: onPrimaryColor,
-          ),
-        ),
+      child: TheavCheckCircle(
+        selected: isSelected,
+        size: 22.0,
+        activeColor: primaryColor,
+        inactiveBorderColor: isDark ? Colors.white60 : Colors.black45,
       ),
     );
   }

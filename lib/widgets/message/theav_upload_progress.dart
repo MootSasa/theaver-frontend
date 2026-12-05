@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter/material.dart';
 
+import '../../config/app_config.dart';
 import '../../l10n/app_localizations.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
@@ -349,11 +350,15 @@ class RemoteVideoThumbnailImage extends StatefulWidget {
 class _RemoteVideoThumbnailImageState extends State<RemoteVideoThumbnailImage> {
   Uint8List? _bytes;
   String? _loadedUrl;
+  bool _loadedSync = false;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _syncMemoryLookup();
+    if (_bytes == null) {
+      _load();
+    }
   }
 
   @override
@@ -362,7 +367,24 @@ class _RemoteVideoThumbnailImageState extends State<RemoteVideoThumbnailImage> {
     if (oldWidget.thumbUrl != widget.thumbUrl) {
       _bytes = null;
       _loadedUrl = null;
-      _load();
+      _loadedSync = false;
+      _syncMemoryLookup();
+      if (_bytes == null) {
+        _load();
+      }
+    }
+  }
+
+  void _syncMemoryLookup() {
+    final raw = widget.thumbUrl?.trim() ?? '';
+    if (raw.isEmpty) return;
+    final resolved = AppConfig.resolveMediaUrl(raw) ?? raw;
+    final syncBytes = MediaCacheManager.instance.getCachedVideoThumbnailSync(resolved) ??
+        MediaCacheManager.instance.getCachedVideoThumbnailSync(raw);
+    if (syncBytes != null && syncBytes.isNotEmpty) {
+      _bytes = syncBytes;
+      _loadedUrl = raw;
+      _loadedSync = true;
     }
   }
 
@@ -376,6 +398,7 @@ class _RemoteVideoThumbnailImageState extends State<RemoteVideoThumbnailImage> {
     }
     setState(() {
       _bytes = bytes;
+      _loadedSync = false;
     });
   }
 
@@ -393,6 +416,15 @@ class _RemoteVideoThumbnailImageState extends State<RemoteVideoThumbnailImage> {
       fit: widget.fit,
       filterQuality: FilterQuality.low,
       gaplessPlayback: true,
+      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+        if (wasSynchronouslyLoaded || _loadedSync) return child;
+        return AnimatedOpacity(
+          opacity: frame == null ? 0.0 : 1.0,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          child: child,
+        );
+      },
     );
   }
 }

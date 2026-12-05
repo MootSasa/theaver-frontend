@@ -940,10 +940,11 @@ class _TheavCheckCirclePainter extends CustomPainter {
 }
 
 /// Discrete stepped slider with header value readout and tactile ticks
-/// (e.g. Theaver slowmode interval selector).
+/// (e.g. Theaver slowmode interval & storage limit selectors).
 class TheavSteppedSlider extends StatelessWidget {
   final int selectedIndex;
   final List<String> labels;
+  final List<String>? tickLabels;
   final ValueChanged<int>? onChanged;
   final String? title;
   final Color? activeColor;
@@ -952,10 +953,149 @@ class TheavSteppedSlider extends StatelessWidget {
     super.key,
     required this.selectedIndex,
     required this.labels,
+    this.tickLabels,
     required this.onChanged,
     this.title,
     this.activeColor,
   });
+
+  Widget _buildTickLabelsRow(
+    BuildContext context, {
+    required double totalWidth,
+    required int safeIndex,
+    required List<String> displayTicks,
+    required Color accent,
+    required Color subtext,
+    required bool enabled,
+  }) {
+    final int count = displayTicks.length;
+    if (count == 0) return const SizedBox.shrink();
+
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final fontFamily = Theme.of(context).textTheme.bodySmall?.fontFamily;
+    final measureStyle = TextStyle(
+      fontFamily: fontFamily,
+      fontSize: 11.5,
+      fontWeight: FontWeight.w600,
+    );
+
+    final widths = <double>[];
+    double sumWidth = 0.0;
+    for (final text in displayTicks) {
+      final tp = TextPainter(
+        text: TextSpan(text: text, style: measureStyle),
+        maxLines: 1,
+        textDirection: textDirection,
+        textScaler: textScaler,
+      )..layout();
+      widths.add(tp.width.ceilToDouble());
+      sumWidth += tp.width.ceilToDouble();
+    }
+
+    const double minGap = 6.0;
+    final bool fitsAllNaturally =
+        sumWidth + math.max(0, count - 1) * minGap <= totalWidth;
+
+    Widget buildLabelChip(int i, {required double fontSize}) {
+      final bool active = i == safeIndex;
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled
+            ? () {
+                if (i != safeIndex) {
+                  HapticUtils.selection();
+                  onChanged!(i);
+                }
+              }
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Text(
+            displayTicks[i],
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            textAlign: i == 0
+                ? TextAlign.left
+                : (i == count - 1 ? TextAlign.right : TextAlign.center),
+            style: TextStyle(
+              color: active ? accent : subtext,
+              fontSize: fontSize,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (fitsAllNaturally) {
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: List.generate(
+          count,
+          (i) => buildLabelChip(i, fontSize: 11.5),
+        ),
+      );
+    }
+
+    // If slightly crowded (e.g. narrow screen or 1.3x OS font scale), shrink
+    // labels gently inside bounded equal slots with FittedBox(scaleDown), or
+    // fall back to sparse anchor indices (first, active, last) when extreme.
+    final bool fitsScaled =
+        sumWidth * 0.78 + math.max(0, count - 1) * 4.0 <= totalWidth;
+    if (fitsScaled) {
+      return Row(
+        children: List.generate(count, (i) {
+          return Expanded(
+            child: Align(
+              alignment: i == 0
+                  ? Alignment.centerLeft
+                  : (i == count - 1
+                      ? Alignment.centerRight
+                      : Alignment.center),
+              child: Padding(
+                padding: EdgeInsets.only(
+                  left: i == 0 ? 0 : 2,
+                  right: i == count - 1 ? 0 : 2,
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: buildLabelChip(i, fontSize: 11.0),
+                ),
+              ),
+            ),
+          );
+        }),
+      );
+    }
+
+    // Extreme crowding (e.g., 7+ long localized strings): keep clean anchors
+    // (first, middle/active, last) so labels NEVER clip or collide.
+    final anchorIndices = <int>{0, count - 1};
+    if (safeIndex > 0 && safeIndex < count - 1) {
+      anchorIndices.add(safeIndex);
+    } else if (count >= 3) {
+      anchorIndices.add(count ~/ 2);
+    }
+    final sortedAnchors = anchorIndices.toList()..sort();
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        for (int k = 0; k < sortedAnchors.length; k++)
+          Flexible(
+            child: Padding(
+              padding: EdgeInsets.only(
+                left: k == 0 ? 0 : 4,
+                right: k == sortedAnchors.length - 1 ? 0 : 4,
+              ),
+              child: buildLabelChip(sortedAnchors[k], fontSize: 11.0),
+            ),
+          ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -966,6 +1106,10 @@ class TheavSteppedSlider extends StatelessWidget {
     final Color accent = activeColor ?? palette.primary;
     final int maxIdx = labels.length - 1;
     final bool enabled = onChanged != null;
+    final List<String> displayTicks =
+        (tickLabels != null && tickLabels!.length == labels.length)
+            ? tickLabels!
+            : labels;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -974,10 +1118,13 @@ class TheavSteppedSlider extends StatelessWidget {
         children: [
           Row(
             children: [
-              if (title != null && title!.isNotEmpty)
+              if (title != null && title!.isNotEmpty) ...[
                 Expanded(
+                  flex: 3,
                   child: Text(
                     title!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: palette.onSurface,
                       fontSize: 15.5,
@@ -985,15 +1132,33 @@ class TheavSteppedSlider extends StatelessWidget {
                     ),
                   ),
                 ),
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 160),
-                child: Text(
-                  labels[safeIndex],
-                  key: ValueKey<int>(safeIndex),
-                  style: TextStyle(
-                    color: enabled ? accent : accent.withValues(alpha: 0.45),
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+                const SizedBox(width: 8),
+              ],
+              Flexible(
+                flex: 2,
+                child: Align(
+                  alignment: title != null && title!.isNotEmpty
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 160),
+                      child: Text(
+                        labels[safeIndex],
+                        key: ValueKey<int>(safeIndex),
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          color: enabled
+                              ? accent
+                              : accent.withValues(alpha: 0.45),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -1003,6 +1168,7 @@ class TheavSteppedSlider extends StatelessWidget {
           LayoutBuilder(
             builder: (context, constraints) {
               final double totalWidth = constraints.maxWidth.clamp(48.0, 2000.0);
+              final Widget trackWidget;
               if (style.isGlass && maxIdx > 0) {
                 Widget glassSlider = LiquidGlassSlider(
                   value: safeIndex.toDouble(),
@@ -1035,141 +1201,137 @@ class TheavSteppedSlider extends StatelessWidget {
                     child: glassSlider,
                   );
                 }
-                return SwipeBackBlocker(child: glassSlider);
-              }
-              final double usableWidth = (totalWidth - 20.0).clamp(1.0, totalWidth);
-              final double fraction = maxIdx > 0 ? safeIndex / maxIdx : 0.0;
-              final double activeWidth = usableWidth * fraction;
+                trackWidget = SwipeBackBlocker(child: glassSlider);
+              } else {
+                final double usableWidth =
+                    (totalWidth - 20.0).clamp(1.0, totalWidth);
+                final double fraction = maxIdx > 0 ? safeIndex / maxIdx : 0.0;
+                final double activeWidth = usableWidth * fraction;
 
-              void pickFromDx(double dx) {
-                if (!enabled || maxIdx <= 0) return;
-                final double clamped = ((dx - 10.0) / usableWidth).clamp(0.0, 1.0);
-                final int nextIdx = (clamped * maxIdx).round().clamp(0, maxIdx);
-                if (nextIdx != safeIndex) {
-                  HapticUtils.selection();
-                  onChanged!(nextIdx);
+                void pickFromDx(double dx) {
+                  if (!enabled || maxIdx <= 0) return;
+                  final double clamped =
+                      ((dx - 10.0) / usableWidth).clamp(0.0, 1.0);
+                  final int nextIdx =
+                      (clamped * maxIdx).round().clamp(0, maxIdx);
+                  if (nextIdx != safeIndex) {
+                    HapticUtils.selection();
+                    onChanged!(nextIdx);
+                  }
                 }
-              }
 
-              return SwipeBackBlocker(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapDown: enabled ? (d) => pickFromDx(d.localPosition.dx) : null,
-                  onHorizontalDragUpdate:
-                      enabled ? (d) => pickFromDx(d.localPosition.dx) : null,
-                  child: SizedBox(
-                    height: 30,
-                    child: Stack(
-                      alignment: Alignment.centerLeft,
-                      children: [
-                        // Track
-                        Positioned(
-                          left: 10,
-                          right: 10,
-                          child: Container(
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: palette.onSurface.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                        ),
-                        // Active track
-                        Positioned(
-                          left: 10,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 140),
-                            curve: Curves.easeOutCubic,
-                            width: activeWidth,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: enabled
-                                  ? accent
-                                  : accent.withValues(alpha: 0.42),
-                              borderRadius: BorderRadius.circular(2),
-                            ),
-                          ),
-                        ),
-                        // Tick dots
-                        if (maxIdx > 0)
-                          for (int i = 0; i <= maxIdx; i++)
-                            Positioned(
-                              left: 10 + usableWidth * (i / maxIdx) - 3,
-                              child: Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: i <= safeIndex
-                                      ? (enabled
-                                          ? accent
-                                          : accent.withValues(alpha: 0.42))
-                                      : palette.onSurface.withValues(alpha: 0.28),
-                                ),
+                trackWidget = SwipeBackBlocker(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown:
+                        enabled ? (d) => pickFromDx(d.localPosition.dx) : null,
+                    onHorizontalDragUpdate:
+                        enabled ? (d) => pickFromDx(d.localPosition.dx) : null,
+                    child: SizedBox(
+                      height: 30,
+                      child: Stack(
+                        alignment: Alignment.centerLeft,
+                        children: [
+                          // Track
+                          Positioned(
+                            left: 10,
+                            right: 10,
+                            child: Container(
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color:
+                                    palette.onSurface.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(2),
                               ),
                             ),
-                        // Thumb
-                        AnimatedPositioned(
-                          duration: const Duration(milliseconds: 140),
-                          curve: Curves.easeOutCubic,
-                          left: activeWidth,
-                          child: Container(
-                            width: 20,
-                            height: 20,
-                            decoration: BoxDecoration(
-                              color: palette.surface,
-                              shape: BoxShape.circle,
-                              border: Border.all(
+                          ),
+                          // Active track
+                          Positioned(
+                            left: 10,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 140),
+                              curve: Curves.easeOutCubic,
+                              width: activeWidth,
+                              height: 4,
+                              decoration: BoxDecoration(
                                 color: enabled
                                     ? accent
                                     : accent.withValues(alpha: 0.42),
-                                width: 2.5,
+                                borderRadius: BorderRadius.circular(2),
                               ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.16),
-                                  blurRadius: 5,
-                                  offset: const Offset(0, 1.5),
-                                ),
-                              ],
                             ),
                           ),
-                        ),
-                      ],
+                          // Tick dots
+                          if (maxIdx > 0)
+                            for (int i = 0; i <= maxIdx; i++)
+                              Positioned(
+                                left: 10 + usableWidth * (i / maxIdx) - 3,
+                                child: Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: i <= safeIndex
+                                        ? (enabled
+                                            ? accent
+                                            : accent.withValues(alpha: 0.42))
+                                        : palette.onSurface
+                                            .withValues(alpha: 0.28),
+                                  ),
+                                ),
+                              ),
+                          // Thumb
+                          AnimatedPositioned(
+                            duration: const Duration(milliseconds: 140),
+                            curve: Curves.easeOutCubic,
+                            left: activeWidth,
+                            child: Container(
+                              width: 20,
+                              height: 20,
+                              decoration: BoxDecoration(
+                                color: palette.surface,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: enabled
+                                      ? accent
+                                      : accent.withValues(alpha: 0.42),
+                                  width: 2.5,
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color:
+                                        Colors.black.withValues(alpha: 0.16),
+                                    blurRadius: 5,
+                                    offset: const Offset(0, 1.5),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
+                );
+              }
+
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  trackWidget,
+                  const SizedBox(height: 4),
+                  _buildTickLabelsRow(
+                    context,
+                    totalWidth: totalWidth,
+                    safeIndex: safeIndex,
+                    displayTicks: displayTicks,
+                    accent: accent,
+                    subtext: palette.subtext,
+                    enabled: enabled,
+                  ),
+                ],
               );
             },
-          ),
-          const SizedBox(height: 4),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: List.generate(labels.length, (i) {
-              final bool active = i == safeIndex;
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: enabled
-                    ? () {
-                        if (i != safeIndex) {
-                          HapticUtils.selection();
-                          onChanged!(i);
-                        }
-                      }
-                    : null,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text(
-                    labels[i],
-                    style: TextStyle(
-                      color: active ? accent : palette.subtext,
-                      fontSize: 11.5,
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                    ),
-                  ),
-                ),
-              );
-            }),
           ),
         ],
       ),

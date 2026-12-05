@@ -137,6 +137,20 @@ class FileService {
     return (file: source, isTemp: false);
   }
 
+  static String _resolveUploadFileName(
+    File originalFile,
+    File uploadSource, {
+    required bool wasCompressedToJpeg,
+    String? overrideFileName,
+  }) {
+    final base = (overrideFileName != null && overrideFileName.trim().isNotEmpty)
+        ? overrideFileName.trim()
+        : path.basename(originalFile.path);
+    if (!wasCompressedToJpeg) return base;
+    final stem = path.basenameWithoutExtension(base);
+    return stem.isNotEmpty ? '$stem.jpg' : path.basename(uploadSource.path);
+  }
+
   /// Upload a file to the server
   ///
   /// [file] - The file to upload
@@ -150,6 +164,7 @@ class FileService {
     bool seedCache = true,
     bool allowDeleteTempSource = false,
     bool compressImage = true,
+    String? overrideFileName,
   }) async {
     if (cancelToken?.isCancelled == true) {
       throw const FileUploadCancelledException();
@@ -170,7 +185,12 @@ class FileService {
       compressImage: compressImage,
     );
     final uploadSource = prepared.file;
-    final fileName = path.basename(uploadSource.path);
+    final fileName = _resolveUploadFileName(
+      file,
+      uploadSource,
+      wasCompressedToJpeg: prepared.isTemp,
+      overrideFileName: overrideFileName,
+    );
     final fileLength = await uploadSource.length();
 
     // Automatically use 4 MB+ chunked upload for files > 8 MB so unlimited size
@@ -184,6 +204,7 @@ class FileService {
           cancelToken: cancelToken,
           seedCache: seedCache,
           allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
+          overrideFileName: fileName,
         );
       } finally {
         if (prepared.isTemp && await uploadSource.exists()) {
@@ -279,6 +300,8 @@ class FileService {
     int chunkSize = 4 * 1024 * 1024, // 4 MB default chunk for > 8 MB files
     bool seedCache = true,
     bool allowDeleteTempSource = false,
+    bool compressImage = true,
+    String? overrideFileName,
   }) async {
     if (cancelToken?.isCancelled == true) {
       throw const FileUploadCancelledException();
@@ -294,27 +317,50 @@ class FileService {
       );
     }
 
-    final rawSize = await file.length();
-    if (rawSize <= 8 * 1024 * 1024) {
-      return uploadFile(
-        file,
+    final prepared = await _maybeCompressImageForUpload(
+      file,
+      compressImage: compressImage,
+    );
+    final uploadSource = prepared.file;
+    final effectiveFileName = _resolveUploadFileName(
+      file,
+      uploadSource,
+      wasCompressedToJpeg: prepared.isTemp,
+      overrideFileName: overrideFileName,
+    );
+
+    try {
+      final rawSize = await uploadSource.length();
+      if (rawSize <= 8 * 1024 * 1024) {
+        return await uploadFile(
+          uploadSource,
+          onProgress: onProgress,
+          onSendBytes: onSendBytes,
+          cancelToken: cancelToken,
+          seedCache: seedCache,
+          allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
+          compressImage: false,
+          overrideFileName: effectiveFileName,
+        );
+      }
+
+      return await _uploadSingleFileChunked(
+        uploadSource,
         onProgress: onProgress,
         onSendBytes: onSendBytes,
         cancelToken: cancelToken,
+        chunkSize: chunkSize,
         seedCache: seedCache,
-        allowDeleteTempSource: allowDeleteTempSource,
+        allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
+        overrideFileName: effectiveFileName,
       );
+    } finally {
+      if (prepared.isTemp && await uploadSource.exists()) {
+        try {
+          await uploadSource.delete();
+        } catch (_) {}
+      }
     }
-
-    return _uploadSingleFileChunked(
-      file,
-      onProgress: onProgress,
-      onSendBytes: onSendBytes,
-      cancelToken: cancelToken,
-      chunkSize: chunkSize,
-      seedCache: seedCache,
-      allowDeleteTempSource: allowDeleteTempSource,
-    );
   }
 
   Future<UploadResult> _uploadAndConcatVideoSegments(
@@ -432,8 +478,12 @@ class FileService {
     int chunkSize = 4 * 1024 * 1024,
     bool seedCache = true,
     bool allowDeleteTempSource = false,
+    String? overrideFileName,
   }) async {
-    final fileName = path.basename(file.path);
+    final fileName =
+        (overrideFileName != null && overrideFileName.trim().isNotEmpty)
+            ? overrideFileName.trim()
+            : path.basename(file.path);
     final rawSize = await file.length();
     final totalSize = math.max(rawSize, 1);
     final mimeType = _getMimeType(fileName);
@@ -633,6 +683,8 @@ class FileService {
     void Function(int sentBytes, int totalBytes)? onSendBytes,
     CancelToken? cancelToken,
     bool seedCache = true,
+    bool compressImage = true,
+    String? overrideFileName,
   }) {
     return uploadFileChunked(
       file,
@@ -640,6 +692,8 @@ class FileService {
       onSendBytes: onSendBytes,
       cancelToken: cancelToken,
       seedCache: seedCache,
+      compressImage: compressImage,
+      overrideFileName: overrideFileName,
     );
   }
 
@@ -793,6 +847,10 @@ class FileService {
             await downloaded.length() > 0) {
           if (downloaded.path == savePath) return downloaded;
           return await downloaded.copy(savePath);
+        }
+        if (MediaCacheManager.instance.wasCancelledByUser(resolvedUrl) ||
+            MediaCacheManager.instance.wasDownloadPaused(resolvedUrl)) {
+          throw FileDownloadException('Download cancelled');
         }
       }
 

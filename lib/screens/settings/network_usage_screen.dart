@@ -152,7 +152,10 @@ class _NetworkUsageScreenState extends State<NetworkUsageScreen> {
 
           return ListView(
             physics: TheavScrollBehavior.settingsPhysicsOf(context),
-            padding: EdgeInsets.only(top: topClearance, bottom: 36),
+            padding: EdgeInsets.only(
+              top: topClearance,
+              bottom: MediaQuery.paddingOf(context).bottom + 36,
+            ),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),

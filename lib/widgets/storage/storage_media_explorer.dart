@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:path/path.dart' as p;
 
@@ -329,6 +328,7 @@ class CachedMediaThumbnailGrid extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: GridView.builder(
         shrinkWrap: true,
+        padding: EdgeInsets.zero,
         physics: const NeverScrollableScrollPhysics(),
         itemCount: files.length,
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -564,6 +564,7 @@ class CachedFilesListSection extends StatelessWidget {
         .toList(growable: false);
 
     return TheavInsetGroup(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
       dividerIndent: 70,
       children: [
         for (final entry in files)
@@ -847,8 +848,6 @@ class _CachedMediaTileVisual extends StatefulWidget {
 }
 
 class _CachedMediaTileVisualState extends State<_CachedMediaTileVisual> {
-  static const MethodChannel _muxerChannel =
-      MethodChannel('com.example.app/media_muxer');
   Uint8List? _videoFrame;
   bool _extractionAttempted = false;
 
@@ -877,59 +876,67 @@ class _CachedMediaTileVisualState extends State<_CachedMediaTileVisual> {
       _videoFrame = syncThumb;
       return;
     }
-    if (Platform.isAndroid && !_extractionAttempted) {
+    if ((Platform.isAndroid || Platform.isIOS || Platform.isMacOS) &&
+        !_extractionAttempted) {
       _extractionAttempted = true;
-      _extractAndroidVideoThumb(widget.entry.path);
+      _extractNativeVideoThumb(widget.entry.path);
     }
   }
 
-  Future<void> _extractAndroidVideoThumb(String videoPath) async {
-    try {
-      final res = await _muxerChannel.invokeMethod<Map<dynamic, dynamic>>(
-        'getVideoThumbnail',
-        {'videoPath': videoPath},
-      );
-      final bytes = res != null ? res['thumbnail'] as Uint8List? : null;
-      if (bytes != null && bytes.isNotEmpty) {
-        MediaCacheManager.instance.cacheVideoThumbnail(videoPath, bytes);
-        if (mounted && widget.entry.path == videoPath) {
-          setState(() => _videoFrame = bytes);
-        }
-      }
-    } catch (_) {}
+  Future<void> _extractNativeVideoThumb(String videoPath) async {
+    final bytes = await MediaCacheManager.instance.extractVideoThumbnail(
+      videoPath,
+      maxSize: widget.compact ? 240 : 480,
+    );
+    if (bytes != null && bytes.isNotEmpty && mounted && widget.entry.path == videoPath) {
+      setState(() => _videoFrame = bytes);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final hasBlur = widget.entry.thumbBase64 != null &&
+        widget.entry.thumbBase64!.isNotEmpty;
+    final Widget placeholder = hasBlur
+        ? BlurredMediaPlaceholder(
+            thumbBase64: widget.entry.thumbBase64,
+            fit: BoxFit.cover,
+          )
+        : _fallbackBox();
+
     if (!widget.isVideo && !kIsWeb) {
-      return Image.file(
-        File(widget.entry.path),
-        fit: BoxFit.cover,
-        cacheWidth: widget.compact ? 140 : 320,
-        filterQuality: FilterQuality.low,
-        errorBuilder: (_, __, ___) => _fallbackBox(),
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          placeholder,
+          Image.file(
+            File(widget.entry.path),
+            fit: BoxFit.cover,
+            cacheWidth: widget.compact ? 140 : 320,
+            filterQuality: FilterQuality.low,
+            gaplessPlayback: true,
+            frameBuilder: theavMediaFadeInFrameBuilder,
+            errorBuilder: (_, __, ___) => _fallbackBox(),
+          ),
+        ],
       );
     }
 
-    if (_videoFrame != null) {
-      return Image.memory(
-        _videoFrame!,
-        fit: BoxFit.cover,
-        cacheWidth: widget.compact ? 140 : 320,
-        filterQuality: FilterQuality.low,
-        gaplessPlayback: true,
-      );
-    }
-
-    if (widget.entry.thumbBase64 != null &&
-        widget.entry.thumbBase64!.isNotEmpty) {
-      return BlurredMediaPlaceholder(
-        thumbBase64: widget.entry.thumbBase64,
-        fit: BoxFit.cover,
-      );
-    }
-
-    return _fallbackBox();
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        placeholder,
+        if (_videoFrame != null)
+          Image.memory(
+            _videoFrame!,
+            fit: BoxFit.cover,
+            cacheWidth: widget.compact ? 140 : 320,
+            filterQuality: FilterQuality.low,
+            gaplessPlayback: true,
+            frameBuilder: theavMediaFadeInFrameBuilder,
+          ),
+      ],
+    );
   }
 
   Widget _fallbackBox() {

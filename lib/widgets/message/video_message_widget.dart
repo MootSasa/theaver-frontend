@@ -222,6 +222,8 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   @override
   void initState() {
     super.initState();
+    _isCached = kIsWeb ||
+        MediaCacheManager.instance.getCachedFileSync(widget.videoUrl) != null;
     VideoNoteControllerPool.registerEvictionCallback(widget.videoUrl, _onControllerEvicted);
     _playbackService.addListener(_onPlaybackServiceUpdate);
     _initializeVideoPlayer();
@@ -264,7 +266,8 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
       _isScrubbing = false;
       _scrubProgress = 0.0;
       _prevProgress = 0.0;
-      _isCached = false;
+      _isCached = kIsWeb ||
+          MediaCacheManager.instance.getCachedFileSync(widget.videoUrl) != null;
       _isDownloading = false;
       _initializeVideoPlayer();
     }
@@ -431,6 +434,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
         MediaCacheManager.instance.shouldAutoDownload(
           messageType: 'video',
           fileSize: widget.fileSize,
+          chatType: widget.chatType,
         );
 
     if (autoDownload) {
@@ -950,7 +954,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
         (_isScrubbing ? !_wasPlayingBeforeScrub : _isPausedWithSound) ? 12.0 : 0.0;
 
     return VisibilityDetector(
-      key: Key('vnote_${widget.messageId ?? widget.videoUrl}'),
+      key: Key('vnote_${widget.localId ?? widget.messageId ?? widget.videoUrl}'),
       onVisibilityChanged: (info) {
         final inView = info.visibleFraction >= 0.15;
         _isInView = inView;
@@ -1271,22 +1275,33 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                   thumbBase64: widget.thumbBase64,
                   fit: BoxFit.cover,
                 ),
-                if (_isCached &&
-                    (widget.thumbBase64 == null || widget.thumbBase64!.isEmpty) &&
+                if ((widget.thumbBase64 == null || widget.thumbBase64!.isEmpty) &&
                     resolvedThumbUrl != null &&
                     resolvedThumbUrl.isNotEmpty)
-                  ImageFiltered(
-                    imageFilter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                    child: Transform.scale(
-                      scale: 1.15,
-                      child: RemoteVideoThumbnailImage(
-                        thumbUrl: resolvedThumbUrl,
-                        fit: BoxFit.cover,
-                        width: diameter,
-                        height: diameter,
+                  if (_isCached)
+                    RemoteVideoThumbnailImage(
+                      thumbUrl: resolvedThumbUrl,
+                      fit: BoxFit.cover,
+                      width: diameter,
+                      height: diameter,
+                    )
+                  else
+                    ImageFiltered(
+                      imageFilter: ui.ImageFilter.blur(
+                        sigmaX: 8,
+                        sigmaY: 8,
+                        tileMode: TileMode.clamp,
+                      ),
+                      child: Transform.scale(
+                        scale: 1.12,
+                        child: RemoteVideoThumbnailImage(
+                          thumbUrl: resolvedThumbUrl,
+                          fit: BoxFit.cover,
+                          width: diameter,
+                          height: diameter,
+                        ),
                       ),
                     ),
-                  ),
               ],
             ),
           ),

@@ -175,6 +175,7 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
                 ),
                 child: GridView.builder(
                   shrinkWrap: true,
+                  padding: EdgeInsets.zero,
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: codes.length,
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(

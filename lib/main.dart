@@ -21,6 +21,7 @@ import 'widgets/security/app_lock_gate.dart';
 import 'services/chat_folder_service.dart';
 import 'services/chat_swipe_service.dart';
 import 'services/cache_service.dart';
+import 'services/media_cache_manager.dart';
 import 'services/network_usage_service.dart';
 import 'services/storage_settings_provider.dart';
 import 'services/draft_service.dart';
@@ -183,6 +184,7 @@ void main() async {
   unawaited(SyncService().sweepInterruptedPendingMessages());
   await ChatFolderService().init();
   await ChatSwipeService().init();
+  await MediaCacheManager.instance.init();
   await CacheService().init();
   await NetworkUsageService.instance.init();
   await DraftService().init();

@@ -91,6 +91,24 @@ class StorageVisualTokens {
     return '$gb GB';
   }
 
+  /// Compact tick-axis label beneath the stepped cache-size slider so all stops
+  /// remain crisp and never overflow on narrow screens or long locales.
+  static String formatMaxCacheTick(int bytes) {
+    if (bytes <= 0) return '∞';
+    if (bytes < 1073741824) {
+      final mb = (bytes / (1024 * 1024)).round();
+      return '${mb}M';
+    }
+    final gb = (bytes / (1024 * 1024 * 1024)).round();
+    return '${gb}G';
+  }
+
+  /// Compact tick-axis label beneath the auto-download size-cap slider.
+  static String formatAutoDownloadMbTick(int mb) {
+    if (mb <= 0) return '∞';
+    return '$mb';
+  }
+
   static int nearestMaxCacheStepIndex(int bytes) {
     if (bytes <= 0) return maxCacheSizeSteps.length - 1;
     var bestIdx = 0;

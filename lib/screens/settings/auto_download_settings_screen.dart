@@ -101,6 +101,10 @@ class _AutoDownloadSettingsScreenState
               for (final mb in mbSteps)
                 mb <= 0 ? l10n.translate('storage_no_limit') : '$mb MB',
             ];
+            final mbTicks = [
+              for (final mb in mbSteps)
+                StorageVisualTokens.formatAutoDownloadMbTick(mb),
+            ];
             final currentStepIdx =
                 StorageVisualTokens.nearestAutoDownloadMbIndex(maxMb);
 
@@ -217,6 +221,7 @@ class _AutoDownloadSettingsScreenState
                     TheavSteppedSlider(
                       selectedIndex: currentStepIdx,
                       labels: mbLabels,
+                      tickLabels: mbTicks,
                       title: l10n.trOr('storage_size_limit_label', 'Лимит'),
                       onChanged: enabled
                           ? (idx) async {
@@ -257,7 +262,10 @@ class _AutoDownloadSettingsScreenState
 
           return ListView(
             physics: TheavScrollBehavior.settingsPhysicsOf(context),
-            padding: EdgeInsets.only(top: topClearance, bottom: 36),
+            padding: EdgeInsets.only(
+              top: topClearance,
+              bottom: MediaQuery.paddingOf(context).bottom + 36,
+            ),
             children: [
               // Master switch
               TheavInsetGroup(

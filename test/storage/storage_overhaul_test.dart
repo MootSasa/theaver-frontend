@@ -28,6 +28,8 @@ import 'package:theaver/widgets/design_system/theav_design_system.dart';
 import 'package:theaver/widgets/profile/profile_floating_top_switcher.dart';
 import 'package:theaver/widgets/storage/device_disk_bar.dart';
 import 'package:theaver/widgets/storage/smart_cleanup_widgets.dart';
+import 'package:theaver/widgets/storage/storage_media_explorer.dart';
+import 'package:theaver/widgets/storage/storage_visual_tokens.dart';
 
 class _MockPathProvider extends Fake
     with MockPlatformInterfaceMixin
@@ -1012,9 +1014,13 @@ void main() {
       File('${legacyMediaDir.path}/old_doc.pdf')
           .writeAsBytesSync(List<int>.filled(4100, 6));
 
-      // Ignored internal/OS/0-byte files that MUST NOT be counted or deleted
+      // Ignored internal/OS/0-byte files that MUST NOT be counted or deleted.
+      // Valid alias pointing to surviving video.mp4 stays intact while stale
+      // aliases get pruned cleanly during selective cache cleanup.
       final aliasFile = File('${mediaDir.path}/local_aliases.json')
-        ..writeAsStringSync('{"k":"v"}');
+        ..writeAsStringSync(
+          '{"obj:video":"${video.uri.pathSegments.last}","obj:stale":"gone.jpg"}',
+        );
       final tmpFile = File('${mediaDir.path}/partial.mp4.tmp')
         ..writeAsBytesSync(List<int>.filled(9999, 8));
       final shaderFile = File('${cacheDir.path}/com.android.opengl.shaders_cache')
@@ -1640,6 +1646,167 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Голосовое сообщение'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'TheavSteppedSlider has zero RenderFlex overflow at 320px width and 1.4x text scale with long Russian labels',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(320, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        int selectedIdx = 6;
+        final fullLabels = [
+          '500 МБ',
+          '1 ГБ',
+          '2 ГБ',
+          '5 ГБ',
+          '16 ГБ',
+          '32 ГБ',
+          'Без ограничений',
+        ];
+        final compactTicks = [
+          for (final mb in const [500, 1024, 2048, 5120, 16384, 32768, 0])
+            StorageVisualTokens.formatMaxCacheTick(mb),
+        ];
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 640),
+              textScaler: TextScaler.linear(1.4),
+            ),
+            child: MaterialApp(
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    TheavSteppedSlider(
+                      title: 'Максимальный размер кэша',
+                      labels: fullLabels,
+                      tickLabels: compactTicks,
+                      selectedIndex: selectedIdx,
+                      onChanged: (idx) => selectedIdx = idx,
+                    ),
+                    // Also test extreme crowding without compact ticks (full Russian labels)
+                    TheavSteppedSlider(
+                      title: 'Лимит размера файла',
+                      labels: const [
+                        '1 МБ',
+                        '3 МБ',
+                        '5 МБ',
+                        '10 МБ',
+                        '25 МБ',
+                        '50 МБ',
+                        '100 МБ',
+                        'Без ограничений',
+                      ],
+                      selectedIndex: 7,
+                      onChanged: (_) {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Без ограничений'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'CachedMediaThumbnailGrid enforces EdgeInsets.zero padding under MediaQuery top inset (zero blank gap)',
+      (WidgetTester tester) async {
+        final now = DateTime.now();
+        final entry = CachedFileEntry(
+          path: '/tmp/gap_check_photo.jpg',
+          fileName: 'gap_check_photo.jpg',
+          category: 'photos',
+          sizeBytes: 1024 * 1024,
+          modifiedAt: now,
+        );
+
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(
+              size: Size(390, 844),
+              padding: EdgeInsets.only(top: 64, bottom: 34),
+            ),
+            child: MaterialApp(
+              home: Scaffold(
+                body: ListView(
+                  padding: EdgeInsets.zero,
+                  children: [
+                    const SizedBox(key: ValueKey('toolbar_anchor'), height: 36),
+                    CachedMediaThumbnailGrid(
+                      files: [entry],
+                      selectedPaths: const <String>{},
+                      onToggleSelect: (_) {},
+                      emptyMessage: 'empty',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final grid = tester.widget<GridView>(find.byType(GridView));
+        expect(grid.padding, equals(EdgeInsets.zero));
+
+        final toolbarBottom =
+            tester.getBottomLeft(find.byKey(const ValueKey('toolbar_anchor'))).dy;
+        final gridTop = tester.getTopLeft(find.byType(GridView)).dy;
+        expect(
+          (gridTop - toolbarBottom).abs(),
+          lessThanOrEqualTo(1.0),
+          reason: 'GridView must not inherit MediaQuery.padding.top gap',
+        );
+      },
+    );
+
+    test(
+      'CacheService filters orphaned obj_thumbnails_* files from userVisibleFiles',
+      () {
+        expect(
+          CacheService.isAuxiliaryThumbnailPath(
+            '/data/user/0/app.theaver/cache/theaver_media/obj_thumbnails_video123.jpg',
+          ),
+          isTrue,
+        );
+        expect(
+          CacheService.isAuxiliaryThumbnailPath(
+            '/data/user/0/app.theaver/cache/theaver_media/obj_photos_vacation.jpg',
+          ),
+          isFalse,
+        );
+
+        final now = DateTime.now();
+        final stats = ExtendedStorageStats(
+          breakdown: CacheBreakdown.empty(),
+          allFiles: [
+            CachedFileEntry(
+              path: '/cache/theaver_media/obj_thumbnails_clip.jpg',
+              fileName: 'obj_thumbnails_clip.jpg',
+              category: 'photos',
+              sizeBytes: 12000,
+              modifiedAt: now,
+            ),
+            CachedFileEntry(
+              path: '/cache/theaver_media/obj_photos_real.jpg',
+              fileName: 'obj_photos_real.jpg',
+              category: 'photos',
+              sizeBytes: 500000,
+              modifiedAt: now,
+            ),
+          ],
+        );
+
+        expect(stats.userVisibleFiles.length, equals(1));
+        expect(stats.userVisibleFiles.single.fileName, equals('obj_photos_real.jpg'));
       },
     );
   });

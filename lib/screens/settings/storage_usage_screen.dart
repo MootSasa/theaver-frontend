@@ -387,6 +387,7 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                   constraints: const BoxConstraints(maxHeight: 340),
                   child: ListView.builder(
                     shrinkWrap: true,
+                    padding: EdgeInsets.zero,
                     itemCount: filtered.length,
                     itemBuilder: (context, idx) {
                       final chat = filtered[idx];
@@ -602,6 +603,10 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
             for (final step in cacheSteps)
               StorageVisualTokens.formatMaxCacheStep(l10n, step),
           ];
+          final cacheStepTicks = [
+            for (final step in cacheSteps)
+              StorageVisualTokens.formatMaxCacheTick(step),
+          ];
           final currentCacheIdx = StorageVisualTokens.nearestMaxCacheStepIndex(
             settings.maxCacheSizeBytes,
           );
@@ -614,7 +619,11 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
               children: [
                 ListView(
                   physics: TheavScrollBehavior.settingsPhysicsOf(context),
-                  padding: EdgeInsets.only(top: topClearance, bottom: 44),
+                  padding: EdgeInsets.only(
+                    top: topClearance,
+                    bottom: MediaQuery.paddingOf(context).bottom +
+                        (_selectedFilePaths.isNotEmpty ? 104 : 36),
+                  ),
                   children: [
                     // Device / Cloud segmented switcher
                     if (!kIsWeb)
@@ -871,6 +880,7 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                           TheavSteppedSlider(
                             selectedIndex: currentCacheIdx,
                             labels: cacheStepLabels,
+                            tickLabels: cacheStepTicks,
                             title: l10n.trOr(
                               'storage_cache_limit_label',
                               'Лимит кэша',

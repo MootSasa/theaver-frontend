@@ -616,9 +616,13 @@ class StickerService extends ChangeNotifier {
   }
 
   /// Resolves relative backend URLs (e.g. `/api/stickers/media/...`) into full HTTP URLs.
+  /// Preserves local file paths unchanged (e.g. optimistic outgoing GIF uploads).
   static String resolveUrl(String rawUrl) {
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty) return '';
+    if (AppConfig.isLocalFilePath(trimmed)) {
+      return trimmed;
+    }
     if (trimmed.startsWith('/avatars/') || trimmed.startsWith('avatars/')) {
       return AppConfig.resolveMediaUrl(trimmed) ?? '';
     }

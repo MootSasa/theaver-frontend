@@ -947,8 +947,61 @@ private final class WebViewPullToRefreshHandler: NSObject {
             result(FlutterError(code: "MUX_ERROR", message: error?.localizedDescription ?? "Muxing failed", details: nil))
           }
         }
+      } else if call.method == "getVideoThumbnail" {
+        guard let args = call.arguments as? [String: Any],
+              let videoPath = args["videoPath"] as? String,
+              !videoPath.isEmpty else {
+          result(nil)
+          return
+        }
+        let maxSize = CGFloat((args["maxSize"] as? Int) ?? 640)
+        self.extractVideoThumbnail(videoPath: videoPath, maxSize: maxSize) { payload in
+          result(payload)
+        }
       } else {
         result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func extractVideoThumbnail(videoPath: String, maxSize: CGFloat, completion: @escaping ([String: Any]?) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let url = URL(fileURLWithPath: videoPath)
+      let asset = AVURLAsset(url: url)
+      let durationSec = CMTimeGetSeconds(asset.duration)
+      let durationMs = durationSec.isFinite && durationSec > 0 ? Int((durationSec * 1000.0).rounded()) : 0
+
+      var effWidth = 0
+      var effHeight = 0
+      if let track = asset.tracks(withMediaType: .video).first {
+        let natural = track.naturalSize.applying(track.preferredTransform)
+        effWidth = Int(abs(natural.width).rounded())
+        effHeight = Int(abs(natural.height).rounded())
+      }
+
+      let generator = AVAssetImageGenerator(asset: asset)
+      generator.appliesPreferredTrackTransform = true
+      generator.maximumSize = CGSize(width: maxSize, height: maxSize)
+
+      var response: [String: Any] = [:]
+      if let cgImage = (try? generator.copyCGImage(at: .zero, actualTime: nil))
+          ?? (try? generator.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil)) {
+        let uiImage = UIImage(cgImage: cgImage)
+        if let jpeg = uiImage.jpegData(compressionQuality: 0.82) {
+          response["thumbnail"] = FlutterStandardTypedData(bytes: jpeg)
+        }
+        if effWidth <= 0 { effWidth = cgImage.width }
+        if effHeight <= 0 { effHeight = cgImage.height }
+      }
+      if effWidth > 0 { response["width"] = effWidth }
+      if effHeight > 0 { response["height"] = effHeight }
+      if durationMs > 0 {
+        response["duration_ms"] = durationMs
+        response["duration"] = max(1, Int((Double(durationMs) / 1000.0).rounded()))
+      }
+
+      DispatchQueue.main.async {
+        completion(response.isEmpty ? nil : response)
       }
     }
   }

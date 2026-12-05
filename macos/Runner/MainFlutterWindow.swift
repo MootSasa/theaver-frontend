@@ -40,8 +40,74 @@ class MainFlutterWindow: NSWindow {
             result(FlutterError(code: "MUX_ERROR", message: error?.localizedDescription ?? "Muxing failed", details: nil))
           }
         }
+      } else if call.method == "getVideoThumbnail" {
+        guard let args = call.arguments as? [String: Any],
+              let videoPath = args["videoPath"] as? String else {
+          result(FlutterError(code: "INVALID_ARGS", message: "Missing videoPath", details: nil))
+          return
+        }
+        let maxSize = (args["maxSize"] as? NSNumber)?.doubleValue ?? 640.0
+        self.extractVideoThumbnail(videoPath: videoPath, maxSize: maxSize, result: result)
       } else {
         result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func extractVideoThumbnail(videoPath: String, maxSize: Double, result: @escaping FlutterResult) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let fileURL = URL(fileURLWithPath: videoPath)
+      let asset = AVURLAsset(url: fileURL)
+      let durationSec = CMTimeGetSeconds(asset.duration)
+      let validDurationMs: Int = (durationSec.isFinite && durationSec > 0) ? Int((durationSec * 1000.0).rounded()) : 0
+      let validDurationSec: Int = (durationSec.isFinite && durationSec > 0) ? Int(durationSec.rounded()) : 0
+
+      var naturalW = 0
+      var naturalH = 0
+      if let track = asset.tracks(withMediaType: .video).first {
+        let transformed = track.naturalSize.applying(track.preferredTransform)
+        naturalW = Int(abs(transformed.width).rounded())
+        naturalH = Int(abs(transformed.height).rounded())
+      }
+
+      let generator = AVAssetImageGenerator(asset: asset)
+      generator.appliesPreferredTrackTransform = true
+      generator.maximumSize = CGSize(width: max(64.0, maxSize), height: max(64.0, maxSize))
+
+      var cgImage: CGImage?
+      let candidateTimes: [CMTime] = [
+        CMTime(seconds: 0.0, preferredTimescale: 600),
+        CMTime(seconds: 0.5, preferredTimescale: 600),
+      ]
+      for time in candidateTimes {
+        if let img = try? generator.copyCGImage(at: time, actualTime: nil) {
+          cgImage = img
+          break
+        }
+      }
+
+      var jpegData: Data?
+      if let cgImg = cgImage {
+        let rep = NSBitmapImageRep(cgImage: cgImg)
+        jpegData = rep.representation(using: .jpeg, properties: [.compressionFactor: NSNumber(value: 0.82)])
+        if naturalW == 0 || naturalH == 0 {
+          naturalW = cgImg.width
+          naturalH = cgImg.height
+        }
+      }
+
+      var payload: [String: Any] = [
+        "width": naturalW,
+        "height": naturalH,
+        "duration": validDurationSec,
+        "duration_ms": validDurationMs,
+      ]
+      if let data = jpegData {
+        payload["thumbnail"] = FlutterStandardTypedData(bytes: data)
+      }
+
+      DispatchQueue.main.async {
+        result(payload)
       }
     }
   }

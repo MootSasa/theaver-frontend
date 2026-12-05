@@ -282,6 +282,7 @@ class ExtendedStorageStats {
       .where(
         (f) =>
             !f.isThumbnail &&
+            !CacheService.isAuxiliaryThumbnailPath(f.path) &&
             !CacheService.isBrowserCachePath(f.path) &&
             !CacheService.isStickerOrEmojiPath(f.path),
       )
@@ -324,6 +325,16 @@ class CacheService {
     '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
     '.zip', '.rar', '.7z', '.tar', '.gz', '.txt', '.json', '.csv'
   };
+
+  /// True when [filePath] looks like an auxiliary cached video/media poster
+  /// thumbnail (e.g. `obj_thumbnails_<id>.jpg`) rather than a user-sent photo.
+  static bool isAuxiliaryThumbnailPath(String filePath) {
+    final normalized = filePath.replaceAll('\\', '/').toLowerCase();
+    final base = p.basename(normalized);
+    return base.startsWith('obj_thumbnails_') ||
+        base.contains('_thumbnails_') ||
+        normalized.contains('/thumbnails/');
+  }
 
   /// Resolves symlinks (e.g. Android `/data/data` vs `/data/user/0`) so identical
   /// physical files/directories are never double-counted.
@@ -718,7 +729,7 @@ class CacheService {
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
     } catch (_) {}
-    MediaCacheManager.instance.clearMemoryCache();
+    MediaCacheManager.instance.clearMemoryCache(keepMediaDir: true);
 
     final dirs = await _getCacheDirectories();
     final dirPaths = dirs.map((d) => d.path).toList();
@@ -789,6 +800,8 @@ class CacheService {
 
     if (photos && videos && audio && files && other) {
       await MediaCacheManager.instance.clearDiskCache();
+    } else {
+      await MediaCacheManager.instance.pruneStaleAliases();
     }
 
     return freedBytes;
@@ -976,7 +989,7 @@ class CacheService {
           thumbBase64: chatInfo?.thumbBase64,
           durationSeconds: chatInfo?.durationSeconds,
           senderName: chatInfo?.senderName,
-          isThumbnail: chatInfo?.isThumbnail ?? false,
+          isThumbnail: chatInfo?.isThumbnail ?? isAuxiliaryThumbnailPath(pathStr),
         ),
       );
     }
@@ -1613,7 +1626,7 @@ class CacheService {
     }
 
     if (freed > 0) {
-      MediaCacheManager.instance.clearMemoryCache();
+      MediaCacheManager.instance.clearMemoryCache(keepMediaDir: true);
     }
     return freed;
   }
@@ -1633,7 +1646,8 @@ class CacheService {
       } catch (_) {}
     }
     if (freed > 0) {
-      MediaCacheManager.instance.clearMemoryCache();
+      await MediaCacheManager.instance.pruneStaleAliases();
+      MediaCacheManager.instance.clearMemoryCache(keepMediaDir: true);
       try {
         PaintingBinding.instance.imageCache.clear();
       } catch (_) {}
@@ -1839,7 +1853,7 @@ class CacheService {
     }
 
     if (freedBytes > 0) {
-      MediaCacheManager.instance.clearMemoryCache();
+      MediaCacheManager.instance.clearMemoryCache(keepMediaDir: true);
     }
 
     return freedBytes;

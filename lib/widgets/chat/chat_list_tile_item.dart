@@ -15,6 +15,7 @@ import '../../services/chat_service.dart';
 import '../../services/chat_swipe_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/draft_service.dart';
+import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
 import '../../services/peer_customization_cache.dart';
 import '../../services/power_saving_provider.dart';
@@ -901,7 +902,50 @@ class ChatListTileItem extends StatelessWidget {
     );
 
     Widget imageWidget;
-    if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+    final cachedLocalFile =
+        !kIsWeb ? MediaCacheManager.instance.getCachedFileSync(rawUrl) : null;
+    final cachedVideoThumb = isVideo && !kIsWeb
+        ? (MediaCacheManager.instance.getCachedVideoThumbnailSync(rawUrl) ??
+            (cachedLocalFile != null
+                ? MediaCacheManager.instance
+                    .getCachedVideoThumbnailSync(cachedLocalFile.path)
+                : null))
+        : null;
+    final resolvedPathLower =
+        (Uri.tryParse(resolved)?.path ?? resolved).toLowerCase();
+    final isVideoFileUrl = resolvedPathLower.endsWith('.mp4') ||
+        resolvedPathLower.endsWith('.mov') ||
+        resolvedPathLower.endsWith('.webm') ||
+        resolvedPathLower.endsWith('.mkv') ||
+        resolvedPathLower.endsWith('.avi') ||
+        resolvedPathLower.endsWith('.3gp') ||
+        resolvedPathLower.endsWith('.m4v');
+
+    if (cachedVideoThumb != null && cachedVideoThumb.isNotEmpty) {
+      imageWidget = Image.memory(
+        cachedVideoThumb,
+        width: 18,
+        height: 18,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => fallback,
+      );
+    } else if (!isVideo && cachedLocalFile != null) {
+      imageWidget = Image.file(
+        cachedLocalFile,
+        width: 18,
+        height: 18,
+        cacheWidth: 54,
+        cacheHeight: 54,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => fallback,
+      );
+    } else if (isVideoFileUrl) {
+      // Never feed a full `.mp4`/video URL into CachedNetworkImage — that would
+      // download the entire video file into DefaultCacheManager just to fail decoding.
+      imageWidget = fallback;
+    } else if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
       imageWidget = CachedNetworkImage(
         imageUrl: resolved,
         cacheKey: AppConfig.cacheKeyForUrl(resolved),

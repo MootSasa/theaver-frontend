@@ -23,6 +23,19 @@ class VideoNoteRecorderService with ChangeNotifier {
     return _multiSegmentsByPrimaryPath[primaryPath];
   }
 
+  /// Transfers multi-segment registration when a recorded primary video file is
+  /// staged into an outbox path, returning `true` when multiple segments exist.
+  static bool remapRecordedSegments(String oldPrimaryPath, String newPrimaryPath) {
+    final segments = _multiSegmentsByPrimaryPath.remove(oldPrimaryPath);
+    if (segments == null || segments.length <= 1) return false;
+    final remapped = <String>[
+      newPrimaryPath,
+      ...segments.skip(1),
+    ];
+    _multiSegmentsByPrimaryPath[newPrimaryPath] = remapped;
+    return true;
+  }
+
   RTCVideoRenderer? _renderer;
   MediaStream? _stream;
   MediaRecorder? _recorder;

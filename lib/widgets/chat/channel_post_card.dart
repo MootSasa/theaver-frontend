@@ -1202,7 +1202,7 @@ class ChannelPostCard extends StatelessWidget {
           rawOrResolvedUrl: resolvedFileUrl,
         );
         final Widget mediaWidget = MediaSpoilerOverlay(
-          messageId: msg.id,
+          messageId: itemLocalId,
           hasSpoiler: msg.hasMediaSpoiler,
           borderRadius: 0.0,
           child: _SingleChannelMediaView(
@@ -1210,6 +1210,7 @@ class ChannelPostCard extends StatelessWidget {
             messageId: msg.id,
             localId: itemLocalId,
             chatId: msg.chatId,
+            saveToGallery: !msg.isOwn,
             sendStatus: msg.sendStatus,
             url: resolvedFileUrl,
             thumbBase64: msg.thumbBase64,
@@ -1224,6 +1225,7 @@ class ChannelPostCard extends StatelessWidget {
             autoDownload: MediaCacheManager.instance.shouldAutoDownload(
               messageType: _isVideo ? 'video' : 'image',
               fileSize: msg.mediaFileSize,
+              chatType: 'channel',
             ),
             onCancelUpload: () =>
                 MediaSendCoordinator.instance.cancelUpload(itemLocalId),
@@ -1477,6 +1479,7 @@ class ChannelPostCard extends StatelessWidget {
                         : 'file'),
                 fileSize: (msg.mediaFileSize ?? 0).toDouble(),
                 localId: msg.localId ?? msg.id,
+                chatType: 'channel',
                 sendStatus: msg.sendStatus,
                 onCancelUpload: () => MediaSendCoordinator.instance.cancelUpload(
                   msg.localId ?? msg.id,
@@ -1960,12 +1963,14 @@ class _SingleChannelMediaView extends StatefulWidget {
   final VoidCallback? onCancelUpload;
   final VoidCallback? onRetry;
   final void Function([String? localPath]) onTap;
+  final bool saveToGallery;
 
   const _SingleChannelMediaView({
     super.key,
     required this.messageId,
     this.localId,
     this.chatId,
+    this.saveToGallery = false,
     this.sendStatus = 1,
     required this.url,
     this.thumbBase64,
@@ -2060,21 +2065,10 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
   }
 
   Future<void> _extractLocalFirstFrame(String filePath) async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      const channel = MethodChannel('com.example.app/media_muxer');
-      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
-        'getVideoThumbnail',
-        {'videoPath': filePath},
-      );
-      final bytes = res != null ? res['thumbnail'] as Uint8List? : null;
-      if (bytes != null) {
-        MediaCacheManager.instance.cacheVideoThumbnail(filePath, bytes);
-        if (mounted) {
-          setState(() => _cachedFirstFrame = bytes);
-        }
-      }
-    } catch (_) {}
+    final bytes = await MediaCacheManager.instance.extractVideoThumbnail(filePath);
+    if (bytes != null && mounted) {
+      setState(() => _cachedFirstFrame = bytes);
+    }
   }
 
   String _formatDuration(int seconds) {
@@ -2092,10 +2086,6 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
         ? (AppConfig.resolveMediaUrl(widget.thumbUrl!) ?? widget.thumbUrl!)
         : null;
     final radius = BorderRadius.vertical(top: Radius.circular(widget.topRadius));
-
-    final bool hasOpaqueMedia =
-        (!widget.isVideo && _cachedFile != null) ||
-        (widget.isVideo && _cachedFirstFrame != null);
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final int targetCacheWidth = (widget.width * dpr).round().clamp(240, 1280);
     final String effectiveHeroTag = widget.heroTag ??
@@ -2121,11 +2111,10 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (!hasOpaqueMedia)
-                BlurredMediaPlaceholder(
-                  thumbBase64: widget.thumbBase64,
-                  fit: BoxFit.cover,
-                ),
+              BlurredMediaPlaceholder(
+                thumbBase64: widget.thumbBase64,
+                fit: BoxFit.cover,
+              ),
               if (widget.isVideo)
                 Hero(
                   tag: effectiveHeroTag,
@@ -2137,6 +2126,7 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
                           fit: BoxFit.cover,
                           filterQuality: FilterQuality.low,
                           gaplessPlayback: true,
+                          frameBuilder: theavMediaFadeInFrameBuilder,
                         )
                       : RemoteVideoThumbnailImage(
                           thumbUrl: resolvedThumbUrl,
@@ -2156,6 +2146,7 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
                     filterQuality: FilterQuality.low,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
+                    frameBuilder: theavMediaFadeInFrameBuilder,
                   ),
                 ),
               if (isUploadingOrFailed)
@@ -2176,6 +2167,8 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
                   fileSize: widget.fileSize,
                   isVideo: widget.isVideo,
                   autoDownload: widget.autoDownload,
+                  chatType: 'channel',
+                  saveToGallery: widget.saveToGallery,
                   onDownloaded: _checkCache,
                   onPlayVideo: () => widget.onTap(_cachedFile?.path),
                 ),

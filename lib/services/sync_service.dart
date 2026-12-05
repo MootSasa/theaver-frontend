@@ -1742,8 +1742,16 @@ class SyncService {
         final localFile = File(localPath);
         final fileService = FileService();
         final uploadResult = (msg.messageType == 'voice' || msg.messageType == 'audio')
-            ? await fileService.uploadFile(localFile)
-            : await fileService.uploadFileChunked(localFile);
+            ? await fileService.uploadFile(
+                localFile,
+                compressImage: false,
+                overrideFileName: msg.fileName,
+              )
+            : await fileService.uploadFileChunked(
+                localFile,
+                compressImage: msg.messageType == 'image',
+                overrideFileName: msg.fileName,
+              );
 
         uploadedLocalFile = localFile;
         remoteFileUrl = uploadResult.url;

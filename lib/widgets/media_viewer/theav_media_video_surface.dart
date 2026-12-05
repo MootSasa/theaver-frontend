@@ -16,6 +16,7 @@ import '../../services/sticker_service.dart';
 import '../../services/video_pip_service.dart';
 import '../chat/sticker_item_widget.dart';
 import '../message/blurred_media_placeholder.dart';
+import '../message/theav_upload_progress.dart';
 
 /// Immutable playback snapshot pushed by [TheavVideoPlaybackBridge] at 60/120Hz
 /// so only the bottom video scrubber & buttons repaint without rebuilding the
@@ -652,11 +653,9 @@ class _TheavMediaVideoSurfaceState extends State<TheavMediaVideoSurface> {
               gaplessPlayback: true,
             )
           else if (resolvedThumb != null && resolvedThumb.isNotEmpty)
-            Image.network(
-              resolvedThumb,
+            RemoteVideoThumbnailImage(
+              thumbUrl: resolvedThumb,
               fit: BoxFit.contain,
-              filterQuality: FilterQuality.medium,
-              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
             ),
         ],
       ),

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -898,12 +899,14 @@ class _CalendarMediaCircle extends StatelessWidget {
         errorBuilder: (_, __, ___) => Container(color: Colors.black45),
       );
     } else {
-      imageWidget = Image.network(
-        previewUrl,
-        headers: AppConfig.authHeadersForUrl(previewUrl),
+      imageWidget = CachedNetworkImage(
+        imageUrl: previewUrl,
+        cacheKey: AppConfig.cacheKeyForUrl(previewUrl),
+        httpHeaders: AppConfig.authHeadersForUrl(previewUrl),
         fit: BoxFit.cover,
-        cacheWidth: 120,
-        errorBuilder: (_, __, ___) => Container(color: Colors.black45),
+        memCacheWidth: 120,
+        placeholder: (_, __) => Container(color: Colors.black45),
+        errorWidget: (_, __, ___) => Container(color: Colors.black45),
       );
     }
 

@@ -328,7 +328,8 @@ class _ChatStorageDetailScreenState extends State<ChatStorageDetailScreen> {
                 physics: TheavScrollBehavior.settingsPhysicsOf(context),
                 padding: EdgeInsets.only(
                   top: topClearance,
-                  bottom: _selectedPaths.isNotEmpty ? 104 : 36,
+                  bottom: MediaQuery.paddingOf(context).bottom +
+                      (_selectedPaths.isNotEmpty ? 104 : 36),
                 ),
                 children: [
                   // Chat summary card + proportion bar

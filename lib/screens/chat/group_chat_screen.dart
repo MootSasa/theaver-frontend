@@ -5309,6 +5309,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     bool isSilent = false,
     bool hasMediaSpoiler = false,
     bool asDocument = false,
+    bool? compressImages,
     bool preserveComposerDraft = false,
     List<File>? filesOverride,
     Map<String, String>? captionsByPath,
@@ -5527,6 +5528,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           chatId: widget.chatId,
           files: filesToSend,
           asDocument: asDocument,
+          compressImages: compressImages,
           caption: effectiveContentText,
           captionsByPath: captionsByPath,
           entities: effectiveEntities,
@@ -6053,7 +6055,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       try {
         for (int i = 0; i < result.files.length; i++) {
           final file = result.files[i];
-          final uploadResult = await _fileService.uploadFileChunked(file);
+          final uploadResult = await _fileService.uploadFileChunked(
+            file,
+            compressImage: false,
+          );
           final isVideo = _isVideoFile(file.path);
           final msgType = result.asDocument
               ? 'file'
@@ -6096,6 +6101,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       isSilent: result.isSilent,
       hasMediaSpoiler: result.hasMediaSpoiler,
       asDocument: result.asDocument,
+      compressImages: false,
       preserveComposerDraft: true,
       filesOverride: result.files,
       captionsByPath: result.captionsByPath,
@@ -9682,11 +9688,15 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       try {
         for (int i = 0; i < _attachedFiles.length; i++) {
           final file = _attachedFiles[i];
-          final uploadResult = await _fileService.uploadFileChunked(file);
           final isVideo = _isVideoFile(file.path);
+          final isImg = _isImageFile(file.path);
+          final uploadResult = await _fileService.uploadFileChunked(
+            file,
+            compressImage: isImg,
+          );
           final msgType = isVideo
               ? 'video'
-              : (_isImageFile(file.path) ? 'image' : _getMessageTypeFromMimeType(uploadResult.mimeType));
+              : (isImg ? 'image' : _getMessageTypeFromMimeType(uploadResult.mimeType));
           await ChatService.createScheduledMessage(
             chatId: widget.chatId,
             content: i == 0 ? parsedText : '',

@@ -140,10 +140,11 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
   }
 
   Future<void> _checkCacheStatus() async {
-    if (widget.audioUrl.isEmpty) return;
+    final checkedUrl = widget.audioUrl;
+    if (checkedUrl.isEmpty) return;
 
     if (kIsWeb || !_isRemoteAudioUrl) {
-      if (mounted) {
+      if (mounted && widget.audioUrl == checkedUrl) {
         setState(() {
           _isCached = true;
           _isDownloading = false;
@@ -152,9 +153,10 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
       return;
     }
 
-    final cached = await MediaCacheManager.instance.getCachedFile(widget.audioUrl);
+    final cached = await MediaCacheManager.instance.getCachedFile(checkedUrl);
+    if (!mounted || widget.audioUrl != checkedUrl) return;
     if (cached != null && await cached.exists()) {
-      if (mounted) {
+      if (mounted && widget.audioUrl == checkedUrl) {
         setState(() {
           _isCached = true;
           _isDownloading = false;
@@ -163,10 +165,10 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
       return;
     }
 
-    if (MediaCacheManager.instance.isDownloading(widget.audioUrl)) {
-      _progressNotifier = MediaCacheManager.instance.getProgressNotifier(widget.audioUrl);
+    if (MediaCacheManager.instance.isDownloading(checkedUrl)) {
+      _progressNotifier = MediaCacheManager.instance.getProgressNotifier(checkedUrl);
       _progressNotifier?.addListener(_onDownloadProgress);
-      if (mounted) {
+      if (mounted && widget.audioUrl == checkedUrl) {
         setState(() {
           _isCached = false;
           _isDownloading = true;
@@ -176,16 +178,20 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
       return;
     }
 
-    final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
-      messageType:
-          (widget.title != null && widget.title!.isNotEmpty) ? 'audio' : 'voice',
-      fileSize: widget.fileSize,
-    );
+    final autoDownload =
+        !MediaCacheManager.instance.wasCancelledByUser(checkedUrl) &&
+            MediaCacheManager.instance.shouldAutoDownload(
+              messageType: (widget.title != null && widget.title!.isNotEmpty)
+                  ? 'audio'
+                  : 'voice',
+              fileSize: widget.fileSize,
+              chatType: widget.chatType,
+            );
 
     if (autoDownload) {
       _startDownload();
     } else {
-      if (mounted) {
+      if (mounted && widget.audioUrl == checkedUrl) {
         setState(() {
           _isCached = false;
           _isDownloading = false;
@@ -196,17 +202,18 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
 
   Future<void> _startDownload() async {
     if (_isDownloading) return;
+    final startedUrl = widget.audioUrl;
     setState(() {
       _isDownloading = true;
       _downloadProgress = 0.0;
     });
 
     _detachProgressListener();
-    _progressNotifier = MediaCacheManager.instance.getProgressNotifier(widget.audioUrl);
+    _progressNotifier = MediaCacheManager.instance.getProgressNotifier(startedUrl);
     _progressNotifier?.addListener(_onDownloadProgress);
 
-    final file = await MediaCacheManager.instance.downloadFile(widget.audioUrl);
-    if (!mounted) return;
+    final file = await MediaCacheManager.instance.downloadFile(startedUrl);
+    if (!mounted || widget.audioUrl != startedUrl) return;
 
     _detachProgressListener();
     setState(() {

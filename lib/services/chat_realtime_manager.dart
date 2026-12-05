@@ -1571,9 +1571,16 @@ class ChatRealtimeManager {
         (msgData['forward_from_name'] ?? msgData['forwarded_from_name'])
             ?.toString();
 
+    final String? echoedLocalId =
+        (msgData['local_id'] ?? msgData['client_message_id'])?.toString().trim();
+    final String resolvedLocalId =
+        (echoedLocalId != null && echoedLocalId.isNotEmpty)
+            ? echoedLocalId
+            : _uuid.v4();
+
     await AppDatabase().saveMessage(MessagesCompanion(
       serverId: drift.Value(serverId),
-      localId: drift.Value(_uuid.v4()),
+      localId: drift.Value(resolvedLocalId),
       chatId: drift.Value(chatId),
       senderId: drift.Value(msgData['sender_id']?.toString() ?? ''),
       content: drift.Value(msgData['content']?.toString() ?? ''),

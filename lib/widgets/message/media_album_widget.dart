@@ -585,6 +585,8 @@ class MediaAlbumWidget extends StatelessWidget {
       item: item,
       pos: pos,
       index: index,
+      chatType: chatType,
+      saveToGallery: !isMe,
       isHighlighted: highlightItemId != null && item.id == highlightItemId,
       onTap: () => _openViewer(context, index),
     );
@@ -625,6 +627,8 @@ class _AlbumTileWidget extends StatefulWidget {
   final MediaAlbumItem item;
   final AlbumTilePosition pos;
   final int index;
+  final String? chatType;
+  final bool saveToGallery;
   final bool isHighlighted;
   final VoidCallback onTap;
 
@@ -633,6 +637,8 @@ class _AlbumTileWidget extends StatefulWidget {
     required this.item,
     required this.pos,
     required this.index,
+    this.chatType,
+    this.saveToGallery = false,
     this.isHighlighted = false,
     required this.onTap,
   }) : super(key: key);
@@ -721,23 +727,12 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
   }
 
   Future<void> _extractLocalFirstFrame(String filePath) async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      const channel = MethodChannel('com.example.app/media_muxer');
-      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
-        'getVideoThumbnail',
-        {'videoPath': filePath},
-      );
-      final bytes = res != null ? res['thumbnail'] as Uint8List? : null;
-      if (bytes != null) {
-        MediaCacheManager.instance.cacheVideoThumbnail(filePath, bytes);
-        if (mounted) {
-          setState(() {
-            _cachedFirstFrame = bytes;
-          });
-        }
-      }
-    } catch (_) {}
+    final bytes = await MediaCacheManager.instance.extractVideoThumbnail(filePath);
+    if (bytes != null && mounted) {
+      setState(() {
+        _cachedFirstFrame = bytes;
+      });
+    }
   }
 
   String _formatDuration(int seconds) {
@@ -762,6 +757,7 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
     final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
       messageType: item.isVideo ? 'video' : 'image',
       fileSize: item.fileSize,
+      chatType: widget.chatType,
     );
 
     final double dpr = MediaQuery.devicePixelRatioOf(context);
@@ -773,13 +769,12 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. Blurred placeholder (only mounted until opaque media is ready)
-          if (!((!item.isVideo && _cachedFile != null) ||
-              (item.isVideo && _cachedFirstFrame != null)))
-            BlurredMediaPlaceholder(
-              thumbBase64: item.thumbBase64,
-              aspectRatio: item.aspectRatio,
-            ),
+          // 1. Blurred placeholder stays mounted underneath so sharp media crossfades
+          // in seamlessly with zero black flash while async image decode completes.
+          BlurredMediaPlaceholder(
+            thumbBase64: item.thumbBase64,
+            aspectRatio: item.aspectRatio,
+          ),
 
           // 2. Real first frame / thumbnail for video (immediate, even before video cache finishes)
           if (item.isVideo) ...[
@@ -789,6 +784,7 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
                 fit: BoxFit.cover,
                 filterQuality: FilterQuality.low,
                 gaplessPlayback: true,
+                frameBuilder: theavMediaFadeInFrameBuilder,
               )
             else if (resolvedThumbUrl != null && resolvedThumbUrl.isNotEmpty)
               RemoteVideoThumbnailImage(
@@ -805,6 +801,7 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
               filterQuality: FilterQuality.low,
               fit: BoxFit.cover,
               gaplessPlayback: true,
+              frameBuilder: theavMediaFadeInFrameBuilder,
             ),
         ],
       ),
@@ -864,6 +861,8 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
                     fileSize: item.fileSize,
                     isVideo: item.isVideo,
                     autoDownload: autoDownload,
+                    chatType: widget.chatType,
+                    saveToGallery: widget.saveToGallery,
                     onDownloaded: _checkCache,
                     onPlayVideo: widget.onTap,
                   ),

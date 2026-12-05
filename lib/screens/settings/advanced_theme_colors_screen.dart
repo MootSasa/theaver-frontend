@@ -504,6 +504,7 @@ class _AdvancedThemeColorsScreenState extends State<AdvancedThemeColorsScreen> {
             // Granular Color Tiles
             ListView.separated(
               shrinkWrap: true,
+              padding: EdgeInsets.zero,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: children.length,
               separatorBuilder: (_, __) => Divider(
