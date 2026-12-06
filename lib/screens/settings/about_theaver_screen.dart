@@ -9,12 +9,14 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../config/app_config.dart';
 import '../../l10n/app_localizations.dart';
+import '../../services/app_icon_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/update_service.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/link_opener.dart';
 import '../../utils/swipe_back_route.dart';
 import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/settings/os_standard_app_icons.dart' show SquircleBorder;
 import '../../widgets/settings/settings_floating_header.dart';
 import 'service_menu_screen.dart';
 import 'widgets/update_dialog.dart';
@@ -463,6 +465,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
   ) {
     final palette = context.theav;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final iconService = AppIconService.of(context, listen: false);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 6, 24, 14),
@@ -472,25 +475,39 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
         onTap: _handleInfoTap,
         child: Column(
           children: [
-            Container(
-              width: 58,
-              height: 58,
-              decoration: BoxDecoration(
-                color: palette.primary.withValues(alpha: isDark ? 0.18 : 0.12),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: palette.primary.withValues(alpha: 0.28),
-                  width: 1.0,
-                ),
-              ),
-              alignment: Alignment.center,
-              child: iconoir.SendDiagonal(
-                width: 27,
-                height: 27,
-                color: palette.primary,
-              ),
+            ListenableBuilder(
+              listenable: iconService,
+              builder: (context, _) {
+                final activeVariant = iconService.activeVariant;
+                return Container(
+                  key: ValueKey('about_app_icon_${activeVariant.id}'),
+                  width: 72,
+                  height: 72,
+                  decoration: ShapeDecoration(
+                    shape: const SquircleBorder(),
+                    shadows: [
+                      BoxShadow(
+                        color: Colors.black
+                            .withValues(alpha: isDark ? 0.42 : 0.16),
+                        blurRadius: 14,
+                        offset: const Offset(0, 5),
+                      ),
+                    ],
+                  ),
+                  child: ClipPath(
+                    clipper: const ShapeBorderClipper(
+                      shape: SquircleBorder(),
+                    ),
+                    child: Image.asset(
+                      activeVariant.assetPath,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.high,
+                    ),
+                  ),
+                );
+              },
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             Text(
               versionTitle,
               textAlign: TextAlign.center,
@@ -527,12 +544,6 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
 
     final versionTitle =
         'Theaver ${AppConfig.currentVersion}${AppConfig.currentBuildNumber > 0 ? ' (${AppConfig.currentBuildNumber})' : ''}';
-
-    final newsHandle = AppConfig.extractPublicHandle(AppConfig.newsChannelUrl);
-    final betaHandle = AppConfig.extractPublicHandle(AppConfig.betaChannelUrl);
-    final chatHandle = AppConfig.extractPublicHandle(AppConfig.officialChatUrl);
-    final discussionHandle =
-        AppConfig.extractPublicHandle(AppConfig.floodChatUrl);
 
     return SettingsFloatingScaffold(
       title: l10n.translate('about_title'),
@@ -655,7 +666,6 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                   color: palette.primary,
                 ),
                 title: l10n.translate('about_news_channel'),
-                subtitle: newsHandle,
                 showChevron: true,
                 onTap: () => _openLink(AppConfig.newsChannelUrl),
               ),
@@ -667,7 +677,6 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                   color: palette.primary,
                 ),
                 title: l10n.translate('about_beta_channel'),
-                subtitle: betaHandle,
                 showChevron: true,
                 onTap: () => _openLink(AppConfig.betaChannelUrl),
               ),
@@ -686,7 +695,6 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                   color: palette.primary,
                 ),
                 title: l10n.translate('about_official_chat'),
-                subtitle: chatHandle,
                 showChevron: true,
                 onTap: () => _openLink(AppConfig.officialChatUrl),
               ),
@@ -698,7 +706,6 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                   color: palette.primary,
                 ),
                 title: l10n.translate('about_discussion_chat'),
-                subtitle: discussionHandle,
                 showChevron: true,
                 onTap: () => _openLink(AppConfig.floodChatUrl),
               ),

@@ -594,8 +594,13 @@ class DeepLinkService with WidgetsBindingObserver {
     return null;
   }
 
+  /// Optional test hook overriding [SearchService.search] inside `_handleChannel`.
+  @visibleForTesting
+  static Future<UnifiedSearchResult> Function(String query)?
+      debugChannelSearchOverrideForTest;
+
   /// Processes an incoming deep link URI.
-  Future<void> handleLink(Uri uri) async {
+  Future<void> handleLink(Uri uri, {BuildContext? context}) async {
     debugPrint('DeepLink: received $uri');
 
     final parsed = parseUri(uri);
@@ -616,7 +621,7 @@ class DeepLinkService with WidgetsBindingObserver {
         await _handleGroupInvite(parsed.identifier);
         break;
       case DeepLinkType.channel:
-        await _handleChannel(parsed.identifier);
+        await _handleChannel(parsed.identifier, fallbackContext: context);
         break;
       case DeepLinkType.addTheme:
         await _handleThemeLink(parsed.identifier);
@@ -985,50 +990,69 @@ class DeepLinkService with WidgetsBindingObserver {
   }
 
   /// Handles channel or public group deep link (`/c/{slug}`).
-  Future<void> _handleChannel(String channelName) async {
-    final context = navigatorKey.currentContext;
-    if (context == null) {
+  Future<void> _handleChannel(
+    String channelName, {
+    BuildContext? fallbackContext,
+  }) async {
+    BuildContext? resolveContext() {
+      if (fallbackContext != null && fallbackContext.mounted) {
+        return fallbackContext;
+      }
+      final overlayCtx = navigatorKey.currentState?.overlay?.context;
+      if (overlayCtx != null && overlayCtx.mounted) {
+        return overlayCtx;
+      }
+      final navCtx = navigatorKey.currentContext;
+      if (navCtx != null && navCtx.mounted) {
+        return navCtx;
+      }
+      return null;
+    }
+
+    final initialCtx = resolveContext();
+    if (initialCtx == null) {
       debugPrint('DeepLink: no navigator context');
       return;
     }
 
-    final cleanSlug =
-        channelName.trim().replaceFirst(RegExp(r'^@+'), '');
+    final cleanSlug = channelName.trim().replaceFirst(RegExp(r'^@+'), '');
     if (cleanSlug.isEmpty) return;
 
     try {
-      final searchResult = await SearchService.search(
-        query: cleanSlug,
-        type: 'all',
-        limit: 20,
-      );
+      final searchResult = debugChannelSearchOverrideForTest != null
+          ? await debugChannelSearchOverrideForTest!(cleanSlug)
+          : await SearchService.search(
+              query: cleanSlug,
+              type: 'all',
+              limit: 20,
+            );
       final match = findExactPublicChatPeer(searchResult, cleanSlug);
-      if (match != null && context.mounted) {
-        final chatId =
-            (match.chatId != null && match.chatId!.isNotEmpty)
-                ? match.chatId!
-                : match.id;
+      if (match != null) {
+        final chatId = (match.chatId != null && match.chatId!.isNotEmpty)
+            ? match.chatId!
+            : match.id;
         if (!match.isMember && match.isPublic) {
           await ChatService.joinPublicChat(chatId);
         }
-        if (!context.mounted) return;
-        _openGroupOrChannel(context, chatId, match.peerType, match.name);
+        final openCtx = resolveContext();
+        if (openCtx == null || !openCtx.mounted) return;
+        _openGroupOrChannel(openCtx, chatId, match.peerType, match.name);
         return;
       }
     } catch (e) {
-      debugPrint('DeepLink: error resolving public channel/group @$cleanSlug: $e');
+      debugPrint(
+        'DeepLink: error resolving public channel/group @$cleanSlug: $e',
+      );
     }
 
-    if (context.mounted) {
-      final l10n = context.l10n;
-      GlassToastService().show(
-        context,
-        l10n.trOr(
-          'about_link_not_ready',
-          'Канал или чат @{handle} пока недоступен',
-          {'handle': cleanSlug},
-        ),
+    final toastCtx = resolveContext();
+    if (toastCtx != null && toastCtx.mounted) {
+      final message = toastCtx.trOr(
+        'about_link_not_ready',
+        'Канал или чат @{handle} пока недоступен',
+        {'handle': cleanSlug},
       );
+      GlassToastService().show(toastCtx, message);
     }
   }
 

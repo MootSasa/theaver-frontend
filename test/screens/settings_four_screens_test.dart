@@ -9,10 +9,12 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/config/app_config.dart';
 import 'package:theaver/l10n/app_localizations.dart';
+import 'package:theaver/models/app_icon_variant.dart';
 import 'package:theaver/screens/settings/about_theaver_screen.dart';
 import 'package:theaver/screens/settings/bots_and_mini_apps_screen.dart';
 import 'package:theaver/screens/settings/language_screen.dart';
 import 'package:theaver/screens/settings/power_saving_screen.dart';
+import 'package:theaver/services/app_icon_service.dart';
 import 'package:theaver/services/bot_service.dart';
 import 'package:theaver/services/deep_link_service.dart';
 import 'package:theaver/services/glass_toast_service.dart';
@@ -518,9 +520,14 @@ void main() {
     });
 
     testWidgets(
-        'AboutTheaverScreen displays all 4 @handles and dispatches their exact URLs on tap',
+        'AboutTheaverScreen shows selected AppIcon, hides 5-tap hint and @handles, and dispatches exact URLs',
         (tester) async {
       final openedUrls = <String>[];
+      AppIconService.instance.resetForTesting('royal_crown');
+      addTearDown(
+        () => AppIconService.instance
+            .resetForTesting(AppIconVariant.defaultIconId),
+      );
 
       await tester.pumpWidget(
         _wrapApp(
@@ -533,8 +540,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(Icon), findsNothing);
-      expect(find.text('@theaver_news'), findsOneWidget);
-      expect(find.text('@theaver_beta'), findsOneWidget);
+      expect(find.byKey(const ValueKey('about_app_icon_royal_crown')), findsOneWidget);
+      expect(find.textContaining('5 раз'), findsNothing);
+      expect(find.text('@theaver_news'), findsNothing);
+      expect(find.text('@theaver_beta'), findsNothing);
+      expect(find.text('@theaver_chat'), findsNothing);
+      expect(find.text('@theaver_offtop'), findsNothing);
 
       for (final key in [
         'about_link_news',
@@ -552,8 +563,6 @@ void main() {
         await tester.tap(row);
         await tester.pump();
       }
-      expect(find.text('@theaver_chat'), findsOneWidget);
-      expect(find.text('@theaver_offtop'), findsOneWidget);
 
       expect(openedUrls, [
         AppConfig.newsChannelUrl,
@@ -561,6 +570,73 @@ void main() {
         AppConfig.officialChatUrl,
         AppConfig.floodChatUrl,
       ]);
+    });
+
+    testWidgets(
+        'Tapping an uncreated channel/chat link on AboutTheaverScreen shows a visible GlassToast notification',
+        (tester) async {
+      DeepLinkService.debugChannelSearchOverrideForTest = (_) async =>
+          const UnifiedSearchResult(myPeers: [], globalPeers: []);
+      addTearDown(() {
+        DeepLinkService.debugChannelSearchOverrideForTest = null;
+        GlassToastService().hide();
+      });
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<LiquidGlassProvider>(
+              create: (_) => LiquidGlassProvider(),
+            ),
+            ChangeNotifierProvider<LocaleProvider>(
+              create: (_) => LocaleProvider(),
+            ),
+            ChangeNotifierProvider<PowerSavingProvider>.value(
+              value: PowerSavingProvider.instance,
+            ),
+          ],
+          child: MaterialApp(
+            navigatorKey: DeepLinkService().navigatorKey,
+            locale: const Locale('ru'),
+            supportedLocales: const [Locale('ru'), Locale('en')],
+            localizationsDelegates: [
+              _MapLocalizationsDelegate(ruStrings),
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            theme: ThemeData.dark(useMaterial3: true),
+            home: const AboutTheaverScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Direct tap on the screen button (goes through LinkOpener -> DeepLinkService with screen context)
+      await tester.tap(find.byKey(const ValueKey('about_link_news')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Канал или чат @theaver_news пока недоступен'),
+        findsOneWidget,
+      );
+
+      GlassToastService().hide();
+      await tester.pump();
+
+      // 2. External deep link invocation without caller context (uses navigatorKey overlay fallback)
+      await DeepLinkService().handleLink(Uri.parse(AppConfig.officialChatUrl));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.text('Канал или чат @theaver_chat пока недоступен'),
+        findsOneWidget,
+      );
+
+      GlassToastService().hide();
+      await tester.pump(const Duration(seconds: 4));
     });
   });
 

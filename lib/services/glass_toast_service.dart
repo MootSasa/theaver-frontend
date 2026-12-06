@@ -32,7 +32,16 @@ class GlassToastService {
   }) {
     _removeImmediately();
 
-    final overlay = Overlay.maybeOf(context);
+    OverlayState? overlay =
+        Overlay.maybeOf(context, rootOverlay: true) ?? Overlay.maybeOf(context);
+    if (overlay == null && context is StatefulElement) {
+      final state = context.state;
+      if (state is OverlayState) {
+        overlay = state;
+      } else if (state is NavigatorState) {
+        overlay = state.overlay;
+      }
+    }
     if (overlay == null) return;
 
     late final OverlayEntry entry;

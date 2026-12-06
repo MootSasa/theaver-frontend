@@ -669,10 +669,14 @@ void main() {
         final groupFinder = find.byType(TheavInsetGroup);
         expect(groupFinder, findsNWidgets(4));
 
-        expect(find.text('@theaver_news'), findsOneWidget);
-        expect(find.text('@theaver_beta'), findsOneWidget);
-        expect(find.text('@theaver_chat'), findsOneWidget);
-        expect(find.text('@theaver_offtop'), findsOneWidget);
+        expect(find.byKey(const ValueKey('about_link_news')), findsOneWidget);
+        expect(find.byKey(const ValueKey('about_link_beta')), findsOneWidget);
+        expect(find.byKey(const ValueKey('about_link_chat')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('about_link_discussion')),
+          findsOneWidget,
+        );
+        expect(find.text('@theaver_news'), findsNothing);
         expect(find.text('Debug // W.I.P'), findsNothing);
 
         final versionFinder = find.textContaining('Theaver ');
