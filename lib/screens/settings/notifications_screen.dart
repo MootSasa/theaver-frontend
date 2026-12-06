@@ -337,15 +337,22 @@ class _NotificationsScreenState extends State<NotificationsScreen>
               PushServiceDetector().hmsStatusCode != 0 &&
               PushServiceDetector().isHuaweiDevice;
 
-          return TheavSkeleton(
-            loading: showSkeleton,
-            showDelay: Duration.zero,
-            skeleton: TheavNotificationsHubSkeleton(topPadding: topClearance),
-            child: ListView(
-              physics: TheavScrollBehavior.settingsPhysicsOf(context),
-              padding: EdgeInsets.only(top: topClearance, bottom: 36),
-              children: [
-                NotificationStatusHeader(
+          Widget switchOrSkeleton(Widget sw) => TheavInlineValueSkeleton(
+                loading: showSkeleton,
+                width: 46,
+                height: 24,
+                child: sw,
+              );
+
+          return ListView(
+            physics: TheavScrollBehavior.settingsPhysicsOf(context),
+            padding: EdgeInsets.only(top: topClearance, bottom: 36),
+            children: [
+              TheavSkeleton(
+                loading: showSkeleton,
+                showDelay: Duration.zero,
+                skeleton: const TheavHeaderBannerSkeleton(showBottomBar: false),
+                child: NotificationStatusHeader(
                   notificationsEnabled: s.notificationsEnabled,
                   osPermissionGranted: _osPermissionGranted,
                   isDndActive: isDndNow,
@@ -359,61 +366,73 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                   onRequestOsPermission:
                       !_osPermissionGranted ? _requestOsPermission : null,
                 ),
+              ),
 
-                if (!s.notificationsEnabled)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 28, 28, 12),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        iconoir.BellOff(
-                          width: 48,
-                          height: 48,
-                          color: palette.subtext.withValues(alpha: 0.65),
-                        ),
-                        const SizedBox(height: 14),
-                        Text(
-                          l10n.translate('notifications_disabled_hint'),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: palette.subtext,
-                            fontSize: 14,
-                            height: 1.4,
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 250),
-                          child: PrivacyActionButton(
-                            label: l10n.translate('notif_perm_enable'),
-                            tonal: true,
-                            tone: PrivacyTone.primary,
-                            onPressed: () {
-                              HapticUtils.selection();
-                              provider.updateGlobalSettings(
-                                notificationsEnabled: true,
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                if (s.notificationsEnabled) ...[
-                  // 1. Chats
-                  TheavInsetGroup(
-                    header: l10n.translate('notif_section_chats'),
+              if (!showSkeleton && !s.notificationsEnabled)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 28, 28, 12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      TheavListRow(
-                        leading: const PrivacyIconBadge(icon: iconoir.User()),
-                        title: l10n.translate('notifications_private_chats'),
-                        subtitle: _categorySubtitle(
-                          l10n,
-                          s.privateChatNotifications,
-                          privateExCount,
+                      iconoir.BellOff(
+                        width: 48,
+                        height: 48,
+                        color: palette.subtext.withValues(alpha: 0.65),
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        l10n.translate('notifications_disabled_hint'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: palette.subtext,
+                          fontSize: 14,
+                          height: 1.4,
                         ),
-                        trailing: TheavSwitch(
+                      ),
+                      const SizedBox(height: 18),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 250),
+                        child: PrivacyActionButton(
+                          label: l10n.translate('notif_perm_enable'),
+                          tonal: true,
+                          tone: PrivacyTone.primary,
+                          onPressed: () {
+                            HapticUtils.selection();
+                            provider.updateGlobalSettings(
+                              notificationsEnabled: true,
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+              if (showSkeleton || s.notificationsEnabled) ...[
+                // 1. Chats
+                TheavInsetGroup(
+                  header: l10n.translate('notif_section_chats'),
+                  children: [
+                    TheavListRow(
+                      leading: const PrivacyIconBadge(icon: iconoir.User()),
+                      title: l10n.translate('notifications_private_chats'),
+                      subtitle: showSkeleton
+                          ? null
+                          : _categorySubtitle(
+                              l10n,
+                              s.privateChatNotifications,
+                              privateExCount,
+                            ),
+                      subtitleWidget: showSkeleton
+                          ? const TheavInlineValueSkeleton(
+                              loading: true,
+                              width: 96,
+                              height: 12,
+                              child: SizedBox.shrink(),
+                            )
+                          : null,
+                      trailing: switchOrSkeleton(
+                        TheavSwitch(
                           value: s.privateChatNotifications,
                           onChanged: (val) {
                             provider.updateGlobalSettings(
@@ -421,22 +440,34 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                             );
                           },
                         ),
-                        showChevron: true,
-                        onTap: () => _push(
-                          const ChatTypeNotificationsScreen(
-                            category: ChatCategory.privateChats,
-                          ),
+                      ),
+                      showChevron: true,
+                      onTap: () => _push(
+                        const ChatTypeNotificationsScreen(
+                          category: ChatCategory.privateChats,
                         ),
                       ),
-                      TheavListRow(
-                        leading: const PrivacyIconBadge(icon: iconoir.Group()),
-                        title: l10n.translate('notifications_group_chats'),
-                        subtitle: _categorySubtitle(
-                          l10n,
-                          s.groupChatNotifications,
-                          groupExCount,
-                        ),
-                        trailing: TheavSwitch(
+                    ),
+                    TheavListRow(
+                      leading: const PrivacyIconBadge(icon: iconoir.Group()),
+                      title: l10n.translate('notifications_group_chats'),
+                      subtitle: showSkeleton
+                          ? null
+                          : _categorySubtitle(
+                              l10n,
+                              s.groupChatNotifications,
+                              groupExCount,
+                            ),
+                      subtitleWidget: showSkeleton
+                          ? const TheavInlineValueSkeleton(
+                              loading: true,
+                              width: 88,
+                              height: 12,
+                              child: SizedBox.shrink(),
+                            )
+                          : null,
+                      trailing: switchOrSkeleton(
+                        TheavSwitch(
                           value: s.groupChatNotifications,
                           onChanged: (val) {
                             provider.updateGlobalSettings(
@@ -444,23 +475,35 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                             );
                           },
                         ),
-                        showChevron: true,
-                        onTap: () => _push(
-                          const ChatTypeNotificationsScreen(
-                            category: ChatCategory.groupChats,
-                          ),
+                      ),
+                      showChevron: true,
+                      onTap: () => _push(
+                        const ChatTypeNotificationsScreen(
+                          category: ChatCategory.groupChats,
                         ),
                       ),
-                      TheavListRow(
-                        leading:
-                            const PrivacyIconBadge(icon: iconoir.Megaphone()),
-                        title: l10n.translate('notifications_channels'),
-                        subtitle: _categorySubtitle(
-                          l10n,
-                          s.channelNotifications,
-                          channelExCount,
-                        ),
-                        trailing: TheavSwitch(
+                    ),
+                    TheavListRow(
+                      leading:
+                          const PrivacyIconBadge(icon: iconoir.Megaphone()),
+                      title: l10n.translate('notifications_channels'),
+                      subtitle: showSkeleton
+                          ? null
+                          : _categorySubtitle(
+                              l10n,
+                              s.channelNotifications,
+                              channelExCount,
+                            ),
+                      subtitleWidget: showSkeleton
+                          ? const TheavInlineValueSkeleton(
+                              loading: true,
+                              width: 92,
+                              height: 12,
+                              child: SizedBox.shrink(),
+                            )
+                          : null,
+                      trailing: switchOrSkeleton(
+                        TheavSwitch(
                           value: s.channelNotifications,
                           onChanged: (val) {
                             provider.updateGlobalSettings(
@@ -468,18 +511,20 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                             );
                           },
                         ),
-                        showChevron: true,
-                        onTap: () => _push(
-                          const ChatTypeNotificationsScreen(
-                            category: ChatCategory.channels,
-                          ),
+                      ),
+                      showChevron: true,
+                      onTap: () => _push(
+                        const ChatTypeNotificationsScreen(
+                          category: ChatCategory.channels,
                         ),
                       ),
-                      TheavListRow(
-                        leading: const PrivacyIconBadge(icon: iconoir.Heart()),
-                        title: l10n.translate('notifications_reactions'),
-                        subtitle: l10n.translate('notifications_reactions_desc'),
-                        trailing: TheavSwitch(
+                    ),
+                    TheavListRow(
+                      leading: const PrivacyIconBadge(icon: iconoir.Heart()),
+                      title: l10n.translate('notifications_reactions'),
+                      subtitle: l10n.translate('notifications_reactions_desc'),
+                      trailing: switchOrSkeleton(
+                        TheavSwitch(
                           value: s.reactionsNotifications,
                           onChanged: (val) {
                             provider.updateGlobalSettings(
@@ -488,18 +533,20 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                           },
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
+                ),
 
-                  // 2. Calls
-                  TheavInsetGroup(
-                    header: l10n.translate('notifications_calls'),
-                    children: [
-                      TheavListRow(
-                        leading: const PrivacyIconBadge(icon: iconoir.Phone()),
-                        title:
-                            l10n.translate('notifications_call_notifications'),
-                        trailing: TheavSwitch(
+                // 2. Calls
+                TheavInsetGroup(
+                  header: l10n.translate('notifications_calls'),
+                  children: [
+                    TheavListRow(
+                      leading: const PrivacyIconBadge(icon: iconoir.Phone()),
+                      title:
+                          l10n.translate('notifications_call_notifications'),
+                      trailing: switchOrSkeleton(
+                        TheavSwitch(
                           value: s.callNotifications,
                           onChanged: (val) {
                             provider.updateGlobalSettings(
@@ -508,7 +555,8 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                           },
                         ),
                       ),
-                      if (s.callNotifications) ...[
+                    ),
+                    if (!showSkeleton && s.callNotifications) ...[
                         TheavListRow(
                           leading: const PrivacyIconBadge(
                             icon: iconoir.MusicDoubleNote(),
@@ -592,18 +640,20 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                                 ),
                               )
                             : null,
-                        trailing: TheavSwitch(
-                          value: s.dndEnabled,
-                          onChanged: (val) {
-                            provider.updateGlobalSettings(
-                              dndEnabled: val,
-                              dndTimezoneOffsetMinutes:
-                                  DateTime.now().timeZoneOffset.inMinutes,
-                            );
-                          },
+                        trailing: switchOrSkeleton(
+                          TheavSwitch(
+                            value: s.dndEnabled,
+                            onChanged: (val) {
+                              provider.updateGlobalSettings(
+                                dndEnabled: val,
+                                dndTimezoneOffsetMinutes:
+                                    DateTime.now().timeZoneOffset.inMinutes,
+                              );
+                            },
+                          ),
                         ),
                       ),
-                      if (s.dndEnabled) ...[
+                      if (!showSkeleton && s.dndEnabled) ...[
                         TheavListRow(
                           leading:
                               const PrivacyIconBadge(icon: iconoir.Clock()),
@@ -659,7 +709,14 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                           icon: iconoir.AppNotification(),
                         ),
                         title: l10n.translate('notifications_badge'),
-                        valueText: _badgeValue(l10n, s),
+                        valueText: showSkeleton ? null : _badgeValue(l10n, s),
+                        trailing: showSkeleton
+                            ? const TheavInlineValueSkeleton(
+                                loading: true,
+                                width: 62,
+                                child: SizedBox.shrink(),
+                              )
+                            : null,
                         showChevron: true,
                         onTap: () => _push(const BadgeSettingsScreen()),
                       ),
@@ -669,13 +726,15 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                         ),
                         title: l10n.translate('notif_foreground_title'),
                         subtitle: l10n.translate('notif_foreground_desc'),
-                        trailing: TheavSwitch(
-                          value: s.foregroundNotifications,
-                          onChanged: (val) {
-                            provider.updateGlobalSettings(
-                              foregroundNotifications: val,
-                            );
-                          },
+                        trailing: switchOrSkeleton(
+                          TheavSwitch(
+                            value: s.foregroundNotifications,
+                            onChanged: (val) {
+                              provider.updateGlobalSettings(
+                                foregroundNotifications: val,
+                              );
+                            },
+                          ),
                         ),
                       ),
                       TheavListRow(
@@ -684,11 +743,13 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                         subtitle: l10n.translate(
                           'notifications_content_preview_desc',
                         ),
-                        trailing: TheavSwitch(
-                          value: s.contentPreview,
-                          onChanged: (val) {
-                            provider.updateGlobalSettings(contentPreview: val);
-                          },
+                        trailing: switchOrSkeleton(
+                          TheavSwitch(
+                            value: s.contentPreview,
+                            onChanged: (val) {
+                              provider.updateGlobalSettings(contentPreview: val);
+                            },
+                          ),
                         ),
                       ),
                       TheavListRow(
@@ -698,13 +759,15 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                         subtitle: l10n.translate(
                           'notifications_other_accounts_desc',
                         ),
-                        trailing: TheavSwitch(
-                          value: s.accountNotifications,
-                          onChanged: (val) {
-                            provider.updateGlobalSettings(
-                              accountNotifications: val,
-                            );
-                          },
+                        trailing: switchOrSkeleton(
+                          TheavSwitch(
+                            value: s.accountNotifications,
+                            onChanged: (val) {
+                              provider.updateGlobalSettings(
+                                accountNotifications: val,
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ],
@@ -719,20 +782,22 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                             const PrivacyIconBadge(icon: iconoir.Bookmark()),
                         title: l10n.translate('notif_keywords_title'),
                         subtitle: l10n.translate('notif_keywords_desc'),
-                        trailing: TheavSwitch(
-                          value: s.keywordsNotifications,
-                          onChanged: (val) {
-                            provider.updateGlobalSettings(
-                              keywordsNotifications: val,
-                            );
-                          },
+                        trailing: switchOrSkeleton(
+                          TheavSwitch(
+                            value: s.keywordsNotifications,
+                            onChanged: (val) {
+                              provider.updateGlobalSettings(
+                                keywordsNotifications: val,
+                              );
+                            },
+                          ),
                         ),
                       ),
                       AnimatedSize(
                         duration: motionDuration,
                         curve: Curves.easeOutCubic,
                         alignment: Alignment.topCenter,
-                        child: s.keywordsNotifications
+                        child: (!showSkeleton && s.keywordsNotifications)
                             ? NotificationKeywordsCard(
                                 keywords: s.globalKeywords,
                                 hintText: l10n.translate(
@@ -754,7 +819,16 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                           icon: iconoir.RefreshDouble(),
                         ),
                         title: l10n.translate('notif_repeat_title'),
-                        valueText: _repeatLabel(l10n, s.repeatNotifications),
+                        valueText: showSkeleton
+                            ? null
+                            : _repeatLabel(l10n, s.repeatNotifications),
+                        trailing: showSkeleton
+                            ? const TheavInlineValueSkeleton(
+                                loading: true,
+                                width: 54,
+                                child: SizedBox.shrink(),
+                              )
+                            : null,
                         showChevron: true,
                         onTap: () => _showRepeatPicker(
                           l10n,
@@ -771,22 +845,33 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                           'notifications_keep_archived_unmuted',
                         ),
                         subtitle: l10n.translate('archive_keep_unmuted_desc'),
-                        trailing: TheavSwitch(
-                          value: s.keepArchivedUnmuted,
-                          onChanged: (val) {
-                            provider.updateGlobalSettings(
-                              keepArchivedUnmuted: val,
-                            );
-                          },
+                        trailing: switchOrSkeleton(
+                          TheavSwitch(
+                            value: s.keepArchivedUnmuted,
+                            onChanged: (val) {
+                              provider.updateGlobalSettings(
+                                keepArchivedUnmuted: val,
+                              );
+                            },
+                          ),
                         ),
                       ),
                       TheavListRow(
                         leading:
                             const PrivacyIconBadge(icon: iconoir.FilterList()),
                         title: l10n.translate('notif_exceptions_short'),
-                        valueText: exceptions.isEmpty
-                            ? l10n.translate('privacy_none')
-                            : '${exceptions.length}',
+                        valueText: showSkeleton
+                            ? null
+                            : (exceptions.isEmpty
+                                ? l10n.translate('privacy_none')
+                                : '${exceptions.length}'),
+                        trailing: showSkeleton
+                            ? const TheavInlineValueSkeleton(
+                                loading: true,
+                                width: 36,
+                                child: SizedBox.shrink(),
+                              )
+                            : null,
                         showChevron: true,
                         onTap: () => _push(const NotificationExceptionsScreen()),
                       ),
@@ -895,8 +980,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                   ),
                 ],
               ],
-            ),
-          );
+            );
         },
       ),
     );

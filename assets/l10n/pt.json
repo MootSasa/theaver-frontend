@@ -2551,5 +2551,19 @@
   "storage_no_cached_audio": "Nenhum áudio ou voz em cache",
   "storage_chat_cache_empty": "O cache deste chat está vazio",
   "storage_file_not_found": "Arquivo já removido",
-  "storage_open_file_error": "Não foi possível abrir o arquivo"
+  "storage_open_file_error": "Não foi possível abrir o arquivo",
+  "storage_menu_show_in_chat": "Mostrar no chat",
+  "storage_menu_open": "Abrir",
+  "storage_menu_play": "Reproduzir",
+  "storage_menu_pause": "Pausar",
+  "storage_menu_show_in_folder": "Mostrar na pasta",
+  "storage_menu_select": "Selecionar",
+  "storage_menu_deselect": "Desmarcar",
+  "storage_menu_delete_from_cache": "Excluir do cache",
+  "storage_menu_open_chat": "Abrir chat",
+  "storage_menu_unprotect_chat": "Desativar proteção",
+  "storage_menu_clear_chat_cache": "Limpar cache do chat",
+  "storage_open_folder_error": "Não foi possível abrir a pasta",
+  "storage_chat_protected_toast": "Cache do chat protegido",
+  "storage_chat_unprotected_toast": "Proteção de cache desativada"
 }

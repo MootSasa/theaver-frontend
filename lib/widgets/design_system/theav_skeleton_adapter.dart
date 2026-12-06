@@ -585,3 +585,265 @@ class TheavStorageUsageSkeleton extends StatelessWidget {
     );
   }
 }
+
+/// Compact inline shimmer pill for static settings rows whose label & icon are
+/// immediately known while only the trailing value or subtitle loads async.
+class TheavInlineValueSkeleton extends StatelessWidget {
+  final bool loading;
+  final Widget child;
+  final double width;
+  final double height;
+
+  const TheavInlineValueSkeleton({
+    super.key,
+    required this.loading,
+    required this.child,
+    this.width = 56.0,
+    this.height = 14.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TheavSkeleton(
+      loading: loading,
+      showDelay: Duration.zero,
+      skeleton: SkeletonPill(width: width, height: height),
+      child: child,
+    );
+  }
+}
+
+/// Localized card skeleton for top hub status headers (Privacy protection card,
+/// Notification status header, Storage hub summary card).
+class TheavHeaderBannerSkeleton extends StatelessWidget {
+  final bool showBottomBar;
+  final EdgeInsetsGeometry padding;
+
+  const TheavHeaderBannerSkeleton({
+    super.key,
+    this.showBottomBar = true,
+    this.padding = const EdgeInsets.fromLTRB(16, 4, 16, 10),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final style = TheavSurfaceStyle.of(context);
+    final palette = style.palette;
+    final cardFill = style.isGlass
+        ? palette.surface.withValues(alpha: style.isDark ? 0.72 : 0.84)
+        : Color.alphaBlend(
+            palette.primary.withValues(alpha: style.isDark ? 0.06 : 0.04),
+            palette.surface,
+          );
+
+    return Padding(
+      padding: padding,
+      child: Container(
+        decoration: BoxDecoration(
+          color: cardFill,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: palette.divider.withValues(alpha: 0.6),
+            width: 0.5,
+          ),
+        ),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Row(
+              children: [
+                SkeletonCircle(size: 44),
+                SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SkeletonBox(width: 144, height: 15, borderRadius: 7),
+                      SizedBox(height: 8),
+                      SkeletonBox(width: 102, height: 12, borderRadius: 6),
+                    ],
+                  ),
+                ),
+                SizedBox(width: 10),
+                SkeletonPill(width: 72, height: 30),
+              ],
+            ),
+            if (showBottomBar) ...[
+              const SizedBox(height: 14),
+              const SkeletonBox(height: 8, borderRadius: 4),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Section skeleton for the circular [StorageDonutChart] area.
+class TheavStorageDonutSectionSkeleton extends StatelessWidget {
+  const TheavStorageDonutSectionSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Center(child: SkeletonCircle(size: 184)),
+          SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SkeletonPill(width: 68, height: 12),
+              SizedBox(width: 12),
+              SkeletonPill(width: 56, height: 12),
+              SizedBox(width: 12),
+              SkeletonPill(width: 62, height: 12),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Section skeleton for [DeviceDiskBar].
+class TheavStorageDiskBarSkeleton extends StatelessWidget {
+  const TheavStorageDiskBarSkeleton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            SkeletonBox(width: 112, height: 12, borderRadius: 6),
+            SkeletonBox(width: 84, height: 12, borderRadius: 6),
+          ],
+        ),
+        SizedBox(height: 8),
+        SkeletonBox(height: 8, borderRadius: 4),
+      ],
+    );
+  }
+}
+
+/// Section skeleton matching the 3-column [CachedMediaThumbnailGrid].
+class TheavStorageMediaGridSkeleton extends StatelessWidget {
+  final int itemCount;
+
+  const TheavStorageMediaGridSkeleton({
+    super.key,
+    this.itemCount = 9,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(20, 4, 16, 10),
+          child: Row(
+            children: [
+              SkeletonBox(width: 118, height: 13, borderRadius: 6),
+              Spacer(),
+              SkeletonPill(width: 84, height: 24),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: GridView.builder(
+            shrinkWrap: true,
+            padding: EdgeInsets.zero,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: itemCount,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              crossAxisSpacing: 6,
+              mainAxisSpacing: 6,
+            ),
+            itemBuilder: (_, __) => const SkeletonBox(borderRadius: 12),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Section skeleton matching [CachedFilesListSection] rows (square badge +
+/// filename + metadata + trailing size).
+class TheavStorageFilesListSkeleton extends StatelessWidget {
+  final int itemCount;
+  final bool showToolbar;
+
+  const TheavStorageFilesListSkeleton({
+    super.key,
+    this.itemCount = 5,
+    this.showToolbar = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showToolbar)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 4, 16, 10),
+            child: Row(
+              children: [
+                SkeletonBox(width: 118, height: 13, borderRadius: 6),
+                Spacer(),
+                SkeletonPill(width: 84, height: 24),
+              ],
+            ),
+          ),
+        TheavSettingsGroupSkeleton(
+          itemCount: itemCount,
+          showHeader: false,
+          leadingStyle: SkeletonLeadingStyle.iconBox,
+          leadingSize: 40,
+          showSubtitle: true,
+          showTrailingValue: true,
+          margin: const EdgeInsets.symmetric(horizontal: 16),
+        ),
+      ],
+    );
+  }
+}
+
+/// Section skeleton matching the local/cloud Chats list rows in Storage Usage.
+class TheavStorageChatsListSkeleton extends StatelessWidget {
+  final int itemCount;
+  final bool showHeader;
+
+  const TheavStorageChatsListSkeleton({
+    super.key,
+    this.itemCount = 4,
+    this.showHeader = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TheavSettingsGroupSkeleton(
+      itemCount: itemCount,
+      showHeader: showHeader,
+      headerWidth: 76,
+      leadingStyle: SkeletonLeadingStyle.circle,
+      leadingSize: 38,
+      showSubtitle: true,
+      showTrailingValue: true,
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    );
+  }
+}

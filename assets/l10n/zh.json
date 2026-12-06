@@ -2551,5 +2551,19 @@
   "storage_no_cached_audio": "暂无缓存的音频或语音",
   "storage_chat_cache_empty": "此聊天的缓存为空",
   "storage_file_not_found": "文件已被删除",
-  "storage_open_file_error": "无法打开文件"
+  "storage_open_file_error": "无法打开文件",
+  "storage_menu_show_in_chat": "在聊天中显示",
+  "storage_menu_open": "打开",
+  "storage_menu_play": "播放",
+  "storage_menu_pause": "暂停",
+  "storage_menu_show_in_folder": "在文件夹中显示",
+  "storage_menu_select": "选择",
+  "storage_menu_deselect": "取消选择",
+  "storage_menu_delete_from_cache": "从缓存删除",
+  "storage_menu_open_chat": "打开聊天",
+  "storage_menu_unprotect_chat": "关闭保护",
+  "storage_menu_clear_chat_cache": "清理聊天缓存",
+  "storage_open_folder_error": "无法打开文件夹",
+  "storage_chat_protected_toast": "聊天缓存已受保护",
+  "storage_chat_unprotected_toast": "已关闭缓存保护"
 }

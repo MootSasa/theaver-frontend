@@ -282,16 +282,41 @@ class _BlockedUsersScreenState extends State<BlockedUsersScreen> {
             );
           }
 
-          return TheavSkeleton(
-            loading: showSkeleton,
-            showDelay: Duration.zero,
-            skeleton: TheavUserListSkeleton(
-              itemCount: 5,
-              topPadding: topClearance,
-              showTrailingPill: true,
-            ),
-            child: content,
-          );
+          if (showSkeleton) {
+            return ListView(
+              padding: EdgeInsets.only(top: topClearance, bottom: 32),
+              children: [
+                TheavInsetGroup(
+                  children: [
+                    TheavListRow(
+                      leading: const PrivacyIconBadge(
+                        icon: iconoir.UserPlus(),
+                        tone: PrivacyTone.rose,
+                      ),
+                      title: l10n.translate('blocked_add_user'),
+                      showChevron: true,
+                      onTap: _addBlockedUsers,
+                    ),
+                  ],
+                ),
+                const TheavSkeleton(
+                  loading: true,
+                  showDelay: Duration.zero,
+                  skeleton: TheavSettingsGroupSkeleton(
+                    itemCount: 5,
+                    headerWidth: 120,
+                    leadingStyle: SkeletonLeadingStyle.circle,
+                    leadingSize: 38,
+                    showSubtitle: true,
+                    showTrailingValue: true,
+                  ),
+                  child: SizedBox.shrink(),
+                ),
+              ],
+            );
+          }
+
+          return content;
         },
       ),
     );

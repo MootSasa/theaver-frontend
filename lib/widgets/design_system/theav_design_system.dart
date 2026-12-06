@@ -10,6 +10,7 @@ import '../../utils/blur_utils.dart';
 export '../../models/theav_theme.dart' show TheavContextExtension, TheavPalette;
 export '../../services/liquid_glass_provider.dart' show GlassMode;
 export 'package:theav_skeleton/theav_skeleton.dart';
+export 'theav_context_menu.dart';
 export 'theav_controls.dart';
 export 'theav_floating_pill_button.dart';
 export 'theav_inset_group.dart';

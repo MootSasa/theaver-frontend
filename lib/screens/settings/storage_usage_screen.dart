@@ -470,6 +470,152 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
     );
   }
 
+  Future<bool> _handleDeleteSingleFile(
+    StorageSettingsProvider provider,
+    CachedFileEntry entry,
+  ) async {
+    final l10n = context.l10n;
+    HapticUtils.tap();
+    final voiceSvc = VoicePlaybackService();
+    if (voiceSvc.activeMessageId == 'storage_audio_${entry.path}') {
+      await voiceSvc.stopVoice();
+    }
+    final freed = await provider.deleteFiles([entry.path]);
+    if (!mounted) return true;
+    setState(() => _selectedFilePaths.remove(entry.path));
+    GlassToastService().show(
+      context,
+      '${l10n.translate('storage_clear_success')} (${CacheService.formatBytes(freed)})',
+      iconWidget: iconoir.Check(
+        width: 16,
+        height: 16,
+        color:
+            PrivacyPastelPalette.resolve(context, PrivacyTone.mint).foreground,
+      ),
+    );
+    return true;
+  }
+
+  Future<void> _showChatRowContextMenu({
+    required BuildContext context,
+    required Offset anchorPosition,
+    required StorageSettingsProvider provider,
+    required ChatCacheDetail chat,
+    required String resolvedName,
+    required bool isProtected,
+  }) async {
+    final l10n = context.l10n;
+    HapticUtils.selection();
+    final choice = await showTheavContextMenu<String>(
+      context: context,
+      anchorPosition: anchorPosition,
+      headerTitle: resolvedName,
+      headerSubtitle:
+          '${chat.sizeHuman} • ${chat.fileCount} ${l10n.translate('storage_files_count')}',
+      items: [
+        TheavContextMenuItem(
+          value: 'open_chat',
+          label: l10n.trOr('storage_menu_open_chat', 'Открыть чат'),
+          icon: const iconoir.ChatLines(width: 18, height: 18),
+        ),
+        TheavContextMenuItem(
+          value: 'toggle_protect',
+          label: isProtected
+              ? l10n.trOr('storage_menu_unprotect_chat', 'Отключить защиту')
+              : l10n.trOr(
+                  'storage_protect_chat_title',
+                  'Хранить кэш всегда',
+                ),
+          icon: const iconoir.ShieldCheck(width: 18, height: 18),
+        ),
+        TheavContextMenuItem(
+          value: 'clear_chat',
+          label: l10n.trOr('storage_menu_clear_chat_cache', 'Очистить кэш чата'),
+          icon: const iconoir.Trash(width: 18, height: 18),
+          isDestructive: true,
+          dividerBefore: true,
+        ),
+      ],
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'open_chat') {
+      await StorageMediaActions.openChatOrMessage(
+        this.context,
+        chatId: chat.chatId,
+        fallbackChatName: resolvedName,
+        dbChatsById: provider.dbChatsById,
+      );
+      return;
+    }
+    if (choice == 'toggle_protect') {
+      await provider.setKeepException(
+        chat.chatId,
+        isProtected ? null : 'forever',
+      );
+      if (!mounted) return;
+      GlassToastService().show(
+        this.context,
+        isProtected
+            ? l10n.trOr(
+                'storage_chat_unprotected_toast',
+                'Защита кэша отключена',
+              )
+            : l10n.trOr(
+                'storage_chat_protected_toast',
+                'Кэш чата защищён от автоочистки',
+              ),
+        iconWidget: iconoir.Check(
+          width: 16,
+          height: 16,
+          color: PrivacyPastelPalette.resolve(this.context, PrivacyTone.mint)
+              .foreground,
+        ),
+      );
+      return;
+    }
+    if (choice == 'clear_chat') {
+      final confirmed = await showTheavDialog<bool>(
+        context: this.context,
+        title: l10n.trOr(
+          'storage_menu_clear_chat_cache',
+          'Очистить кэш чата',
+        ),
+        message: '$resolvedName (${chat.sizeHuman})?',
+        actions: [
+          TheavDialogAction<bool>(
+            label: l10n.translate('storage_cancel'),
+            result: false,
+          ),
+          TheavDialogAction<bool>(
+            label: l10n.translate('storage_clear'),
+            result: true,
+            isDestructive: true,
+          ),
+        ],
+      );
+      if (confirmed != true || !mounted) return;
+      final freed = await provider.clearChatCategories(
+        chat.chatId,
+        photos: true,
+        videos: true,
+        audio: true,
+        files: true,
+        other: true,
+      );
+      if (!mounted) return;
+      GlassToastService().show(
+        this.context,
+        '${l10n.translate('storage_clear_success')} (${CacheService.formatBytes(freed)})',
+        iconWidget: iconoir.Check(
+          width: 16,
+          height: 16,
+          color: PrivacyPastelPalette.resolve(this.context, PrivacyTone.mint)
+              .foreground,
+        ),
+      );
+    }
+  }
+
   Future<void> _handleDeleteSelectedFiles(
     StorageSettingsProvider provider,
   ) async {
@@ -510,8 +656,11 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
       body: ListenableBuilder(
         listenable: provider,
         builder: (context, _) {
-          final showSkeleton = !provider.hasLoaded && provider.isLoading;
           final isDeviceMode = _viewScope == 'device' && !kIsWeb;
+          final summaryLoading = isDeviceMode
+              ? provider.showLocalSummarySkeleton
+              : provider.showCloudSkeleton;
+          final diskBarLoading = isDeviceMode && provider.showDiskInfoSkeleton;
           final breakdown = provider.cacheBreakdown;
           final cloud = provider.cloudStats;
           final settings = provider.settings;
@@ -611,59 +760,59 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
             settings.maxCacheSizeBytes,
           );
 
-          return TheavSkeleton(
-            loading: showSkeleton,
-            showDelay: Duration.zero,
-            skeleton: TheavStorageUsageSkeleton(topPadding: topClearance),
-            child: Stack(
-              children: [
-                ListView(
-                  physics: TheavScrollBehavior.settingsPhysicsOf(context),
-                  padding: EdgeInsets.only(
-                    top: topClearance,
-                    bottom: MediaQuery.paddingOf(context).bottom +
-                        (_selectedFilePaths.isNotEmpty ? 104 : 36),
-                  ),
-                  children: [
-                    // Device / Cloud segmented switcher
-                    if (!kIsWeb)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-                        child: TheavSegmentedControl<String>(
-                          expand: true,
-                          selected: _viewScope,
-                          options: [
-                            TheavSegmentOption(
-                              value: 'device',
-                              label: l10n.trOr(
-                                'storage_scope_on_device',
-                                'На устройстве',
-                              ),
-                            ),
-                            TheavSegmentOption(
-                              value: 'cloud',
-                              label: l10n.trOr(
-                                'storage_scope_in_cloud',
-                                'В облаке',
-                              ),
-                            ),
-                          ],
-                          onChanged: (v) {
-                            HapticUtils.selection();
-                            setState(() {
-                              _viewScope = v;
-                              _selectedFilePaths.clear();
-                            });
-                          },
-                        ),
-                      ),
-
-                    // Interactive Donut Chart + Device Disk Bar
+          return Stack(
+            children: [
+              ListView(
+                physics: TheavScrollBehavior.settingsPhysicsOf(context),
+                padding: EdgeInsets.only(
+                  top: topClearance,
+                  bottom: MediaQuery.paddingOf(context).bottom +
+                      (_selectedFilePaths.isNotEmpty ? 104 : 36),
+                ),
+                children: [
+                  // Device / Cloud segmented switcher (interactive immediately)
+                  if (!kIsWeb)
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                      child: Column(
-                        children: [
-                          StorageDonutChart(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                      child: TheavSegmentedControl<String>(
+                        expand: true,
+                        selected: _viewScope,
+                        options: [
+                          TheavSegmentOption(
+                            value: 'device',
+                            label: l10n.trOr(
+                              'storage_scope_on_device',
+                              'На устройстве',
+                            ),
+                          ),
+                          TheavSegmentOption(
+                            value: 'cloud',
+                            label: l10n.trOr(
+                              'storage_scope_in_cloud',
+                              'В облаке',
+                            ),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          HapticUtils.selection();
+                          setState(() {
+                            _viewScope = v;
+                            _selectedFilePaths.clear();
+                          });
+                        },
+                      ),
+                    ),
+
+                  // Interactive Donut Chart + Device Disk Bar (independent skeletons)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                    child: Column(
+                      children: [
+                        TheavSkeleton(
+                          loading: summaryLoading,
+                          showDelay: Duration.zero,
+                          skeleton: const TheavStorageDonutSectionSkeleton(),
+                          child: StorageDonutChart(
                             segments: donutSegments,
                             centerSubtitle: isDeviceMode
                                 ? l10n.trOr(
@@ -679,104 +828,118 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                               'Кэш чист',
                             ),
                           ),
-                          if (isDeviceMode && provider.diskInfo != null) ...[
-                            const SizedBox(height: 18),
-                            DeviceDiskBar(
-                              diskInfo: provider.diskInfo!,
-                              appBytes: provider.localStats.totalWithDbBytes,
-                            ),
-                          ],
+                        ),
+                        if (isDeviceMode &&
+                            (diskBarLoading || provider.diskInfo != null)) ...[
+                          const SizedBox(height: 18),
+                          TheavSkeleton(
+                            loading: diskBarLoading,
+                            showDelay: Duration.zero,
+                            skeleton: const TheavStorageDiskBarSkeleton(),
+                            child: provider.diskInfo != null
+                                ? DeviceDiskBar(
+                                    diskInfo: provider.diskInfo!,
+                                    appBytes:
+                                        provider.localStats.totalWithDbBytes,
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
                         ],
-                      ),
-                    ),
-
-                    // Categories checklist + Clear CTA
-                    TheavInsetGroup(
-                      header: isDeviceMode
-                          ? l10n.translate('storage_device_cache')
-                          : l10n.trOr('storage_cloud_media', 'Медиа в облаке'),
-                      headerTrailing: isDeviceMode
-                          ? GestureDetector(
-                              onTap: _toggleSelectAllCategories,
-                              child: Text(
-                                _allCategoriesSelected
-                                    ? l10n.translate('storage_deselect_all')
-                                    : l10n.translate('storage_select_all'),
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: context.theav.primary,
-                                ),
-                              ),
-                            )
-                          : null,
-                      footer: l10n.translate('storage_cloud_note'),
-                      children: [
-                        _categoryRow(
-                          keyName: 'photos',
-                          bytes: pBytes,
-                          count: pCount,
-                          selected: _selPhotos,
-                          selectable: isDeviceMode,
-                          onToggle: () =>
-                              setState(() => _selPhotos = !_selPhotos),
-                        ),
-                        _categoryRow(
-                          keyName: 'videos',
-                          bytes: vBytes,
-                          count: vCount,
-                          selected: _selVideos,
-                          selectable: isDeviceMode,
-                          onToggle: () =>
-                              setState(() => _selVideos = !_selVideos),
-                        ),
-                        _categoryRow(
-                          keyName: 'audio',
-                          bytes: aBytes,
-                          count: aCount,
-                          selected: _selAudio,
-                          selectable: isDeviceMode,
-                          onToggle: () =>
-                              setState(() => _selAudio = !_selAudio),
-                        ),
-                        _categoryRow(
-                          keyName: 'files',
-                          bytes: fBytes,
-                          count: fCount,
-                          selected: _selFiles,
-                          selectable: isDeviceMode,
-                          onToggle: () =>
-                              setState(() => _selFiles = !_selFiles),
-                        ),
-                        _categoryRow(
-                          keyName: 'other',
-                          bytes: oBytes,
-                          count: oCount,
-                          selected: _selOther,
-                          selectable: isDeviceMode,
-                          onToggle: () =>
-                              setState(() => _selOther = !_selOther),
-                        ),
                       ],
                     ),
+                  ),
 
-                    if (isDeviceMode)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                        child: PrivacyActionButton(
-                          label: selectedBytes > 0
-                              ? '${l10n.translate('storage_clear_cache')} (${CacheService.formatBytes(selectedBytes)})'
-                              : l10n.translate('storage_clear_cache'),
-                          isDestructive: true,
-                          isLoading: provider.isClearing,
-                          onPressed: _anyCategorySelected && selectedBytes > 0
-                              ? () => _confirmAndClearSelected(
-                                    provider,
-                                    selectedBytes,
-                                  )
-                              : null,
-                        ),
+                  // Categories checklist + Clear CTA (inline value skeletons while loading)
+                  TheavInsetGroup(
+                    header: isDeviceMode
+                        ? l10n.translate('storage_device_cache')
+                        : l10n.trOr('storage_cloud_media', 'Медиа в облаке'),
+                    headerTrailing: isDeviceMode && !summaryLoading
+                        ? GestureDetector(
+                            onTap: _toggleSelectAllCategories,
+                            child: Text(
+                              _allCategoriesSelected
+                                  ? l10n.translate('storage_deselect_all')
+                                  : l10n.translate('storage_select_all'),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: context.theav.primary,
+                              ),
+                            ),
+                          )
+                        : null,
+                    footer: l10n.translate('storage_cloud_note'),
+                    children: [
+                      _categoryRow(
+                        keyName: 'photos',
+                        bytes: pBytes,
+                        count: pCount,
+                        selected: _selPhotos,
+                        selectable: isDeviceMode,
+                        loading: summaryLoading,
+                        onToggle: () =>
+                            setState(() => _selPhotos = !_selPhotos),
                       ),
+                      _categoryRow(
+                        keyName: 'videos',
+                        bytes: vBytes,
+                        count: vCount,
+                        selected: _selVideos,
+                        selectable: isDeviceMode,
+                        loading: summaryLoading,
+                        onToggle: () =>
+                            setState(() => _selVideos = !_selVideos),
+                      ),
+                      _categoryRow(
+                        keyName: 'audio',
+                        bytes: aBytes,
+                        count: aCount,
+                        selected: _selAudio,
+                        selectable: isDeviceMode,
+                        loading: summaryLoading,
+                        onToggle: () => setState(() => _selAudio = !_selAudio),
+                      ),
+                      _categoryRow(
+                        keyName: 'files',
+                        bytes: fBytes,
+                        count: fCount,
+                        selected: _selFiles,
+                        selectable: isDeviceMode,
+                        loading: summaryLoading,
+                        onToggle: () => setState(() => _selFiles = !_selFiles),
+                      ),
+                      _categoryRow(
+                        keyName: 'other',
+                        bytes: oBytes,
+                        count: oCount,
+                        selected: _selOther,
+                        selectable: isDeviceMode,
+                        loading: summaryLoading,
+                        onToggle: () => setState(() => _selOther = !_selOther),
+                      ),
+                    ],
+                  ),
+
+                  if (isDeviceMode)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: PrivacyActionButton(
+                        label: !summaryLoading && selectedBytes > 0
+                            ? '${l10n.translate('storage_clear_cache')} (${CacheService.formatBytes(selectedBytes)})'
+                            : l10n.translate('storage_clear_cache'),
+                        isDestructive: true,
+                        isLoading: provider.isClearing,
+                        onPressed: !summaryLoading &&
+                                _anyCategorySelected &&
+                                selectedBytes > 0
+                            ? () => _confirmAndClearSelected(
+                                  provider,
+                                  selectedBytes,
+                                )
+                            : null,
+                      ),
+                    ),
 
                     // Smart Cleanup card (device mode)
                     if (isDeviceMode &&
@@ -908,8 +1071,20 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                               'storage_local_db_title',
                               'Локальная база сообщений',
                             ),
-                            subtitle: CacheService.formatBytes(
-                              provider.localStats.databaseBytes,
+                            subtitleWidget: TheavInlineValueSkeleton(
+                              loading: provider.showLocalSummarySkeleton,
+                              width: 58,
+                              height: 12,
+                              child: Text(
+                                CacheService.formatBytes(
+                                  provider.localStats.databaseBytes,
+                                ),
+                                style: TextStyle(
+                                  color: context.theav.subtext,
+                                  fontSize: 13,
+                                  height: 1.3,
+                                ),
+                              ),
                             ),
                             trailing: TextButton(
                               onPressed: provider.isOptimizingDb
@@ -936,8 +1111,20 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                               'storage_smart_browser_title',
                               'Кэш встроенного браузера',
                             ),
-                            subtitle: CacheService.formatBytes(
-                              provider.localStats.browserCacheBytes,
+                            subtitleWidget: TheavInlineValueSkeleton(
+                              loading: provider.showLocalSummarySkeleton,
+                              width: 54,
+                              height: 12,
+                              child: Text(
+                                CacheService.formatBytes(
+                                  provider.localStats.browserCacheBytes,
+                                ),
+                                style: TextStyle(
+                                  color: context.theav.subtext,
+                                  fontSize: 13,
+                                  height: 1.3,
+                                ),
+                              ),
                             ),
                             trailing: TextButton(
                               onPressed: provider.isClearing
@@ -994,8 +1181,7 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                     ),
                   ),
               ],
-            ),
-          );
+            );
         },
       ),
     );
@@ -1007,6 +1193,7 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
     required int count,
     required bool selected,
     required bool selectable,
+    bool loading = false,
     required VoidCallback onToggle,
   }) {
     final l10n = context.l10n;
@@ -1018,13 +1205,35 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
         decoration: BoxDecoration(color: color, shape: BoxShape.circle),
       ),
       title: StorageVisualTokens.categoryLabel(l10n, keyName),
-      subtitle: count > 0
+      subtitle: (!loading && count > 0)
           ? '$count ${l10n.translate('storage_files_count')}'
           : null,
-      valueText: CacheService.formatBytes(bytes),
-      trailing:
-          selectable ? TheavCheckCircle(selected: selected, size: 22) : null,
-      onTap: selectable
+      subtitleWidget: loading
+          ? const TheavInlineValueSkeleton(
+              loading: true,
+              width: 62,
+              height: 11,
+              child: SizedBox.shrink(),
+            )
+          : null,
+      valueText: loading ? null : CacheService.formatBytes(bytes),
+      trailing: loading
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const TheavInlineValueSkeleton(
+                  loading: true,
+                  width: 50,
+                  child: SizedBox.shrink(),
+                ),
+                if (selectable) ...[
+                  const SizedBox(width: 8),
+                  TheavCheckCircle(selected: selected, size: 22),
+                ],
+              ],
+            )
+          : (selectable ? TheavCheckCircle(selected: selected, size: 22) : null),
+      onTap: (selectable && !loading)
           ? () {
               HapticUtils.selection();
               onToggle();
@@ -1041,29 +1250,35 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
   ) {
     if (!isDeviceMode) {
       final cloudChats = provider.cloudStats.byChat;
-      if (cloudChats.isEmpty) return const SizedBox.shrink();
-      return TheavInsetGroup(
-        header: l10n.translate('storage_chats'),
-        children: [
-          for (final chat in cloudChats)
-            Builder(
-              builder: (c) {
-                final meta = _resolveChatMeta(
-                  chat.chatId,
-                  chat.chatName,
-                  provider,
-                  l10n,
-                );
-                return TheavListRow(
-                  leading: _buildChatAvatar(c, meta),
-                  title: meta.chatName,
-                  subtitle:
-                      '${chat.fileCount} ${l10n.translate('storage_files_count')}',
-                  valueText: chat.sizeHuman,
-                );
-              },
-            ),
-        ],
+      return TheavSkeleton(
+        loading: provider.showCloudSkeleton,
+        showDelay: Duration.zero,
+        skeleton: const TheavStorageChatsListSkeleton(showHeader: true),
+        child: cloudChats.isEmpty
+            ? const SizedBox.shrink()
+            : TheavInsetGroup(
+                header: l10n.translate('storage_chats'),
+                children: [
+                  for (final chat in cloudChats)
+                    Builder(
+                      builder: (c) {
+                        final meta = _resolveChatMeta(
+                          chat.chatId,
+                          chat.chatName,
+                          provider,
+                          l10n,
+                        );
+                        return TheavListRow(
+                          leading: _buildChatAvatar(c, meta),
+                          title: meta.chatName,
+                          subtitle:
+                              '${chat.fileCount} ${l10n.translate('storage_files_count')}',
+                          valueText: chat.sizeHuman,
+                        );
+                      },
+                    ),
+                ],
+              ),
       );
     }
 
@@ -1103,42 +1318,65 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
           ),
         ),
         switch (_bottomTab) {
-          'large' => _buildFilesTabSection(
-              context,
-              StorageMediaActions.sortEntries(
-                provider.localStats.userVisibleFiles,
-                _fileSort,
-              ).take(60).toList(),
-              l10n,
-              isMediaGrid: false,
+          'large' => TheavSkeleton(
+              loading: provider.showLocalSummarySkeleton,
+              showDelay: Duration.zero,
+              skeleton: const TheavStorageFilesListSkeleton(),
+              child: _buildFilesTabSection(
+                context,
+                provider,
+                StorageMediaActions.sortEntries(
+                  provider.localStats.userVisibleFiles,
+                  _fileSort,
+                ).take(60).toList(),
+                l10n,
+                isMediaGrid: false,
+              ),
             ),
-          'media' => _buildFilesTabSection(
-              context,
-              StorageMediaActions.sortEntries(
-                provider.localStats.userVisibleFiles
-                    .where(
-                      (f) => f.category == 'photos' || f.category == 'videos',
-                    )
-                    .toList(),
-                _fileSort,
-              ).take(90).toList(),
-              l10n,
-              isMediaGrid: true,
+          'media' => TheavSkeleton(
+              loading: provider.showLocalSummarySkeleton,
+              showDelay: Duration.zero,
+              skeleton: const TheavStorageMediaGridSkeleton(),
+              child: _buildFilesTabSection(
+                context,
+                provider,
+                StorageMediaActions.sortEntries(
+                  provider.localStats.userVisibleFiles
+                      .where(
+                        (f) => f.category == 'photos' || f.category == 'videos',
+                      )
+                      .toList(),
+                  _fileSort,
+                ).take(90).toList(),
+                l10n,
+                isMediaGrid: true,
+              ),
             ),
-          'docs' => _buildFilesTabSection(
-              context,
-              StorageMediaActions.sortEntries(
-                provider.localStats.userVisibleFiles
-                    .where(
-                      (f) => f.category == 'files' || f.category == 'audio',
-                    )
-                    .toList(),
-                _fileSort,
-              ).take(60).toList(),
-              l10n,
-              isMediaGrid: false,
+          'docs' => TheavSkeleton(
+              loading: provider.showLocalSummarySkeleton,
+              showDelay: Duration.zero,
+              skeleton: const TheavStorageFilesListSkeleton(),
+              child: _buildFilesTabSection(
+                context,
+                provider,
+                StorageMediaActions.sortEntries(
+                  provider.localStats.userVisibleFiles
+                      .where(
+                        (f) => f.category == 'files' || f.category == 'audio',
+                      )
+                      .toList(),
+                  _fileSort,
+                ).take(60).toList(),
+                l10n,
+                isMediaGrid: false,
+              ),
             ),
-          _ => _buildLocalChatsGroup(context, provider, l10n),
+          _ => TheavSkeleton(
+              loading: provider.showChatsSkeleton,
+              showDelay: Duration.zero,
+              skeleton: const TheavStorageChatsListSkeleton(),
+              child: _buildLocalChatsGroup(context, provider, l10n),
+            ),
         },
       ],
     );
@@ -1186,6 +1424,22 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                   isPrivate: meta.isPrivate,
                   isPrivateHuman: meta.isPrivateHuman,
                 ),
+                onLongPressStart: (details) => _showChatRowContextMenu(
+                  context: c,
+                  anchorPosition: details.globalPosition,
+                  provider: provider,
+                  chat: chat,
+                  resolvedName: meta.chatName,
+                  isProtected: isProtected,
+                ),
+                onSecondaryTapUp: (details) => _showChatRowContextMenu(
+                  context: c,
+                  anchorPosition: details.globalPosition,
+                  provider: provider,
+                  chat: chat,
+                  resolvedName: meta.chatName,
+                  isProtected: isProtected,
+                ),
               );
             },
           ),
@@ -1205,6 +1459,7 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
 
   Widget _buildFilesTabSection(
     BuildContext context,
+    StorageSettingsProvider provider,
     List<CachedFileEntry> files,
     AppLocalizations l10n, {
     required bool isMediaGrid,
@@ -1243,6 +1498,8 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
             files: files,
             selectedPaths: _selectedFilePaths,
             onToggleSelect: _toggleBottomFileSelection,
+            onDeleteEntry: (entry) => _handleDeleteSingleFile(provider, entry),
+            dbChatsById: provider.dbChatsById,
             emptyMessage: l10n.trOr(
               'storage_no_cached_media',
               'Нет кэшированных фото и видео',
@@ -1253,6 +1510,8 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
             files: files,
             selectedPaths: _selectedFilePaths,
             onToggleSelect: _toggleBottomFileSelection,
+            onDeleteEntry: (entry) => _handleDeleteSingleFile(provider, entry),
+            dbChatsById: provider.dbChatsById,
             showChatNameInSubtitle: true,
             emptyMessage: l10n.trOr(
               'storage_no_cached_files',

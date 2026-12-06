@@ -352,15 +352,40 @@ class _NotificationExceptionsScreenState
             );
           }
 
-          return TheavSkeleton(
-            loading: showSkeleton,
-            showDelay: Duration.zero,
-            skeleton: TheavUserListSkeleton(
-              itemCount: 5,
-              topPadding: topClearance,
-            ),
-            child: content,
-          );
+          if (showSkeleton) {
+            return ListView(
+              physics: TheavScrollBehavior.settingsPhysicsOf(context),
+              padding: EdgeInsets.only(top: topClearance, bottom: 32),
+              children: [
+                TheavInsetGroup(
+                  children: [
+                    TheavListRow(
+                      leading:
+                          const PrivacyIconBadge(icon: iconoir.PlusCircle()),
+                      title: l10n.translate('notif_add_exception'),
+                      showChevron: true,
+                      onTap: _addException,
+                    ),
+                  ],
+                ),
+                const TheavSkeleton(
+                  loading: true,
+                  showDelay: Duration.zero,
+                  skeleton: TheavSettingsGroupSkeleton(
+                    itemCount: 5,
+                    headerWidth: 112,
+                    leadingStyle: SkeletonLeadingStyle.circle,
+                    leadingSize: 38,
+                    showSubtitle: true,
+                    showTrailingValue: false,
+                  ),
+                  child: SizedBox.shrink(),
+                ),
+              ],
+            );
+          }
+
+          return content;
         },
       ),
     );

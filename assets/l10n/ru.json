@@ -2560,5 +2560,19 @@
   "settings_quick_reaction_picker_title": "Быстрая реакция",
   "settings_quick_reaction_popular": "Популярные",
   "settings_quick_reaction_all": "Все эмодзи",
-  "settings_quick_reaction_search_hint": "Поиск эмодзи"
+  "settings_quick_reaction_search_hint": "Поиск эмодзи",
+  "storage_menu_show_in_chat": "Показать в чате",
+  "storage_menu_open": "Открыть",
+  "storage_menu_play": "Воспроизвести",
+  "storage_menu_pause": "Пауза",
+  "storage_menu_show_in_folder": "Показать в папке",
+  "storage_menu_select": "Выбрать",
+  "storage_menu_deselect": "Снять выбор",
+  "storage_menu_delete_from_cache": "Удалить из кэша",
+  "storage_menu_open_chat": "Открыть чат",
+  "storage_menu_unprotect_chat": "Отключить защиту",
+  "storage_menu_clear_chat_cache": "Очистить кэш чата",
+  "storage_open_folder_error": "Не удалось открыть папку",
+  "storage_chat_protected_toast": "Кэш чата защищён от автоочистки",
+  "storage_chat_unprotected_toast": "Защита кэша отключена"
 }

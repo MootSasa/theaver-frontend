@@ -2560,5 +2560,19 @@
   "settings_quick_reaction_picker_title": "Quick Reaction",
   "settings_quick_reaction_popular": "Popular",
   "settings_quick_reaction_all": "All emojis",
-  "settings_quick_reaction_search_hint": "Search emojis"
+  "settings_quick_reaction_search_hint": "Search emojis",
+  "storage_menu_show_in_chat": "Show in Chat",
+  "storage_menu_open": "Open",
+  "storage_menu_play": "Play",
+  "storage_menu_pause": "Pause",
+  "storage_menu_show_in_folder": "Show in Folder",
+  "storage_menu_select": "Select",
+  "storage_menu_deselect": "Deselect",
+  "storage_menu_delete_from_cache": "Delete from Cache",
+  "storage_menu_open_chat": "Open Chat",
+  "storage_menu_unprotect_chat": "Disable Protection",
+  "storage_menu_clear_chat_cache": "Clear Chat Cache",
+  "storage_open_folder_error": "Could not open folder",
+  "storage_chat_protected_toast": "Chat cache protected from auto-cleanup",
+  "storage_chat_unprotected_toast": "Cache protection disabled"
 }

@@ -2551,5 +2551,19 @@
   "storage_no_cached_audio": "キャッシュされた音声はありません",
   "storage_chat_cache_empty": "このチャットのキャッシュは空です",
   "storage_file_not_found": "ファイルは既に削除されています",
-  "storage_open_file_error": "ファイルを開けませんでした"
+  "storage_open_file_error": "ファイルを開けませんでした",
+  "storage_menu_show_in_chat": "チャットで表示",
+  "storage_menu_open": "開く",
+  "storage_menu_play": "再生",
+  "storage_menu_pause": "一時停止",
+  "storage_menu_show_in_folder": "フォルダで表示",
+  "storage_menu_select": "選択",
+  "storage_menu_deselect": "選択解除",
+  "storage_menu_delete_from_cache": "キャッシュから削除",
+  "storage_menu_open_chat": "チャットを開く",
+  "storage_menu_unprotect_chat": "保護を無効にする",
+  "storage_menu_clear_chat_cache": "チャットキャッシュを消去",
+  "storage_open_folder_error": "フォルダを開けませんでした",
+  "storage_chat_protected_toast": "チャットキャッシュを自動削除から保護しました",
+  "storage_chat_unprotected_toast": "キャッシュ保護を無効にしました"
 }

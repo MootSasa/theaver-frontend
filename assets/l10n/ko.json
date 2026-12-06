@@ -2551,5 +2551,19 @@
   "storage_no_cached_audio": "캐시된 오디오 및 음성 메시지가 없습니다",
   "storage_chat_cache_empty": "이 채팅의 캐시가 비어 있습니다",
   "storage_file_not_found": "파일이 이미 삭제되었습니다",
-  "storage_open_file_error": "파일을 열 수 없습니다"
+  "storage_open_file_error": "파일을 열 수 없습니다",
+  "storage_menu_show_in_chat": "채팅에서 보기",
+  "storage_menu_open": "열기",
+  "storage_menu_play": "재생",
+  "storage_menu_pause": "일시정지",
+  "storage_menu_show_in_folder": "폴더에서 보기",
+  "storage_menu_select": "선택",
+  "storage_menu_deselect": "선택 해제",
+  "storage_menu_delete_from_cache": "캐시에서 삭제",
+  "storage_menu_open_chat": "채팅 열기",
+  "storage_menu_unprotect_chat": "보호 해제",
+  "storage_menu_clear_chat_cache": "채팅 캐시 지우기",
+  "storage_open_folder_error": "폴더를 열 수 없습니다",
+  "storage_chat_protected_toast": "채팅 캐시가 자동 정리에서 보호됩니다",
+  "storage_chat_unprotected_toast": "캐시 보호가 해제되었습니다"
 }

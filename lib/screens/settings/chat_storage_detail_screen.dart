@@ -151,6 +151,29 @@ class _ChatStorageDetailScreenState extends State<ChatStorageDetailScreen> {
     );
   }
 
+  Future<bool> _deleteSingleFile(CachedFileEntry entry) async {
+    final l10n = context.l10n;
+    HapticUtils.tap();
+    final voiceSvc = VoicePlaybackService();
+    if (voiceSvc.activeMessageId == 'storage_audio_${entry.path}') {
+      await voiceSvc.stopVoice();
+    }
+    final freed = await widget.provider.deleteFiles([entry.path]);
+    if (!mounted) return true;
+    setState(() => _selectedPaths.remove(entry.path));
+    GlassToastService().show(
+      context,
+      '${l10n.translate('storage_clear_success')} (${CacheService.formatBytes(freed)})',
+      iconWidget: iconoir.Check(
+        width: 16,
+        height: 16,
+        color:
+            PrivacyPastelPalette.resolve(context, PrivacyTone.mint).foreground,
+      ),
+    );
+    return true;
+  }
+
   Future<void> _deleteSelectedFiles(List<CachedFileEntry> allVisible) async {
     if (_selectedPaths.isEmpty) return;
     final l10n = context.l10n;
@@ -527,7 +550,21 @@ class _ChatStorageDetailScreenState extends State<ChatStorageDetailScreen> {
                   ),
 
                   // Telegram-style per-chat Media / Files / Audio / Other explorer
-                  if (allVisible.isNotEmpty) ...[
+                  if (allVisible.isEmpty &&
+                      (widget.provider.showChatsSkeleton ||
+                          widget.provider.showLocalSummarySkeleton))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: TheavSkeleton(
+                        loading: true,
+                        showDelay: Duration.zero,
+                        skeleton: effectiveTab == 'media'
+                            ? const TheavStorageMediaGridSkeleton(itemCount: 6)
+                            : const TheavStorageFilesListSkeleton(itemCount: 4),
+                        child: const SizedBox.shrink(),
+                      ),
+                    )
+                  else if (allVisible.isNotEmpty) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                       child: TheavSegmentedControl<String>(
@@ -570,6 +607,8 @@ class _ChatStorageDetailScreenState extends State<ChatStorageDetailScreen> {
                         files: mediaFiles,
                         selectedPaths: _selectedPaths,
                         onToggleSelect: _toggleFileSelection,
+                        onDeleteEntry: _deleteSingleFile,
+                        dbChatsById: widget.provider.dbChatsById,
                         fallbackChatTitle: widget.resolvedName,
                         emptyMessage: l10n.trOr(
                           'storage_no_cached_media',
@@ -581,6 +620,8 @@ class _ChatStorageDetailScreenState extends State<ChatStorageDetailScreen> {
                         files: activeTabFiles,
                         selectedPaths: _selectedPaths,
                         onToggleSelect: _toggleFileSelection,
+                        onDeleteEntry: _deleteSingleFile,
+                        dbChatsById: widget.provider.dbChatsById,
                         showChatNameInSubtitle: false,
                         fallbackChatTitle: widget.resolvedName,
                         emptyMessage: effectiveTab == 'audio'

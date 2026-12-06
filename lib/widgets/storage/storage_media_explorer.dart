@@ -1,30 +1,72 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:path/path.dart' as p;
+import 'package:photo_manager/photo_manager.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/theav_media_item.dart';
+import '../../screens/chat/channel_screen.dart';
+import '../../screens/chat/group_chat_screen.dart';
+import '../../screens/chat/private_chat_screen.dart';
 import '../../services/cache_service.dart';
+import '../../services/chat_instant_cache.dart';
+import '../../services/chat_service.dart';
+import '../../services/contacts_service.dart';
+import '../../services/database/app_database.dart';
 import '../../services/file_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/media_cache_manager.dart';
+import '../../services/tiling_layout_controller.dart';
 import '../../services/voice_playback_service.dart';
+import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
+import '../../utils/swipe_back_route.dart';
+import '../chat/forward_chat_picker_sheet.dart';
 import '../design_system/theav_design_system.dart';
 import '../media_viewer/theav_media_viewer.dart';
 import '../message/blurred_media_placeholder.dart';
+import '../privacy/privacy_visual_tokens.dart';
 import 'storage_visual_tokens.dart';
 
 /// Sort ordering for cached file explorers (mirrors Telegram's Size / Date toggle).
 enum StorageFileSort { largest, newest }
 
-/// Shared actions to preview, play, or open locally cached files directly from
-/// Storage Usage and per-chat storage screens without re-downloading.
+/// Actions available in the floating context menu for cached storage files/media.
+enum StorageMediaMenuAction {
+  showInChat,
+  open,
+  save,
+  showInFolder,
+  forward,
+  share,
+  toggleSelect,
+  delete,
+}
+
+/// Shared actions to preview, play, navigate to chat, save, share, forward,
+/// or delete locally cached files directly from Storage screens.
 class StorageMediaActions {
   StorageMediaActions._();
+
+  static bool get isDesktopPlatform =>
+      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+  static bool get isMobilePlatform =>
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  static bool canShowInChat(CachedFileEntry entry) =>
+      entry.chatId != null && entry.chatId!.trim().isNotEmpty;
+
+  static bool canForward(CachedFileEntry entry) {
+    if (!canShowInChat(entry)) return false;
+    final mid = entry.messageId?.trim() ?? '';
+    return mid.isNotEmpty && !mid.startsWith('local_');
+  }
 
   static TheavMediaKind _kindForEntry(CachedFileEntry entry) {
     final mt = (entry.messageType ?? '').toLowerCase();
@@ -44,15 +86,450 @@ class StorageMediaActions {
   static String heroTagForEntry(CachedFileEntry entry) =>
       'storage_cached_media_${entry.path}';
 
-  /// Opens full-screen swipeable [TheavMediaViewer] directly from local disk paths.
+  /// Opens the originating chat (and highlights [messageId] when available),
+  /// handling both desktop tiling workspaces and mobile push navigation.
+  static Future<void> openChatOrMessage(
+    BuildContext context, {
+    required String chatId,
+    String? messageId,
+    String? fallbackChatName,
+    Map<String, DbChat>? dbChatsById,
+  }) async {
+    final cleanChatId = chatId.trim();
+    if (cleanChatId.isEmpty) return;
+    final cleanMsgId =
+        (messageId != null && messageId.trim().isNotEmpty && !messageId.startsWith('local_'))
+            ? messageId.trim()
+            : null;
+
+    final l10n = context.l10n;
+    final instantChat = ChatInstantCache.instance.getSync(cleanChatId)?.chat;
+    DbChat? dbChat = dbChatsById?[cleanChatId];
+    if (instantChat == null && dbChat == null) {
+      try {
+        final chats = await AppDatabase().getChats();
+        for (final c in chats) {
+          if (c.chatId == cleanChatId) {
+            dbChat = c;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    String chatType = instantChat?.chatType ?? dbChat?.chatType ?? '';
+    String rawName =
+        instantChat?.name ?? dbChat?.name ?? fallbackChatName ?? '';
+    String? rawAvatar = instantChat?.avatarUrl ?? dbChat?.avatarUrl;
+    String? otherUserId = instantChat?.otherUserId ?? dbChat?.otherUserId;
+    bool isBot = instantChat?.isBot ?? dbChat?.isBot ?? false;
+    bool isOnline = instantChat?.isOnline ?? false;
+    DateTime? lastSeen = DateTimeUtils.parseUtcDateTime(instantChat?.lastSeen);
+
+    if (chatType.isEmpty) {
+      try {
+        final res = await ChatService.getChat(cleanChatId);
+        if (res['success'] == true && res['chat'] is ChatDetails) {
+          final details = res['chat'] as ChatDetails;
+          chatType = details.chatType;
+          if (rawName.isEmpty) rawName = details.name;
+          rawAvatar ??= details.avatarUrl;
+        }
+      } catch (_) {}
+    }
+    if (!context.mounted) return;
+    if (chatType.isEmpty) {
+      chatType = 'private';
+    }
+
+    final bool isPrivateHuman = chatType == 'private' &&
+        !isBot &&
+        ContactsService.shouldResolveUserIdentity(otherUserId);
+    final String displayName = chatType == 'saved'
+        ? l10n.translate('chat_saved_messages')
+        : (chatType == 'system'
+            ? PrivateChatScreen.resolveSystemChatTitle(context, rawName)
+            : (isPrivateHuman
+                ? ContactsService.resolvePeerName(
+                    otherUserId,
+                    rawName,
+                    isBot: isBot,
+                  )
+                : rawName));
+    final String? resolvedAvatar = isPrivateHuman
+        ? ContactsService.resolvePeerAvatarUrl(
+            otherUserId,
+            rawAvatar,
+            isBot: isBot,
+          )
+        : rawAvatar;
+
+    if (TilingLayoutController.instance.isWorkspaceMounted) {
+      TilingLayoutController.instance.openChatInActiveTile(
+        chatId: cleanChatId,
+        chatType: chatType,
+        chatName: displayName,
+        avatarUrl: resolvedAvatar,
+        otherUserId: otherUserId,
+        otherUserOnline: isOnline,
+        otherUserLastSeen: lastSeen,
+        initialMessageId: cleanMsgId,
+      );
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      return;
+    }
+
+    final Widget screen = switch (chatType) {
+      'group' || 'supergroup' => GroupChatScreen(
+          chatId: cleanChatId,
+          groupName: displayName.isNotEmpty ? displayName : null,
+          groupAvatar: resolvedAvatar,
+          initialMessageId: cleanMsgId,
+        ),
+      'channel' => ChannelScreen(
+          channelId: cleanChatId,
+          channelName: displayName.isNotEmpty ? displayName : null,
+          channelAvatar: resolvedAvatar,
+          highlightMessageId: cleanMsgId,
+        ),
+      'system' => PrivateChatScreen(
+          chatId: cleanChatId,
+          otherUserName: displayName,
+          otherUserAvatar: resolvedAvatar,
+          otherUserOnline: isOnline,
+          otherUserLastSeen: lastSeen,
+          otherUserId: otherUserId,
+          initialChatType: 'system',
+          initialMessageId: cleanMsgId,
+        ),
+      _ => PrivateChatScreen(
+          chatId: cleanChatId,
+          otherUserName: displayName,
+          otherUserAvatar: resolvedAvatar,
+          otherUserOnline: isOnline,
+          otherUserLastSeen: lastSeen,
+          otherUserId: otherUserId,
+          initialMessageId: cleanMsgId,
+        ),
+    };
+
+    await Navigator.of(context).push(
+      SwipeBackPageRoute(builder: (_) => screen),
+    );
+  }
+
+  /// Saves a cached file to the mobile gallery (for photos/videos) or to the
+  /// configured downloads directory.
+  static Future<void> saveEntryToDevice(
+    BuildContext context,
+    CachedFileEntry entry,
+  ) async {
+    if (kIsWeb) return;
+    final l10n = context.l10n;
+    final file = File(entry.path);
+    if (!await file.exists()) {
+      if (!context.mounted) return;
+      GlassToastService().show(
+        context,
+        l10n.trOr('storage_file_not_found', 'Файл уже удалён'),
+      );
+      return;
+    }
+
+    try {
+      final isMedia = entry.category == 'photos' || entry.category == 'videos';
+      final fileName = entry.effectiveName.trim().isNotEmpty
+          ? entry.effectiveName.trim()
+          : p.basename(entry.path);
+      bool savedToGallery = false;
+
+      if (isMobilePlatform && isMedia) {
+        try {
+          final permission = await PhotoManager.requestPermissionExtend();
+          if (permission.hasAccess) {
+            if (entry.category == 'videos') {
+              await PhotoManager.editor.saveVideo(file, title: fileName);
+            } else {
+              await PhotoManager.editor.saveImageWithPath(
+                file.path,
+                title: fileName,
+              );
+            }
+            savedToGallery = true;
+          }
+        } catch (e) {
+          debugPrint('[StorageMediaActions] PhotoManager save fallback: $e');
+        }
+      }
+
+      if (!savedToGallery) {
+        final dirPath = await FileService().getDefaultDownloadDirectory();
+        final dir = Directory(dirPath);
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        String targetPath = p.join(dir.path, fileName);
+        if (await File(targetPath).exists()) {
+          final ext = p.extension(fileName);
+          final stem = p.basenameWithoutExtension(fileName);
+          targetPath = p.join(
+            dir.path,
+            '${stem}_${DateTime.now().millisecondsSinceEpoch}$ext',
+          );
+        }
+        await file.copy(targetPath);
+      }
+
+      HapticUtils.impact();
+      if (!context.mounted) return;
+      GlassToastService().show(
+        context,
+        savedToGallery
+            ? l10n.trOr('media_viewer_saved_to_gallery', 'Сохранено в галерею')
+            : l10n.trOr(
+                'media_viewer_saved_to_downloads',
+                'Сохранено в загрузки',
+              ),
+        iconWidget: iconoir.Check(
+          width: 16,
+          height: 16,
+          color: PrivacyPastelPalette.resolve(context, PrivacyTone.mint)
+              .foreground,
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      GlassToastService().showError(
+        context,
+        l10n
+            .trOr('profile_save_error', 'Ошибка сохранения: {error}')
+            .replaceAll('{error}', e.toString()),
+      );
+    }
+  }
+
+  /// Reveals a cached file inside the desktop OS file manager.
+  static Future<void> revealEntryInFolder(
+    BuildContext context,
+    CachedFileEntry entry,
+  ) async {
+    if (!isDesktopPlatform) return;
+    final file = File(entry.path);
+    if (!await file.exists()) {
+      if (!context.mounted) return;
+      GlassToastService().show(
+        context,
+        context.l10n.trOr('storage_file_not_found', 'Файл уже удалён'),
+      );
+      return;
+    }
+    try {
+      if (Platform.isWindows) {
+        await Process.run('explorer', ['/select,${file.path}']);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', ['-R', file.path]);
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [file.parent.path]);
+      }
+    } catch (_) {
+      if (!context.mounted) return;
+      GlassToastService().show(
+        context,
+        context.l10n.trOr(
+          'storage_open_folder_error',
+          'Не удалось открыть папку',
+        ),
+      );
+    }
+  }
+
+  /// Opens the native share sheet for a cached file.
+  static Future<void> shareEntry(
+    BuildContext context,
+    CachedFileEntry entry,
+  ) async {
+    if (kIsWeb) return;
+    final file = File(entry.path);
+    if (!await file.exists()) {
+      if (!context.mounted) return;
+      GlassToastService().show(
+        context,
+        context.l10n.trOr('storage_file_not_found', 'Файл уже удалён'),
+      );
+      return;
+    }
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: <XFile>[XFile(file.path)],
+          text: entry.effectiveName,
+        ),
+      );
+    } catch (_) {}
+  }
+
+  /// Opens the in-app forward chat picker for a cached message file.
+  static Future<void> forwardEntry(
+    BuildContext context,
+    CachedFileEntry entry,
+  ) async {
+    if (!canForward(entry)) return;
+    await ForwardChatPickerSheet.show(
+      context,
+      fromChatId: entry.chatId!,
+      messageIds: <String>[entry.messageId!],
+    );
+  }
+
+  /// Shows the compact anchored context menu for a cached media tile or file row.
+  static Future<void> showEntryContextMenu(
+    BuildContext context, {
+    required CachedFileEntry entry,
+    required Offset anchorPosition,
+    required bool isSelected,
+    required VoidCallback onToggleSelect,
+    required VoidCallback onOpen,
+    Future<bool> Function(CachedFileEntry entry)? onDeleteEntry,
+    Map<String, DbChat>? dbChatsById,
+    String? fallbackChatTitle,
+  }) async {
+    final l10n = context.l10n;
+    final isMedia = entry.category == 'photos' || entry.category == 'videos';
+    final isAudio = entry.category == 'audio';
+    final voiceSvc = VoicePlaybackService();
+    final isPlayingAudio = isAudio &&
+        voiceSvc.activeMessageId == audioKeyForEntry(entry) &&
+        voiceSvc.isPlaying;
+
+    final openLabel = isAudio
+        ? (isPlayingAudio
+            ? l10n.trOr('storage_menu_pause', 'Пауза')
+            : l10n.trOr('storage_menu_play', 'Воспроизвести'))
+        : l10n.trOr('storage_menu_open', 'Открыть');
+
+    final saveLabel = (isMobilePlatform && isMedia)
+        ? l10n.trOr('media_viewer_save_to_gallery', 'Сохранить в галерею')
+        : l10n.trOr('media_viewer_save_to_downloads', 'Сохранить в загрузки');
+
+    final subtitleParts = <String>[
+      entry.sizeHuman,
+      if (entry.chatName != null && entry.chatName!.trim().isNotEmpty)
+        entry.chatName!.trim()
+      else if (fallbackChatTitle != null && fallbackChatTitle.trim().isNotEmpty)
+        fallbackChatTitle.trim(),
+    ];
+
+    final items = <TheavContextMenuItem<StorageMediaMenuAction>>[
+      if (canShowInChat(entry))
+        TheavContextMenuItem(
+          value: StorageMediaMenuAction.showInChat,
+          label: l10n.trOr('storage_menu_show_in_chat', 'Показать в чате'),
+          icon: const iconoir.ChatLines(width: 18, height: 18),
+        ),
+      TheavContextMenuItem(
+        value: StorageMediaMenuAction.open,
+        label: openLabel,
+        icon: isAudio
+            ? (isPlayingAudio
+                ? const iconoir.Pause(width: 18, height: 18)
+                : const iconoir.Play(width: 18, height: 18))
+            : const iconoir.Eye(width: 18, height: 18),
+      ),
+      if (!kIsWeb)
+        TheavContextMenuItem(
+          value: StorageMediaMenuAction.save,
+          label: saveLabel,
+          icon: const iconoir.Download(width: 18, height: 18),
+        ),
+      if (isDesktopPlatform)
+        TheavContextMenuItem(
+          value: StorageMediaMenuAction.showInFolder,
+          label: l10n.trOr('storage_menu_show_in_folder', 'Показать в папке'),
+          icon: const iconoir.Folder(width: 18, height: 18),
+        ),
+      if (canForward(entry))
+        TheavContextMenuItem(
+          value: StorageMediaMenuAction.forward,
+          label: l10n.trOr('forward', 'Переслать'),
+          icon: const iconoir.ForwardMessage(width: 18, height: 18),
+        ),
+      if (!kIsWeb)
+        TheavContextMenuItem(
+          value: StorageMediaMenuAction.share,
+          label: l10n.trOr('share', 'Поделиться'),
+          icon: const iconoir.ShareIos(width: 18, height: 18),
+        ),
+      TheavContextMenuItem(
+        value: StorageMediaMenuAction.toggleSelect,
+        label: isSelected
+            ? l10n.trOr('storage_menu_deselect', 'Снять выбор')
+            : l10n.trOr('storage_menu_select', 'Выбрать'),
+        icon: const iconoir.CheckCircle(width: 18, height: 18),
+        dividerBefore: true,
+      ),
+      if (onDeleteEntry != null)
+        TheavContextMenuItem(
+          value: StorageMediaMenuAction.delete,
+          label: l10n.trOr('storage_menu_delete_from_cache', 'Удалить из кэша'),
+          icon: const iconoir.Trash(width: 18, height: 18),
+          isDestructive: true,
+          dividerBefore: true,
+        ),
+    ];
+
+    HapticUtils.selection();
+    final choice = await showTheavContextMenu<StorageMediaMenuAction>(
+      context: context,
+      anchorPosition: anchorPosition,
+      headerTitle: entry.effectiveName,
+      headerSubtitle: subtitleParts.join(' • '),
+      items: items,
+    );
+    if (choice == null || !context.mounted) return;
+
+    switch (choice) {
+      case StorageMediaMenuAction.showInChat:
+        await openChatOrMessage(
+          context,
+          chatId: entry.chatId!,
+          messageId: entry.messageId,
+          fallbackChatName: entry.chatName ?? fallbackChatTitle,
+          dbChatsById: dbChatsById,
+        );
+      case StorageMediaMenuAction.open:
+        onOpen();
+      case StorageMediaMenuAction.save:
+        await saveEntryToDevice(context, entry);
+      case StorageMediaMenuAction.showInFolder:
+        await revealEntryInFolder(context, entry);
+      case StorageMediaMenuAction.forward:
+        await forwardEntry(context, entry);
+      case StorageMediaMenuAction.share:
+        await shareEntry(context, entry);
+      case StorageMediaMenuAction.toggleSelect:
+        onToggleSelect();
+      case StorageMediaMenuAction.delete:
+        if (onDeleteEntry != null) {
+          await onDeleteEntry(entry);
+        }
+    }
+  }
+
+  /// Opens full-screen swipeable [TheavMediaViewer] directly from local disk paths
+  /// with Storage actions ("Показать в чате", "Переслать", "Удалить из кэша").
   static Future<void> openCachedMediaGallery(
     BuildContext context, {
     required List<CachedFileEntry> mediaEntries,
     required int initialIndex,
     String? fallbackTitle,
+    Map<String, DbChat>? dbChatsById,
+    Future<bool> Function(CachedFileEntry entry)? onDeleteEntry,
   }) async {
     if (mediaEntries.isEmpty) return;
     final safeIndex = initialIndex.clamp(0, mediaEntries.length - 1);
+    final entriesByPath = <String, CachedFileEntry>{
+      for (final e in mediaEntries) e.path: e,
+    };
     final items = mediaEntries
         .map(
           (entry) => TheavMediaItem(
@@ -65,8 +542,7 @@ class StorageMediaActions {
             durationSeconds: entry.durationSeconds,
             fileSize: entry.sizeBytes,
             fileName: entry.effectiveName,
-            senderName:
-                entry.senderName ?? entry.chatName ?? fallbackTitle,
+            senderName: entry.senderName ?? entry.chatName ?? fallbackTitle,
             timestamp: entry.modifiedAt,
             messageId: entry.messageId,
             chatId: entry.chatId,
@@ -74,11 +550,80 @@ class StorageMediaActions {
         )
         .toList(growable: false);
 
+    final l10n = context.l10n;
+    final config = TheavMediaViewerConfig(
+      onJumpToMessage: (viewerCtx, item) async {
+        final chatId = item.chatId?.trim() ?? '';
+        if (chatId.isEmpty) return;
+        final entry =
+            item.localFilePath != null ? entriesByPath[item.localFilePath!] : null;
+        Navigator.of(viewerCtx).pop();
+        if (!context.mounted) return;
+        await openChatOrMessage(
+          context,
+          chatId: chatId,
+          messageId: item.messageId,
+          fallbackChatName: entry?.chatName ?? fallbackTitle,
+          dbChatsById: dbChatsById,
+        );
+      },
+      onForwardItem: (viewerCtx, item) async {
+        final chatId = item.chatId?.trim() ?? '';
+        final msgId = item.messageId?.trim() ?? '';
+        if (chatId.isEmpty || msgId.isEmpty || msgId.startsWith('local_')) {
+          return;
+        }
+        await ForwardChatPickerSheet.show(
+          viewerCtx,
+          fromChatId: chatId,
+          messageIds: <String>[msgId],
+        );
+      },
+      extraActionsBuilder: (item, _) {
+        final chatId = item.chatId?.trim() ?? '';
+        final hasMsgId =
+            item.messageId != null && item.messageId!.trim().isNotEmpty;
+        if (chatId.isNotEmpty && !hasMsgId) {
+          final entry = item.localFilePath != null
+              ? entriesByPath[item.localFilePath!]
+              : null;
+          return <TheavMediaAction>[
+            TheavMediaAction(
+              id: 'show_in_chat',
+              label: l10n.trOr('storage_menu_show_in_chat', 'Показать в чате'),
+              icon: Icons.chat_bubble_outline_rounded,
+              onSelected: (viewerCtx, _, __) async {
+                Navigator.of(viewerCtx).pop();
+                if (!context.mounted) return;
+                await openChatOrMessage(
+                  context,
+                  chatId: chatId,
+                  fallbackChatName: entry?.chatName ?? fallbackTitle,
+                  dbChatsById: dbChatsById,
+                );
+              },
+            ),
+          ];
+        }
+        return const <TheavMediaAction>[];
+      },
+      onDeleteItem: onDeleteEntry == null
+          ? null
+          : (_, item, __) async {
+              final entry = item.localFilePath != null
+                  ? entriesByPath[item.localFilePath!]
+                  : null;
+              if (entry == null) return false;
+              return onDeleteEntry(entry);
+            },
+    );
+
     HapticUtils.tap();
     await TheavMediaViewer.open<void>(
       context,
       items: items,
       initialIndex: safeIndex,
+      config: config,
     );
   }
 
@@ -293,6 +838,8 @@ class CachedMediaThumbnailGrid extends StatelessWidget {
   final List<CachedFileEntry> files;
   final Set<String> selectedPaths;
   final ValueChanged<CachedFileEntry> onToggleSelect;
+  final Future<bool> Function(CachedFileEntry entry)? onDeleteEntry;
+  final Map<String, DbChat>? dbChatsById;
   final String? fallbackChatTitle;
   final String emptyMessage;
 
@@ -301,6 +848,8 @@ class CachedMediaThumbnailGrid extends StatelessWidget {
     required this.files,
     required this.selectedPaths,
     required this.onToggleSelect,
+    this.onDeleteEntry,
+    this.dbChatsById,
     this.fallbackChatTitle,
     required this.emptyMessage,
   });
@@ -342,24 +891,44 @@ class CachedMediaThumbnailGrid extends StatelessWidget {
           final isVideo = entry.category == 'videos';
           final color = StorageVisualTokens.categoryColor(ctx, entry.category);
 
+          void openGallery() {
+            StorageMediaActions.openCachedMediaGallery(
+              ctx,
+              mediaEntries: files,
+              initialIndex: index,
+              fallbackTitle: fallbackChatTitle,
+              dbChatsById: dbChatsById,
+              onDeleteEntry: onDeleteEntry,
+            );
+          }
+
+          void openContextMenu(Offset globalPos) {
+            StorageMediaActions.showEntryContextMenu(
+              ctx,
+              entry: entry,
+              anchorPosition: globalPos,
+              isSelected: selected,
+              onToggleSelect: () => onToggleSelect(entry),
+              onOpen: openGallery,
+              onDeleteEntry: onDeleteEntry,
+              dbChatsById: dbChatsById,
+              fallbackChatTitle: fallbackChatTitle,
+            );
+          }
+
           return GestureDetector(
             onTap: () {
               if (inSelectionMode) {
                 HapticUtils.selection();
                 onToggleSelect(entry);
               } else {
-                StorageMediaActions.openCachedMediaGallery(
-                  ctx,
-                  mediaEntries: files,
-                  initialIndex: index,
-                  fallbackTitle: fallbackChatTitle,
-                );
+                openGallery();
               }
             },
-            onLongPress: () {
-              HapticUtils.selection();
-              onToggleSelect(entry);
-            },
+            onLongPressStart: (details) =>
+                openContextMenu(details.globalPosition),
+            onSecondaryTapUp: (details) =>
+                openContextMenu(details.globalPosition),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
@@ -527,6 +1096,8 @@ class CachedFilesListSection extends StatelessWidget {
   final List<CachedFileEntry> files;
   final Set<String> selectedPaths;
   final ValueChanged<CachedFileEntry> onToggleSelect;
+  final Future<bool> Function(CachedFileEntry entry)? onDeleteEntry;
+  final Map<String, DbChat>? dbChatsById;
   final bool showChatNameInSubtitle;
   final String? fallbackChatTitle;
   final String emptyMessage;
@@ -536,6 +1107,8 @@ class CachedFilesListSection extends StatelessWidget {
     required this.files,
     required this.selectedPaths,
     required this.onToggleSelect,
+    this.onDeleteEntry,
+    this.dbChatsById,
     this.showChatNameInSubtitle = false,
     this.fallbackChatTitle,
     required this.emptyMessage,
@@ -584,6 +1157,8 @@ class CachedFilesListSection extends StatelessWidget {
                   mediaEntries: mediaPool.isEmpty ? [entry] : mediaPool,
                   initialIndex: idx < 0 ? 0 : idx,
                   fallbackTitle: fallbackChatTitle,
+                  dbChatsById: dbChatsById,
+                  onDeleteEntry: onDeleteEntry,
                 );
               } else if (entry.category == 'audio') {
                 StorageMediaActions.toggleCachedAudio(
@@ -593,6 +1168,40 @@ class CachedFilesListSection extends StatelessWidget {
               } else {
                 StorageMediaActions.openCachedDocument(context, entry);
               }
+            },
+            onShowContextMenu: (anchorPos) {
+              void doOpen() {
+                if (entry.category == 'photos' || entry.category == 'videos') {
+                  final idx = mediaPool.indexWhere((e) => e.path == entry.path);
+                  StorageMediaActions.openCachedMediaGallery(
+                    context,
+                    mediaEntries: mediaPool.isEmpty ? [entry] : mediaPool,
+                    initialIndex: idx < 0 ? 0 : idx,
+                    fallbackTitle: fallbackChatTitle,
+                    dbChatsById: dbChatsById,
+                    onDeleteEntry: onDeleteEntry,
+                  );
+                } else if (entry.category == 'audio') {
+                  StorageMediaActions.toggleCachedAudio(
+                    entry,
+                    fallbackChatTitle: fallbackChatTitle,
+                  );
+                } else {
+                  StorageMediaActions.openCachedDocument(context, entry);
+                }
+              }
+
+              StorageMediaActions.showEntryContextMenu(
+                context,
+                entry: entry,
+                anchorPosition: anchorPos,
+                isSelected: selectedPaths.contains(entry.path),
+                onToggleSelect: () => onToggleSelect(entry),
+                onOpen: doOpen,
+                onDeleteEntry: onDeleteEntry,
+                dbChatsById: dbChatsById,
+                fallbackChatTitle: fallbackChatTitle,
+              );
             },
           ),
       ],
@@ -609,6 +1218,7 @@ class _CachedFileRow extends StatelessWidget {
   final AppLocalizations l10n;
   final VoidCallback onToggleSelect;
   final VoidCallback onOpen;
+  final ValueChanged<Offset> onShowContextMenu;
 
   const _CachedFileRow({
     required this.entry,
@@ -619,6 +1229,7 @@ class _CachedFileRow extends StatelessWidget {
     required this.l10n,
     required this.onToggleSelect,
     required this.onOpen,
+    required this.onShowContextMenu,
   });
 
   String _displayTitle() {
@@ -725,10 +1336,10 @@ class _CachedFileRow extends StatelessWidget {
                     onToggleSelect();
                   }
                 : onOpen,
-            onLongPress: () {
-              HapticUtils.selection();
-              onToggleSelect();
-            },
+            onLongPressStart: (details) =>
+                onShowContextMenu(details.globalPosition),
+            onSecondaryTapUp: (details) =>
+                onShowContextMenu(details.globalPosition),
           );
         },
       );
@@ -820,10 +1431,8 @@ class _CachedFileRow extends StatelessWidget {
               onToggleSelect();
             }
           : onOpen,
-      onLongPress: () {
-        HapticUtils.selection();
-        onToggleSelect();
-      },
+      onLongPressStart: (details) => onShowContextMenu(details.globalPosition),
+      onSecondaryTapUp: (details) => onShowContextMenu(details.globalPosition),
     );
   }
 }

@@ -225,23 +225,32 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                   ? _maskEmail(email)
                   : l10n.translate('email_status_unverified'));
 
-          return TheavSkeleton(
-            loading: showSkeleton,
-            showDelay: Duration.zero,
-            skeleton: TheavPrivacyHubSkeleton(topPadding: topClearance),
-            child: ListView(
+          Widget? valueSkeleton(bool loading, {double width = 58}) => loading
+              ? TheavInlineValueSkeleton(
+                  loading: true,
+                  width: width,
+                  child: const SizedBox.shrink(),
+                )
+              : null;
+
+          return ListView(
             padding: EdgeInsets.only(
               top: topClearance,
               bottom: 36,
             ),
             children: [
-              PrivacyProtectionHeader(
-                emailVerified: emailVerified,
-                twoFactorEnabled: tfa.enabled,
-                passcodeEnabled: appLock.hasPin,
-                onSetupEmail: () => _push(const ChangeEmailScreen()),
-                onSetupTwoFactor: () => _push(const TwoFactorScreen()),
-                onSetupPasscode: () => _push(const AppLockScreen()),
+              TheavSkeleton(
+                loading: showSkeleton,
+                showDelay: Duration.zero,
+                skeleton: const TheavHeaderBannerSkeleton(showBottomBar: false),
+                child: PrivacyProtectionHeader(
+                  emailVerified: emailVerified,
+                  twoFactorEnabled: tfa.enabled,
+                  passcodeEnabled: appLock.hasPin,
+                  onSetupEmail: () => _push(const ChangeEmailScreen()),
+                  onSetupTwoFactor: () => _push(const TwoFactorScreen()),
+                  onSetupPasscode: () => _push(const AppLockScreen()),
+                ),
               ),
 
               // 1. Security block
@@ -254,7 +263,8 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.rose,
                     ),
                     title: l10n.translate('privacy_blocked_short'),
-                    valueText: blockedValue,
+                    valueText: showSkeleton ? null : blockedValue,
+                    trailing: valueSkeleton(showSkeleton, width: 38),
                     showChevron: true,
                     onTap: () => _push(const BlockedUsersScreen()),
                   ),
@@ -264,7 +274,8 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.sky,
                     ),
                     title: l10n.translate('devices_title'),
-                    valueText: sessionsValue,
+                    valueText: showSkeleton ? null : sessionsValue,
+                    trailing: valueSkeleton(showSkeleton, width: 28),
                     showChevron: true,
                     onTap: () => _push(const DevicesScreen()),
                   ),
@@ -286,9 +297,12 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.peach,
                     ),
                     title: l10n.translate('privacy_2fa_short'),
-                    valueText: tfa.enabled
-                        ? l10n.translate('privacy_on')
-                        : l10n.translate('privacy_off'),
+                    valueText: showSkeleton
+                        ? null
+                        : (tfa.enabled
+                            ? l10n.translate('privacy_on')
+                            : l10n.translate('privacy_off')),
+                    trailing: valueSkeleton(showSkeleton, width: 42),
                     showChevron: true,
                     onTap: () => _push(const TwoFactorScreen()),
                   ),
@@ -300,7 +314,8 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                           : PrivacyTone.peach,
                     ),
                     title: l10n.translate('privacy_account_email'),
-                    valueText: emailValue,
+                    valueText: showSkeleton ? null : emailValue,
+                    trailing: valueSkeleton(showSkeleton, width: 78),
                     showChevron: true,
                     onTap: () => _push(const ChangeEmailScreen()),
                   ),
@@ -310,10 +325,13 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.lilac,
                     ),
                     title: l10n.translate('privacy_auto_delete_title'),
-                    valueText: AutoDeleteMessagesScreen.formatShortBadge(
-                      l10n,
-                      p.defaultMessageAutoDeleteTime,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : AutoDeleteMessagesScreen.formatShortBadge(
+                            l10n,
+                            p.defaultMessageAutoDeleteTime,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 48),
                     showChevron: true,
                     onTap: () => _push(const AutoDeleteMessagesScreen()),
                   ),
@@ -330,12 +348,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.mint,
                     ),
                     title: l10n.translate('privacy_phone_number'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.phoneNumberVisibility,
-                      'phone_number',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.phoneNumberVisibility,
+                            'phone_number',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 64),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_phone_number'),
@@ -349,12 +370,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.sage,
                     ),
                     title: l10n.translate('privacy_last_seen'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.lastSeenVisibility,
-                      'last_seen',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.lastSeenVisibility,
+                            'last_seen',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 58),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_last_seen'),
@@ -368,12 +392,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.sky,
                     ),
                     title: l10n.translate('privacy_profile_photo'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.profilePhotoVisibility,
-                      'profile_photo',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.profilePhotoVisibility,
+                            'profile_photo',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 52),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_profile_photo'),
@@ -387,12 +414,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.lilac,
                     ),
                     title: l10n.translate('privacy_forwarded_messages'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.forwardedMessages,
-                      'forwarded_messages',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.forwardedMessages,
+                            'forwarded_messages',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 60),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_forwarded_messages'),
@@ -406,12 +436,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.sky,
                     ),
                     title: l10n.translate('privacy_calls'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.callPrivacy,
-                      'call',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.callPrivacy,
+                            'call',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 56),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_calls'),
@@ -425,12 +458,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.lavender,
                     ),
                     title: l10n.translate('privacy_voice_messages'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.voiceMessagesPrivacy,
-                      'voice_messages',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.voiceMessagesPrivacy,
+                            'voice_messages',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 54),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_voice_messages'),
@@ -444,12 +480,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.mint,
                     ),
                     title: l10n.translate('privacy_messages'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.messagesPrivacy,
-                      'messages',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.messagesPrivacy,
+                            'messages',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 58),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_messages'),
@@ -464,12 +503,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.sage,
                     ),
                     title: l10n.translate('privacy_groups_channels'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.groupsChannelsPrivacy,
-                      'groups_channels',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.groupsChannelsPrivacy,
+                            'groups_channels',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 62),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_groups_channels'),
@@ -483,12 +525,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.lavender,
                     ),
                     title: l10n.translate('privacy_bio'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.bioVisibility,
-                      'bio',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.bioVisibility,
+                            'bio',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 52),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_bio'),
@@ -502,12 +547,15 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.peach,
                     ),
                     title: l10n.translate('privacy_birthday'),
-                    valueText: _visibilityWithExceptions(
-                      l10n,
-                      p.birthdayVisibility,
-                      'birthday',
-                      counts,
-                    ),
+                    valueText: showSkeleton
+                        ? null
+                        : _visibilityWithExceptions(
+                            l10n,
+                            p.birthdayVisibility,
+                            'birthday',
+                            counts,
+                          ),
+                    trailing: valueSkeleton(showSkeleton, width: 60),
                     showChevron: true,
                     onTap: () => _openRuleDetail(
                       title: l10n.translate('privacy_birthday'),
@@ -529,21 +577,26 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.sky,
                     ),
                     title: l10n.translate('privacy_read_receipts'),
-                    trailing: TheavSwitch(
-                      value: p.showReadReceipts,
-                      onChanged: (v) async {
-                        final ok = await provider.updatePrivacyField(
-                          'show_read_receipts',
-                          v,
-                        );
-                        if (!mounted) return;
-                        if (!ok) {
-                          GlassToastService().showError(
-                            this.context,
-                            l10n.translate('common_error'),
+                    trailing: TheavInlineValueSkeleton(
+                      loading: showSkeleton,
+                      width: 46,
+                      height: 24,
+                      child: TheavSwitch(
+                        value: p.showReadReceipts,
+                        onChanged: (v) async {
+                          final ok = await provider.updatePrivacyField(
+                            'show_read_receipts',
+                            v,
                           );
-                        }
-                      },
+                          if (!mounted) return;
+                          if (!ok) {
+                            GlassToastService().showError(
+                              this.context,
+                              l10n.translate('common_error'),
+                            );
+                          }
+                        },
+                      ),
                     ),
                   ),
                   TheavListRow(
@@ -552,7 +605,10 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       tone: PrivacyTone.peach,
                     ),
                     title: l10n.translate('security_account_ttl_if_away'),
-                    valueText: _ttlLabel(l10n, provider.accountTTLMonths),
+                    valueText: showSkeleton
+                        ? null
+                        : _ttlLabel(l10n, provider.accountTTLMonths),
+                    trailing: valueSkeleton(showSkeleton, width: 68),
                     showChevron: true,
                     onTap: () => _showAccountTTLPicker(provider),
                   ),
@@ -576,7 +632,6 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                 ],
               ),
             ],
-            ),
           );
         },
       ),

@@ -169,6 +169,8 @@ class TheavListRow extends StatelessWidget {
   final bool showChevron;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  final GestureLongPressStartCallback? onLongPressStart;
+  final GestureTapUpCallback? onSecondaryTapUp;
   final bool isDestructive;
   final bool enabled;
   final EdgeInsetsGeometry padding;
@@ -186,6 +188,8 @@ class TheavListRow extends StatelessWidget {
     this.showChevron = false,
     this.onTap,
     this.onLongPress,
+    this.onLongPressStart,
+    this.onSecondaryTapUp,
     this.isDestructive = false,
     this.enabled = true,
     this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
@@ -288,22 +292,36 @@ class TheavListRow extends StatelessWidget {
       ),
     );
 
-    if (onTap == null && onLongPress == null) {
+    if (onTap == null &&
+        onLongPress == null &&
+        onLongPressStart == null &&
+        onSecondaryTapUp == null) {
       return content;
     }
 
-    return InkWell(
+    Widget interactive = InkWell(
       onTap: enabled && onTap != null
           ? () {
               HapticUtils.tap();
               onTap!();
             }
           : null,
-      onLongPress: enabled ? onLongPress : null,
+      onLongPress: enabled && onLongPressStart == null ? onLongPress : null,
       splashColor: palette.primary.withValues(alpha: 0.08),
       highlightColor: palette.onSurface.withValues(alpha: 0.04),
       child: content,
     );
+
+    if (onLongPressStart != null || onSecondaryTapUp != null) {
+      interactive = GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onLongPressStart: enabled ? onLongPressStart : null,
+        onSecondaryTapUp: enabled ? onSecondaryTapUp : null,
+        child: interactive,
+      );
+    }
+
+    return interactive;
   }
 }
 

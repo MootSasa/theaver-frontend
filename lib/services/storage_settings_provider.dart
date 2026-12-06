@@ -121,6 +121,14 @@ class StorageSettingsProvider extends ChangeNotifier {
 
   bool _isLoading = false;
   bool _hasLoaded = false;
+  bool _isLocalSummaryLoading = false;
+  bool _hasLocalSummaryLoaded = false;
+  bool _isDiskInfoLoading = false;
+  bool _hasDiskInfoLoaded = false;
+  bool _isChatsLoading = false;
+  bool _hasChatsLoaded = false;
+  bool _isCloudLoading = false;
+  bool _hasCloudLoaded = false;
   bool _isClearing = false;
   bool _isOptimizingDb = false;
   bool _skipDiskIoForTesting = false;
@@ -132,8 +140,32 @@ class StorageSettingsProvider extends ChangeNotifier {
   CloudStorageSnapshot _cloudStats = const CloudStorageSnapshot();
   Map<String, DbChat> _dbChatsById = const {};
 
-  bool get isLoading => _isLoading;
+  bool get isLoading =>
+      _isLoading ||
+      _isLocalSummaryLoading ||
+      _isDiskInfoLoading ||
+      _isChatsLoading ||
+      _isCloudLoading;
   bool get hasLoaded => _hasLoaded;
+  bool get isLocalSummaryLoading => _isLocalSummaryLoading;
+  bool get hasLocalSummaryLoaded => _hasLocalSummaryLoaded;
+  bool get isDiskInfoLoading => _isDiskInfoLoading;
+  bool get hasDiskInfoLoaded => _hasDiskInfoLoaded;
+  bool get isChatsLoading => _isChatsLoading;
+  bool get hasChatsLoaded => _hasChatsLoaded;
+  bool get isCloudLoading => _isCloudLoading;
+  bool get hasCloudLoaded => _hasCloudLoaded;
+
+  /// Granular section-skeleton flags (true only during the initial load of
+  /// each respective section so subsequent silent refreshes never flash).
+  bool get showLocalSummarySkeleton =>
+      !kIsWeb && _isLocalSummaryLoading && !_hasLocalSummaryLoaded;
+  bool get showDiskInfoSkeleton =>
+      !kIsWeb && _isDiskInfoLoading && !_hasDiskInfoLoaded;
+  bool get showChatsSkeleton =>
+      !kIsWeb && _isChatsLoading && !_hasChatsLoaded;
+  bool get showCloudSkeleton => _isCloudLoading && !_hasCloudLoaded;
+
   bool get isClearing => _isClearing;
   bool get isOptimizingDb => _isOptimizingDb;
 
@@ -147,6 +179,7 @@ class StorageSettingsProvider extends ChangeNotifier {
   Map<String, DbChat> get dbChatsById => _dbChatsById;
 
   /// Seeds breakdown synchronously in widget tests without hitting disk/network.
+  /// Optional per-section loading overrides allow testing progressive skeletons.
   void seedForTesting({
     CacheBreakdown? breakdown,
     ExtendedStorageStats? extendedStats,
@@ -154,6 +187,11 @@ class StorageSettingsProvider extends ChangeNotifier {
     SmartCleanupPlan? smartPlan,
     DeviceDiskInfo? diskInfo,
     CloudStorageSnapshot? cloudStats,
+    Map<String, DbChat>? dbChatsById,
+    bool? isLocalSummaryLoading,
+    bool? isDiskInfoLoading,
+    bool? isChatsLoading,
+    bool? isCloudLoading,
     bool notify = true,
   }) {
     if (extendedStats != null) {
@@ -165,67 +203,156 @@ class StorageSettingsProvider extends ChangeNotifier {
     if (smartPlan != null) _smartCleanupPlan = smartPlan;
     if (diskInfo != null) _diskInfo = diskInfo;
     if (cloudStats != null) _cloudStats = cloudStats;
+    if (dbChatsById != null) _dbChatsById = dbChatsById;
     _skipDiskIoForTesting = true;
-    _hasLoaded = true;
-    _isLoading = false;
+    _isLocalSummaryLoading = isLocalSummaryLoading ?? false;
+    _hasLocalSummaryLoaded = !_isLocalSummaryLoading;
+    _isDiskInfoLoading = isDiskInfoLoading ?? false;
+    _hasDiskInfoLoaded = !_isDiskInfoLoading;
+    _isChatsLoading = isChatsLoading ?? false;
+    _hasChatsLoaded = !_isChatsLoading;
+    _isCloudLoading = isCloudLoading ?? false;
+    _hasCloudLoaded = !_isCloudLoading;
+    _isLoading = _isLocalSummaryLoading ||
+        _isDiskInfoLoading ||
+        _isChatsLoading ||
+        _isCloudLoading;
+    _hasLoaded = !_isLoading;
     if (notify) {
       notifyListeners();
     }
   }
 
-  /// Loads local cache breakdown, per-chat stats, disk capacity, smart cleanup
-  /// analysis, and (optionally) read-only cloud storage stats.
+  /// Progressively loads local cache summary, device disk info, per-chat
+  /// breakdown + smart cleanup, and cloud stats in independent stages so each
+  /// UI section resolves as soon as its own data is ready.
   Future<void> loadAll({
     bool skipNetworkLoad = false,
     CacheBreakdown? initialBreakdown,
   }) async {
     _isLoading = true;
+    final bool needLocalSummary = !kIsWeb && initialBreakdown == null;
+    final bool needDiskInfo = !kIsWeb && initialBreakdown == null;
+    final bool needChats = !kIsWeb && initialBreakdown == null;
+    final bool needCloud = !skipNetworkLoad;
+
+    if (initialBreakdown != null) {
+      _localStats = ExtendedStorageStats(breakdown: initialBreakdown);
+      _hasLocalSummaryLoaded = true;
+      _hasDiskInfoLoaded = true;
+      _hasChatsLoaded = true;
+    }
+    if (kIsWeb) {
+      _hasLocalSummaryLoaded = true;
+      _hasDiskInfoLoaded = true;
+      _hasChatsLoaded = true;
+    }
+
+    _isLocalSummaryLoading = needLocalSummary;
+    _isDiskInfoLoading = needDiskInfo;
+    _isChatsLoading = needChats;
+    _isCloudLoading = needCloud;
     notifyListeners();
 
     try {
-      // Load local SQLite chat metadata for avatar/contact resolution
-      try {
-        final chats = await AppDatabase().getChats();
-        _dbChatsById = {for (final c in chats) c.chatId: c};
-      } catch (_) {}
+      final futures = <Future<void>>[];
 
-      // Sync legacy SharedPreferences keep/max keys into StorageSettings once if needed
-      try {
-        final legacyMax = await _cacheService.getMaxCacheSize();
-        final current = _settingsService.storageSettings;
-        if (current.maxCacheSizeBytes == 0 && legacyMax > 0) {
-          await _settingsService.saveStorageSettings(
-            current.copyWith(maxCacheSizeBytes: legacyMax),
-          );
-        }
-      } catch (_) {}
+      // Stage A: fast SQLite chat lookup + legacy pref migration
+      futures.add(() async {
+        try {
+          final chats = await AppDatabase().getChats();
+          _dbChatsById = {for (final c in chats) c.chatId: c};
+        } catch (_) {}
+        try {
+          final legacyMax = await _cacheService.getMaxCacheSize();
+          final current = _settingsService.storageSettings;
+          if (current.maxCacheSizeBytes == 0 && legacyMax > 0) {
+            await _settingsService.saveStorageSettings(
+              current.copyWith(maxCacheSizeBytes: legacyMax),
+            );
+          }
+        } catch (_) {}
+        notifyListeners();
+      }());
 
-      if (initialBreakdown != null) {
-        _localStats = ExtendedStorageStats(breakdown: initialBreakdown);
-      } else if (!kIsWeb) {
-        _localStats = await _cacheService.getExtendedStorageStats();
+      // Stage B: independent OS disk capacity probe
+      if (needDiskInfo) {
+        futures.add(() async {
+          try {
+            _diskInfo = await DeviceStorageInfoService.instance.getDiskInfo();
+          } catch (e) {
+            debugPrint('StorageSettingsProvider diskInfo error: $e');
+          } finally {
+            _hasDiskInfoLoaded = true;
+            _isDiskInfoLoading = false;
+            notifyListeners();
+          }
+        }());
       }
 
-      if (!kIsWeb && initialBreakdown == null) {
-        final results = await Future.wait<dynamic>([
-          _cacheService.getDetailedChatCacheStats(),
-          DeviceStorageInfoService.instance.getDiskInfo(),
-          _cacheService.analyzeSmartCleanup(
-            protectedChatIds: settings.protectedChatIds,
-            preloadedStats: _localStats,
-          ),
-        ]);
-        _chatCacheDetails = results[0] as List<ChatCacheDetail>;
-        _diskInfo = results[1] as DeviceDiskInfo?;
-        _smartCleanupPlan = results[2] as SmartCleanupPlan;
+      // Stage C: local summary (donut + categories + files) -> per-chat + smart cleanup
+      if (needLocalSummary) {
+        futures.add(() async {
+          try {
+            _localStats = await _cacheService.getExtendedStorageStats();
+          } catch (e) {
+            debugPrint('StorageSettingsProvider localStats error: $e');
+          } finally {
+            _hasLocalSummaryLoaded = true;
+            _isLocalSummaryLoading = false;
+            notifyListeners();
+          }
+
+          if (needChats) {
+            try {
+              final results = await Future.wait<dynamic>([
+                _cacheService.getDetailedChatCacheStats(),
+                _cacheService.analyzeSmartCleanup(
+                  protectedChatIds: settings.protectedChatIds,
+                  preloadedStats: _localStats,
+                ),
+              ]);
+              _chatCacheDetails = results[0] as List<ChatCacheDetail>;
+              _smartCleanupPlan = results[1] as SmartCleanupPlan;
+            } catch (e) {
+              debugPrint('StorageSettingsProvider chatDetails error: $e');
+            } finally {
+              _hasChatsLoaded = true;
+              _isChatsLoading = false;
+              notifyListeners();
+            }
+          }
+        }());
       }
 
-      if (!skipNetworkLoad) {
-        await _loadCloudStorageInfo();
+      // Stage D: completely decoupled network cloud storage query
+      if (needCloud) {
+        futures.add(() async {
+          try {
+            await _loadCloudStorageInfo();
+          } finally {
+            _hasCloudLoaded = true;
+            _isCloudLoading = false;
+            notifyListeners();
+          }
+        }());
+      } else {
+        _hasCloudLoaded = true;
+        _isCloudLoading = false;
       }
+
+      await Future.wait(futures);
     } catch (e) {
       debugPrint('StorageSettingsProvider.loadAll error: $e');
     } finally {
+      _hasLocalSummaryLoaded = true;
+      _isLocalSummaryLoading = false;
+      _hasDiskInfoLoaded = true;
+      _isDiskInfoLoading = false;
+      _hasChatsLoaded = true;
+      _isChatsLoading = false;
+      _hasCloudLoaded = true;
+      _isCloudLoading = false;
       _hasLoaded = true;
       _isLoading = false;
       notifyListeners();

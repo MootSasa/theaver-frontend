@@ -2551,5 +2551,19 @@
   "storage_no_cached_audio": "Keine zwischengespeicherten Audios",
   "storage_chat_cache_empty": "Cache dieses Chats ist leer",
   "storage_file_not_found": "Datei bereits gelöscht",
-  "storage_open_file_error": "Datei konnte nicht geöffnet werden"
+  "storage_open_file_error": "Datei konnte nicht geöffnet werden",
+  "storage_menu_show_in_chat": "Im Chat anzeigen",
+  "storage_menu_open": "Öffnen",
+  "storage_menu_play": "Abspielen",
+  "storage_menu_pause": "Pause",
+  "storage_menu_show_in_folder": "Im Ordner anzeigen",
+  "storage_menu_select": "Auswählen",
+  "storage_menu_deselect": "Auswahl aufheben",
+  "storage_menu_delete_from_cache": "Aus Cache löschen",
+  "storage_menu_open_chat": "Chat öffnen",
+  "storage_menu_unprotect_chat": "Schutz deaktivieren",
+  "storage_menu_clear_chat_cache": "Chat-Cache leeren",
+  "storage_open_folder_error": "Ordner konnte nicht geöffnet werden",
+  "storage_chat_protected_toast": "Chat-Cache vor Auto-Bereinigung geschützt",
+  "storage_chat_unprotected_toast": "Cache-Schutz deaktiviert"
 }

@@ -201,7 +201,9 @@ class _StorageScreenState extends State<StorageScreen> {
       body: ListenableBuilder(
         listenable: Listenable.merge([provider, NetworkUsageService.instance]),
         builder: (context, _) {
-          final showSkeleton = !provider.hasLoaded && provider.isLoading;
+          final summaryLoading = kIsWeb
+              ? provider.showCloudSkeleton
+              : provider.showLocalSummarySkeleton;
           final settings = provider.settings;
           final breakdown = provider.cacheBreakdown;
           final netTotal = NetworkUsageService.instance.totalBytes();
@@ -217,19 +219,19 @@ class _StorageScreenState extends State<StorageScreen> {
               ? provider.cloudStats.totalHuman
               : breakdown.totalHuman;
 
-          return TheavSkeleton(
-            loading: showSkeleton,
-            showDelay: Duration.zero,
-            skeleton: TheavStorageHubSkeleton(topPadding: topClearance),
-            child: ListView(
-              physics: TheavScrollBehavior.settingsPhysicsOf(context),
-              padding: EdgeInsets.only(
-                top: topClearance,
-                bottom: MediaQuery.paddingOf(context).bottom + 36,
-              ),
-              children: [
-                // 1. Compact Hub Summary Card
-                _StorageHubSummaryCard(
+          return ListView(
+            physics: TheavScrollBehavior.settingsPhysicsOf(context),
+            padding: EdgeInsets.only(
+              top: topClearance,
+              bottom: MediaQuery.paddingOf(context).bottom + 36,
+            ),
+            children: [
+              // 1. Compact Hub Summary Card (independent section skeleton)
+              TheavSkeleton(
+                loading: summaryLoading,
+                showDelay: Duration.zero,
+                skeleton: const TheavHeaderBannerSkeleton(showBottomBar: true),
+                child: _StorageHubSummaryCard(
                   breakdown: breakdown,
                   totalHuman: totalDisplay,
                   compressionSavedBytes: compressionSaved,
@@ -241,28 +243,36 @@ class _StorageScreenState extends State<StorageScreen> {
                     ),
                   ),
                 ),
+              ),
 
-                // 2. Disk & Network group
-                TheavInsetGroup(
-                  header: l10n.trOr('storage_disk_and_network', 'Диск и сеть'),
-                  children: [
-                    TheavListRow(
-                      leading: const PrivacyIconBadge(icon: iconoir.Database()),
-                      title: l10n.trOr(
-                        'storage_usage_title',
-                        'Использование памяти',
-                      ),
-                      subtitle: l10n.translate('storage_device_cache_desc'),
-                      valueText: totalDisplay,
-                      showChevron: true,
-                      onTap: () => _push(
-                        StorageUsageScreen(
-                          provider: provider,
-                          skipNetworkLoad: widget.skipNetworkLoad,
-                          initialBreakdown: widget.initialBreakdown,
-                        ),
+              // 2. Disk & Network group
+              TheavInsetGroup(
+                header: l10n.trOr('storage_disk_and_network', 'Диск и сеть'),
+                children: [
+                  TheavListRow(
+                    leading: const PrivacyIconBadge(icon: iconoir.Database()),
+                    title: l10n.trOr(
+                      'storage_usage_title',
+                      'Использование памяти',
+                    ),
+                    subtitle: l10n.translate('storage_device_cache_desc'),
+                    valueText: summaryLoading ? null : totalDisplay,
+                    trailing: summaryLoading
+                        ? const TheavInlineValueSkeleton(
+                            loading: true,
+                            width: 56,
+                            child: SizedBox.shrink(),
+                          )
+                        : null,
+                    showChevron: true,
+                    onTap: () => _push(
+                      StorageUsageScreen(
+                        provider: provider,
+                        skipNetworkLoad: widget.skipNetworkLoad,
+                        initialBreakdown: widget.initialBreakdown,
                       ),
                     ),
+                  ),
                     TheavListRow(
                       leading: const PrivacyIconBadge(
                         icon: iconoir.StatsUpSquare(),
@@ -565,8 +575,7 @@ class _StorageScreenState extends State<StorageScreen> {
                   ],
                 ),
               ],
-            ),
-          );
+            );
         },
       ),
     );

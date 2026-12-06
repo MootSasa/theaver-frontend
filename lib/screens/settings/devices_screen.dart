@@ -610,6 +610,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     } else {
       final currentSession = _sessions.where((s) => s.isCurrent).firstOrNull;
       final otherSessions = _sessions.where((s) => !s.isCurrent).toList();
+      final bool loadingInitial = _isLoading && _sessions.isEmpty;
 
       content = ListView(
         padding: EdgeInsets.only(
@@ -617,22 +618,32 @@ class _DevicesScreenState extends State<DevicesScreen> {
           bottom: 32,
         ),
         children: [
-          // Current Device Group
-          if (currentSession != null) ...[
-            TheavInsetGroup(
-              header: l10n.translate('devices_this_device'),
-              children: [
-                _buildSessionTile(
-                  session: currentSession,
-                  isCurrent: true,
-                  onRename: () => _handleRename(currentSession),
-                  onLogout: null,
-                ),
-              ],
+          // Current Device Group (independent section skeleton)
+          TheavSkeleton(
+            loading: loadingInitial,
+            showDelay: Duration.zero,
+            skeleton: const TheavSettingsGroupSkeleton(
+              itemCount: 1,
+              headerWidth: 112,
+              showSubtitle: true,
+              showTrailingValue: false,
             ),
-          ],
+            child: currentSession != null
+                ? TheavInsetGroup(
+                    header: l10n.translate('devices_this_device'),
+                    children: [
+                      _buildSessionTile(
+                        session: currentSession,
+                        isCurrent: true,
+                        onRename: () => _handleRename(currentSession),
+                        onLogout: null,
+                      ),
+                    ],
+                  )
+                : const SizedBox.shrink(),
+          ),
 
-          // Link Desktop / Web Device & Auto-Terminate TTL Group
+          // Link Desktop / Web Device & Auto-Terminate TTL Group (static rows immediate)
           TheavInsetGroup(
             header: l10n.translate('devices_link_section'),
             children: [
@@ -652,60 +663,73 @@ class _DevicesScreenState extends State<DevicesScreen> {
                   tone: PrivacyTone.lilac,
                 ),
                 title: l10n.translate('devices_auto_terminate_title'),
-                valueText: _formatTTLString(_sessionsTTLDays),
+                valueText:
+                    loadingInitial ? null : _formatTTLString(_sessionsTTLDays),
+                trailing: loadingInitial
+                    ? const TheavInlineValueSkeleton(
+                        loading: true,
+                        width: 68,
+                        child: SizedBox.shrink(),
+                      )
+                    : null,
                 showChevron: true,
                 onTap: _showTTLDialog,
               ),
             ],
           ),
 
-          // Other Sessions Group
-          if (otherSessions.isNotEmpty) ...[
-            TheavInsetGroup(
-              header: l10n.translate('devices_other_sessions'),
-              footer: l10n.translate('devices_info_description'),
-              children: [
-                TheavListRow(
-                  leading: const PrivacyIconBadge(
-                    icon: LogOut(),
-                    isDestructive: true,
-                  ),
-                  title: l10n.translate('devices_terminate_all_short'),
-                  isDestructive: true,
-                  onTap: _handleTerminateOthers,
-                ),
-                ...otherSessions.map(
-                  (session) => _buildSessionTile(
-                    session: session,
-                    isCurrent: false,
-                    onRename: () => _handleRename(session),
-                    onLogout: () => _handleLogout(session.id, session.deviceId),
-                  ),
-                ),
-              ],
+          // Other Sessions Group (independent section skeleton)
+          TheavSkeleton(
+            loading: loadingInitial,
+            showDelay: Duration.zero,
+            skeleton: const TheavSettingsGroupSkeleton(
+              itemCount: 3,
+              headerWidth: 132,
+              showSubtitle: true,
+              showTrailingValue: false,
             ),
-          ] else ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(32, 8, 32, 0),
-              child: Text(
-                l10n.translate('devices_info_description'),
-                style: TextStyle(
-                  color: context.theav.subtext,
-                  fontSize: 12.5,
-                  height: 1.38,
-                ),
-              ),
-            ),
-          ],
+            child: otherSessions.isNotEmpty
+                ? TheavInsetGroup(
+                    header: l10n.translate('devices_other_sessions'),
+                    footer: l10n.translate('devices_info_description'),
+                    children: [
+                      TheavListRow(
+                        leading: const PrivacyIconBadge(
+                          icon: LogOut(),
+                          isDestructive: true,
+                        ),
+                        title: l10n.translate('devices_terminate_all_short'),
+                        isDestructive: true,
+                        onTap: _handleTerminateOthers,
+                      ),
+                      ...otherSessions.map(
+                        (session) => _buildSessionTile(
+                          session: session,
+                          isCurrent: false,
+                          onRename: () => _handleRename(session),
+                          onLogout: () =>
+                              _handleLogout(session.id, session.deviceId),
+                        ),
+                      ),
+                    ],
+                  )
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(32, 8, 32, 0),
+                    child: Text(
+                      l10n.translate('devices_info_description'),
+                      style: TextStyle(
+                        color: context.theav.subtext,
+                        fontSize: 12.5,
+                        height: 1.38,
+                      ),
+                    ),
+                  ),
+          ),
         ],
       );
     }
 
-    return TheavSkeleton(
-      loading: _isLoading,
-      skeleton: TheavDevicesSkeleton(topPadding: topClearance),
-      child: content,
-    );
+    return content;
   }
 
   Future<void> _showSessionDetailsSheet(DeviceSession session) async {
