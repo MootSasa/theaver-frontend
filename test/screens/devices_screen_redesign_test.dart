@@ -324,7 +324,8 @@ void main() {
 
       final err = tester.takeException();
       expect(err, isNull, reason: err?.toString());
-      expect(find.byType(RefreshIndicator), findsOneWidget);
+      expect(find.byType(RefreshIndicator), findsNothing);
+      expect(find.byType(ListView), findsOneWidget);
     });
   });
 

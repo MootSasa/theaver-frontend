@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/screens/settings/devices_screen.dart';
+import 'package:theaver/screens/settings/link_device_screen.dart';
 import 'package:theaver/services/account_manager.dart';
 import 'package:theaver/services/liquid_glass_provider.dart';
 import 'package:theaver/services/qr_image_decoder.dart';
@@ -439,6 +440,48 @@ void main() {
       // Offline device displays accurate relative time "15 мин. назад"
       expect(
         find.textContaining('15 ${ruStrings['devices_minutes_ago']}'),
+        findsOneWidget,
+      );
+      // No RefreshIndicator and no manual refresh header button
+      expect(find.byType(RefreshIndicator), findsNothing);
+      expect(find.byTooltip(ruStrings['devices_refresh']!), findsNothing);
+    });
+
+    testWidgets(
+        'tapping Link Device pushes dedicated LinkDeviceScreen instead of a bottom sheet',
+        (tester) async {
+      final now = DateTime(2026, 12, 6, 20, 0);
+      await tester.pumpWidget(
+        _wrapApp(
+          DevicesScreen(
+            initialSessions: [
+              DeviceSession(
+                id: '1',
+                deviceId: 'dev-current',
+                userId: '1',
+                deviceName: 'Desktop',
+                deviceType: DeviceType.windows,
+                os: 'Windows',
+                osVersion: '11',
+                lastActive: now,
+                isCurrent: true,
+                isOnline: true,
+              ),
+            ],
+            initialTTLDays: 180,
+            skipNetworkLoad: true,
+          ),
+          l10nMap: ruStrings,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text(ruStrings['devices_link_desktop_title']!));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LinkDeviceScreen), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('devices_link_tab_control')),
         findsOneWidget,
       );
     });
