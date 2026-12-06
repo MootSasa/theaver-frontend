@@ -477,9 +477,8 @@ class _TheavContextMenuRow<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.theav;
     final Color fg = item.isDestructive ? palette.error : palette.onSurface;
-    final Color iconColor = item.isDestructive
-        ? palette.error
-        : palette.onSurface.withValues(alpha: 0.86);
+    final Color iconColor =
+        item.isDestructive ? palette.error : palette.onSurface;
 
     return Material(
       type: MaterialType.transparency,
@@ -495,12 +494,15 @@ class _TheavContextMenuRow<T> extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (item.icon != null) ...[
-                IconTheme(
-                  data: IconThemeData(color: iconColor, size: 19),
-                  child: SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: Center(child: item.icon),
+                ColorFiltered(
+                  colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
+                  child: IconTheme(
+                    data: IconThemeData(color: iconColor, size: 19),
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: Center(child: item.icon),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 12),

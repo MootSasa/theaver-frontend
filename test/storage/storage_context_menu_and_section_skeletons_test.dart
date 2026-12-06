@@ -151,6 +151,71 @@ void main() {
     });
 
     testWidgets(
+        'showTheavContextMenu tints iconoir/SVG icons via ColorFiltered for dark & destructive contrast',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(useMaterial3: true),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () {
+                    showTheavContextMenu<String>(
+                      context: ctx,
+                      anchorPosition: const Offset(200, 200),
+                      items: const [
+                        TheavContextMenuItem(
+                          value: 'open',
+                          label: 'Открыть',
+                          icon: SizedBox(key: ValueKey('normal_icon'), width: 18, height: 18),
+                        ),
+                        TheavContextMenuItem(
+                          value: 'delete',
+                          label: 'Удалить',
+                          icon: SizedBox(key: ValueKey('danger_icon'), width: 18, height: 18),
+                          isDestructive: true,
+                        ),
+                      ],
+                    );
+                  },
+                  child: const Text('Open Dark Menu'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open Dark Menu'));
+      await tester.pumpAndSettle();
+
+      final normalFilter = tester.widget<ColorFiltered>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('normal_icon')),
+          matching: find.byType(ColorFiltered),
+        ),
+      );
+      final dangerFilter = tester.widget<ColorFiltered>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('danger_icon')),
+          matching: find.byType(ColorFiltered),
+        ),
+      );
+      final menuCtx = tester.element(find.text('Открыть'));
+      final palette = menuCtx.theav;
+      expect(
+        normalFilter.colorFilter,
+        ColorFilter.mode(palette.onSurface, BlendMode.srcIn),
+      );
+      expect(
+        dangerFilter.colorFilter,
+        ColorFilter.mode(palette.error, BlendMode.srcIn),
+      );
+    });
+
+    testWidgets(
         'CachedMediaThumbnailGrid selects on 1st mobile long-press, opens context menu on 2nd long-press, and opens immediately on desktop right-click',
         (tester) async {
       final deleted = <String>[];
