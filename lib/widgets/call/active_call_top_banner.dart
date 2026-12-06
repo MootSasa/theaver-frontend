@@ -170,7 +170,7 @@ class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
           child: DefaultTextStyle.merge(
             style: const TextStyle(decoration: TextDecoration.none),
             child: Padding(
-              padding: const EdgeInsets.only(right: 5),
+              padding: const EdgeInsets.only(right: 4),
               child: Row(
                 children: [
                   Expanded(
@@ -184,7 +184,7 @@ class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
                           widget.onRestoreCall();
                         },
                         child: Padding(
-                          padding: const EdgeInsets.only(left: 10),
+                          padding: const EdgeInsets.only(left: 12),
                           child: SizedBox(
                             height: _barHeight,
                             child: Row(
@@ -449,10 +449,10 @@ class _CompactCallBarAction extends StatelessWidget {
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
               width: 26,
-              height: 24,
+              height: 26,
               decoration: BoxDecoration(
                 color: fillColor,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(13),
               ),
               child: Icon(
                 icon,

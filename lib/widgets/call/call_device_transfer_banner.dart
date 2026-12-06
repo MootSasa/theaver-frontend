@@ -70,7 +70,7 @@ class CallDeviceTransferBanner extends StatelessWidget {
         final content = Material(
           type: MaterialType.transparency,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
             child: Row(
               children: [
                 SizedBox(
@@ -124,16 +124,16 @@ class CallDeviceTransferBanner extends StatelessWidget {
                   label: transferLabel,
                   child: Material(
                     color: tone.controlFill,
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(999),
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(9),
+                      borderRadius: BorderRadius.circular(999),
                       onTap: () async {
                         HapticFeedback.lightImpact();
                         await callProvider.transferActiveCallFromBanner();
                       },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
+                          horizontal: 12,
                           vertical: 6,
                         ),
                         child: Text(
@@ -161,7 +161,7 @@ class CallDeviceTransferBanner extends StatelessWidget {
               ? LiquidGlassLens(
                   style: glassProvider.createStyle(
                     context: context,
-                    cornerRadius: CallBannerPalette.compactRadius,
+                    cornerRadius: CallBannerPalette.transferRadius,
                     color: tone.glassTint,
                     refractionIndex: isFullGlass ? 1.09 : 1.04,
                     refractionWidth: 18.0,
@@ -177,7 +177,7 @@ class CallDeviceTransferBanner extends StatelessWidget {
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(
-                        CallBannerPalette.compactRadius,
+                        CallBannerPalette.transferRadius,
                       ),
                       border: Border.all(color: tone.border, width: 0.6),
                     ),
@@ -188,13 +188,13 @@ class CallDeviceTransferBanner extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: tone.background,
                     borderRadius: BorderRadius.circular(
-                      CallBannerPalette.compactRadius,
+                      CallBannerPalette.transferRadius,
                     ),
                     border: Border.all(color: tone.border, width: 0.5),
                   ),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(
-                      CallBannerPalette.compactRadius,
+                      CallBannerPalette.transferRadius,
                     ),
                     child: content,
                   ),

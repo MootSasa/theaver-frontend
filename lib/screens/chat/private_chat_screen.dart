@@ -2537,9 +2537,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         } else {
           _messages.insert(0, message);
         }
+        final countsAsUnread = isFromOther &&
+            message.messageType != 'system' &&
+            !message.isRead;
         if (!isFromOther) {
           _clearUnreadDividerState();
-        } else if (!isActivelyViewingBottom) {
+        } else if (countsAsUnread && !isActivelyViewingBottom) {
           _unreadCount = (_unreadCount < 0 ? 0 : _unreadCount) + 1;
           if (!_showUnreadDivider) {
             _firstUnreadMessageId = message.id;
@@ -2550,7 +2553,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       });
 
       // Only mark as read automatically if the user is actively viewing the bottom of this chat
-      if (isFromOther && isActivelyViewingBottom) {
+      if (isFromOther &&
+          message.messageType != 'system' &&
+          !message.isRead &&
+          isActivelyViewingBottom) {
         _onMessageVisible(message.id);
       }
     }

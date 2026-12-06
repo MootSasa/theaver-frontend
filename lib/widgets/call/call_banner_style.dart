@@ -31,8 +31,9 @@ class CallBannerPalette {
     required this.dangerFill,
   });
 
-  static const double compactRadius = 13.0;
-  static const double dockRadius = 14.0;
+  static const double compactRadius = 17.0;
+  static const double transferRadius = 22.0;
+  static const double dockRadius = 23.0;
 
   static CallBannerPalette resolve({
     required bool isDark,

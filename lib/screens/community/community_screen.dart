@@ -1767,7 +1767,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
             behavior: HitTestBehavior.opaque,
             onTap: handleOpenVoice,
             child: Padding(
-              padding: const EdgeInsets.only(left: 10),
+              padding: const EdgeInsets.only(left: 13),
               child: Row(
                 children: [
                   SizedBox(
@@ -2036,7 +2036,7 @@ class _DockIconBtn extends StatelessWidget {
             height: 28,
             decoration: BoxDecoration(
               color: fillColor,
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(14),
             ),
             child: Center(child: icon),
           ),

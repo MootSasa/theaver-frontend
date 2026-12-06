@@ -4147,6 +4147,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           _typingUserId = null;
           _typingUserName = null;
         }
+        final countsAsUnread = isFromOther &&
+            !_isGuestViewer &&
+            message.messageType != 'system' &&
+            !message.isRead;
         if (_isDetachedHistoryWindow) {
           final backupIdx = _detachedLatestBackup.indexWhere((m) =>
               m.id == message.id ||
@@ -4173,7 +4177,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           } else {
             _detachedLatestBackup.insert(0, message);
           }
-          if (isFromOther && !_isGuestViewer) {
+          if (countsAsUnread) {
             _unreadCount = (_unreadCount < 0 ? 0 : _unreadCount) + 1;
             if (!_showUnreadDivider) {
               _firstUnreadMessageId = message.id;
@@ -4182,7 +4186,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           }
         } else {
           _messages.insert(0, message);
-          if (isFromOther && !isActivelyViewingBottom && !_isGuestViewer) {
+          if (countsAsUnread && !isActivelyViewingBottom) {
             _unreadCount = (_unreadCount < 0 ? 0 : _unreadCount) + 1;
             if (!_showUnreadDivider) {
               _firstUnreadMessageId = message.id;
@@ -4192,7 +4196,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           _updateFeedItems();
         }
       });
-      if (isFromOther && isActivelyViewingBottom) {
+      if (isFromOther &&
+          message.messageType != 'system' &&
+          !message.isRead &&
+          isActivelyViewingBottom) {
         _onMessageVisible(message.id);
       }
     }
