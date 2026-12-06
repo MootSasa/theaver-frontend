@@ -524,9 +524,14 @@ class _SettingsScreenState extends State<SettingsScreen>
           // Bots and Mini Apps Hub
           ListTile(
             leading: iconoir.AppWindow(width: 22, height: 22, color: accent),
-            title: const Text('Боты и Mini Apps'),
+            title: Text(
+              l10n.trOr('settings_bots_mini_apps', 'Боты и Mini Apps'),
+            ),
             subtitle: Text(
-              '@BotMother, мини-приложения и inline-боты',
+              l10n.trOr(
+                'settings_bots_mini_apps_subtitle',
+                '@BotMother, мини-приложения и inline-боты',
+              ),
               style: TextStyle(fontSize: 12, color: Colors.grey[600]),
             ),
             onTap: () {
@@ -568,7 +573,16 @@ class _SettingsScreenState extends State<SettingsScreen>
             subtitle: Text(
               powerSaving.isActive
                   ? l10n.translate('settings_status_enabled')
-                  : l10n.translate('settings_status_off'),
+                  : (powerSaving.settings.mode == PowerSavingMode.auto
+                      ? l10n.trOr(
+                          'power_saving_status_below',
+                          'Ниже {percent}%',
+                          {
+                            'percent':
+                                powerSaving.settings.batteryThreshold.toString(),
+                          },
+                        )
+                      : l10n.translate('settings_status_off')),
               style: TextStyle(fontSize: 12, color: Colors.grey[600]),
             ),
             onTap: () {

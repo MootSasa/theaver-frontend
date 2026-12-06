@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
+import '../../l10n/app_localizations.dart';
 import '../../services/bot_service.dart';
 import '../../services/chat_service.dart';
 import '../../services/glass_toast_service.dart';
@@ -15,17 +18,41 @@ import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 import '../chat/private_chat_screen.dart';
 
-/// Hub screen for discovering and managing Bots, Inline Mode (`@bot`), and Mini Apps.
+/// Clean catalog hub for discovering Bots, Inline Mode (`@bot`), and Mini Apps.
 ///
-/// Accessible directly from Settings (`Боты и Mini Apps`) and settings search.
+/// Bot creation and configuration are delegated directly to `@BotMother` and its
+/// interactive **Bot Studio** Mini App (`@BotMother/studio`).
 class BotsAndMiniAppsScreen extends StatefulWidget {
-  const BotsAndMiniAppsScreen({super.key});
+  /// Optional pre-seeded directory bots for widget tests.
+  final List<BotInfo>? initialDirectory;
+
+  /// Optional pre-seeded owned bots for widget tests.
+  final List<BotInfo>? initialMyBots;
+
+  /// Skips network fetching when `true` (used in widget tests).
+  final bool skipLoad;
+
+  /// Optional hook invoked when opening Bot Studio (used in widget tests).
+  final VoidCallback? onLaunchStudioOverride;
+
+  /// Optional hook invoked when opening a bot chat (used in widget tests).
+  final ValueChanged<BotInfo>? onOpenBotChatOverride;
+
+  const BotsAndMiniAppsScreen({
+    super.key,
+    this.initialDirectory,
+    this.initialMyBots,
+    this.skipLoad = false,
+    this.onLaunchStudioOverride,
+    this.onOpenBotChatOverride,
+  });
 
   @override
   State<BotsAndMiniAppsScreen> createState() => _BotsAndMiniAppsScreenState();
 }
 
-class _BotsAndMiniAppsScreenState extends State<BotsAndMiniAppsScreen> {
+class _BotsAndMiniAppsScreenState extends State<BotsAndMiniAppsScreen>
+    with WidgetsBindingObserver {
   bool _isLoading = true;
   bool _isOpeningChat = false;
   List<BotInfo> _directory = const [];
@@ -34,11 +61,40 @@ class _BotsAndMiniAppsScreenState extends State<BotsAndMiniAppsScreen> {
   @override
   void initState() {
     super.initState();
-    _loadData();
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.initialDirectory != null) {
+      _directory = List<BotInfo>.from(widget.initialDirectory!);
+    }
+    if (widget.initialMyBots != null) {
+      _myBots = List<BotInfo>.from(widget.initialMyBots!);
+    }
+    if (widget.skipLoad) {
+      _isLoading = false;
+    } else {
+      unawaited(_loadData(showSkeleton: _directory.isEmpty && _myBots.isEmpty));
+    }
   }
 
-  Future<void> _loadData({bool forceRefresh = true}) async {
-    if (mounted) setState(() => _isLoading = true);
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !widget.skipLoad) {
+      unawaited(_loadData(showSkeleton: false));
+    }
+  }
+
+  Future<void> _loadData({
+    bool forceRefresh = true,
+    bool showSkeleton = true,
+  }) async {
+    if (showSkeleton && mounted) {
+      setState(() => _isLoading = true);
+    }
     try {
       final results = await Future.wait([
         BotService.getBotsDirectory(forceRefresh: forceRefresh),
@@ -82,6 +138,11 @@ class _BotsAndMiniAppsScreenState extends State<BotsAndMiniAppsScreen> {
   }
 
   Future<void> _openBotChat(BotInfo bot) async {
+    if (widget.onOpenBotChatOverride != null) {
+      HapticUtils.tap();
+      widget.onOpenBotChatOverride!(bot);
+      return;
+    }
     if (_isOpeningChat || bot.userId.isEmpty) return;
     HapticUtils.tap();
     setState(() => _isOpeningChat = true);
@@ -117,10 +178,17 @@ class _BotsAndMiniAppsScreenState extends State<BotsAndMiniAppsScreen> {
             ),
           ),
         );
+        if (mounted && !widget.skipLoad) {
+          unawaited(_loadData(showSkeleton: false));
+        }
       } else {
         GlassToastService().showError(
           context,
-          res['message']?.toString() ?? 'Не удалось открыть чат с ботом',
+          res['message']?.toString() ??
+              context.l10n.trOr(
+                'bots_open_chat_error',
+                'Не удалось открыть чат с ботом',
+              ),
         );
       }
     } finally {
@@ -147,702 +215,454 @@ class _BotsAndMiniAppsScreenState extends State<BotsAndMiniAppsScreen> {
       mode: mode,
       buttonText: bot.menuButton.text,
     );
+    if (mounted && !widget.skipLoad) {
+      unawaited(_loadData(showSkeleton: false));
+    }
   }
 
-  Future<void> _showCreateBotSheet() async {
-    final nameCtrl = TextEditingController();
-    final unameCtrl = TextEditingController();
-    final descCtrl = TextEditingController();
-    bool submitting = false;
+  /// Opens `@BotMother/studio` Mini App (preferred) or falls back to `@BotMother` chat.
+  Future<void> _openBotStudioOrMother() async {
+    if (widget.onLaunchStudioOverride != null) {
+      HapticUtils.tap();
+      widget.onLaunchStudioOverride!();
+      return;
+    }
+    final mother = _botMother;
+    if (mother == null) {
+      final resolved = await BotService.resolveBotByUsername('BotMother');
+      if (!mounted) return;
+      if (resolved == null) {
+        GlassToastService().showError(
+          context,
+          context.l10n.trOr(
+            'bots_open_chat_error',
+            'Не удалось открыть чат с ботом',
+          ),
+        );
+        return;
+      }
+      if (resolved.hasAnyWebApp) {
+        await _launchBotMiniApp(resolved, shortName: 'studio', mode: 'menu');
+      } else {
+        await _openBotChat(resolved);
+      }
+      return;
+    }
 
-    await showTheavModalSheet<void>(
-      context: context,
-      title: 'Новый бот',
-      showCloseButton: true,
-      builder: (sheetCtx) => StatefulBuilder(
-        builder: (sheetCtx, setSheetState) {
-          final palette = sheetCtx.theav;
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Отображаемое имя',
-                  hintText: 'Например: Погодный Помощник',
-                  filled: true,
-                  fillColor: palette.surface,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: unameCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Username (оканчивается на bot)',
-                  hintText: 'weather_helper_bot',
-                  prefixText: '@',
-                  filled: true,
-                  fillColor: palette.surface,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: descCtrl,
-                maxLines: 2,
-                decoration: InputDecoration(
-                  labelText: 'Описание (необязательно)',
-                  filled: true,
-                  fillColor: palette.surface,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TheavFloatingPillButton(
-                label: submitting ? 'Создание...' : 'Создать бота',
-                isPrimary: true,
-                enabled: !submitting,
-                onTap: () async {
-                  final name = nameCtrl.text.trim();
-                  final uname = unameCtrl.text.trim();
-                  if (name.isEmpty || uname.isEmpty) {
-                    GlassToastService().show(
-                      sheetCtx,
-                      'Укажите имя и @username бота',
-                    );
-                    return;
-                  }
-                  setSheetState(() => submitting = true);
-                  final res = await BotService.createBot(
-                    displayName: name,
-                    username: uname,
-                    description: descCtrl.text,
-                    aboutText: descCtrl.text,
-                  );
-                  if (!sheetCtx.mounted) return;
-                  if (res['success'] == true) {
-                    Navigator.pop(sheetCtx);
-                    if (mounted) {
-                      GlassToastService().show(
-                        context,
-                        'Бот @${uname.replaceFirst(RegExp(r'^@+'), '')} создан',
-                        icon: Icons.check,
-                      );
-                    }
-                    await _loadData(forceRefresh: true);
-                  } else {
-                    setSheetState(() => submitting = false);
-                    GlassToastService().showError(
-                      sheetCtx,
-                      res['message']?.toString() ?? 'Ошибка создания бота',
-                    );
-                  }
-                },
-              ),
-            ],
-          );
-        },
+    if (mother.hasAnyWebApp) {
+      await _launchBotMiniApp(mother, shortName: 'studio', mode: 'menu');
+    } else {
+      await _openBotChat(mother);
+    }
+  }
+
+  Future<void> _showBotContextMenu(
+    BuildContext context,
+    BotInfo bot,
+    Offset anchor, {
+    required bool isOwned,
+  }) async {
+    final l10n = context.l10n;
+    HapticUtils.selection();
+    final items = <TheavContextMenuItem<String>>[
+      TheavContextMenuItem<String>(
+        value: 'chat',
+        label: l10n.trOr('bots_action_open_chat', 'Открыть чат'),
+        icon: const iconoir.ChatBubble(width: 19, height: 19),
       ),
-    );
+      if (bot.hasAnyWebApp)
+        TheavContextMenuItem<String>(
+          value: 'app',
+          label: l10n.trOr('bots_action_launch_app', 'Запустить Mini App'),
+          icon: const iconoir.AppWindow(width: 19, height: 19),
+        ),
+      if (isOwned)
+        TheavContextMenuItem<String>(
+          value: 'studio',
+          label: l10n.trOr('bots_action_manage_studio', 'Настроить в Bot Studio'),
+          icon: const iconoir.Settings(width: 19, height: 19),
+        ),
+      if (isOwned && bot.token != null && bot.token!.isNotEmpty)
+        TheavContextMenuItem<String>(
+          value: 'copy_token',
+          label: l10n.trOr('bots_action_copy_token', 'Скопировать Bot Token'),
+          icon: const iconoir.Key(width: 19, height: 19),
+          dividerBefore: true,
+        ),
+    ];
 
-    nameCtrl.dispose();
-    unameCtrl.dispose();
-    descCtrl.dispose();
+    final action = await showTheavContextMenu<String>(
+      context: context,
+      anchorPosition: anchor,
+      headerTitle: bot.displayName.isNotEmpty
+          ? bot.displayName
+          : '@${bot.username ?? 'bot'}',
+      headerSubtitle:
+          bot.username != null && bot.username!.isNotEmpty ? '@${bot.username}' : null,
+      items: items,
+    );
+    if (!mounted || action == null) return;
+
+    switch (action) {
+      case 'chat':
+        await _openBotChat(bot);
+      case 'app':
+        await _launchBotMiniApp(bot);
+      case 'studio':
+        await _openBotStudioOrMother();
+      case 'copy_token':
+        if (bot.token != null && bot.token!.isNotEmpty) {
+          await Clipboard.setData(ClipboardData(text: bot.token!));
+          if (!mounted) return;
+          GlassToastService().show(
+            this.context,
+            l10n.trOr('bots_token_copied', 'Токен скопирован'),
+            icon: Icons.check,
+          );
+        }
+    }
   }
 
-  Future<void> _showManageBotSheet(BotInfo bot) async {
-    bool supportsInline = bot.supportsInlineQueries;
-    final placeholderCtrl =
-        TextEditingController(text: bot.inlinePlaceholder ?? '');
-    final mainAppUrlCtrl = TextEditingController(text: bot.mainAppUrl);
-    final menuBtnTextCtrl = TextEditingController(
-      text: bot.menuButton.text.isNotEmpty ? bot.menuButton.text : 'Открыть',
-    );
-    final menuBtnUrlCtrl = TextEditingController(
-      text: bot.menuButton.webAppUrl ?? bot.mainAppUrl,
-    );
-    final newAppShortCtrl = TextEditingController();
-    final newAppTitleCtrl = TextEditingController();
-    final newAppUrlCtrl = TextEditingController();
-    List<BotWebAppInfo> apps = List<BotWebAppInfo>.from(bot.webApps);
-    bool saving = false;
-
-    await showTheavModalSheet<void>(
-      context: context,
-      title: '@${bot.username ?? bot.displayName}',
-      showCloseButton: true,
-      builder: (sheetCtx) => StatefulBuilder(
-        builder: (sheetCtx, setSheetState) {
-          final palette = sheetCtx.theav;
-          return SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (bot.token != null && bot.token!.isNotEmpty)
-                  TheavInsetGroup(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    header: 'API-токен и чат',
-                    children: [
-                      TheavListRow(
-                        leading: iconoir.Key(
-                          width: 20,
-                          height: 20,
-                          color: palette.primary,
-                        ),
-                        title: 'Скопировать Bot Token',
-                        subtitle: bot.token,
-                        onTap: () {
-                          Clipboard.setData(ClipboardData(text: bot.token!));
-                          GlassToastService().show(
-                            sheetCtx,
-                            'Токен скопирован',
-                            icon: Icons.check,
-                          );
-                        },
-                      ),
-                      TheavListRow(
-                        leading: iconoir.ChatBubble(
-                          width: 20,
-                          height: 20,
-                          color: palette.primary,
-                        ),
-                        title: 'Открыть чат с ботом',
-                        showChevron: true,
-                        onTap: () {
-                          Navigator.pop(sheetCtx);
-                          _openBotChat(bot);
-                        },
-                      ),
-                    ],
-                  ),
-                TheavInsetGroup(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  header: 'Inline и Mini App',
-                  children: [
-                    TheavListRow(
-                      leading: iconoir.Spark(
-                        width: 20,
-                        height: 20,
-                        color: palette.primary,
-                      ),
-                      title: 'Inline-режим (@${bot.username ?? 'bot'} ...)',
-                      trailing: TheavSwitch(
-                        value: supportsInline,
-                        onChanged: (v) =>
-                            setSheetState(() => supportsInline = v),
-                      ),
-                    ),
-                  ],
-                ),
-                TextField(
-                  controller: placeholderCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'Inline-подсказка (placeholder)',
-                    filled: true,
-                    fillColor: palette.surface,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: mainAppUrlCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'URL главного Mini App (https://...)',
-                    hintText: 'https://api.theaver.app/api/miniapps/studio',
-                    filled: true,
-                    fillColor: palette.surface,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 2,
-                      child: TextField(
-                        controller: menuBtnTextCtrl,
-                        decoration: InputDecoration(
-                          labelText: 'Кнопка меню',
-                          filled: true,
-                          fillColor: palette.surface,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      flex: 3,
-                      child: TextField(
-                        controller: menuBtnUrlCtrl,
-                        decoration: InputDecoration(
-                          labelText: 'URL кнопки меню',
-                          hintText: 'https://...',
-                          filled: true,
-                          fillColor: palette.surface,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TheavFloatingPillButton(
-                        label: saving ? 'Сохранение...' : 'Сохранить',
-                        isPrimary: true,
-                        enabled: !saving,
-                        onTap: () async {
-                          setSheetState(() => saving = true);
-                          final mbUrl = menuBtnUrlCtrl.text.trim();
-                          final mbPayload = mbUrl.isNotEmpty
-                              ? {
-                                  'type': 'web_app',
-                                  'text': menuBtnTextCtrl.text.trim().isNotEmpty
-                                      ? menuBtnTextCtrl.text.trim()
-                                      : 'Открыть',
-                                  'web_app': {'url': mbUrl},
-                                }
-                              : {'type': 'default'};
-                          final res = await BotService.updateBot(bot.userId, {
-                            'supports_inline_queries': supportsInline,
-                            'inline_placeholder': placeholderCtrl.text.trim(),
-                            'main_app_url': mainAppUrlCtrl.text.trim(),
-                            'has_main_web_app':
-                                mainAppUrlCtrl.text.trim().isNotEmpty,
-                            'menu_button': mbPayload,
-                          });
-                          if (!sheetCtx.mounted) return;
-                          setSheetState(() => saving = false);
-                          if (res['success'] == true) {
-                            GlassToastService().show(
-                              sheetCtx,
-                              'Настройки сохранены',
-                              icon: Icons.check,
-                            );
-                            await _loadData(forceRefresh: true);
-                          } else {
-                            GlassToastService().showError(
-                              sheetCtx,
-                              res['message']?.toString() ??
-                                  'Ошибка сохранения',
-                            );
-                          }
-                        },
-                      ),
-                    ),
-                    if (mainAppUrlCtrl.text.trim().isNotEmpty ||
-                        menuBtnUrlCtrl.text.trim().isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      TheavFloatingPillButton(
-                        label: 'Запустить',
-                        icon: const iconoir.AppWindow(width: 17, height: 17),
-                        onTap: () {
-                          final url = menuBtnUrlCtrl.text.trim().isNotEmpty
-                              ? menuBtnUrlCtrl.text.trim()
-                              : mainAppUrlCtrl.text.trim();
-                          Navigator.pop(sheetCtx);
-                          _launchBotMiniApp(bot, url: url, mode: 'main');
-                        },
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 16),
-                if (apps.isNotEmpty)
-                  TheavInsetGroup(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    header: 'Именованные Mini Apps',
-                    children: [
-                      for (final app in apps)
-                        TheavListRow(
-                          leading: iconoir.AppWindow(
-                            width: 20,
-                            height: 20,
-                            color: palette.primary,
-                          ),
-                          title: app.title.isNotEmpty
-                              ? app.title
-                              : app.shortName,
-                          subtitle: app.url,
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: 'Открыть',
-                                icon: iconoir.OpenNewWindow(
-                                  width: 18,
-                                  height: 18,
-                                  color: palette.primary,
-                                ),
-                                onPressed: () {
-                                  Navigator.pop(sheetCtx);
-                                  _launchBotMiniApp(
-                                    bot,
-                                    url: app.url,
-                                    shortName: app.shortName,
-                                    mode: 'app',
-                                  );
-                                },
-                              ),
-                              IconButton(
-                                tooltip: 'Удалить',
-                                icon: iconoir.Trash(
-                                  width: 18,
-                                  height: 18,
-                                  color: palette.error,
-                                ),
-                                onPressed: () async {
-                                  final r = await BotService.deleteBotWebApp(
-                                    botId: bot.userId,
-                                    shortName: app.shortName,
-                                  );
-                                  if (sheetCtx.mounted && r['success'] == true) {
-                                    setSheetState(() {
-                                      apps.removeWhere(
-                                        (a) => a.shortName == app.shortName,
-                                      );
-                                    });
-                                    await _loadData(forceRefresh: true);
-                                  }
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                Text(
-                  'Добавить Mini App (short_name)',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: palette.primary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: newAppShortCtrl,
-                        decoration: InputDecoration(
-                          labelText: 'short_name',
-                          hintText: 'shop',
-                          filled: true,
-                          fillColor: palette.surface,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: newAppTitleCtrl,
-                        decoration: InputDecoration(
-                          labelText: 'Название',
-                          hintText: 'Магазин',
-                          filled: true,
-                          fillColor: palette.surface,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: newAppUrlCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'URL Mini App',
-                    hintText: 'https://api.theaver.app/api/miniapps/studio',
-                    filled: true,
-                    fillColor: palette.surface,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TheavFloatingPillButton(
-                  label: 'Добавить Mini App',
-                  icon: const iconoir.Plus(width: 18, height: 18),
-                  onTap: () async {
-                    final sn = newAppShortCtrl.text.trim();
-                    final url = newAppUrlCtrl.text.trim();
-                    final title = newAppTitleCtrl.text.trim().isNotEmpty
-                        ? newAppTitleCtrl.text.trim()
-                        : sn;
-                    if (sn.length < 3 || url.isEmpty) {
-                      GlassToastService().show(
-                        sheetCtx,
-                        'Укажите short_name (от 3 символов) и URL',
-                      );
-                      return;
-                    }
-                    final res = await BotService.upsertBotWebApp(
-                      botId: bot.userId,
-                      shortName: sn,
-                      title: title,
-                      url: url,
-                    );
-                    if (!sheetCtx.mounted) return;
-                    if (res['success'] == true) {
-                      newAppShortCtrl.clear();
-                      newAppTitleCtrl.clear();
-                      newAppUrlCtrl.clear();
-                      setSheetState(() {
-                        apps.add(BotWebAppInfo(
-                          shortName: sn,
-                          title: title,
-                          url: url,
-                        ));
-                      });
-                      GlassToastService().show(
-                        sheetCtx,
-                        'Mini App добавлено',
-                        icon: Icons.check,
-                      );
-                      await _loadData(forceRefresh: true);
-                    } else {
-                      GlassToastService().showError(
-                        sheetCtx,
-                        res['message']?.toString() ?? 'Не удалось добавить',
-                      );
-                    }
-                  },
-                ),
-              ],
+  Widget _buildHeroHeader(BuildContext context, AppLocalizations l10n) {
+    final palette = context.theav;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 6, 24, 14),
+      child: Column(
+        children: [
+          Container(
+            width: 54,
+            height: 54,
+            decoration: BoxDecoration(
+              color: palette.primary.withValues(alpha: isDark ? 0.18 : 0.12),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: palette.primary.withValues(alpha: 0.25),
+                width: 1.0,
+              ),
             ),
-          );
-        },
+            alignment: Alignment.center,
+            child: iconoir.AppWindow(
+              width: 26,
+              height: 26,
+              color: palette.primary,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            l10n.trOr(
+              'bots_hero_description',
+              'Управляйте мини-приложениями, запускайте inline-ботов через @ и создавайте собственных ботов в Bot Studio.',
+            ),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: palette.subtext,
+              fontSize: 13.5,
+              height: 1.4,
+            ),
+          ),
+        ],
       ),
     );
+  }
 
-    placeholderCtrl.dispose();
-    mainAppUrlCtrl.dispose();
-    menuBtnTextCtrl.dispose();
-    menuBtnUrlCtrl.dispose();
-    newAppShortCtrl.dispose();
-    newAppTitleCtrl.dispose();
-    newAppUrlCtrl.dispose();
+  Widget _buildSkeletonBody(BuildContext context, double topClearance) {
+    return SkeletonScope(
+      active: true,
+      child: ListView(
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
+        padding: EdgeInsets.only(
+          top: topClearance,
+          bottom: MediaQuery.paddingOf(context).bottom + 36,
+        ),
+        children: const [
+          SizedBox(height: 8),
+          TheavSkeleton(
+            loading: true,
+            showDelay: Duration.zero,
+            skeleton: TheavSettingsGroupSkeleton(
+              itemCount: 2,
+              headerWidth: 120,
+              showSubtitle: true,
+              showTrailingValue: false,
+            ),
+            child: SizedBox.shrink(),
+          ),
+          SizedBox(height: 12),
+          TheavSkeleton(
+            loading: true,
+            showDelay: Duration.zero,
+            skeleton: TheavSettingsGroupSkeleton(
+              itemCount: 3,
+              headerWidth: 100,
+              showSubtitle: true,
+              showTrailingValue: false,
+            ),
+            child: SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final palette = context.theav;
     final mother = _botMother;
     final walt = _waltBot;
     final directoryBots = _featuredAppsAndInlineBots;
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 4;
+    final showSkeleton = _isLoading && _directory.isEmpty && _myBots.isEmpty;
 
     return SettingsFloatingScaffold(
-      title: 'Боты и Mini Apps',
-      padBodyTop: true,
+      title: l10n.trOr('settings_bots_mini_apps', 'Боты и Mini Apps'),
       actions: [
         SettingsHeaderAction(
-          tooltip: 'Создать бота',
+          tooltip: l10n.trOr('bots_create_bot', 'Создать бота'),
           icon: iconoir.Plus(
             width: 22,
             height: 22,
             color: SettingsFloatingHeader.foregroundColorOf(context),
           ),
-          onTap: _showCreateBotSheet,
+          onTap: _openBotStudioOrMother,
         ),
       ],
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: () => _loadData(forceRefresh: true),
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(
-                  parent: ClampingScrollPhysics(),
+      body: showSkeleton
+          ? _buildSkeletonBody(context, topClearance)
+          : ListView(
+              physics: TheavScrollBehavior.settingsPhysicsOf(context),
+              padding: EdgeInsets.only(
+                top: topClearance,
+                bottom: MediaQuery.paddingOf(context).bottom + 36,
+              ),
+              children: [
+                _buildHeroHeader(context, l10n),
+
+                // 1. System BotMother & Bot Studio
+                TheavInsetGroup(
+                  header: l10n.trOr('bots_section_system', 'Системная студия'),
+                  footer: l10n.trOr(
+                    'bots_directory_footer',
+                    'Введите @BotMother в начале сообщения в любом чате, чтобы протестировать Inline-режим и запуск Mini Apps.',
+                  ),
+                  children: [
+                    TheavListRow(
+                      key: const ValueKey('bots_row_botmother'),
+                      leading: iconoir.ChatBubble(
+                        width: 22,
+                        height: 22,
+                        color: palette.primary,
+                      ),
+                      title: '@BotMother',
+                      subtitle: l10n.trOr(
+                        'bots_botmother_desc',
+                        'Создание ботов, настройка команд, Webhook и Mini Apps',
+                      ),
+                      showChevron: true,
+                      onTap: mother != null
+                          ? () => _openBotChat(mother)
+                          : _openBotStudioOrMother,
+                    ),
+                    TheavListRow(
+                      key: const ValueKey('bots_row_studio'),
+                      leading: iconoir.AppWindow(
+                        width: 22,
+                        height: 22,
+                        color: palette.primary,
+                      ),
+                      title: l10n.trOr('bots_studio_title', 'Bot Studio'),
+                      subtitle: l10n.trOr(
+                        'bots_studio_desc',
+                        'Интерактивная студия управления ботами (@BotMother/studio)',
+                      ),
+                      trailing: TheavFloatingPillButton(
+                        label: l10n.trOr('bots_open_action', 'Открыть'),
+                        height: 32,
+                        isPrimary: true,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        onTap: _openBotStudioOrMother,
+                      ),
+                      onTap: _openBotStudioOrMother,
+                    ),
+                  ],
                 ),
-                padding: EdgeInsets.only(
-                  top: SettingsFloatingHeader.topClearanceOf(context) + 6,
-                  bottom: 36,
-                ),
-                children: [
+
+                // 2. Official Walt Wallet
+                if (walt != null)
                   TheavInsetGroup(
-                    header: 'Системная студия',
-                    footer:
-                        'Введите @BotMother в начале сообщения в любом чате, чтобы протестировать Inline-режим и запуск Mini Apps.',
+                    header: l10n.trOr(
+                      'bots_section_wallet',
+                      'Кошелёк и Theav (THV)',
+                    ),
+                    footer: l10n.trOr(
+                      'bots_wallet_footer',
+                      'Официальный мультивалютный кошелёк @walt: внутренняя валюта Theav (THV), криптоактивы, переводы и чеки.',
+                    ),
                     children: [
                       TheavListRow(
-                        leading: iconoir.ChatBubble(
+                        key: const ValueKey('bots_row_walt'),
+                        leading: iconoir.Wallet(
                           width: 22,
                           height: 22,
                           color: palette.primary,
                         ),
-                        title: '@BotMother',
-                        subtitle:
-                            'Создание ботов, настройка команд, Webhook и Mini Apps',
+                        title: '@walt',
+                        subtitle: l10n.trOr(
+                          'bots_walt_desc',
+                          'Чат с ботом кошелька, чеки и уведомления',
+                        ),
                         showChevron: true,
-                        onTap: mother != null
-                            ? () => _openBotChat(mother)
-                            : null,
+                        onTap: () => _openBotChat(walt),
                       ),
-                      if (mother != null && mother.hasAnyWebApp)
-                        TheavListRow(
-                          leading: iconoir.AppWindow(
-                            width: 22,
-                            height: 22,
-                            color: palette.primary,
-                          ),
-                          title: 'Bot Studio (Mini App)',
-                          subtitle:
-                              'Открыть интерактивное Mini App (@BotMother/studio)',
-                          trailing: TheavFloatingPillButton(
-                            label: 'Открыть',
-                            height: 32,
-                            isPrimary: true,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            onTap: () => _launchBotMiniApp(
-                              mother,
-                              shortName: 'studio',
-                              mode: 'menu',
-                            ),
-                          ),
-                          onTap: () => _launchBotMiniApp(
-                            mother,
-                            shortName: 'studio',
-                            mode: 'menu',
-                          ),
+                      TheavListRow(
+                        key: const ValueKey('bots_row_walt_app'),
+                        leading: ThvCrystalIcon(
+                          size: 22,
+                          color: palette.primary,
                         ),
-                    ],
-                  ),
-                  if (walt != null)
-                    TheavInsetGroup(
-                      header: 'Кошелёк и Theav (THV)',
-                      footer:
-                          'Официальный мультивалютный кошелёк @walt: внутренняя валюта Theav (THV), криптоактивы USDT/TON/BTC/ETH, переводы и чеки.',
-                      children: [
-                        TheavListRow(
-                          leading: Icon(
-                            Icons.account_balance_wallet_outlined,
-                            size: 22,
-                            color: palette.primary,
-                          ),
-                          title: '@walt',
-                          subtitle: 'Чат с ботом кошелька, чеки и уведомления',
-                          showChevron: true,
-                          onTap: () => _openBotChat(walt),
+                        title: l10n.trOr(
+                          'bots_walt_app_title',
+                          'Walt Кошелёк',
                         ),
-                        TheavListRow(
-                          leading: ThvCrystalIcon(
-                            size: 22,
-                            color: palette.primary,
-                          ),
-                          title: 'Walt Кошелёк (Mini App)',
-                          subtitle: 'Балансы THV и криптоактивов, переводы и обмен',
-                          trailing: TheavFloatingPillButton(
-                            label: 'Открыть',
-                            height: 32,
-                            isPrimary: true,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            onTap: () => _launchBotMiniApp(
-                              walt,
-                              shortName: 'wallet',
-                              mode: 'menu',
-                            ),
-                          ),
+                        subtitle: l10n.trOr(
+                          'bots_walt_app_desc',
+                          'Балансы THV и криптоактивов, переводы и обмен',
+                        ),
+                        trailing: TheavFloatingPillButton(
+                          label: l10n.trOr('bots_open_action', 'Открыть'),
+                          height: 32,
+                          isPrimary: true,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
                           onTap: () => _launchBotMiniApp(
                             walt,
                             shortName: 'wallet',
                             mode: 'menu',
                           ),
                         ),
-                      ],
-                    ),
-                  if (directoryBots.isNotEmpty)
-                    TheavInsetGroup(
-                      header: 'Mini Apps и Inline-боты',
-                      children: [
-                        for (final bot in directoryBots)
-                          TheavListRow(
-                            leading: _botAvatar(bot, palette),
-                            title: bot.displayName.isNotEmpty
-                                ? bot.displayName
-                                : '@${bot.username ?? 'bot'}',
-                            subtitle: _buildBotSubtitle(bot),
-                            trailing: bot.hasAnyWebApp
-                                ? TheavFloatingPillButton(
-                                    label: 'Открыть',
-                                    height: 32,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                    onTap: () => _launchBotMiniApp(bot),
-                                  )
-                                : null,
-                            showChevron: !bot.hasAnyWebApp,
-                            onTap: () => _openBotChat(bot),
-                          ),
-                      ],
-                    ),
-                  TheavInsetGroup(
-                    header: 'Мои боты',
-                    children: [
-                      if (_myBots.isEmpty)
-                        TheavListRow(
-                          leading: iconoir.PlusCircle(
-                            width: 22,
-                            height: 22,
-                            color: palette.primary,
-                          ),
-                          title: 'Создать первого бота',
-                          subtitle:
-                              'Настроить Mini App, меню команд и Inline-режим без кода',
-                          showChevron: true,
-                          onTap: _showCreateBotSheet,
-                        )
-                      else ...[
-                        for (final bot in _myBots)
-                          TheavListRow(
-                            leading: _botAvatar(bot, palette),
-                            title: bot.displayName.isNotEmpty
-                                ? bot.displayName
-                                : '@${bot.username ?? 'bot'}',
-                            subtitle: _buildBotSubtitle(bot),
-                            showChevron: true,
-                            onTap: () => _showManageBotSheet(bot),
-                          ),
-                        TheavListRow(
-                          leading: iconoir.Plus(
-                            width: 22,
-                            height: 22,
-                            color: palette.primary,
-                          ),
-                          title: 'Создать нового бота',
-                          showChevron: true,
-                          onTap: _showCreateBotSheet,
+                        onTap: () => _launchBotMiniApp(
+                          walt,
+                          shortName: 'wallet',
+                          mode: 'menu',
                         ),
-                      ],
+                      ),
                     ],
                   ),
-                ],
-              ),
+
+                // 3. Featured Directory Mini Apps & Inline Bots
+                if (directoryBots.isNotEmpty)
+                  TheavInsetGroup(
+                    header: l10n.trOr(
+                      'bots_section_directory',
+                      'Mini Apps и Inline-боты',
+                    ),
+                    children: [
+                      for (final bot in directoryBots)
+                        TheavListRow(
+                          key: ValueKey('bots_dir_${bot.userId}'),
+                          leading: _botAvatar(bot, palette),
+                          title: bot.displayName.isNotEmpty
+                              ? bot.displayName
+                              : '@${bot.username ?? 'bot'}',
+                          subtitle: _buildBotSubtitle(bot),
+                          trailing: bot.hasAnyWebApp
+                              ? TheavFloatingPillButton(
+                                  label:
+                                      l10n.trOr('bots_open_action', 'Открыть'),
+                                  height: 32,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  onTap: () => _launchBotMiniApp(bot),
+                                )
+                              : null,
+                          showChevron: !bot.hasAnyWebApp,
+                          onTap: () => _openBotChat(bot),
+                          onLongPressStart: (details) => _showBotContextMenu(
+                            context,
+                            bot,
+                            details.globalPosition,
+                            isOwned: false,
+                          ),
+                          onSecondaryTapUp: (details) => _showBotContextMenu(
+                            context,
+                            bot,
+                            details.globalPosition,
+                            isOwned: false,
+                          ),
+                        ),
+                    ],
+                  ),
+
+                // 4. User's Owned Bots (managed in Bot Studio / @BotMother)
+                TheavInsetGroup(
+                  header: l10n.trOr('bots_section_my_bots', 'Мои боты'),
+                  children: [
+                    if (_myBots.isEmpty)
+                      TheavListRow(
+                        key: const ValueKey('bots_create_first_row'),
+                        leading: iconoir.PlusCircle(
+                          width: 22,
+                          height: 22,
+                          color: palette.primary,
+                        ),
+                        title: l10n.trOr(
+                          'bots_create_first_bot',
+                          'Создать первого бота',
+                        ),
+                        subtitle: l10n.trOr(
+                          'bots_create_first_bot_desc',
+                          'Настройте Mini App, команды и Inline-режим в Bot Studio',
+                        ),
+                        showChevron: true,
+                        onTap: _openBotStudioOrMother,
+                      )
+                    else ...[
+                      for (final bot in _myBots)
+                        TheavListRow(
+                          key: ValueKey('bots_my_${bot.userId}'),
+                          leading: _botAvatar(bot, palette),
+                          title: bot.displayName.isNotEmpty
+                              ? bot.displayName
+                              : '@${bot.username ?? 'bot'}',
+                          subtitle: _buildBotSubtitle(bot),
+                          showChevron: true,
+                          onTap: _openBotStudioOrMother,
+                          onLongPressStart: (details) => _showBotContextMenu(
+                            context,
+                            bot,
+                            details.globalPosition,
+                            isOwned: true,
+                          ),
+                          onSecondaryTapUp: (details) => _showBotContextMenu(
+                            context,
+                            bot,
+                            details.globalPosition,
+                            isOwned: true,
+                          ),
+                        ),
+                      TheavListRow(
+                        key: const ValueKey('bots_create_row'),
+                        leading: iconoir.PlusCircle(
+                          width: 22,
+                          height: 22,
+                          color: palette.primary,
+                        ),
+                        titleWidget: Text(
+                          l10n.trOr('bots_create_bot', 'Создать бота'),
+                          style: TextStyle(
+                            color: palette.primary,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        showChevron: true,
+                        onTap: _openBotStudioOrMother,
+                      ),
+                    ],
+                  ],
+                ),
+              ],
             ),
     );
   }

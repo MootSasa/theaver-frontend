@@ -395,8 +395,12 @@ class SettingsService {
 
   /// Обновить настройки энергосбережения
   Future<void> updatePowerSavingSettings({
+    PowerSavingMode? mode,
     bool? powerSavingEnabled,
     int? batteryThreshold,
+    bool? disableBlur,
+    bool? disableAnimations,
+    bool? disableAutoplayMedia,
     bool? reduceBackgroundActivity,
     bool? lowerScreenBrightness,
     bool? limitFrameRate,
@@ -405,8 +409,12 @@ class SettingsService {
   }) async {
     final current = powerSavingSettings;
     final updated = current.copyWith(
+      mode: mode,
       powerSavingEnabled: powerSavingEnabled,
       batteryThreshold: batteryThreshold,
+      disableBlur: disableBlur,
+      disableAnimations: disableAnimations,
+      disableAutoplayMedia: disableAutoplayMedia,
       reduceBackgroundActivity: reduceBackgroundActivity,
       lowerScreenBrightness: lowerScreenBrightness,
       limitFrameRate: limitFrameRate,
@@ -1467,79 +1475,182 @@ class StorageSettings {
   }
 }
 
+/// Режим активации энергосбережения.
+enum PowerSavingMode {
+  /// Энергосбережение полностью выключено.
+  off,
+
+  /// Включается автоматически при разряде батареи до [PowerSavingSettings.batteryThreshold]%.
+  auto,
+
+  /// Энергосбережение всегда активно.
+  always,
+}
+
 /// Модель настроек энергосбережения
 class PowerSavingSettings {
-  final bool powerSavingEnabled;
+  static const List<int> supportedThresholds = [10, 20, 30, 50];
+
+  final PowerSavingMode mode;
   final int batteryThreshold;
-  final bool reduceBackgroundActivity;
+  final bool disableBlur;
+  final bool disableAnimations;
+  final bool disableAutoplayMedia;
   final bool lowerScreenBrightness;
-  final bool limitFrameRate;
   final bool disableVibrations;
-  final bool disableLocationServices;
+
+  /// Backward-compatible getters for existing callers & legacy tests.
+  bool get powerSavingEnabled => mode != PowerSavingMode.off;
+  bool get reduceBackgroundActivity => disableAutoplayMedia;
+  bool get limitFrameRate => disableBlur && disableAnimations;
+  bool get disableLocationServices => false;
 
   PowerSavingSettings({
-    required this.powerSavingEnabled,
-    required this.batteryThreshold,
-    required this.reduceBackgroundActivity,
-    required this.lowerScreenBrightness,
-    required this.limitFrameRate,
-    required this.disableVibrations,
-    required this.disableLocationServices,
-  });
+    PowerSavingMode? mode,
+    bool? powerSavingEnabled,
+    this.batteryThreshold = 20,
+    bool? disableBlur,
+    bool? disableAnimations,
+    bool? disableAutoplayMedia,
+    bool? reduceBackgroundActivity,
+    this.lowerScreenBrightness = false,
+    bool? limitFrameRate,
+    this.disableVibrations = true,
+    bool? disableLocationServices,
+  })  : mode = mode ??
+            (powerSavingEnabled == true
+                ? PowerSavingMode.always
+                : PowerSavingMode.off),
+        disableBlur = disableBlur ?? limitFrameRate ?? true,
+        disableAnimations = disableAnimations ?? limitFrameRate ?? true,
+        disableAutoplayMedia =
+            disableAutoplayMedia ?? reduceBackgroundActivity ?? true;
 
   factory PowerSavingSettings.defaults() {
     return PowerSavingSettings(
-      powerSavingEnabled: false,
+      mode: PowerSavingMode.off,
       batteryThreshold: 20,
-      reduceBackgroundActivity: false,
+      disableBlur: true,
+      disableAnimations: true,
+      disableAutoplayMedia: true,
       lowerScreenBrightness: false,
-      limitFrameRate: false,
-      disableVibrations: false,
-      disableLocationServices: false,
+      disableVibrations: true,
     );
+  }
+
+  /// Step index on the 6-step Telegram-style slider:
+  /// `0 = off`, `1 = 10%`, `2 = 20%`, `3 = 30%`, `4 = 50%`, `5 = always`.
+  int get sliderStepIndex {
+    switch (mode) {
+      case PowerSavingMode.off:
+        return 0;
+      case PowerSavingMode.always:
+        return supportedThresholds.length + 1;
+      case PowerSavingMode.auto:
+        final idx = supportedThresholds.indexOf(batteryThreshold);
+        if (idx >= 0) return idx + 1;
+        // Snap nearest threshold
+        for (int i = 0; i < supportedThresholds.length; i++) {
+          if (batteryThreshold <= supportedThresholds[i]) return i + 1;
+        }
+        return supportedThresholds.length;
+    }
   }
 
   Map<String, dynamic> toJson() {
     return {
+      'mode': mode.name,
       'powerSavingEnabled': powerSavingEnabled,
       'batteryThreshold': batteryThreshold,
-      'reduceBackgroundActivity': reduceBackgroundActivity,
+      'disableBlur': disableBlur,
+      'disableAnimations': disableAnimations,
+      'disableAutoplayMedia': disableAutoplayMedia,
+      'reduceBackgroundActivity': disableAutoplayMedia,
       'lowerScreenBrightness': lowerScreenBrightness,
       'limitFrameRate': limitFrameRate,
       'disableVibrations': disableVibrations,
-      'disableLocationServices': disableLocationServices,
+      'disableLocationServices': false,
     };
   }
 
   factory PowerSavingSettings.fromJson(Map<String, dynamic> json) {
+    final rawMode = json['mode']?.toString().trim().toLowerCase();
+    final PowerSavingMode parsedMode;
+    if (rawMode == 'auto') {
+      parsedMode = PowerSavingMode.auto;
+    } else if (rawMode == 'always') {
+      parsedMode = PowerSavingMode.always;
+    } else if (rawMode == 'off') {
+      parsedMode = PowerSavingMode.off;
+    } else {
+      parsedMode = json['powerSavingEnabled'] == true
+          ? PowerSavingMode.always
+          : PowerSavingMode.off;
+    }
+
+    final rawThreshold = (json['batteryThreshold'] as num?)?.toInt() ?? 20;
+    final int normalizedThreshold = supportedThresholds.contains(rawThreshold)
+        ? rawThreshold
+        : (rawThreshold <= 15
+            ? 10
+            : (rawThreshold <= 25
+                ? 20
+                : (rawThreshold <= 40 ? 30 : 50)));
+
     return PowerSavingSettings(
-      powerSavingEnabled: json['powerSavingEnabled'] ?? false,
-      batteryThreshold: json['batteryThreshold'] ?? 20,
-      reduceBackgroundActivity: json['reduceBackgroundActivity'] ?? false,
-      lowerScreenBrightness: json['lowerScreenBrightness'] ?? false,
-      limitFrameRate: json['limitFrameRate'] ?? false,
-      disableVibrations: json['disableVibrations'] ?? false,
-      disableLocationServices: json['disableLocationServices'] ?? false,
+      mode: parsedMode,
+      batteryThreshold: normalizedThreshold,
+      disableBlur: json['disableBlur'] is bool
+          ? json['disableBlur'] as bool
+          : (json['limitFrameRate'] is bool
+              ? json['limitFrameRate'] as bool
+              : true),
+      disableAnimations: json['disableAnimations'] is bool
+          ? json['disableAnimations'] as bool
+          : (json['limitFrameRate'] is bool
+              ? json['limitFrameRate'] as bool
+              : true),
+      disableAutoplayMedia: json['disableAutoplayMedia'] is bool
+          ? json['disableAutoplayMedia'] as bool
+          : (json['reduceBackgroundActivity'] is bool
+              ? json['reduceBackgroundActivity'] as bool
+              : true),
+      lowerScreenBrightness: json['lowerScreenBrightness'] == true,
+      disableVibrations: json['disableVibrations'] is bool
+          ? json['disableVibrations'] as bool
+          : true,
     );
   }
 
   PowerSavingSettings copyWith({
+    PowerSavingMode? mode,
     bool? powerSavingEnabled,
     int? batteryThreshold,
+    bool? disableBlur,
+    bool? disableAnimations,
+    bool? disableAutoplayMedia,
     bool? reduceBackgroundActivity,
     bool? lowerScreenBrightness,
     bool? limitFrameRate,
     bool? disableVibrations,
     bool? disableLocationServices,
   }) {
+    final resolvedMode = mode ??
+        (powerSavingEnabled != null
+            ? (powerSavingEnabled ? PowerSavingMode.always : PowerSavingMode.off)
+            : this.mode);
     return PowerSavingSettings(
-      powerSavingEnabled: powerSavingEnabled ?? this.powerSavingEnabled,
+      mode: resolvedMode,
       batteryThreshold: batteryThreshold ?? this.batteryThreshold,
-      reduceBackgroundActivity: reduceBackgroundActivity ?? this.reduceBackgroundActivity,
-      lowerScreenBrightness: lowerScreenBrightness ?? this.lowerScreenBrightness,
-      limitFrameRate: limitFrameRate ?? this.limitFrameRate,
+      disableBlur: disableBlur ?? limitFrameRate ?? this.disableBlur,
+      disableAnimations:
+          disableAnimations ?? limitFrameRate ?? this.disableAnimations,
+      disableAutoplayMedia: disableAutoplayMedia ??
+          reduceBackgroundActivity ??
+          this.disableAutoplayMedia,
+      lowerScreenBrightness:
+          lowerScreenBrightness ?? this.lowerScreenBrightness,
       disableVibrations: disableVibrations ?? this.disableVibrations,
-      disableLocationServices: disableLocationServices ?? this.disableLocationServices,
     );
   }
 }

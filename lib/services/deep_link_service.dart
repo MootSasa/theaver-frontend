@@ -957,7 +957,34 @@ class DeepLinkService with WidgetsBindingObserver {
     }
   }
 
-  /// Handles channel deep link (`/c/{channelName}`).
+  /// Finds an exact case-insensitive `@username` match for a public channel or
+  /// group inside [result] (`myPeers` checked first, then `globalPeers`).
+  /// Returns `null` when no exact match exists (never falls back to an unrelated
+  /// fuzzy search hit).
+  static SearchPeer? findExactPublicChatPeer(
+    UnifiedSearchResult result,
+    String slug,
+  ) {
+    final normalized = slug.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
+    if (normalized.isEmpty) return null;
+
+    bool matches(SearchPeer p) {
+      if (!(p.isChannel || p.isGroup)) return false;
+      final uname =
+          p.username.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
+      return uname.isNotEmpty && uname == normalized;
+    }
+
+    for (final p in result.myPeers) {
+      if (matches(p)) return p;
+    }
+    for (final p in result.globalPeers) {
+      if (matches(p)) return p;
+    }
+    return null;
+  }
+
+  /// Handles channel or public group deep link (`/c/{slug}`).
   Future<void> _handleChannel(String channelName) async {
     final context = navigatorKey.currentContext;
     if (context == null) {
@@ -965,29 +992,41 @@ class DeepLinkService with WidgetsBindingObserver {
       return;
     }
 
+    final cleanSlug =
+        channelName.trim().replaceFirst(RegExp(r'^@+'), '');
+    if (cleanSlug.isEmpty) return;
+
     try {
-      final channels = await SearchService.searchChannels(query: channelName);
-      if (channels.isNotEmpty && context.mounted) {
-        final match = channels.firstWhere(
-          (c) =>
-              (c.username.toLowerCase() == channelName.toLowerCase()) ||
-              c.name.toLowerCase() == channelName.toLowerCase(),
-          orElse: () => channels.first,
-        );
-        await ChatService.joinPublicChat(match.id);
+      final searchResult = await SearchService.search(
+        query: cleanSlug,
+        type: 'all',
+        limit: 20,
+      );
+      final match = findExactPublicChatPeer(searchResult, cleanSlug);
+      if (match != null && context.mounted) {
+        final chatId =
+            (match.chatId != null && match.chatId!.isNotEmpty)
+                ? match.chatId!
+                : match.id;
+        if (!match.isMember && match.isPublic) {
+          await ChatService.joinPublicChat(chatId);
+        }
         if (!context.mounted) return;
-        _openGroupOrChannel(context, match.id, match.chatType, match.name);
+        _openGroupOrChannel(context, chatId, match.peerType, match.name);
         return;
       }
     } catch (e) {
-      debugPrint('DeepLink: error searching channel: $e');
+      debugPrint('DeepLink: error resolving public channel/group @$cleanSlug: $e');
     }
 
     if (context.mounted) {
       final l10n = context.l10n;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(l10n.translate('channel_not_found')),
+      GlassToastService().show(
+        context,
+        l10n.trOr(
+          'about_link_not_ready',
+          'Канал или чат @{handle} пока недоступен',
+          {'handle': cleanSlug},
         ),
       );
     }

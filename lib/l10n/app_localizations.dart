@@ -207,6 +207,17 @@ class LocaleProvider extends ChangeNotifier {
     await _persistAndSyncLocale(languageCode);
   }
 
+  /// Clears explicit language selection and follows the OS locale.
+  Future<void> resetToSystemLocale([Locale? systemLocaleOverride]) async {
+    _hasExplicitSelection = false;
+    final resolved = resolveSystemLanguageCode(systemLocaleOverride);
+    _locale = Locale(resolved);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_languageKey);
+    notifyListeners();
+    unawaited(AuthService.syncSessionLocale(resolved));
+  }
+
   Future<void> _persistAndSyncLocale(String languageCode) async {
     _hasExplicitSelection = true;
     final prefs = await SharedPreferences.getInstance();

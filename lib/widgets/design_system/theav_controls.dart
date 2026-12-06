@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:motor/motor.dart';
 
+import '../../services/power_saving_provider.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import 'theav_design_system.dart';
@@ -772,7 +773,12 @@ class _TheavCheckCircleState extends State<TheavCheckCircle>
   void didUpdateWidget(covariant TheavCheckCircle oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.selected != widget.selected) {
-      if (widget.selected) {
+      final bool reduceMotion =
+          (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+              !PowerSavingProvider.instance.allowAnimations;
+      if (reduceMotion) {
+        _controller.value = widget.selected ? 1.0 : 0.0;
+      } else if (widget.selected) {
         _controller.forward();
       } else {
         _controller.reverse();

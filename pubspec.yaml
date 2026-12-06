@@ -56,6 +56,7 @@ dependencies:
   qr_flutter: ^4.1.0
   pretty_qr_code: ^3.6.0
   screen_brightness: ^2.0.0
+  battery_plus: ^6.2.1
   emoji_picker_flutter: ^4.4.0
   share_plus: ^12.0.2
   cached_network_image: ^3.3.1

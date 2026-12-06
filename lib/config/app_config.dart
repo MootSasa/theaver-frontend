@@ -665,6 +665,22 @@ class AppConfig {
     defaultValue: 'https://theaver.app/privacy',
   );
 
+  /// Extracts a display `@handle` from an internal `/c/<slug>` URL (e.g.
+  /// `https://theaver.app/c/theaver_news` -> `@theaver_news`), or returns `null`.
+  static String? extractPublicHandle(String url) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null) return null;
+    final segments =
+        uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
+    if (segments.length >= 2 &&
+        (segments.first.toLowerCase() == 'c' ||
+            segments.first.toLowerCase() == 'channel')) {
+      final slug = segments[1].trim().replaceFirst(RegExp(r'^@+'), '');
+      if (slug.isNotEmpty) return '@$slug';
+    }
+    return null;
+  }
+
   /// Strips the ABI prefix (`1000`, `2000`, `4000`) added by Flutter `--split-per-abi`
   /// when `--dart-define=APP_BUILD_NUMBER` was not explicitly compiled in.
   static int normalizeAndroidBuildNumber(int rawBuild, {String? version}) {

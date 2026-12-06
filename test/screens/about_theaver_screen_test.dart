@@ -107,6 +107,15 @@ void main() {
         expect(find.text('Обновления'), findsOneWidget);
         expect(find.text('Новости и обновления'), findsOneWidget);
         expect(find.text('Бета-версии'), findsOneWidget);
+
+        final scrollable = find.byType(Scrollable).first;
+        await tester.scrollUntilVisible(
+          find.text('Политика конфиденциальности'),
+          200,
+          scrollable: scrollable,
+        );
+        await tester.pumpAndSettle();
+
         expect(find.text('Основной чат'), findsOneWidget);
         expect(find.text('Чат обсуждений'), findsOneWidget);
         expect(find.text('Исходный код'), findsOneWidget);
@@ -115,6 +124,9 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Политика конфиденциальности'), findsOneWidget);
+
+        await tester.drag(scrollable, const Offset(0, 800));
+        await tester.pumpAndSettle();
 
         // Hidden by default
         expect(find.text('Debug // W.I.P'), findsNothing);
