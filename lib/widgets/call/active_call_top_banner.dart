@@ -432,32 +432,32 @@ class _CompactCallBarAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: true,
-        label: tooltip,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: SizedBox(
-            width: 30,
-            height: _ActiveCallTopBannerState._barHeight,
-            child: Center(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
-                width: 26,
-                height: 24,
-                decoration: BoxDecoration(
-                  color: fillColor,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(
-                  icon,
-                  size: iconSize,
-                  color: color,
-                ),
+    // ActiveCallTopBanner is mounted inside MaterialApp.builder above Navigator,
+    // where no Overlay ancestor exists; keep accessibility via Semantics instead
+    // of Tooltip (which requires Overlay.of(context)).
+    return Semantics(
+      button: true,
+      label: tooltip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: 30,
+          height: _ActiveCallTopBannerState._barHeight,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              width: 26,
+              height: 24,
+              decoration: BoxDecoration(
+                color: fillColor,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(
+                icon,
+                size: iconSize,
+                color: color,
               ),
             ),
           ),

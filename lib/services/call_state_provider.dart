@@ -3526,9 +3526,14 @@ class CallStateProvider extends ChangeNotifier {
     final speakingUserIds = <String>{};
     final myId = _currentUserId ?? 'local';
 
-    for (final entry in _peerConnections.entries) {
+    for (final entry in _peerConnections.entries.toList()) {
       final peerId = entry.key;
       final pc = entry.value;
+      if (pc.connectionState ==
+              RTCPeerConnectionState.RTCPeerConnectionStateClosed ||
+          pc.signalingState == RTCSignalingState.RTCSignalingStateClosed) {
+        continue;
+      }
       try {
         final stats = await pc.getStats();
         int peerSentTotal = 0;

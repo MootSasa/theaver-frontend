@@ -153,6 +153,60 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+    testWidgets(
+      'mounts cleanly inside MaterialApp.builder above Navigator (no Overlay ancestor) in matte and Liquid Glass modes',
+      (tester) async {
+        final provider = CallStateProvider();
+        addTearDown(provider.dispose);
+        provider.seedCallSessionForTesting(
+          session: _sampleCall(title: 'Анна', callType: 'voice'),
+          elapsed: const Duration(minutes: 2, seconds: 5),
+          isScreenSharing: true,
+        );
+        provider.setMinimized(true);
+
+        final glassProvider = LiquidGlassProvider();
+        addTearDown(glassProvider.dispose);
+
+        for (final mode in [GlassMode.disabled, GlassMode.full]) {
+          try {
+            await glassProvider.setMode(mode);
+          } catch (_) {}
+          await tester.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<CallStateProvider>.value(value: provider),
+                ChangeNotifierProvider<LiquidGlassProvider>.value(
+                  value: glassProvider,
+                ),
+              ],
+              child: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(360, 800),
+                  padding: EdgeInsets.only(top: 28),
+                  disableAnimations: true,
+                ),
+                child: MaterialApp(
+                  theme: ThemeData.dark(),
+                  builder: (context, child) => ActiveCallTopBanner(
+                    onRestoreCall: () {},
+                    child: child ?? const SizedBox.shrink(),
+                  ),
+                  home: const Scaffold(body: Text('MainHome')),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(find.text('Анна'), findsOneWidget);
+          expect(find.text('02:05'), findsOneWidget);
+          expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
+          expect(find.byIcon(Icons.stop_screen_share_rounded), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
   });
 
   group('CallDeviceTransferBanner', () {
