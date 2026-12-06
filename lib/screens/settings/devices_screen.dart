@@ -3,17 +3,20 @@ import 'dart:async' as async;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
-import 'package:qr_flutter/qr_flutter.dart';
+import 'package:pretty_qr_code/pretty_qr_code.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../services/account_manager.dart';
 import '../../services/auth_service.dart';
 import '../../services/deep_link_service.dart';
 import '../../services/glass_toast_service.dart';
+import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/privacy/privacy_visual_tokens.dart';
+import '../../widgets/qr/qr_login_confirm_sheet.dart';
+import '../../widgets/qr/theav_qr_scanner_view.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 import '../auth/login_screen.dart';
 
@@ -111,19 +114,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
               serverSession['device_type']?.toString() ?? 'unknown';
           final deviceType = _parseDeviceType(deviceTypeStr);
 
-          DateTime lastActive;
-          try {
-            lastActive =
-                DateTime.parse(serverSession['last_active']?.toString() ?? '');
-          } catch (_) {
-            lastActive = DateTime.now();
-          }
+          final lastActive =
+              DateTimeUtils.parseUtcDateTime(serverSession['last_active']) ??
+                  DateTime.now();
 
-          DateTime? createdAt;
-          final rawCreatedAt = serverSession['created_at']?.toString();
-          if (rawCreatedAt != null && rawCreatedAt.isNotEmpty) {
-            createdAt = DateTime.tryParse(rawCreatedAt);
-          }
+          final createdAt =
+              DateTimeUtils.parseUtcDateTime(serverSession['created_at']);
 
           final deviceName =
               serverSession['device_name']?.toString() ?? 'Unknown Device';
@@ -160,6 +156,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
           final isCurrentDevice = (serverSession['is_current'] == true) ||
               (currentDeviceId.isNotEmpty && deviceId == currentDeviceId);
+          final isOnline =
+              isCurrentDevice || (serverSession['is_online'] == true);
 
           sessions.add(
             DeviceSession(
@@ -173,6 +171,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
               lastActive: lastActive,
               createdAt: createdAt,
               isCurrent: isCurrentDevice,
+              isOnline: isOnline,
               location: loc,
               ipAddress: ip,
               city: city,
@@ -185,6 +184,13 @@ class _DevicesScreenState extends State<DevicesScreen> {
             ),
           );
         }
+
+        // Keep online devices near the top, then sort by most recent activity.
+        sessions.sort((a, b) {
+          if (a.isCurrent != b.isCurrent) return a.isCurrent ? -1 : 1;
+          if (a.isOnline != b.isOnline) return a.isOnline ? -1 : 1;
+          return b.lastActive.compareTo(a.lastActive);
+        });
 
         if (mounted) {
           setState(() {
@@ -578,11 +584,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
   String _formatLastActive(DateTime lastActive) {
     final local = lastActive.toLocal();
-    final now = DateTime.now();
+    final now = DateTimeUtils.nowProvider();
     final difference = now.difference(local);
     final l10n = context.l10n;
 
-    if (difference.inMinutes < 1) {
+    if (difference.isNegative || difference.inMinutes < 1) {
       return l10n.translate('devices_just_now');
     } else if (difference.inMinutes < 60) {
       return '${difference.inMinutes} ${l10n.translate('devices_minutes_ago')}';
@@ -609,15 +615,18 @@ class _DevicesScreenState extends State<DevicesScreen> {
     final result = await showTheavModalSheet<String>(
       context: context,
       title: l10n.translate('devices_link_desktop_title'),
+      maxHeightFactor: 0.88,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
       builder: (_) => const _LinkDeviceBottomSheet(),
     );
     if (!mounted || result == null) return;
-    _showSuccessToast(
-      result == 'awaiting_2fa'
-          ? l10n.translate('devices_link_awaiting_2fa')
-          : l10n.translate('devices_link_success'),
-    );
+    if (result != 'linked_handled') {
+      _showSuccessToast(
+        result == 'awaiting_2fa'
+            ? l10n.translate('devices_link_awaiting_2fa')
+            : l10n.translate('devices_link_success'),
+      );
+    }
     await _loadSessions();
   }
 
@@ -851,7 +860,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
         session.location != null && session.location!.trim().isNotEmpty;
     final hasIp =
         session.ipAddress != null && session.ipAddress!.trim().isNotEmpty;
-    final statusLabel = session.isCurrent
+    final isOnlineNow = session.isCurrent || session.isOnline;
+    final statusLabel = isOnlineNow
         ? l10n.translate('devices_active_now')
         : _formatLastActive(session.lastActive);
 
@@ -898,12 +908,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     statusLabel,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: session.isCurrent
+                      color: isOnlineNow
                           ? mintPalette.foreground
                           : palette.subtext,
                       fontSize: 13.5,
                       fontWeight:
-                          session.isCurrent ? FontWeight.w600 : FontWeight.w400,
+                          isOnlineNow ? FontWeight.w600 : FontWeight.w400,
                     ),
                   ),
                   if (!session.isOfficialClient) ...[
@@ -1193,7 +1203,7 @@ class DeviceSessionTile extends StatelessWidget {
 
                 // Line 3: Status or location + last active (clean typography, no mini-icons/IP)
                 const SizedBox(height: 2),
-                if (isCurrent)
+                if (isCurrent || session.isOnline)
                   Wrap(
                     spacing: 4,
                     runSpacing: 2,
@@ -1419,6 +1429,8 @@ class _RenameDeviceSheetBodyState extends State<_RenameDeviceSheetBody> {
   }
 }
 
+enum _LinkDeviceTab { scan, code, myQr }
+
 class _LinkDeviceBottomSheet extends StatefulWidget {
   const _LinkDeviceBottomSheet();
 
@@ -1427,9 +1439,10 @@ class _LinkDeviceBottomSheet extends StatefulWidget {
 }
 
 class _LinkDeviceBottomSheetState extends State<_LinkDeviceBottomSheet> {
-  int _tabIndex = 0;
-  bool _qrLoading = true;
+  late _LinkDeviceTab _tab;
+  bool _qrLoading = false;
   bool _qrExpired = false;
+  bool _grantPollingInFlight = false;
   String? _qrError;
   String? _token;
   String? _secret;
@@ -1438,14 +1451,19 @@ class _LinkDeviceBottomSheetState extends State<_LinkDeviceBottomSheet> {
   async.Timer? _pollTimer;
 
   final _codeCtrl = TextEditingController();
-  bool _submittingCode = false;
+  bool _processingQr = false;
   String? _codeError;
   bool _copiedFeedback = false;
+
+  bool get _isMobile => TheavQrScannerView.isMobilePlatform;
 
   @override
   void initState() {
     super.initState();
-    _createGrantSession();
+    _tab = _isMobile ? _LinkDeviceTab.scan : _LinkDeviceTab.myQr;
+    if (_tab == _LinkDeviceTab.myQr) {
+      _createGrantSession();
+    }
   }
 
   @override
@@ -1453,6 +1471,28 @@ class _LinkDeviceBottomSheetState extends State<_LinkDeviceBottomSheet> {
     _pollTimer?.cancel();
     _codeCtrl.dispose();
     super.dispose();
+  }
+
+  void _selectTab(_LinkDeviceTab next) {
+    if (_tab == next) return;
+    HapticUtils.selection();
+    setState(() {
+      _tab = next;
+      _codeError = null;
+    });
+    if (next == _LinkDeviceTab.myQr) {
+      if (_token == null || _qrExpired || _qrError != null) {
+        _createGrantSession();
+      } else if (_pollTimer == null || !_pollTimer!.isActive) {
+        _pollTimer = async.Timer.periodic(
+          const Duration(seconds: 2),
+          (_) => _pollGrantStatus(),
+        );
+      }
+    } else {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    }
   }
 
   Future<void> _createGrantSession() async {
@@ -1502,7 +1542,14 @@ class _LinkDeviceBottomSheetState extends State<_LinkDeviceBottomSheet> {
       _pollTimer?.cancel();
       return;
     }
-    final res = await AuthService.pollQrLoginStatus(token: tok, qrSecret: sec);
+    if (_grantPollingInFlight) return;
+    _grantPollingInFlight = true;
+    late final Map<String, dynamic> res;
+    try {
+      res = await AuthService.pollQrLoginStatus(token: tok, qrSecret: sec);
+    } finally {
+      _grantPollingInFlight = false;
+    }
     if (!mounted) return;
     final status = res['status']?.toString() ?? '';
     if (status == 'expired') {
@@ -1514,50 +1561,52 @@ class _LinkDeviceBottomSheetState extends State<_LinkDeviceBottomSheet> {
     }
   }
 
-  Future<void> _submitManualCode() async {
-    final l10n = context.l10n;
-    final raw = _codeCtrl.text.trim();
-    if (raw.isEmpty || _submittingCode) return;
+  Future<void> _handleConfirmInput(
+    String rawInput, {
+    required bool fromScanner,
+  }) async {
+    final raw = rawInput.trim();
+    if (raw.isEmpty || _processingQr) return;
 
-    setState(() {
-      _submittingCode = true;
-      _codeError = null;
-    });
-
-    String? token;
-    String? shortCode;
-    if (raw.contains('token=')) {
-      final uri = Uri.tryParse(raw);
-      token = uri?.queryParameters['token'];
-    }
-    if (token == null || token.isEmpty) {
-      shortCode = raw.replaceAll('-', '').replaceAll(' ', '').toUpperCase();
-    }
-
-    final res = await AuthService.confirmQrLogin(
-      token: token,
-      shortCode: shortCode,
-    );
-    if (!mounted) return;
-
-    if (res['success'] == true) {
-      _pollTimer?.cancel();
-      Navigator.pop(
-        context,
-        res['status'] == 'awaiting_2fa' ? 'awaiting_2fa' : 'linked',
+    final lower = raw.toLowerCase();
+    if (lower.startsWith('theaver://') &&
+        !lower.contains('qr-login') &&
+        !lower.contains('qrlogin')) {
+      final msg = context.l10n.trOr(
+        'qr_error_not_login_code',
+        'Этот QR-код не предназначен для входа в аккаунт.',
       );
+      if (fromScanner) {
+        GlassToastService().showError(context, msg);
+      } else {
+        setState(() => _codeError = msg);
+      }
       return;
     }
 
-    final errCode = res['error']?.toString() ?? '';
     setState(() {
-      _submittingCode = false;
-      _codeError = errCode == 'qr_expired_or_invalid'
-          ? l10n.translate('devices_link_error')
-          : (res['message']?.toString().isNotEmpty == true
-              ? res['message'].toString()
-              : l10n.translate('devices_link_error'));
+      _processingQr = true;
+      _codeError = null;
     });
+
+    final outcome = await confirmQrLoginWithPreview(
+      context,
+      rawInput: raw,
+      showToastOnResult: true,
+    );
+    if (!mounted) return;
+
+    setState(() => _processingQr = false);
+
+    if (outcome.confirmed) {
+      _pollTimer?.cancel();
+      Navigator.pop(context, 'linked_handled');
+      return;
+    }
+
+    if (!outcome.cancelled && !fromScanner && outcome.errorMessage != null) {
+      setState(() => _codeError = outcome.errorMessage);
+    }
   }
 
   void _copyShortCode() {
@@ -1589,261 +1638,346 @@ class _LinkDeviceBottomSheetState extends State<_LinkDeviceBottomSheet> {
     final mintColor =
         PrivacyPastelPalette.resolve(context, PrivacyTone.mint).foreground;
 
+    final options = _isMobile
+        ? [
+            TheavSegmentOption<_LinkDeviceTab>(
+              value: _LinkDeviceTab.scan,
+              label: l10n.trOr('devices_link_tab_scan', 'Сканировать'),
+            ),
+            TheavSegmentOption<_LinkDeviceTab>(
+              value: _LinkDeviceTab.code,
+              label: l10n.translate('devices_link_tab_code'),
+            ),
+            TheavSegmentOption<_LinkDeviceTab>(
+              value: _LinkDeviceTab.myQr,
+              label: l10n.trOr('devices_link_tab_my_qr', 'Мой QR'),
+            ),
+          ]
+        : [
+            TheavSegmentOption<_LinkDeviceTab>(
+              value: _LinkDeviceTab.myQr,
+              label: l10n.translate('devices_link_tab_qr'),
+            ),
+            TheavSegmentOption<_LinkDeviceTab>(
+              value: _LinkDeviceTab.code,
+              label: l10n.trOr('devices_link_tab_confirm', 'Подтвердить'),
+            ),
+          ];
+
     return SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TheavSegmentedControl<int>(
+          TheavSegmentedControl<_LinkDeviceTab>(
+            key: const ValueKey('devices_link_tab_control'),
             expand: true,
-            selected: _tabIndex,
-            options: [
-              TheavSegmentOption<int>(
-                value: 0,
-                label: l10n.translate('devices_link_tab_qr'),
-              ),
-              TheavSegmentOption<int>(
-                value: 1,
-                label: l10n.translate('devices_link_tab_code'),
-              ),
-            ],
-            onChanged: (v) {
-              HapticUtils.selection();
-              setState(() => _tabIndex = v);
-            },
+            selected: _tab,
+            options: options,
+            onChanged: _selectTab,
           ),
           const SizedBox(height: 18),
-          if (_tabIndex == 0) ...[
-            if (_qrLoading)
-              const TheavSkeleton(
-                loading: true,
-                showDelay: Duration.zero,
-                skeleton: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Center(
-                      child: SkeletonBox(
-                        width: 216,
-                        height: 216,
-                        borderRadius: 18,
-                      ),
-                    ),
-                    SizedBox(height: 18),
-                    Center(
-                      child: SkeletonPill(width: 156, height: 22),
-                    ),
-                    SizedBox(height: 12),
-                    Center(
-                      child: SkeletonBox(
-                        width: 210,
-                        height: 12,
-                        borderRadius: 6,
-                      ),
-                    ),
-                  ],
-                ),
-                child: SizedBox.shrink(),
-              )
-            else if (_qrError != null)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 20),
-                child: Column(
-                  children: [
-                    Text(
-                      _qrError!,
-                      style: TextStyle(color: palette.error, fontSize: 14),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 14),
-                    PrivacyActionButton(
-                      label: l10n.translate('devices_retry'),
-                      tonal: true,
-                      onPressed: _createGrantSession,
-                    ),
-                  ],
-                ),
-              )
-            else if (_qrExpired)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 20),
-                child: Column(
-                  children: [
-                    Text(
-                      l10n.translate('auth_qr_expired'),
-                      style: TextStyle(color: palette.subtext, fontSize: 14),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 14),
-                    PrivacyActionButton(
-                      label: l10n.translate('auth_qr_refresh'),
-                      onPressed: _createGrantSession,
-                    ),
-                  ],
-                ),
-              )
-            else if (_qrUrl != null) ...[
-              Center(
-                child: Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: QrImageView(
-                    data: _qrUrl!,
-                    version: QrVersions.auto,
-                    size: 188,
-                    backgroundColor: Colors.white,
-                  ),
-                ),
+          if (_tab == _LinkDeviceTab.scan)
+            TheavQrScannerView(
+              key: const ValueKey('devices_link_qr_scanner'),
+              height: 276,
+              isPaused: _processingQr,
+              hintText: l10n.trOr(
+                'devices_link_scan_hint',
+                'Наведите камеру на QR-код на экране входа нового устройства или в Developer Console.',
               ),
-              if (_shortCode != null && _shortCode!.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Center(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: _copyShortCode,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.onSurface.withValues(
-                          alpha: isDark ? 0.09 : 0.06,
-                        ),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '${l10n.translate('auth_qr_code_label')}: $_shortCode',
-                            style: TextStyle(
-                              color: palette.onSurface,
-                              fontFamily: 'monospace',
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1.4,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          _copiedFeedback
-                              ? iconoir.Check(
-                                  width: 16,
-                                  height: 16,
-                                  color: mintColor,
-                                )
-                              : iconoir.Copy(
-                                  width: 16,
-                                  height: 16,
-                                  color: palette.subtext,
-                                ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                if (_copiedFeedback) ...[
-                  const SizedBox(height: 6),
-                  Center(
-                    child: Text(
-                      l10n.translate('auth_qr_code_copied'),
-                      style: TextStyle(
-                        color: mintColor,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-              const SizedBox(height: 10),
-              Text(
-                l10n.translate('devices_link_qr_hint'),
-                style: TextStyle(
-                  color: palette.subtext,
-                  fontSize: 13,
-                  height: 1.35,
-                ),
-                textAlign: TextAlign.center,
+              onScanned: (value) =>
+                  _handleConfirmInput(value, fromScanner: true),
+            )
+          else if (_tab == _LinkDeviceTab.myQr)
+            _buildMyGrantQrSection(l10n, palette, isDark, mintColor)
+          else
+            _buildConfirmCodeSection(l10n, palette),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMyGrantQrSection(
+    AppLocalizations l10n,
+    TheavPalette palette,
+    bool isDark,
+    Color mintColor,
+  ) {
+    if (_qrLoading) {
+      return const TheavSkeleton(
+        loading: true,
+        showDelay: Duration.zero,
+        skeleton: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Center(
+              child: SkeletonBox(
+                width: 216,
+                height: 216,
+                borderRadius: 18,
               ),
-            ],
-          ] else ...[
+            ),
+            SizedBox(height: 18),
+            Center(
+              child: SkeletonPill(width: 156, height: 22),
+            ),
+            SizedBox(height: 12),
+            Center(
+              child: SkeletonBox(
+                width: 210,
+                height: 12,
+                borderRadius: 6,
+              ),
+            ),
+          ],
+        ),
+        child: SizedBox.shrink(),
+      );
+    }
+    if (_qrError != null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        child: Column(
+          children: [
             Text(
-              l10n.translate('devices_link_desktop_hint'),
-              style: TextStyle(
-                color: palette.subtext,
-                fontSize: 13.5,
-                height: 1.35,
-              ),
+              _qrError!,
+              style: TextStyle(color: palette.error, fontSize: 14),
+              textAlign: TextAlign.center,
             ),
             const SizedBox(height: 14),
-            TheavInsetGroup(
-              margin: EdgeInsets.zero,
-              children: [
-                TheavInlineTextField(
-                  controller: _codeCtrl,
-                  autofocus: true,
-                  label: l10n.translate('devices_link_code_label'),
-                  placeholder: 'ABCD1234',
-                  textInputAction: TextInputAction.done,
-                  onChanged: (_) => setState(() => _codeError = null),
-                  onSubmitted: (_) => _submitManualCode(),
-                  suffix: InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: _pasteCode,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 4,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          iconoir.PasteClipboard(
-                            width: 17,
-                            height: 17,
-                            color: palette.primary,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            l10n.trOr('devices_paste_code', 'Вставить'),
-                            style: TextStyle(
-                              color: palette.primary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+            PrivacyActionButton(
+              label: l10n.translate('devices_retry'),
+              tonal: true,
+              onPressed: _createGrantSession,
+            ),
+          ],
+        ),
+      );
+    }
+    if (_qrExpired) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        child: Column(
+          children: [
+            Text(
+              l10n.translate('auth_qr_expired'),
+              style: TextStyle(color: palette.subtext, fontSize: 14),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 14),
+            PrivacyActionButton(
+              label: l10n.translate('auth_qr_refresh'),
+              onPressed: _createGrantSession,
+            ),
+          ],
+        ),
+      );
+    }
+    if (_qrUrl == null) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.08),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
                 ),
               ],
             ),
-            if (_codeError != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _codeError!,
-                style: TextStyle(
-                  color: palette.error,
-                  fontSize: 13,
-                  height: 1.3,
+            child: SizedBox(
+              width: 188,
+              height: 188,
+              child: PrettyQrView.data(
+                data: _qrUrl!,
+                errorCorrectLevel: QrErrorCorrectLevel.M,
+                decoration: const PrettyQrDecoration(
+                  shape: PrettyQrSmoothSymbol(
+                    color: Color(0xFF1C1C1E),
+                  ),
                 ),
               ),
-            ],
-            const SizedBox(height: 16),
-            PrivacyActionButton(
-              label: l10n.translate('devices_link_confirm'),
-              isLoading: _submittingCode,
-              onPressed: _codeCtrl.text.trim().isEmpty || _submittingCode
-                  ? null
-                  : _submitManualCode,
+            ),
+          ),
+        ),
+        if (_shortCode != null && _shortCode!.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Center(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: _copyShortCode,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.onSurface.withValues(
+                    alpha: isDark ? 0.09 : 0.06,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${l10n.translate('auth_qr_code_label')}: $_shortCode',
+                      style: TextStyle(
+                        color: palette.onSurface,
+                        fontFamily: 'monospace',
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.4,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _copiedFeedback
+                        ? iconoir.Check(
+                            width: 16,
+                            height: 16,
+                            color: mintColor,
+                          )
+                        : iconoir.Copy(
+                            width: 16,
+                            height: 16,
+                            color: palette.subtext,
+                          ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_copiedFeedback) ...[
+            const SizedBox(height: 6),
+            Center(
+              child: Text(
+                l10n.translate('auth_qr_code_copied'),
+                style: TextStyle(
+                  color: mintColor,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ),
           ],
         ],
-      ),
+        const SizedBox(height: 10),
+        Text(
+          l10n.translate('devices_link_qr_hint'),
+          style: TextStyle(
+            color: palette.subtext,
+            fontSize: 13,
+            height: 1.35,
+          ),
+          textAlign: TextAlign.center,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConfirmCodeSection(
+    AppLocalizations l10n,
+    TheavPalette palette,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!_isMobile) ...[
+          TheavQrScannerView(
+            key: const ValueKey('devices_desktop_qr_scanner'),
+            height: 210,
+            isPaused: _processingQr,
+            onScanned: (value) =>
+                _handleConfirmInput(value, fromScanner: true),
+          ),
+          const SizedBox(height: 16),
+        ],
+        Text(
+          l10n.translate('devices_link_desktop_hint'),
+          style: TextStyle(
+            color: palette.subtext,
+            fontSize: 13.5,
+            height: 1.35,
+          ),
+        ),
+        const SizedBox(height: 12),
+        TheavInsetGroup(
+          margin: EdgeInsets.zero,
+          children: [
+            TheavInlineTextField(
+              controller: _codeCtrl,
+              autofocus: _isMobile,
+              label: l10n.translate('devices_link_code_label'),
+              placeholder: 'ABCD-1234',
+              textInputAction: TextInputAction.done,
+              onChanged: (_) => setState(() => _codeError = null),
+              onSubmitted: (_) => _handleConfirmInput(
+                _codeCtrl.text,
+                fromScanner: false,
+              ),
+              suffix: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: _pasteCode,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      iconoir.PasteClipboard(
+                        width: 17,
+                        height: 17,
+                        color: palette.primary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        l10n.trOr('devices_paste_code', 'Вставить'),
+                        style: TextStyle(
+                          color: palette.primary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_codeError != null) ...[
+          const SizedBox(height: 10),
+          Text(
+            _codeError!,
+            style: TextStyle(
+              color: palette.error,
+              fontSize: 13,
+              height: 1.3,
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+        PrivacyActionButton(
+          label: l10n.translate('devices_link_confirm'),
+          isLoading: _processingQr,
+          onPressed: _codeCtrl.text.trim().isEmpty || _processingQr
+              ? null
+              : () => _handleConfirmInput(_codeCtrl.text, fromScanner: false),
+        ),
+      ],
     );
   }
 }

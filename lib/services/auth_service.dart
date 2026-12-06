@@ -2101,11 +2101,13 @@ class AuthService {
       return {
         'success': response.statusCode == 200 && data['success'] == true,
         'status': data['status']?.toString(),
+        'mode': data['mode']?.toString(),
         'auth_token': data['auth_token']?.toString(),
         'device_id': data['device_id']?.toString(),
         'user_id': data['user_id']?.toString(),
         'user': data['user'] is Map ? Map<String, dynamic>.from(data['user'] as Map) : null,
         'requires_2fa': data['requires_2fa'] == true,
+        'password_hint': data['password_hint']?.toString(),
         'error': data['error'],
         'message': data['message']?.toString(),
       };
@@ -2177,6 +2179,50 @@ class AuthService {
     }
   }
 
+  static Future<Map<String, dynamic>> previewQrLoginSession({
+    String? token,
+    String? shortCode,
+  }) async {
+    try {
+      final authToken = await getToken();
+      if (authToken == null) return {'success': false, 'error': 'unauthorized'};
+      final response = await http.post(
+        Uri.parse('${AppConfig.baseUrl}/api/auth/qr/preview'),
+        headers: await _buildDeviceHeaders(token: authToken),
+        body: jsonEncode({
+          if (token != null && token.trim().isNotEmpty) 'token': token.trim(),
+          if (shortCode != null && shortCode.trim().isNotEmpty)
+            'short_code': _normalizeShortCodeArg(shortCode),
+        }),
+      );
+      final data = _tryDecodeMap(response.body);
+      return {
+        'success': response.statusCode == 200 && data['success'] == true,
+        'statusCode': response.statusCode,
+        'mode': data['mode']?.toString(),
+        'scope': data['scope']?.toString(),
+        'status': data['status']?.toString(),
+        'device_name': data['device_name']?.toString(),
+        'device_type': data['device_type']?.toString(),
+        'os_name': data['os_name']?.toString(),
+        'os_version': data['os_version']?.toString(),
+        'app_version': data['app_version']?.toString(),
+        'client_app_name': data['client_app_name']?.toString(),
+        'is_official_client': data['is_official_client'] == true,
+        'ip_address': data['ip_address']?.toString(),
+        'city': data['city']?.toString(),
+        'country': data['country']?.toString(),
+        'country_code': data['country_code']?.toString(),
+        'requires_2fa': data['requires_2fa'] == true,
+        'expires_at': data['expires_at']?.toString(),
+        'error': data['error'],
+        'message': data['message']?.toString(),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'network_error', 'message': e.toString()};
+    }
+  }
+
   static Future<Map<String, dynamic>> confirmQrLogin({
     String? token,
     String? shortCode,
@@ -2197,7 +2243,10 @@ class AuthService {
       return {
         'success': response.statusCode == 200 && data['success'] == true,
         'status': data['status']?.toString(),
+        'mode': data['mode']?.toString(),
         'device_name': data['device_name']?.toString(),
+        'device_type': data['device_type']?.toString(),
+        'password_hint': data['password_hint']?.toString(),
         'error': data['error'],
         'message': data['message']?.toString(),
       };

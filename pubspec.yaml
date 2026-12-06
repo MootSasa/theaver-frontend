@@ -94,6 +94,8 @@ dependencies:
   flutter_map: ^7.0.2
   latlong2: ^0.9.1
   geolocator: ^13.0.2
+  mobile_scanner: ^7.5.0
+  zxing2: ^0.2.4
 
 
 

@@ -19,6 +19,8 @@ import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import '../../widgets/auth/theav_auth_primitives.dart';
 import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/qr/qr_login_confirm_sheet.dart';
+import '../../widgets/qr/theav_qr_scanner_view.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 import '../../widgets/tiling/tiling_workspace_scaffold.dart';
 import '../settings/service_menu_screen.dart';
@@ -48,6 +50,8 @@ class LoginScreen extends StatefulWidget {
 
 enum _MobileAuthTab { password, qr }
 
+enum _QrLoginSubTab { showQr, scanQr }
+
 class _LoginScreenState extends State<LoginScreen> {
   final _identifierCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
@@ -57,6 +61,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscurePassword = true;
   String? _errorMessage;
   _MobileAuthTab _mobileTab = _MobileAuthTab.password;
+  late _QrLoginSubTab _qrSubTab;
   bool _wasWideLayout = false;
 
   // Providers & custom server state
@@ -68,6 +73,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _qrLoading = false;
   bool _qrExpired = false;
   bool _qrAwaiting2faHandled = false;
+  bool _qrPollingInFlight = false;
   bool _qrClaiming = false;
   String? _qrToken;
   String? _qrSecret;
@@ -88,6 +94,9 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void initState() {
     super.initState();
+    _qrSubTab = TheavQrScannerView.isMobilePlatform
+        ? _QrLoginSubTab.scanQr
+        : _QrLoginSubTab.showQr;
     if (widget.initialUsername != null && widget.initialUsername!.isNotEmpty) {
       _identifierCtrl.text = widget.initialUsername!;
     }
@@ -584,15 +593,27 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _pollQrStatus() async {
-    if (!mounted || _qrToken == null || _qrSecret == null) return;
-    final res = await AuthService.pollQrLoginStatus(
-      token: _qrToken!,
-      qrSecret: _qrSecret!,
-    );
+    if (!mounted ||
+        _qrToken == null ||
+        _qrSecret == null ||
+        _qrPollingInFlight) {
+      return;
+    }
+    _qrPollingInFlight = true;
+    late final Map<String, dynamic> res;
+    try {
+      res = await AuthService.pollQrLoginStatus(
+        token: _qrToken!,
+        qrSecret: _qrSecret!,
+      );
+    } finally {
+      _qrPollingInFlight = false;
+    }
     if (!mounted) return;
 
     final status = res['status']?.toString() ?? 'expired';
-    if (status == 'authorized' && res['auth_token'] != null) {
+    if ((status == 'confirmed' || status == 'authorized') &&
+        res['auth_token'] != null) {
       _qrPollTimer?.cancel();
       final uid = res['user_id']?.toString() ?? '';
       await AuthService.completeExternalLoginSession(
@@ -611,44 +632,51 @@ class _LoginScreenState extends State<LoginScreen> {
     if (status == 'awaiting_2fa' && !_qrAwaiting2faHandled) {
       _qrAwaiting2faHandled = true;
       _qrPollTimer?.cancel();
-      final choice = await _showTwoFactorSheet(
-        passwordHint: res['password_hint']?.toString(),
-      );
-      if (!mounted) return;
-      if (choice == null || (choice['value']?.toString() ?? '').isEmpty) {
+      String? hint = res['password_hint']?.toString();
+
+      while (mounted) {
+        final choice = await _showTwoFactorSheet(passwordHint: hint);
+        if (!mounted) return;
+        if (choice == null || (choice['value']?.toString() ?? '').isEmpty) {
+          _qrAwaiting2faHandled = false;
+          _startQrLogin();
+          return;
+        }
+        final val = choice['value'].toString();
+        final verifyRes = await AuthService.verifyQrLogin2FA(
+          token: _qrToken!,
+          qrSecret: _qrSecret!,
+          twoFactorPassword: choice['isRecoveryCode'] == true ? null : val,
+          recoveryCode: choice['isRecoveryCode'] == true ? val : null,
+        );
+        if (!mounted) return;
+        if (verifyRes['success'] == true && verifyRes['auth_token'] != null) {
+          final uid = verifyRes['user_id']?.toString() ?? '';
+          await AuthService.completeExternalLoginSession(
+            authToken: verifyRes['auth_token'].toString(),
+            userId: uid,
+            user: verifyRes['user'] is Map
+                ? Map<String, dynamic>.from(verifyRes['user'] as Map)
+                : null,
+            context: context,
+          );
+          if (!mounted) return;
+          await _enterWorkspace(uid);
+          return;
+        }
+
+        final errCode = verifyRes['error']?.toString() ?? '';
+        GlassToastService().showError(
+          context,
+          formatQrAuthError(context, verifyRes, isClaimFlow: true),
+        );
+        // Allow retrying wrong 2FA password without destroying the scanned QR session.
+        if (errCode == 'invalid_2fa_password') {
+          continue;
+        }
         _qrAwaiting2faHandled = false;
         _startQrLogin();
         return;
-      }
-      final val = choice['value'].toString();
-      final verifyRes = await AuthService.verifyQrLogin2FA(
-        token: _qrToken!,
-        qrSecret: _qrSecret!,
-        twoFactorPassword: choice['isRecoveryCode'] == true ? null : val,
-        recoveryCode: choice['isRecoveryCode'] == true ? val : null,
-      );
-      if (!mounted) return;
-      if (verifyRes['success'] == true && verifyRes['auth_token'] != null) {
-        final uid = verifyRes['user_id']?.toString() ?? '';
-        await AuthService.completeExternalLoginSession(
-          authToken: verifyRes['auth_token'].toString(),
-          userId: uid,
-          user: verifyRes['user'] is Map
-              ? Map<String, dynamic>.from(verifyRes['user'] as Map)
-              : null,
-          context: context,
-        );
-        if (!mounted) return;
-        await _enterWorkspace(uid);
-      } else {
-        _qrAwaiting2faHandled = false;
-        GlassToastService().showError(
-          context,
-          verifyRes['error'] == 'invalid_2fa_password'
-              ? context.l10n.translate('email_error_invalid_2fa')
-              : context.l10n.translate('qr_login_load_error'),
-        );
-        _startQrLogin();
       }
       return;
     }
@@ -664,9 +692,31 @@ class _LoginScreenState extends State<LoginScreen> {
     _qrPollTimer = null;
   }
 
-  Future<void> _claimQrCode() async {
+  void _setQrSubTab(_QrLoginSubTab next) {
+    if (_qrSubTab == next) return;
+    HapticUtils.selection();
+    setState(() {
+      _qrSubTab = next;
+      _qrClaimError = null;
+    });
+    if (next == _QrLoginSubTab.showQr) {
+      if (_qrToken == null || _qrExpired || _qrError != null) {
+        _startQrLogin();
+      } else if (_qrPollTimer == null || !_qrPollTimer!.isActive) {
+        _qrPollTimer = Timer.periodic(
+          const Duration(seconds: 2),
+          (_) => _pollQrStatus(),
+        );
+      }
+    } else {
+      _stopQrLogin();
+    }
+  }
+
+  Future<void> _claimQrCode({String? rawOverride}) async {
+    if (_qrClaiming) return;
     final l10n = context.l10n;
-    final raw = _qrClaimCodeCtrl.text.trim();
+    final raw = (rawOverride ?? _qrClaimCodeCtrl.text).trim();
     if (raw.isEmpty) {
       setState(() => _qrClaimError = l10n.translate('qr_login_code_required'));
       return;
@@ -685,9 +735,11 @@ class _LoginScreenState extends State<LoginScreen> {
     );
     if (!mounted) return;
 
-    if (res['requires_2fa'] == true) {
+    while (res['requires_2fa'] == true) {
       setState(() => _qrClaiming = false);
-      final choice = await _showTwoFactorSheet();
+      final choice = await _showTwoFactorSheet(
+        passwordHint: res['password_hint']?.toString(),
+      );
       if (!mounted || choice == null) return;
       final val = choice['value']?.toString() ?? '';
       if (val.isEmpty) return;
@@ -701,6 +753,18 @@ class _LoginScreenState extends State<LoginScreen> {
         locale: l10n.locale.languageCode,
       );
       if (!mounted) return;
+
+      if (res['success'] == true && res['auth_token'] != null) {
+        break;
+      }
+      if (res['error'] == 'invalid_2fa_password') {
+        GlassToastService().showError(
+          context,
+          formatQrAuthError(context, res, isClaimFlow: true),
+        );
+        continue;
+      }
+      break;
     }
 
     setState(() => _qrClaiming = false);
@@ -720,12 +784,11 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    setState(() {
-      _qrClaimError = res['error'] == 'invalid_2fa_password'
-          ? l10n.translate('email_error_invalid_2fa')
-          : (res['message']?.toString() ??
-              l10n.translate('qr_login_claim_failed'));
-    });
+    final errorMessage = formatQrAuthError(context, res, isClaimFlow: true);
+    setState(() => _qrClaimError = errorMessage);
+    if (rawOverride != null) {
+      GlassToastService().showError(context, errorMessage);
+    }
   }
 
   // ============ Regional OAuth2 / OIDC ============
@@ -1093,7 +1156,10 @@ class _LoginScreenState extends State<LoginScreen> {
                 final bool isWide = constraints.maxWidth >= 840;
                 if (isWide && !_wasWideLayout) {
                   _wasWideLayout = true;
-                  if (_qrToken == null && !_qrLoading && _qrError == null) {
+                  if (_qrSubTab == _QrLoginSubTab.showQr &&
+                      _qrToken == null &&
+                      !_qrLoading &&
+                      _qrError == null) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       if (mounted) _startQrLogin();
                     });
@@ -1135,7 +1201,10 @@ class _LoginScreenState extends State<LoginScreen> {
                                     HapticUtils.selection();
                                     setState(() => _mobileTab = next);
                                     if (next == _MobileAuthTab.qr) {
-                                      _startQrLogin();
+                                      if (_qrSubTab == _QrLoginSubTab.showQr &&
+                                          (_qrToken == null || _qrExpired)) {
+                                        _startQrLogin();
+                                      }
                                     } else {
                                       _stopQrLogin();
                                     }
@@ -1441,188 +1510,232 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Widget _buildQrColumn(TheavPalette palette, AppLocalizations l10n) {
+    final isMobile = TheavQrScannerView.isMobilePlatform;
+    final options = isMobile
+        ? [
+            TheavSegmentOption(
+              value: _QrLoginSubTab.scanQr,
+              label: l10n.trOr('qr_tab_scan', 'Сканировать QR'),
+            ),
+            TheavSegmentOption(
+              value: _QrLoginSubTab.showQr,
+              label: l10n.trOr('qr_tab_show', 'Показать QR'),
+            ),
+          ]
+        : [
+            TheavSegmentOption(
+              value: _QrLoginSubTab.showQr,
+              label: l10n.trOr('qr_tab_show', 'Показать QR'),
+            ),
+            TheavSegmentOption(
+              value: _QrLoginSubTab.scanQr,
+              label: l10n.trOr('qr_tab_code_or_scan', 'Код или фото'),
+            ),
+          ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TheavInsetGroup(
-          margin: EdgeInsets.zero,
-          header: l10n.translate('qr_login_title'),
-          headerTrailing: TheavMorphMenuButton<void>(
-            height: 30.0,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            renderSurface: true,
-            menuWidth: 292,
-            menuHeight: 214,
-            cornerRadius: 20,
-            menuBuilder: (_, __) => Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    l10n.trOr('auth_qr_help_title', 'Sign in with QR code'),
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: palette.onSurface,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    l10n.trOr(
-                      'auth_qr_help_steps',
-                      '1. Open Theaver on your phone.\n'
-                      '2. Go to Settings -> Devices -> Link Desktop Device.\n'
-                      '3. Point your camera at this QR code and confirm.',
-                    ),
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.42,
-                      color: palette.subtext,
-                    ),
-                  ),
-                ],
+        TheavSegmentedControl<_QrLoginSubTab>(
+          key: const ValueKey('login_qr_subtab_control'),
+          selected: _qrSubTab,
+          expand: true,
+          height: 36,
+          options: options,
+          onChanged: _setQrSubTab,
+        ),
+        const SizedBox(height: 12),
+        if (_qrSubTab == _QrLoginSubTab.showQr)
+          _buildShowQrCard(palette, l10n)
+        else
+          _buildScanOrCodeQrCard(palette, l10n),
+      ],
+    );
+  }
+
+  Widget _buildShowQrCard(TheavPalette palette, AppLocalizations l10n) {
+    return TheavInsetGroup(
+      margin: EdgeInsets.zero,
+      header: l10n.translate('qr_login_title'),
+      headerTrailing: TheavMorphMenuButton<void>(
+        height: 30.0,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        renderSurface: true,
+        menuWidth: 292,
+        menuHeight: 214,
+        cornerRadius: 20,
+        menuBuilder: (_, __) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                l10n.trOr('auth_qr_help_title', 'Sign in with QR code'),
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: palette.onSurface,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                l10n.trOr(
+                  'auth_qr_help_steps',
+                  '1. Open Theaver on your phone.\n'
+                  '2. Go to Settings -> Devices -> Link Desktop Device.\n'
+                  '3. Point your camera at this QR code and confirm.',
+                ),
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.42,
+                  color: palette.subtext,
+                ),
+              ),
+            ],
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            iconoir.HelpCircle(
+              width: 15,
+              height: 15,
+              color: palette.primary,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              l10n.trOr('auth_qr_how_button', 'How it works'),
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: palette.onSurface,
               ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                iconoir.HelpCircle(
-                  width: 15,
-                  height: 15,
-                  color: palette.primary,
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  l10n.trOr('auth_qr_how_button', 'How it works'),
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: palette.onSurface,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          footer: l10n.trOr(
-            'qr_login_scan_instruction',
-            'Open Theaver on another signed-in device: Settings -> Devices -> Link Device.',
-          ),
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_qrLoading)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 64),
-                      child: SizedBox(
-                        width: 28,
-                        height: 28,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.4,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            palette.primary,
-                          ),
-                        ),
-                      ),
-                    )
-                  else if (_qrError != null)
-                    Column(
-                      children: [
-                        TheavAuthErrorBanner(message: _qrError!),
-                        const SizedBox(height: 10),
-                        TheavSpringButton(
-                          variant: TheavSpringButtonVariant.glass,
-                          label: l10n.translate('qr_login_retry'),
-                          onPressed: _startQrLogin,
-                        ),
-                      ],
-                    )
-                  else if (_qrUrl != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(20),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.08),
-                            blurRadius: 12,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: SizedBox(
-                        width: 176,
-                        height: 176,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            PrettyQrView.data(
-                              data: _qrUrl!,
-                              errorCorrectLevel: QrErrorCorrectLevel.M,
-                              decoration: const PrettyQrDecoration(
-                                shape: PrettyQrSmoothSymbol(
-                                  color: Color(0xFF1C1C1E),
-                                ),
-                              ),
-                            ),
-                            if (_qrExpired)
-                              Container(
-                                color: Colors.white.withValues(alpha: 0.92),
-                                alignment: Alignment.center,
-                                child: GestureDetector(
-                                  onTap: _startQrLogin,
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      iconoir.Refresh(
-                                        width: 28,
-                                        height: 28,
-                                        color: palette.primary,
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        l10n.translate('qr_login_refresh'),
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: palette.primary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
+          ],
+        ),
+      ),
+      footer: l10n.trOr(
+        'qr_login_scan_instruction',
+        'Open Theaver on another signed-in device: Settings -> Devices -> Link Device.',
+      ),
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_qrLoading)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 64),
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.4,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        palette.primary,
                       ),
                     ),
-                    if (_qrShortCode != null && _qrShortCode!.isNotEmpty) ...[
-                      const SizedBox(height: 14),
-                      GestureDetector(
-                        onTap: () {
-                          Clipboard.setData(ClipboardData(text: _qrShortCode!));
-                          HapticUtils.selection();
-                          GlassToastService().show(
-                            context,
-                            l10n.trOr('copied_to_clipboard', 'Copied'),
-                            icon: Icons.copy_outlined,
-                          );
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
+                  ),
+                )
+              else if (_qrError != null)
+                Column(
+                  children: [
+                    TheavAuthErrorBanner(message: _qrError!),
+                    const SizedBox(height: 10),
+                    TheavSpringButton(
+                      variant: TheavSpringButtonVariant.glass,
+                      label: l10n.translate('qr_login_retry'),
+                      onPressed: _startQrLogin,
+                    ),
+                  ],
+                )
+              else if (_qrUrl != null) ...[
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.08),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: SizedBox(
+                    width: 184,
+                    height: 184,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        PrettyQrView.data(
+                          data: _qrUrl!,
+                          errorCorrectLevel: QrErrorCorrectLevel.M,
+                          decoration: const PrettyQrDecoration(
+                            shape: PrettyQrSmoothSymbol(
+                              color: Color(0xFF1C1C1E),
+                            ),
                           ),
-                          decoration: BoxDecoration(
-                            color: palette.primary.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(12),
+                        ),
+                        if (_qrExpired)
+                          Container(
+                            color: Colors.white.withValues(alpha: 0.92),
+                            alignment: Alignment.center,
+                            child: GestureDetector(
+                              onTap: _startQrLogin,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  iconoir.Refresh(
+                                    width: 28,
+                                    height: 28,
+                                    color: palette.primary,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    l10n.translate('qr_login_refresh'),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: palette.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                          child: Text(
+                      ],
+                    ),
+                  ),
+                ),
+                if (_qrShortCode != null && _qrShortCode!.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  GestureDetector(
+                    onTap: () {
+                      Clipboard.setData(ClipboardData(text: _qrShortCode!));
+                      HapticUtils.selection();
+                      GlassToastService().show(
+                        context,
+                        l10n.trOr('copied_to_clipboard', 'Copied'),
+                        icon: Icons.copy_outlined,
+                      );
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
                             _qrShortCode!,
                             style: TextStyle(
                               fontSize: 18,
@@ -1631,19 +1744,43 @@ class _LoginScreenState extends State<LoginScreen> {
                               color: palette.primary,
                             ),
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          iconoir.Copy(
+                            width: 16,
+                            height: 16,
+                            color: palette.primary,
+                          ),
+                        ],
                       ),
-                    ],
-                  ],
+                    ),
+                  ),
                 ],
-              ),
-            ),
-          ],
+              ],
+            ],
+          ),
         ),
-        const SizedBox(height: 12),
+      ],
+    );
+  }
+
+  Widget _buildScanOrCodeQrCard(TheavPalette palette, AppLocalizations l10n) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TheavQrScannerView(
+          key: const ValueKey('login_qr_scanner_view'),
+          height: 236,
+          isPaused: _qrClaiming,
+          hintText: l10n.trOr(
+            'qr_login_scan_grant_hint',
+            'Отсканируйте QR-код из раздела Настройки → Устройства → Подключить устройство на уже вошедшем устройстве.',
+          ),
+          onScanned: (value) => _claimQrCode(rawOverride: value),
+        ),
+        const SizedBox(height: 14),
         TheavInsetGroup(
           margin: EdgeInsets.zero,
-          header: l10n.trOr('qr_login_enter_code_title', 'Or enter link code'),
+          header: l10n.trOr('qr_login_enter_code_title', 'Или введите код'),
           children: [
             TheavInlineTextField(
               controller: _qrClaimCodeCtrl,

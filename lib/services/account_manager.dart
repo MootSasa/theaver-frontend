@@ -647,6 +647,7 @@ class DeviceSession {
   final DateTime lastActive;
   final DateTime? createdAt;
   final bool isCurrent;
+  final bool isOnline;
   final String? location;
   final String? ipAddress;
   final String? city;
@@ -668,6 +669,7 @@ class DeviceSession {
     required this.lastActive,
     this.createdAt,
     required this.isCurrent,
+    this.isOnline = false,
     this.location,
     this.ipAddress,
     this.city,
@@ -691,6 +693,7 @@ class DeviceSession {
       'lastActive': lastActive.toIso8601String(),
       if (createdAt != null) 'createdAt': createdAt!.toIso8601String(),
       'isCurrent': isCurrent,
+      'isOnline': isOnline,
       'location': location,
       'ipAddress': ipAddress,
       'city': city,
@@ -709,6 +712,7 @@ class DeviceSession {
     if (rawCreatedAt != null && rawCreatedAt.isNotEmpty) {
       parsedCreatedAt = DateTime.tryParse(rawCreatedAt);
     }
+    final isCurrent = json['isCurrent'] as bool;
     return DeviceSession(
       id: json['id'] as String,
       deviceId: json['deviceId'] as String,
@@ -719,7 +723,8 @@ class DeviceSession {
       osVersion: json['osVersion'] as String,
       lastActive: DateTime.parse(json['lastActive'] as String),
       createdAt: parsedCreatedAt,
-      isCurrent: json['isCurrent'] as bool,
+      isCurrent: isCurrent,
+      isOnline: (json['isOnline'] as bool?) ?? isCurrent,
       location: json['location'] as String?,
       ipAddress: json['ipAddress'] as String?,
       city: json['city'] as String?,
@@ -743,6 +748,7 @@ class DeviceSession {
     DateTime? lastActive,
     DateTime? createdAt,
     bool? isCurrent,
+    bool? isOnline,
     String? location,
     String? ipAddress,
     String? city,
@@ -764,6 +770,7 @@ class DeviceSession {
       lastActive: lastActive ?? this.lastActive,
       createdAt: createdAt ?? this.createdAt,
       isCurrent: isCurrent ?? this.isCurrent,
+      isOnline: isOnline ?? this.isOnline,
       location: location ?? this.location,
       ipAddress: ipAddress ?? this.ipAddress,
       city: city ?? this.city,
