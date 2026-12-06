@@ -111,6 +111,8 @@ class TheavSettingsGroupSkeleton extends StatelessWidget {
           ),
         TheavInsetGroup(
           margin: margin,
+          showBorder: false,
+          showShadow: false,
           dividerIndent:
               leadingStyle == SkeletonLeadingStyle.none ? 16.0 : 54.0,
           children: [
@@ -195,6 +197,8 @@ class TheavUserListSkeleton extends StatelessWidget {
             ),
           ),
         TheavInsetGroup(
+          showBorder: false,
+          showShadow: false,
           dividerIndent: 68,
           children: _buildRows(),
         ),
@@ -593,6 +597,7 @@ class TheavInlineValueSkeleton extends StatelessWidget {
   final Widget child;
   final double width;
   final double height;
+  final Duration? transitionDuration;
 
   const TheavInlineValueSkeleton({
     super.key,
@@ -600,6 +605,7 @@ class TheavInlineValueSkeleton extends StatelessWidget {
     required this.child,
     this.width = 56.0,
     this.height = 14.0,
+    this.transitionDuration,
   });
 
   @override
@@ -607,6 +613,7 @@ class TheavInlineValueSkeleton extends StatelessWidget {
     return TheavSkeleton(
       loading: loading,
       showDelay: Duration.zero,
+      transitionDuration: transitionDuration,
       skeleton: SkeletonPill(width: width, height: height),
       child: child,
     );
@@ -642,10 +649,6 @@ class TheavHeaderBannerSkeleton extends StatelessWidget {
         decoration: BoxDecoration(
           color: cardFill,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: palette.divider.withValues(alpha: 0.6),
-            width: 0.5,
-          ),
         ),
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -681,30 +684,40 @@ class TheavHeaderBannerSkeleton extends StatelessWidget {
   }
 }
 
-/// Section skeleton for the circular [StorageDonutChart] area.
+/// Section skeleton matching the exact `196x196` hollow ring geometry of
+/// [StorageDonutChart] without any border or layout height jump.
 class TheavStorageDonutSectionSkeleton extends StatelessWidget {
   const TheavStorageDonutSectionSkeleton({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.symmetric(vertical: 8),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Center(child: SkeletonCircle(size: 184)),
-          SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SkeletonPill(width: 68, height: 12),
-              SizedBox(width: 12),
-              SkeletonPill(width: 56, height: 12),
-              SizedBox(width: 12),
-              SkeletonPill(width: 62, height: 12),
-            ],
-          ),
-        ],
+    final cutoutColor = Theme.of(context).scaffoldBackgroundColor;
+    return Center(
+      child: SizedBox(
+        width: 196,
+        height: 196,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            const SkeletonCircle(size: 188),
+            Container(
+              width: 152,
+              height: 152,
+              decoration: BoxDecoration(
+                color: cutoutColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SkeletonPill(width: 78, height: 22),
+                SizedBox(height: 7),
+                SkeletonPill(width: 98, height: 11),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

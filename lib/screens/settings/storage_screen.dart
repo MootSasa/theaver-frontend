@@ -219,13 +219,15 @@ class _StorageScreenState extends State<StorageScreen> {
               ? provider.cloudStats.totalHuman
               : breakdown.totalHuman;
 
-          return ListView(
-            physics: TheavScrollBehavior.settingsPhysicsOf(context),
-            padding: EdgeInsets.only(
-              top: topClearance,
-              bottom: MediaQuery.paddingOf(context).bottom + 36,
-            ),
-            children: [
+          return SkeletonScope(
+            active: summaryLoading,
+            child: ListView(
+              physics: TheavScrollBehavior.settingsPhysicsOf(context),
+              padding: EdgeInsets.only(
+                top: topClearance,
+                bottom: MediaQuery.paddingOf(context).bottom + 36,
+              ),
+              children: [
               // 1. Compact Hub Summary Card (independent section skeleton)
               TheavSkeleton(
                 loading: summaryLoading,
@@ -575,7 +577,8 @@ class _StorageScreenState extends State<StorageScreen> {
                   ],
                 ),
               ],
-            );
+            ),
+          );
         },
       ),
     );

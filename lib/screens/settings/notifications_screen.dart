@@ -337,21 +337,26 @@ class _NotificationsScreenState extends State<NotificationsScreen>
               PushServiceDetector().hmsStatusCode != 0 &&
               PushServiceDetector().isHuaweiDevice;
 
+          final isGlass = TheavSurfaceStyle.of(context).isGlass;
           Widget switchOrSkeleton(Widget sw) => TheavInlineValueSkeleton(
                 loading: showSkeleton,
                 width: 46,
                 height: 24,
+                transitionDuration: isGlass ? Duration.zero : null,
                 child: sw,
               );
 
-          return ListView(
-            physics: TheavScrollBehavior.settingsPhysicsOf(context),
-            padding: EdgeInsets.only(top: topClearance, bottom: 36),
-            children: [
-              TheavSkeleton(
-                loading: showSkeleton,
-                showDelay: Duration.zero,
-                skeleton: const TheavHeaderBannerSkeleton(showBottomBar: false),
+          return SkeletonScope(
+            active: showSkeleton,
+            child: ListView(
+              physics: TheavScrollBehavior.settingsPhysicsOf(context),
+              padding: EdgeInsets.only(top: topClearance, bottom: 36),
+              children: [
+                TheavSkeleton(
+                  loading: showSkeleton,
+                  showDelay: Duration.zero,
+                  transitionDuration: isGlass ? Duration.zero : null,
+                  skeleton: const TheavHeaderBannerSkeleton(showBottomBar: false),
                 child: NotificationStatusHeader(
                   notificationsEnabled: s.notificationsEnabled,
                   osPermissionGranted: _osPermissionGranted,
@@ -980,7 +985,8 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                   ),
                 ],
               ],
-            );
+            ),
+          );
         },
       ),
     );

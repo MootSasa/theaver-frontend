@@ -833,7 +833,8 @@ class StorageExplorerToolbar extends StatelessWidget {
 /// Telegram-style 3-column cached photo & video grid:
 /// - Real image thumbnails and extracted native video first-frames.
 /// - Tap a tile to open full-screen [TheavMediaViewer] gallery (when not selecting).
-/// - Tap the animated [TheavCheckCircle] badge or long-press any tile to multi-select.
+/// - Tap the animated [TheavCheckCircle] badge or long-press an unselected tile to select;
+///   long-pressing an already-selected tile (or desktop right-click) opens the context menu.
 class CachedMediaThumbnailGrid extends StatelessWidget {
   final List<CachedFileEntry> files;
   final Set<String> selectedPaths;
@@ -925,8 +926,14 @@ class CachedMediaThumbnailGrid extends StatelessWidget {
                 openGallery();
               }
             },
-            onLongPressStart: (details) =>
-                openContextMenu(details.globalPosition),
+            onLongPressStart: (details) {
+              if (!selected) {
+                HapticUtils.selection();
+                onToggleSelect(entry);
+              } else {
+                openContextMenu(details.globalPosition);
+              }
+            },
             onSecondaryTapUp: (details) =>
                 openContextMenu(details.globalPosition),
             child: AnimatedContainer(
@@ -1336,8 +1343,14 @@ class _CachedFileRow extends StatelessWidget {
                     onToggleSelect();
                   }
                 : onOpen,
-            onLongPressStart: (details) =>
-                onShowContextMenu(details.globalPosition),
+            onLongPressStart: (details) {
+              if (!selected) {
+                HapticUtils.selection();
+                onToggleSelect();
+              } else {
+                onShowContextMenu(details.globalPosition);
+              }
+            },
             onSecondaryTapUp: (details) =>
                 onShowContextMenu(details.globalPosition),
           );
@@ -1431,7 +1444,14 @@ class _CachedFileRow extends StatelessWidget {
               onToggleSelect();
             }
           : onOpen,
-      onLongPressStart: (details) => onShowContextMenu(details.globalPosition),
+      onLongPressStart: (details) {
+        if (!selected) {
+          HapticUtils.selection();
+          onToggleSelect();
+        } else {
+          onShowContextMenu(details.globalPosition);
+        }
+      },
       onSecondaryTapUp: (details) => onShowContextMenu(details.globalPosition),
     );
   }

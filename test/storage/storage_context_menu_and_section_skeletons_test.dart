@@ -151,10 +151,10 @@ void main() {
     });
 
     testWidgets(
-        'CachedMediaThumbnailGrid opens context menu on long-press and right-click with Show in Chat, Select, Delete',
+        'CachedMediaThumbnailGrid selects on 1st mobile long-press, opens context menu on 2nd long-press, and opens immediately on desktop right-click',
         (tester) async {
-      final toggled = <String>[];
       final deleted = <String>[];
+      final selected = <String>{};
       final entry = CachedFileEntry(
         path: '/tmp/nonexistent_photo.jpg',
         fileName: 'photo_1.jpg',
@@ -170,16 +170,24 @@ void main() {
 
       await tester.pumpWidget(
         _wrapTestApp(
-          Scaffold(
-            body: CachedMediaThumbnailGrid(
-              files: [entry],
-              selectedPaths: const <String>{},
-              onToggleSelect: (e) => toggled.add(e.path),
-              onDeleteEntry: (e) async {
-                deleted.add(e.path);
-                return true;
-              },
-              emptyMessage: 'Empty',
+          StatefulBuilder(
+            builder: (ctx, setState) => Scaffold(
+              body: CachedMediaThumbnailGrid(
+                files: [entry],
+                selectedPaths: selected,
+                onToggleSelect: (e) {
+                  setState(() {
+                    if (!selected.remove(e.path)) {
+                      selected.add(e.path);
+                    }
+                  });
+                },
+                onDeleteEntry: (e) async {
+                  deleted.add(e.path);
+                  return true;
+                },
+                emptyMessage: 'Empty',
+              ),
             ),
           ),
           l10nMap: ruStrings,
@@ -187,21 +195,27 @@ void main() {
       );
       await tester.pump();
 
-      // 1. Mobile long-press opens compact context menu
+      // 1. First mobile long-press selects the tile without opening the menu
+      await tester.longPress(find.text(entry.sizeHuman));
+      await tester.pumpAndSettle();
+      expect(selected, {entry.path});
+      expect(find.text('Показать в чате'), findsNothing);
+
+      // 2. Second mobile long-press on the already-selected tile opens context menu
       await tester.longPress(find.text(entry.sizeHuman));
       await tester.pumpAndSettle();
 
       expect(find.text('Показать в чате'), findsOneWidget);
       expect(find.text('Открыть'), findsOneWidget);
       expect(find.text('Переслать'), findsOneWidget);
-      expect(find.text('Выбрать'), findsOneWidget);
+      expect(find.text('Снять выбор'), findsOneWidget);
       expect(find.text('Удалить из кэша'), findsOneWidget);
 
-      await tester.tap(find.text('Выбрать'));
+      await tester.tap(find.text('Снять выбор'));
       await tester.pumpAndSettle();
-      expect(toggled, [entry.path]);
+      expect(selected, isEmpty);
 
-      // 2. Desktop right-click (secondary mouse button) also opens menu
+      // 3. Desktop right-click (secondary mouse button) opens menu immediately even when unselected
       final center = tester.getCenter(find.text(entry.sizeHuman));
       final gesture = await tester.startGesture(
         center,
@@ -211,6 +225,7 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
 
+      expect(find.text('Выбрать'), findsOneWidget);
       expect(find.text('Удалить из кэша'), findsOneWidget);
       await tester.tap(find.text('Удалить из кэша'));
       await tester.pumpAndSettle();
@@ -218,8 +233,9 @@ void main() {
     });
 
     testWidgets(
-        'CachedFilesListSection hides Show in Chat & Forward when entry has no chatId/messageId',
+        'CachedFilesListSection uses two-stage mobile long-press and hides Show in Chat & Forward when entry has no chatId/messageId',
         (tester) async {
+      final selected = <String>{};
       final orphanDoc = CachedFileEntry(
         path: '/tmp/orphan.pdf',
         fileName: 'orphan.pdf',
@@ -231,13 +247,21 @@ void main() {
 
       await tester.pumpWidget(
         _wrapTestApp(
-          Scaffold(
-            body: CachedFilesListSection(
-              files: [orphanDoc],
-              selectedPaths: const <String>{},
-              onToggleSelect: (_) {},
-              onDeleteEntry: (_) async => true,
-              emptyMessage: 'Empty',
+          StatefulBuilder(
+            builder: (ctx, setState) => Scaffold(
+              body: CachedFilesListSection(
+                files: [orphanDoc],
+                selectedPaths: selected,
+                onToggleSelect: (e) {
+                  setState(() {
+                    if (!selected.remove(e.path)) {
+                      selected.add(e.path);
+                    }
+                  });
+                },
+                onDeleteEntry: (_) async => true,
+                emptyMessage: 'Empty',
+              ),
             ),
           ),
           l10nMap: ruStrings,
@@ -245,6 +269,27 @@ void main() {
       );
       await tester.pump();
 
+      // 1st long-press selects the row without opening menu
+      await tester.longPress(find.text('orphan.pdf'));
+      await tester.pumpAndSettle();
+      expect(selected, {orphanDoc.path});
+      expect(find.text('Удалить из кэша'), findsNothing);
+
+      // 2nd long-press on already-selected row opens context menu
+      await tester.longPress(find.text('orphan.pdf'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Показать в чате'), findsNothing);
+      expect(find.text('Переслать'), findsNothing);
+      expect(find.text('Открыть'), findsOneWidget);
+      expect(find.text('Снять выбор'), findsOneWidget);
+      expect(find.text('Удалить из кэша'), findsOneWidget);
+
+      await tester.tap(find.text('Снять выбор'));
+      await tester.pumpAndSettle();
+      expect(selected, isEmpty);
+
+      // Right-click opens menu immediately on unselected row
       final center = tester.getCenter(find.text('orphan.pdf'));
       final gesture = await tester.startGesture(
         center,
@@ -254,9 +299,6 @@ void main() {
       await gesture.up();
       await tester.pumpAndSettle();
 
-      expect(find.text('Показать в чате'), findsNothing);
-      expect(find.text('Переслать'), findsNothing);
-      expect(find.text('Открыть'), findsOneWidget);
       expect(find.text('Выбрать'), findsOneWidget);
       expect(find.text('Удалить из кэша'), findsOneWidget);
     });
@@ -450,6 +492,67 @@ void main() {
       expect(find.byType(TheavInlineValueSkeleton), findsOneWidget);
       expect(find.text('Использование памяти'), findsOneWidget);
       expect(find.text('Использование сети'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Section skeletons render borderless without glass wrappers and skip AnimatedSwitcher when transitionDuration is zero',
+        (tester) async {
+      await tester.pumpWidget(
+        _wrapTestApp(
+          Scaffold(
+            body: ListView(
+              children: const [
+                TheavHeaderBannerSkeleton(showBottomBar: true),
+                TheavStorageDonutSectionSkeleton(),
+                TheavStorageChatsListSkeleton(itemCount: 2),
+                TheavStorageFilesListSkeleton(itemCount: 2),
+                TheavInlineValueSkeleton(
+                  loading: false,
+                  transitionDuration: Duration.zero,
+                  child: Text('InstantSwitch'),
+                ),
+              ],
+            ),
+          ),
+          l10nMap: ruStrings,
+        ),
+      );
+      await tester.pump();
+
+      // Header banner skeleton has no border decoration
+      final bannerContainer = tester.widget<Container>(
+        find.descendant(
+          of: find.byType(TheavHeaderBannerSkeleton),
+          matching: find.byType(Container),
+        ).first,
+      );
+      final bannerDeco = bannerContainer.decoration as BoxDecoration?;
+      expect(bannerDeco?.border, isNull);
+
+      // Group skeletons disable TheavInsetGroup border & shadow to prevent glass rim glare
+      final groupWidgets = tester
+          .widgetList<TheavInsetGroup>(
+            find.descendant(
+              of: find.byType(TheavSettingsGroupSkeleton),
+              matching: find.byType(TheavInsetGroup),
+            ),
+          )
+          .toList();
+      expect(groupWidgets, isNotEmpty);
+      for (final g in groupWidgets) {
+        expect(g.showBorder, isFalse);
+        expect(g.showShadow, isFalse);
+      }
+
+      // Zero-duration TheavSkeleton skips AnimatedSwitcher completely
+      expect(
+        find.descendant(
+          of: find.byType(TheavInlineValueSkeleton),
+          matching: find.byType(AnimatedSwitcher),
+        ),
+        findsNothing,
+      );
+      expect(find.text('InstantSwitch'), findsOneWidget);
     });
   });
 

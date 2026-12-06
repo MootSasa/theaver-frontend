@@ -225,6 +225,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                   ? _maskEmail(email)
                   : l10n.translate('email_status_unverified'));
 
+          final isGlass = TheavSurfaceStyle.of(context).isGlass;
           Widget? valueSkeleton(bool loading, {double width = 58}) => loading
               ? TheavInlineValueSkeleton(
                   loading: true,
@@ -233,12 +234,14 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                 )
               : null;
 
-          return ListView(
-            padding: EdgeInsets.only(
-              top: topClearance,
-              bottom: 36,
-            ),
-            children: [
+          return SkeletonScope(
+            active: showSkeleton,
+            child: ListView(
+              padding: EdgeInsets.only(
+                top: topClearance,
+                bottom: 36,
+              ),
+              children: [
               TheavSkeleton(
                 loading: showSkeleton,
                 showDelay: Duration.zero,
@@ -581,6 +584,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                       loading: showSkeleton,
                       width: 46,
                       height: 24,
+                      transitionDuration: isGlass ? Duration.zero : null,
                       child: TheavSwitch(
                         value: p.showReadReceipts,
                         onChanged: (v) async {
@@ -632,6 +636,7 @@ class _PrivacyScreenState extends State<PrivacyScreen> {
                 ],
               ),
             ],
+          ),
           );
         },
       ),

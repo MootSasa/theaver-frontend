@@ -1,13 +1,15 @@
 ---
 type: improved
-summary_ru: Контекстное меню для файлов в хранилище и посекционные скелетоны в настройках
-summary_en: Context menu for cached storage files and per-section loading skeletons in Settings
+summary_ru: Контекстное меню для кэшированных медиа и файлов и посекционные скелетоны загрузки
+summary_en: Context menu for cached media and files, plus per-section loading skeletons
 ---
 
 ### ru
-- **Меню для медиа, файлов и чатов в хранилище:** по долгому нажатию на мобильных и клику правой кнопкой мыши на десктопе теперь открывается компактное меню с пунктами «Показать в чате», «Открыть / Воспроизвести», «Сохранить в галерею / загрузки», «Показать в папке» (на десктопе), «Переслать», «Поделиться», «Выбрать» и «Удалить из кэша»; переход к сообщению и удаление из кэша также доступны прямо из полноэкранного просмотрщика.
-- **Посекционная загрузка в настройках:** в разделе «Хранилище» локальные настройки открываются мгновенно, а сводка по пространству, полоска диска, список чатов, медиа/файлы и вкладка «В облаке» загружаются и анимируются независимо; аналогичные посекционные скелетоны добавлены на экраны «Конфиденциальность», «Уведомления», «Устройства», «Чёрный список» и «Исключения уведомлений».
+- **Контекстное меню в «Хранилище» и просмотрщике медиа:** первое долгое нажатие на телефоне выделяет фото, видео или файл, а повторное долгое нажатие (или правый клик на компьютере) открывает компактное контекстное меню в стиле приложения с пунктами «Показать в чате», «Открыть», «Сохранить», «Показать в папке», «Переслать», «Поделиться» и «Удалить из кэша». В просмотрщике медиа меню «Ещё» также открывается компактно у кнопки в шапке.
+- **Контекстное меню для чатов в списке кэша:** удерживайте строку чата или кликните правой кнопкой мыши, чтобы быстро открыть чат, включить защиту кэша от автоочистки или очистить его кэш.
+- **Плавные посекционные скелетоны загрузки:** экраны «Данные и память», «Использование памяти», «Конфиденциальность», «Уведомления» и «Устройства» загружают сводку, графики и списки независимо без лишних рамок и мерцаний, оставляя статичные настройки доступными сразу.
 
 ### en
-- **Context menu for cached media, files, and chats:** long-pressing on mobile or right-clicking on desktop in Storage settings now opens a compact menu with "Show in Chat", "Open / Play", "Save to Gallery / Downloads", "Show in Folder" (desktop), "Forward", "Share", "Select", and "Delete from Cache"; jumping to the message and removing from cache are also available inside the full-screen viewer.
-- **Per-section loading skeletons in Settings:** Storage settings now open static controls immediately while the usage summary, disk bar, chats list, media/files explorer, and Cloud tab load independently; Privacy, Notifications, Devices, Blocked Users, and Notification Exceptions screens also now use localized section skeletons instead of blocking the entire screen.
+- **Context menu in Storage & Media Viewer:** on mobile, a first long-press selects a cached photo, video, or file and a second long-press (or right-click on desktop) opens a compact app-styled floating context menu with Show in Chat, Open, Save, Show in Folder, Forward, Share, and Delete from Cache. The Media Viewer's More menu now anchors neatly under its header button as well.
+- **Quick chat actions in Storage Usage:** long-press or right-click any chat row to jump to the chat, toggle Keep Cache Forever protection, or clear its cache.
+- **Clean per-section loading skeletons:** Data & Storage, Storage Usage, Privacy, Notifications, and Devices now load summaries, charts, and lists independently with synchronized, borderless shimmer placeholders while keeping static controls immediately interactive.

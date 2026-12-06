@@ -760,8 +760,14 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
             settings.maxCacheSizeBytes,
           );
 
-          return Stack(
-            children: [
+          final anySectionLoading = summaryLoading ||
+              diskBarLoading ||
+              (isDeviceMode && provider.showChatsSkeleton);
+
+          return SkeletonScope(
+            active: anySectionLoading,
+            child: Stack(
+              children: [
               ListView(
                 physics: TheavScrollBehavior.settingsPhysicsOf(context),
                 padding: EdgeInsets.only(
@@ -1181,7 +1187,8 @@ class _StorageUsageScreenState extends State<StorageUsageScreen> {
                     ),
                   ),
               ],
-            );
+            ),
+          );
         },
       ),
     );

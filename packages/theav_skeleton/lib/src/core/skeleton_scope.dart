@@ -46,6 +46,9 @@ class SkeletonScopeState extends State<SkeletonScope>
   /// Live animation listenable (`null` when static/paused -> zero tickers).
   Animation<double>? get animation => _controller;
 
+  /// Whether this scope is currently active (`widget.active`).
+  bool get active => widget.active;
+
   /// Returns `true` when this scope currently has an active ticking animation.
   bool get isAnimating => _controller?.isAnimating ?? false;
 

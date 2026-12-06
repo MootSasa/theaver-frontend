@@ -150,6 +150,41 @@ class _TheavSkeletonState extends State<TheavSkeleton> {
 
     // Explicit skeleton replacement mode (ideal for lists / empty states).
     if (widget.skeleton != null) {
+      final existingScope =
+          widget.theme == null ? SkeletonScope.maybeOf(context) : null;
+      final bool hasReusableScope =
+          existingScope != null && existingScope.active;
+      final Widget skeletonInner = hasReusableScope
+          ? widget.skeleton!
+          : RepaintBoundary(
+              child: SkeletonScope(
+                theme: widget.theme,
+                active: true,
+                child: widget.skeleton!,
+              ),
+            );
+      final Widget activeChild = _visibleSkeleton
+          ? Semantics(
+              key: const ValueKey<String>('theav_skeleton_active'),
+              label: widget.semanticsLabel ?? 'Loading',
+              liveRegion: true,
+              child: ExcludeSemantics(
+                child: IgnorePointer(
+                  child: skeletonInner,
+                ),
+              ),
+            )
+          : KeyedSubtree(
+              key: const ValueKey<String>('theav_skeleton_content'),
+              child: widget.child,
+            );
+
+      // Skip AnimatedSwitcher/FadeTransition completely when fadeDuration is zero
+      // so shader-backed Liquid Glass children never enter an Opacity layer.
+      if (fadeDuration <= Duration.zero) {
+        return activeChild;
+      }
+
       return AnimatedSwitcher(
         duration: fadeDuration,
         switchInCurve: Curves.easeOutCubic,
@@ -161,27 +196,7 @@ class _TheavSkeletonState extends State<TheavSkeleton> {
             if (currentChild != null) currentChild,
           ],
         ),
-        child: _visibleSkeleton
-            ? Semantics(
-                key: const ValueKey<String>('theav_skeleton_active'),
-                label: widget.semanticsLabel ?? 'Loading',
-                liveRegion: true,
-                child: ExcludeSemantics(
-                  child: IgnorePointer(
-                    child: RepaintBoundary(
-                      child: SkeletonScope(
-                        theme: widget.theme,
-                        active: true,
-                        child: widget.skeleton!,
-                      ),
-                    ),
-                  ),
-                ),
-              )
-            : KeyedSubtree(
-                key: const ValueKey<String>('theav_skeleton_content'),
-                child: widget.child,
-              ),
+        child: activeChild,
       );
     }
 

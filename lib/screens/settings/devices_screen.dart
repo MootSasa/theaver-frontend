@@ -612,12 +612,14 @@ class _DevicesScreenState extends State<DevicesScreen> {
       final otherSessions = _sessions.where((s) => !s.isCurrent).toList();
       final bool loadingInitial = _isLoading && _sessions.isEmpty;
 
-      content = ListView(
-        padding: EdgeInsets.only(
-          top: topClearance,
-          bottom: 32,
-        ),
-        children: [
+      content = SkeletonScope(
+        active: loadingInitial,
+        child: ListView(
+          padding: EdgeInsets.only(
+            top: topClearance,
+            bottom: 32,
+          ),
+          children: [
           // Current Device Group (independent section skeleton)
           TheavSkeleton(
             loading: loadingInitial,
@@ -726,6 +728,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                   ),
           ),
         ],
+        ),
       );
     }
 
