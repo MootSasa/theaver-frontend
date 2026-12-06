@@ -50,6 +50,7 @@ void main() {
 
   test('DeviceSession serializes and restores custom client attribution', () {
     final now = DateTime.utc(2026, 11, 28, 12, 0);
+    final created = DateTime.utc(2026, 10, 15, 8, 30);
     final custom = DeviceSession(
       id: 's1',
       deviceId: 'dev_custom',
@@ -59,6 +60,7 @@ void main() {
       os: 'Linux',
       osVersion: '6.12',
       lastActive: now,
+      createdAt: created,
       isCurrent: false,
       apiId: 100042,
       clientAppName: 'Aurora Client',
@@ -69,6 +71,7 @@ void main() {
     expect(decoded.apiId, 100042);
     expect(decoded.clientAppName, 'Aurora Client');
     expect(decoded.isOfficialClient, isFalse);
+    expect(decoded.createdAt, created);
 
     final updated = decoded.copyWith(
       clientAppName: 'Theaver for Linux',
@@ -76,15 +79,18 @@ void main() {
     );
     expect(updated.clientAppName, 'Theaver for Linux');
     expect(updated.isOfficialClient, isTrue);
+    expect(updated.createdAt, created);
 
     final legacyJson = Map<String, dynamic>.from(custom.toJson())
       ..remove('apiId')
       ..remove('clientAppName')
-      ..remove('isOfficialClient');
+      ..remove('isOfficialClient')
+      ..remove('createdAt');
     final legacy = DeviceSession.fromJson(legacyJson);
     expect(legacy.apiId, isNull);
     expect(legacy.clientAppName, isNull);
     expect(legacy.isOfficialClient, isTrue);
+    expect(legacy.createdAt, isNull);
   });
 
   testWidgets('DeviceSessionTile shows custom client name and badge cleanly', (

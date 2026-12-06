@@ -710,7 +710,11 @@ class AuthService {
 
       final data = _tryDecodeMap(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
-        return {'success': true};
+        return {
+          'success': true,
+          if (data['terminated_count'] != null)
+            'terminated_count': data['terminated_count'],
+        };
       }
       return {
         'success': false,
@@ -785,6 +789,51 @@ class AuthService {
     } catch (e) {
       debugPrint('setSessionsTTL error: $e');
       return false;
+    }
+  }
+
+  /// Rename an active device session by [deviceId].
+  static Future<Map<String, dynamic>> renameDeviceSession(
+    String deviceId,
+    String deviceName,
+  ) async {
+    try {
+      final token = await getToken();
+      if (token == null) {
+        return {'success': false, 'message': 'Not authenticated'};
+      }
+      final trimmedName = deviceName.trim();
+      if (trimmedName.isEmpty || trimmedName.length > 100) {
+        return {'success': false, 'message': 'Invalid device name'};
+      }
+
+      final response = await http.put(
+        Uri.parse(
+          '${AppConfig.baseUrl}/api/auth/sessions/${Uri.encodeComponent(deviceId)}/rename',
+        ),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode({'device_name': trimmedName}),
+      );
+
+      Map<String, dynamic> data = const {};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          data = decoded;
+        }
+      } catch (_) {}
+
+      return {
+        'success': response.statusCode == 200 && data['success'] == true,
+        'message': data['message']?.toString(),
+        'device_name': data['device_name']?.toString() ?? trimmedName,
+      };
+    } catch (e) {
+      debugPrint('renameDeviceSession error: $e');
+      return {'success': false, 'message': e.toString()};
     }
   }
 

@@ -374,7 +374,7 @@ class TheavDevicesSkeleton extends StatelessWidget {
           leadingStyle: SkeletonLeadingStyle.iconBox,
           leadingSize: 26,
           showSubtitle: true,
-          showTrailingValue: true,
+          showTrailingValue: false,
         ),
         TheavSettingsGroupSkeleton(
           itemCount: 2,
