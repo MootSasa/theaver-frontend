@@ -69,7 +69,12 @@ Widget _wrapApp(Widget child, {required Map<String, String> l10nMap}) {
         DefaultMaterialLocalizations.delegate,
         DefaultWidgetsLocalizations.delegate,
       ],
-      theme: ThemeData.dark(useMaterial3: true),
+      theme: ThemeData.dark(useMaterial3: true).copyWith(
+        inputDecorationTheme: const InputDecorationTheme(
+          filled: true,
+          fillColor: Color(0xFF332222),
+        ),
+      ),
       builder: (context, inner) =>
           TheavSkeletonThemeAdapter(child: inner ?? const SizedBox.shrink()),
       home: child,
@@ -358,23 +363,38 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // Verify folder name TextField has no tinted fill color overriding TheavInsetGroup
+      final nameFieldFinder =
+          find.byKey(const ValueKey('folder_edit_name_field'));
+      final nameFieldWidget = tester.widget<TextField>(nameFieldFinder);
+      expect(nameFieldWidget.decoration?.filled, isFalse);
+      expect(nameFieldWidget.decoration?.fillColor, Colors.transparent);
+
       // Enter folder name
-      await tester.enterText(
-        find.byKey(const ValueKey('folder_edit_name_field')),
-        'Проекты',
-      );
+      await tester.enterText(nameFieldFinder, 'Проекты');
       await tester.pump();
 
-      // Open icon picker by tapping the icon badge in the name field
-      await tester.tap(find.byKey(const ValueKey('folder_edit_icon_button')));
+      // Open icon picker context menu anchored below the icon button (not a bottom sheet)
+      final iconButtonFinder =
+          find.byKey(const ValueKey('folder_edit_icon_button'));
+      final iconButtonRect = tester.getRect(iconButtonFinder);
+      await tester.tap(iconButtonFinder);
       await tester.pumpAndSettle();
 
-      expect(find.text(ruStrings['folders_pick_icon_title']!), findsOneWidget);
+      expect(find.byType(TheavSheetSurface), findsNothing);
+      final menuTitleFinder = find.text(ruStrings['folders_pick_icon_title']!);
+      expect(menuTitleFinder, findsOneWidget);
+      // Context menu should appear right below the icon button, near its left edge
+      final menuTitleTopLeft = tester.getTopLeft(menuTitleFinder);
+      expect(menuTitleTopLeft.dy, greaterThan(iconButtonRect.bottom));
+      expect(menuTitleTopLeft.dy, lessThan(iconButtonRect.bottom + 48));
+
       final rocketOption = find.byKey(const ValueKey('folder_icon_option_rocket'));
       await tester.ensureVisible(rocketOption);
       await tester.pumpAndSettle();
       await tester.tap(rocketOption);
       await tester.pumpAndSettle();
+      expect(menuTitleFinder, findsNothing);
 
       // Open full-screen Included Chats picker
       await tester.tap(find.byKey(const ValueKey('folder_edit_add_chats_row')));

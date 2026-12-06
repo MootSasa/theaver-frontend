@@ -71,13 +71,62 @@ Future<T?> showTheavContextMenu<T>({
   );
 }
 
+/// Opens a custom-content floating context popover anchored near [anchorPosition],
+/// using the exact same Liquid Glass / Frosted Blur surface, scale-from-anchor
+/// animation, and viewport clamping as [showTheavContextMenu].
+Future<T?> showTheavContextPopover<T>({
+  required BuildContext context,
+  required Offset anchorPosition,
+  required Widget Function(
+    BuildContext popoverContext,
+    void Function([T? result]) close,
+  ) builder,
+  String? headerTitle,
+  String? headerSubtitle,
+  double minWidth = 240.0,
+  double maxWidth = 312.0,
+  double maxHeight = 360.0,
+  bool useRootNavigator = true,
+}) {
+  final navigator = Navigator.of(context, rootNavigator: useRootNavigator);
+  final bool forceMatte = TheavMatteScope.isActive(context, listen: false);
+  final CapturedThemes capturedThemes = InheritedTheme.capture(
+    from: context,
+    to: navigator.context,
+  );
+  return navigator.push<T>(
+    _TheavContextMenuRoute<T>(
+      anchorPosition: anchorPosition,
+      items: const [],
+      customBuilder: builder,
+      headerTitle: headerTitle,
+      headerSubtitle: headerSubtitle,
+      minWidth: minWidth,
+      maxWidth: maxWidth,
+      maxHeight: maxHeight,
+      forceMatte: forceMatte,
+      capturedThemes: capturedThemes,
+      barrierLabel: Localizations.of<MaterialLocalizations>(
+            context,
+            MaterialLocalizations,
+          )?.modalBarrierDismissLabel ??
+          'Dismiss',
+    ),
+  );
+}
+
 class _TheavContextMenuRoute<T> extends PopupRoute<T> {
   final Offset anchorPosition;
   final List<TheavContextMenuItem<T>> items;
+  final Widget Function(
+    BuildContext popoverContext,
+    void Function([T? result]) close,
+  )? customBuilder;
   final String? headerTitle;
   final String? headerSubtitle;
   final double minWidth;
   final double maxWidth;
+  final double? maxHeight;
   final bool forceMatte;
   final CapturedThemes capturedThemes;
   final String _barrierLabel;
@@ -85,10 +134,12 @@ class _TheavContextMenuRoute<T> extends PopupRoute<T> {
   _TheavContextMenuRoute({
     required this.anchorPosition,
     required this.items,
+    this.customBuilder,
     this.headerTitle,
     this.headerSubtitle,
     required this.minWidth,
     required this.maxWidth,
+    this.maxHeight,
     required this.forceMatte,
     required this.capturedThemes,
     required String barrierLabel,
@@ -110,6 +161,9 @@ class _TheavContextMenuRoute<T> extends PopupRoute<T> {
   Duration get reverseTransitionDuration => const Duration(milliseconds: 125);
 
   double _estimateMenuHeight() {
+    if (customBuilder != null) {
+      return maxHeight ?? 320.0;
+    }
     final bool hasHeader =
         (headerTitle != null && headerTitle!.trim().isNotEmpty) ||
             (headerSubtitle != null && headerSubtitle!.trim().isNotEmpty);
@@ -161,14 +215,20 @@ class _TheavContextMenuRoute<T> extends PopupRoute<T> {
 
       Widget buildCard(double op) => _TheavContextMenuCard<T>(
             items: items,
+            customBuilder: customBuilder,
             headerTitle: headerTitle,
             headerSubtitle: headerSubtitle,
             minWidth: minWidth,
             maxWidth: maxWidth,
+            maxHeight: maxHeight,
             opacity: op,
             onSelected: (value) {
               HapticUtils.selection();
               Navigator.of(sceneCtx).pop<T>(value);
+            },
+            onCloseCustom: ([T? result]) {
+              final nav = Navigator.of(sceneCtx);
+              if (nav.canPop()) nav.pop<T>(result);
             },
           );
 
@@ -308,21 +368,30 @@ class _TheavContextMenuLayoutDelegate extends SingleChildLayoutDelegate {
 
 class _TheavContextMenuCard<T> extends StatelessWidget {
   final List<TheavContextMenuItem<T>> items;
+  final Widget Function(
+    BuildContext popoverContext,
+    void Function([T? result]) close,
+  )? customBuilder;
   final String? headerTitle;
   final String? headerSubtitle;
   final double minWidth;
   final double maxWidth;
+  final double? maxHeight;
   final double opacity;
   final ValueChanged<T> onSelected;
+  final void Function([T? result])? onCloseCustom;
 
   const _TheavContextMenuCard({
     required this.items,
+    this.customBuilder,
     this.headerTitle,
     this.headerSubtitle,
     required this.minWidth,
     required this.maxWidth,
+    this.maxHeight,
     required this.opacity,
     required this.onSelected,
+    this.onCloseCustom,
   });
 
   static const double _kBorderRadius = 20.0;
@@ -336,76 +405,90 @@ class _TheavContextMenuCard<T> extends StatelessWidget {
         (headerTitle != null && headerTitle!.trim().isNotEmpty) ||
             (headerSubtitle != null && headerSubtitle!.trim().isNotEmpty);
 
-    final Widget innerContent = Material(
-      type: MaterialType.transparency,
-      child: IntrinsicWidth(
-        child: SingleChildScrollView(
-          physics: const ClampingScrollPhysics(),
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (hasHeader) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (headerTitle != null &&
-                          headerTitle!.trim().isNotEmpty)
-                        Text(
-                          headerTitle!.trim(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: palette.onSurface,
-                          ),
-                        ),
-                      if (headerSubtitle != null &&
-                          headerSubtitle!.trim().isNotEmpty) ...[
-                        const SizedBox(height: 1.5),
-                        Text(
-                          headerSubtitle!.trim(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: palette.subtext,
-                          ),
-                        ),
-                      ],
-                    ],
+    final Widget bodyColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (hasHeader) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (headerTitle != null && headerTitle!.trim().isNotEmpty)
+                  Text(
+                    headerTitle!.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: palette.onSurface,
+                    ),
                   ),
-                ),
-                Divider(
+                if (headerSubtitle != null &&
+                    headerSubtitle!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 1.5),
+                  Text(
+                    headerSubtitle!.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: palette.subtext,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Divider(
+            height: 1,
+            thickness: 0.5,
+            color: palette.divider,
+          ),
+        ],
+        if (customBuilder != null)
+          Flexible(
+            child: customBuilder!(
+              context,
+              onCloseCustom ?? ([_]) {},
+            ),
+          )
+        else
+          for (int i = 0; i < items.length; i++) ...[
+            if (items[i].dividerBefore && i > 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Divider(
                   height: 1,
                   thickness: 0.5,
                   color: palette.divider,
                 ),
-              ],
-              for (int i = 0; i < items.length; i++) ...[
-                if (items[i].dividerBefore && i > 0)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Divider(
-                      height: 1,
-                      thickness: 0.5,
-                      color: palette.divider,
-                    ),
-                  ),
-                _TheavContextMenuRow<T>(
-                  item: items[i],
-                  onTap: () => onSelected(items[i].value),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
+              ),
+            _TheavContextMenuRow<T>(
+              item: items[i],
+              onTap: () => onSelected(items[i].value),
+            ),
+          ],
+      ],
+    );
+
+    final Widget innerContent = Material(
+      type: MaterialType.transparency,
+      child: customBuilder != null
+          ? Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: bodyColumn,
+            )
+          : IntrinsicWidth(
+              child: SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: bodyColumn,
+              ),
+            ),
     );
 
     Widget surface;
@@ -458,6 +541,7 @@ class _TheavContextMenuCard<T> extends StatelessWidget {
       constraints: BoxConstraints(
         minWidth: minWidth,
         maxWidth: maxWidth,
+        maxHeight: maxHeight ?? double.infinity,
       ),
       child: surface,
     );

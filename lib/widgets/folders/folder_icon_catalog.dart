@@ -315,41 +315,43 @@ class FolderIconCatalog {
       entries.where((e) => e.category == cat).toList(growable: false);
 }
 
-/// Opens a clean modal sheet displaying all 36 curated `iconoir` folder icons
-/// grouped by category, returning the chosen `iconName` or `null` on dismiss.
-Future<String?> showFolderIconPickerSheet(
+/// Opens a floating context menu popover anchored near [anchorPosition]
+/// displaying all 36 curated `iconoir` folder icons grouped by category,
+/// returning the chosen `iconName` or `null` on dismiss.
+Future<String?> showFolderIconContextMenu(
   BuildContext context, {
+  required Offset anchorPosition,
   required String selectedIconName,
 }) {
   final l10n = context.l10n;
   final canonicalSelected = FolderIconCatalog.normalizeName(selectedIconName);
 
-  return showTheavModalSheet<String>(
+  return showTheavContextPopover<String>(
     context: context,
-    useRootNavigator: true,
-    title: l10n.trOr('folders_pick_icon_title', 'Иконка папки'),
-    showCloseButton: true,
-    maxHeightFactor: 0.78,
-    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-    builder: (sheetCtx) {
-      final palette = sheetCtx.theav;
-      final isDark = Theme.of(sheetCtx).brightness == Brightness.dark;
-      final sheetL10n = sheetCtx.l10n;
+    anchorPosition: anchorPosition,
+    headerTitle: l10n.trOr('folders_pick_icon_title', 'Иконка папки'),
+    minWidth: 278,
+    maxWidth: 306,
+    maxHeight: 356,
+    builder: (popoverCtx, close) {
+      final palette = popoverCtx.theav;
+      final isDark = Theme.of(popoverCtx).brightness == Brightness.dark;
+      final menuL10n = popoverCtx.l10n;
 
       String categoryLabel(FolderIconCategory cat) {
         switch (cat) {
           case FolderIconCategory.communication:
-            return sheetL10n.trOr(
+            return menuL10n.trOr(
               'folders_icon_cat_communication',
               'Общение',
             );
           case FolderIconCategory.workAndStudy:
-            return sheetL10n.trOr(
+            return menuL10n.trOr(
               'folders_icon_cat_work',
               'Работа и учёба',
             );
           case FolderIconCategory.lifestyle:
-            return sheetL10n.trOr(
+            return menuL10n.trOr(
               'folders_icon_cat_lifestyle',
               'Интересы и разное',
             );
@@ -357,18 +359,20 @@ Future<String?> showFolderIconPickerSheet(
       }
 
       return SingleChildScrollView(
+        physics: const ClampingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (final category in FolderIconCategory.values) ...[
               Padding(
-                padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
+                padding: const EdgeInsets.fromLTRB(2, 6, 2, 6),
                 child: Text(
                   categoryLabel(category),
                   style: TextStyle(
                     color: palette.subtext,
-                    fontSize: 12.5,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.2,
                   ),
@@ -378,8 +382,8 @@ Future<String?> showFolderIconPickerSheet(
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 crossAxisCount: 6,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
+                mainAxisSpacing: 6,
+                crossAxisSpacing: 6,
                 children: FolderIconCatalog.entriesForCategory(category)
                     .map((entry) {
                   final selected = canonicalSelected == entry.name;
@@ -387,42 +391,42 @@ Future<String?> showFolderIconPickerSheet(
                     color: Colors.transparent,
                     child: InkWell(
                       key: ValueKey('folder_icon_option_${entry.name}'),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(11),
                       onTap: () {
                         HapticUtils.selection();
-                        Navigator.of(sheetCtx).pop(entry.name);
+                        close(entry.name);
                       },
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 140),
                         decoration: BoxDecoration(
                           color: selected
                               ? palette.primary.withValues(
-                                  alpha: isDark ? 0.22 : 0.14,
+                                  alpha: isDark ? 0.24 : 0.16,
                                 )
                               : palette.onSurface.withValues(
                                   alpha: isDark ? 0.06 : 0.045,
                                 ),
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(11),
                           border: Border.all(
                             color: selected
                                 ? palette.primary
                                 : Colors.transparent,
-                            width: 1.5,
+                            width: 1.4,
                           ),
                         ),
                         alignment: Alignment.center,
                         child: entry.builder(
                           selected
                               ? palette.primary
-                              : palette.onSurface.withValues(alpha: 0.78),
-                          22,
+                              : palette.onSurface.withValues(alpha: 0.84),
+                          20,
                         ),
                       ),
                     ),
                   );
                 }).toList(),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
             ],
           ],
         ),

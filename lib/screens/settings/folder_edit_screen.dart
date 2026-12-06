@@ -54,6 +54,7 @@ class FolderEditScreen extends StatefulWidget {
 class _FolderEditScreenState extends State<FolderEditScreen> {
   static const int _kMaxFolderNameLength = 20;
 
+  final GlobalKey _iconButtonKey = GlobalKey();
   final TextEditingController _nameController = TextEditingController();
   late String _iconName;
   late bool _iconManuallyPicked;
@@ -145,8 +146,19 @@ class _FolderEditScreenState extends State<FolderEditScreen> {
 
   Future<void> _openIconPicker() async {
     HapticUtils.tap();
-    final picked = await showFolderIconPickerSheet(
+    FocusScope.of(context).unfocus();
+    final renderObj = _iconButtonKey.currentContext?.findRenderObject();
+    Offset anchorPosition;
+    if (renderObj is RenderBox && renderObj.hasSize) {
+      anchorPosition = renderObj.localToGlobal(Offset(0, renderObj.size.height));
+    } else {
+      final size = MediaQuery.sizeOf(context);
+      anchorPosition = Offset(24, size.height * 0.22);
+    }
+
+    final picked = await showFolderIconContextMenu(
       context,
+      anchorPosition: anchorPosition,
       selectedIconName: _iconName,
     );
     if (picked != null && mounted) {
@@ -409,53 +421,56 @@ class _FolderEditScreenState extends State<FolderEditScreen> {
                         'folders_pick_icon_title',
                         'Иконка папки',
                       ),
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          key: const ValueKey('folder_edit_icon_button'),
-                          borderRadius: BorderRadius.circular(14),
-                          onTap: _openIconPicker,
-                          child: Container(
-                            width: 46,
-                            height: 46,
-                            decoration: BoxDecoration(
-                              color: palette.primary.withValues(
-                                alpha: isDark ? 0.18 : 0.12,
-                              ),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: palette.primary.withValues(alpha: 0.32),
-                                width: 1.0,
-                              ),
-                            ),
-                            child: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                FolderIconCatalog.buildIcon(
-                                  _iconName,
-                                  folderId: widget.existingFolder?.id,
-                                  color: palette.primary,
-                                  size: 23,
+                      child: KeyedSubtree(
+                        key: _iconButtonKey,
+                        child: Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            key: const ValueKey('folder_edit_icon_button'),
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: _openIconPicker,
+                            child: Container(
+                              width: 46,
+                              height: 46,
+                              decoration: BoxDecoration(
+                                color: palette.primary.withValues(
+                                  alpha: isDark ? 0.18 : 0.12,
                                 ),
-                                Positioned(
-                                  right: 4,
-                                  bottom: 4,
-                                  child: Container(
-                                    width: 12,
-                                    height: 12,
-                                    decoration: BoxDecoration(
-                                      color: palette.primary,
-                                      shape: BoxShape.circle,
-                                    ),
-                                    alignment: Alignment.center,
-                                    child: const Icon(
-                                      Icons.keyboard_arrow_down_rounded,
-                                      size: 10,
-                                      color: Colors.white,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: palette.primary.withValues(alpha: 0.32),
+                                  width: 1.0,
+                                ),
+                              ),
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  FolderIconCatalog.buildIcon(
+                                    _iconName,
+                                    folderId: widget.existingFolder?.id,
+                                    color: palette.primary,
+                                    size: 23,
+                                  ),
+                                  Positioned(
+                                    right: 4,
+                                    bottom: 4,
+                                    child: Container(
+                                      width: 12,
+                                      height: 12,
+                                      decoration: BoxDecoration(
+                                        color: palette.primary,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: const Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 10,
+                                        color: Colors.white,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -469,6 +484,7 @@ class _FolderEditScreenState extends State<FolderEditScreen> {
                         maxLength: _kMaxFolderNameLength,
                         autofocus: !_isEditing && !widget.skipChatsLoad,
                         textCapitalization: TextCapitalization.sentences,
+                        cursorColor: palette.primary,
                         style: TextStyle(
                           color: palette.onSurface,
                           fontSize: 16,
@@ -481,8 +497,17 @@ class _FolderEditScreenState extends State<FolderEditScreen> {
                             fontSize: 16,
                             fontWeight: FontWeight.w400,
                           ),
+                          filled: false,
+                          fillColor: Colors.transparent,
+                          hoverColor: Colors.transparent,
+                          focusColor: Colors.transparent,
                           counterText: '',
                           border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          errorBorder: InputBorder.none,
+                          focusedErrorBorder: InputBorder.none,
                           isDense: true,
                           contentPadding:
                               const EdgeInsets.symmetric(vertical: 8),
