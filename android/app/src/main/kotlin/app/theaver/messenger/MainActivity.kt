@@ -614,6 +614,8 @@ class MainActivity : FlutterFragmentActivity() {
         val isCallIntent = payload.contains("incoming_call") ||
                 payload.startsWith("call_") ||
                 tapPayload.contains("incoming_call") ||
+                tapPayload.contains("active_call") ||
+                intent?.action == "app.theaver.messenger.OPEN_ACTIVE_CALL" ||
                 intent?.getBooleanExtra("is_incoming_call", false) == true
         if (isCallIntent) {
             enableCallLockScreenWakeup(true)

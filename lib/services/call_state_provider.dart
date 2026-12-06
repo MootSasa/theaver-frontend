@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show ImageProvider, MaterialPageRoute;
+import 'package:flutter/material.dart' show ImageProvider, MaterialPageRoute, Route, WidgetsBinding;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -347,6 +347,8 @@ class CallStateProvider extends ChangeNotifier {
   CallSession? _incomingCall;
   bool _showIncomingCallScreen = false;
   CallSession? _pendingOpenCallScreenSession;
+  final List<Route<dynamic>> _mountedCallRoutes = <Route<dynamic>>[];
+  bool _openingCallScreen = false;
   String? _currentUserId;
   StreamSubscription<WebSocketEvent>? _wsSubscription;
 
@@ -395,6 +397,8 @@ class CallStateProvider extends ChangeNotifier {
     _activeCall = session;
     _incomingCall = null;
     _showIncomingCallScreen = false;
+    _mountedCallRoutes.clear();
+    _openingCallScreen = false;
     _currentUserId = currentUserId;
     _elapsed = elapsed;
     _isMuted = isMuted;
@@ -737,12 +741,69 @@ class CallStateProvider extends ChangeNotifier {
     }
   }
 
-  /// Opens the full call screen for the currently active call (used by
-  /// pinned call notification tap, ActiveCallTopBanner, and CallPipOverlay).
+  /// Registers a mounted full-screen call route (`VoiceCallScreen`,
+  /// `VideoCallScreen`, or non-embedded `GroupCallScreen`) so tapping the
+  /// pinned ongoing-call notification knows whether a call route is already
+  /// visible or buried under another screen.
+  void registerActiveCallRoute(Route<dynamic>? route) {
+    if (route == null) return;
+    _mountedCallRoutes.remove(route);
+    _mountedCallRoutes.add(route);
+    _openingCallScreen = false;
+  }
+
+  /// Unregisters a call route when its screen disposes. If the call is still
+  /// active and no other full-screen call route remains mounted (e.g. a chat
+  /// notification called `popUntil(isFirst)`), automatically flips into
+  /// minimized mode so the in-app bar appears and tapping notifications restores it.
+  void unregisterActiveCallRoute(Route<dynamic>? route) {
+    if (route != null) {
+      _mountedCallRoutes.remove(route);
+    }
+    _mountedCallRoutes.removeWhere((r) => !r.isActive);
+    if (_mountedCallRoutes.isEmpty && _activeCall != null && !_isMinimized) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _mountedCallRoutes.removeWhere((r) => !r.isActive);
+        if (_mountedCallRoutes.isEmpty && _activeCall != null && !_isMinimized) {
+          _isMinimized = true;
+          notifyListeners();
+        }
+      });
+    }
+  }
+
+  /// Opens or brings to front the full call screen for the currently active call
+  /// (used by pinned call notification tap, ActiveCallTopBanner, CallPipOverlay,
+  /// IncomingCallScreen accept, and community voice dock).
   void openActiveCallScreen() {
     final call = _activeCall;
     if (call == null) return;
-    if (!_isMinimized) return;
+
+    _mountedCallRoutes.removeWhere((r) => !r.isActive);
+    if (_mountedCallRoutes.isNotEmpty) {
+      final topCallRoute = _mountedCallRoutes.last;
+      if (topCallRoute.isCurrent) {
+        if (_isMinimized) {
+          _isMinimized = false;
+          notifyListeners();
+        }
+        return;
+      }
+      final nav =
+          topCallRoute.navigator ?? DeepLinkService().navigatorKey.currentState;
+      if (nav != null) {
+        if (_isMinimized) {
+          _isMinimized = false;
+          notifyListeners();
+        }
+        try {
+          nav.popUntil((route) => route == topCallRoute);
+          return;
+        } catch (_) {}
+      }
+    }
+
+    if (_openingCallScreen) return;
     _openCallScreenForSession(call);
   }
 
@@ -784,6 +845,10 @@ class CallStateProvider extends ChangeNotifier {
       return;
     }
     final resolvedCall = _resolveCallSession(call);
+    _openingCallScreen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openingCallScreen = false;
+    });
     _isMinimized = false;
     notifyListeners();
     if (resolvedCall.callType == 'group' || resolvedCall.callType == 'stage') {
@@ -1436,12 +1501,22 @@ class CallStateProvider extends ChangeNotifier {
     final resolvedIncoming = _resolveCallSession(incoming);
     await _ensureCallPermissions(video: useVideo);
     await _configureCallAudioSession();
+    final isCommunityIncoming =
+        (resolvedIncoming.communityId != null &&
+                resolvedIncoming.communityId!.isNotEmpty) ||
+            CommunityService.isCommunityChannelId(resolvedIncoming.chatId);
     await NotificationService().startCallForegroundService(
       title: resolvedIncoming.title.isNotEmpty
           ? resolvedIncoming.title
           : 'Активный звонок',
       isVideo: useVideo,
       isScreenShare: false,
+      isMuted: _isMuted,
+      isCommunity: isCommunityIncoming,
+      isStage: resolvedIncoming.callType == 'stage',
+      callId: resolvedIncoming.id,
+      chatId: resolvedIncoming.chatId,
+      startedAtMs: resolvedIncoming.startedAt.millisecondsSinceEpoch,
     );
     await _acquireUserMedia(audio: true, video: useVideo);
 
@@ -3256,6 +3331,9 @@ class CallStateProvider extends ChangeNotifier {
     _timer = null;
     _elapsed = Duration.zero;
     _activeCall = null;
+    _pendingOpenCallScreenSession = null;
+    _openingCallScreen = false;
+    _mountedCallRoutes.clear();
     _activeLocalStreamInfo = null;
     _focusedStream = null;
     _isMinimized = false;

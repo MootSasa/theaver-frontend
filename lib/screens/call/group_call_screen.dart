@@ -56,6 +56,8 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   bool _showingTransferDialog = false;
   bool _hadActiveCall = false;
   bool _isLeavingCall = false;
+  Route<dynamic>? _callRoute;
+  CallStateProvider? _callProvider;
 
   String _resolvedParticipantName(
     CallStateProvider callProvider,
@@ -343,12 +345,31 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     });
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.embedded) return;
+    final provider = context.read<CallStateProvider>();
+    _callProvider = provider;
+    final route = ModalRoute.of(context);
+    if (route != null && route != _callRoute) {
+      if (_callRoute != null) {
+        provider.unregisterActiveCallRoute(_callRoute);
+      }
+      _callRoute = route;
+      provider.registerActiveCallRoute(route);
+    }
+  }
+
   void _onContactsRevisionChanged() {
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    if (!widget.embedded) {
+      _callProvider?.unregisterActiveCallRoute(_callRoute);
+    }
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     super.dispose();
   }

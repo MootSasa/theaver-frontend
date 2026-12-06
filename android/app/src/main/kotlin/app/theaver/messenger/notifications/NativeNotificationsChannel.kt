@@ -248,6 +248,14 @@ object NativeNotificationsChannel {
         val ctx = context?.applicationContext ?: appContextRef
         val payload = intent.getStringExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)?.also {
             intent.removeExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD)
+            if (intent.action == "app.theaver.messenger.OPEN_ACTIVE_CALL") {
+                intent.action = null
+            }
+        } ?: if (intent.action == "app.theaver.messenger.OPEN_ACTIVE_CALL") {
+            intent.action = null
+            """{"type":"active_call","action":"open_active_call"}"""
+        } else {
+            null
         } ?: extractHmsTapPayload(intent) ?: extractLegacyFcmTapPayload(intent) ?: return
         if (ctx != null) {
             try {

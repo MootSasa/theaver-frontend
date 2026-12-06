@@ -3,22 +3,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
+import '../../l10n/app_localizations.dart';
 import '../../models/call_models.dart';
-import '../../models/theav_theme.dart';
 import '../../services/call_state_provider.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/contacts_service.dart';
 import '../../services/liquid_glass_provider.dart';
+import 'call_banner_style.dart';
 
-/// Top banner shown across the app whenever an active call or voice channel is
-/// minimized (`callProvider.hasActiveCall && callProvider.isMinimized`).
-/// Incoming calls are announced only via the system call notification.
+/// Compact Telegram-style top bar shown whenever an active call or community
+/// voice/stage session is minimized (`callProvider.hasActiveCall && callProvider.isMinimized`).
+/// Incoming calls are announced strictly via the native OS call notification.
 ///
-/// When [child] is provided, the banner smoothly pushes [child] down instead of
+/// When [child] is provided, the bar smoothly pushes [child] down instead of
 /// overlapping the screen's [AppBar] / header controls.
 ///
 /// Obeys the Liquid Glass animation contract:
-/// - Outer shape animates strictly via [ClipRect] + [Align] (`heightFactor`) + [SlideTransition].
+/// - Outer reveal animates strictly via [ClipRect] + [Align] (`heightFactor`) + [SlideTransition].
 /// - No [FadeTransition] or [Opacity] is ever applied to [LiquidGlassLens].
 class ActiveCallTopBanner extends StatefulWidget {
   final VoidCallback onRestoreCall;
@@ -35,19 +36,20 @@ class ActiveCallTopBanner extends StatefulWidget {
 }
 
 class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
-    with TickerProviderStateMixin {
+    with SingleTickerProviderStateMixin {
+  static const double _barHeight = 34.0;
+
   late final AnimationController _visibilityCtrl;
   late final Animation<double> _heightFactor;
   late final Animation<Offset> _slideOffset;
-  late final AnimationController _pulseCtrl;
 
   @override
   void initState() {
     super.initState();
     _visibilityCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 240),
-      reverseDuration: const Duration(milliseconds: 200),
+      duration: const Duration(milliseconds: 220),
+      reverseDuration: const Duration(milliseconds: 180),
     );
     final curve = CurvedAnimation(
       parent: _visibilityCtrl,
@@ -59,23 +61,16 @@ class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
       begin: const Offset(0, -1.0),
       end: Offset.zero,
     ).animate(curve);
-
-    _pulseCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1100),
-    );
-    _visibilityCtrl.addStatusListener((status) {
-      if (status == AnimationStatus.dismissed && _pulseCtrl.isAnimating) {
-        _pulseCtrl.stop();
-      }
-    });
   }
 
   String _resolveBannerCallTitle(
     CallStateProvider callProvider,
-    CallSession call,
-  ) {
-    final fallback = call.title.isNotEmpty ? call.title : 'Активный звонок';
+    CallSession call, {
+    required bool isEn,
+  }) {
+    final fallback = call.title.isNotEmpty
+        ? call.title
+        : (isEn ? 'Active call' : 'Активный звонок');
     if (call.isGroupOrCommunity) return fallback;
     final myId = callProvider.currentUserId;
     String? peerId;
@@ -90,7 +85,9 @@ class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
         : null;
     if (peerId == null && call.chatId.isNotEmpty) {
       final cachedChat = ChatInstantCache.instance.getSync(call.chatId)?.chat;
-      if (cachedChat != null && cachedChat.chatType == 'private' && !cachedChat.isBot) {
+      if (cachedChat != null &&
+          cachedChat.chatType == 'private' &&
+          !cachedChat.isBot) {
         peerId = cachedChat.otherUserId;
       }
     }
@@ -99,25 +96,29 @@ class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
     return resolved.isNotEmpty ? resolved : fallback;
   }
 
+  String _resolveDurationLabel(
+    CallStateProvider callProvider,
+    CallSession call, {
+    required bool isEn,
+  }) {
+    if (call.status == 'ringing') {
+      return isEn ? 'Calling…' : 'Вызов…';
+    }
+    return callProvider.formattedDuration;
+  }
+
   @override
   void dispose() {
     _visibilityCtrl.dispose();
-    _pulseCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final callProvider = context.watch<CallStateProvider>();
-    // Incoming calls are announced only via the system call notification
-    // (NotificationService.showCallNotification); this banner is shown solely
-    // for a minimized active call.
     final shouldShow = callProvider.hasActiveCall && callProvider.isMinimized;
 
     if (shouldShow) {
-      if (!_pulseCtrl.isAnimating && !MediaQuery.disableAnimationsOf(context)) {
-        _pulseCtrl.repeat(reverse: true);
-      }
       if (_visibilityCtrl.status != AnimationStatus.forward &&
           _visibilityCtrl.status != AnimationStatus.completed) {
         _visibilityCtrl.forward();
@@ -126,8 +127,6 @@ class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
       if (_visibilityCtrl.status != AnimationStatus.reverse &&
           _visibilityCtrl.status != AnimationStatus.dismissed) {
         _visibilityCtrl.reverse();
-      } else if (_visibilityCtrl.isDismissed && _pulseCtrl.isAnimating) {
-        _pulseCtrl.stop();
       }
     }
 
@@ -139,254 +138,244 @@ class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
           return widget.child ?? const SizedBox.shrink();
         }
 
-        final p = context.theav;
+        final isEn = (AppLocalizations.of(context)?.locale.languageCode ?? 'ru')
+            .toLowerCase()
+            .startsWith('en');
         final isDark = Theme.of(context).brightness == Brightness.dark;
-        final glassProvider = context.watch<LiquidGlassProvider>();
-        final useGlass = glassProvider.enabled;
-        final isFullGlass = glassProvider.isFull;
+        final glassProvider = Provider.of<LiquidGlassProvider?>(context);
+        final useGlass = glassProvider?.enabled ?? false;
+        final isFullGlass = glassProvider?.isFull ?? false;
         final mq = MediaQuery.of(context);
         final topInset = widget.child != null ? mq.padding.top : 0.0;
 
-        Widget bannerSection;
-        {
-          final call = active;
-          final stream = callProvider.focusedStream;
+        final isScreenSharing = callProvider.isScreenSharing;
+        final isMuted = callProvider.isMuted;
+        final anyoneSpeaking = active.participants.any((p) => p.isSpeaking);
 
-          final innerContent = Material(
-            type: MaterialType.transparency,
-            child: DefaultTextStyle.merge(
-              style: const TextStyle(decoration: TextDecoration.none),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Row(
-                  children: [
-                    // Pulsing active voice dot
-                    AnimatedBuilder(
-                      animation: _pulseCtrl,
-                      builder: (context, _) => Container(
-                        width: 9,
-                        height: 9,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF00E676)
-                              .withValues(alpha: 0.5 + 0.5 * _pulseCtrl.value),
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF00E676)
-                                  .withValues(alpha: 0.45),
-                              blurRadius: 6,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
+        final tone = CallBannerPalette.resolve(
+          isDark: isDark,
+          useGlass: useGlass,
+          isScreenSharing: isScreenSharing,
+          isMuted: isMuted,
+        );
+
+        final durationLabel = _resolveDurationLabel(
+          callProvider,
+          active,
+          isEn: isEn,
+        );
+
+        final innerContent = Material(
+          type: MaterialType.transparency,
+          child: DefaultTextStyle.merge(
+            style: const TextStyle(decoration: TextDecoration.none),
+            child: Padding(
+              padding: const EdgeInsets.only(right: 5),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      label: isEn ? 'Return to call' : 'Вернуться к звонку',
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () {
                           HapticFeedback.lightImpact();
                           widget.onRestoreCall();
                         },
-                        child: Row(
-                          children: [
-                            Flexible(
-                              child: ValueListenableBuilder<int>(
-                                valueListenable: ContactsService.revisionNotifier,
-                                builder: (_, __, ___) => Text(
-                                  _resolveBannerCallTitle(callProvider, call),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w700,
-                                    decoration: TextDecoration.none,
-                                    color:
-                                        isDark ? Colors.white : p.textPrimary,
-                                  ),
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 10),
+                          child: SizedBox(
+                            height: _barHeight,
+                            child: Row(
+                            children: [
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: Center(
+                                  child: isScreenSharing
+                                      ? Icon(
+                                          Icons.present_to_all_rounded,
+                                          size: 15,
+                                          color: tone.foreground,
+                                        )
+                                      : CallVoiceWaveIndicator(
+                                          color: tone.foreground,
+                                          isSpeaking: anyoneSpeaking,
+                                          isMuted: isMuted && !anyoneSpeaking,
+                                          size: 13.5,
+                                        ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              callProvider.formattedDuration,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                decoration: TextDecoration.none,
-                                color: isDark
-                                    ? const Color(0xFF69F0AE)
-                                    : const Color(0xFF00897B),
-                              ),
-                            ),
-                            if (stream != null) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFF6D00)
-                                      .withValues(alpha: 0.22),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: const Color(0xFFFF9100),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: Text(
-                                  stream.qualityBadge,
-                                  style: const TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                    decoration: TextDecoration.none,
-                                    color: Color(0xFFFFAB40),
-                                  ),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Flexible(
+                                      child: ValueListenableBuilder<int>(
+                                        valueListenable:
+                                            ContactsService.revisionNotifier,
+                                        builder: (_, __, ___) => Text(
+                                          _resolveBannerCallTitle(
+                                            callProvider,
+                                            active,
+                                            isEn: isEn,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13.0,
+                                            fontWeight: FontWeight.w600,
+                                            letterSpacing: -0.1,
+                                            height: 1.1,
+                                            decoration: TextDecoration.none,
+                                            color: tone.foreground,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                      ),
+                                      child: Text(
+                                        '·',
+                                        style: TextStyle(
+                                          fontSize: 13.0,
+                                          fontWeight: FontWeight.w700,
+                                          height: 1.1,
+                                          decoration: TextDecoration.none,
+                                          color: tone.secondaryForeground,
+                                        ),
+                                      ),
+                                    ),
+                                    Text(
+                                      durationLabel,
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w500,
+                                        height: 1.1,
+                                        fontFeatures: const [
+                                          ui.FontFeature.tabularFigures(),
+                                        ],
+                                        decoration: TextDecoration.none,
+                                        color: tone.secondaryForeground,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
-                          ],
+                          ),
+                        ),
                         ),
                       ),
                     ),
-                    if (callProvider.isScreenSharing) ...[
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        constraints:
-                            const BoxConstraints(minWidth: 34, minHeight: 34),
-                        padding: EdgeInsets.zero,
-                        tooltip: 'Остановить демонстрацию экрана',
-                        icon: const Icon(
-                          Icons.stop_screen_share_rounded,
-                          size: 19,
-                          color: Colors.redAccent,
-                        ),
-                        onPressed: () {
-                          HapticFeedback.mediumImpact();
-                          callProvider.stopScreenShare();
-                        },
-                      ),
-                      const SizedBox(width: 2),
-                    ],
-                    // Quick Mute button
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      constraints:
-                          const BoxConstraints(minWidth: 34, minHeight: 34),
-                      padding: EdgeInsets.zero,
-                      tooltip: callProvider.isMuted
-                          ? 'Включить микрофон'
-                          : 'Выключить микрофон',
-                      icon: Icon(
-                        callProvider.isMuted
-                            ? Icons.mic_off_rounded
-                            : Icons.mic_rounded,
-                        size: 19,
-                        color: callProvider.isMuted
-                            ? Colors.redAccent
-                            : (isDark ? Colors.white : p.textPrimary),
-                      ),
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        callProvider.toggleMute();
-                      },
-                    ),
-                    const SizedBox(width: 4),
-                    // Quick Hangup button
-                    GestureDetector(
+                  ),
+                  if (isScreenSharing) ...[
+                    const SizedBox(width: 2),
+                    _CompactCallBarAction(
+                      icon: Icons.stop_screen_share_rounded,
+                      iconSize: 15.5,
+                      color: tone.foreground,
+                      fillColor: tone.controlFill,
+                      tooltip: isEn
+                          ? 'Stop screen sharing'
+                          : 'Остановить демонстрацию экрана',
                       onTap: () {
                         HapticFeedback.mediumImpact();
-                        callProvider.leaveCall();
+                        callProvider.stopScreenShare();
                       },
-                      child: Container(
-                        width: 30,
-                        height: 30,
-                        decoration: const BoxDecoration(
-                          color: Colors.redAccent,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.call_end_rounded,
-                          size: 16,
-                          color: Colors.white,
-                        ),
-                      ),
                     ),
                   ],
-                ),
+                  const SizedBox(width: 2),
+                  _CompactCallBarAction(
+                    icon: isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                    iconSize: 16.0,
+                    color: tone.foreground,
+                    fillColor: isMuted ? tone.controlFill : Colors.transparent,
+                    tooltip: isMuted
+                        ? (isEn ? 'Unmute microphone' : 'Включить микрофон')
+                        : (isEn ? 'Mute microphone' : 'Выключить микрофон'),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      callProvider.toggleMute();
+                    },
+                  ),
+                ],
               ),
             ),
-          );
+          ),
+        );
 
-          bannerSection = ClipRect(
-            child: Align(
-              alignment: Alignment.topCenter,
-              heightFactor: _heightFactor.value,
-              child: SlideTransition(
-                position: _slideOffset,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(12, topInset + 4, 12, 6),
-                  child: SizedBox(
-                    height: 44,
-                    width: double.infinity,
-                    child: useGlass
-                        ? GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: widget.onRestoreCall,
-                            child: LiquidGlassLens(
-                              style: glassProvider.createStyle(
-                                context: context,
-                                cornerRadius: 22,
-                                color: const Color(0xFF00C853)
-                                    .withValues(alpha: isDark ? 0.16 : 0.22),
-                                refractionIndex: isFullGlass ? 1.12 : 1.05,
-                                refractionWidth: 24.0,
-                              ),
-                              touch: const LiquidGlassTouch.flexing(
-                                LiquidGlassFlex(
-                                  stretch: 4,
-                                  squeeze: 0.75,
-                                  lean: 0.2,
-                                  grip: 0.5,
-                                ),
-                              ),
-                              child: innerContent,
-                            ),
-                          )
-                        : ClipRRect(
-                            borderRadius: BorderRadius.circular(22),
-                            child: BackdropFilter.grouped(
-                              filter:
-                                  ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                              child: Material(
-                                color: isDark
-                                    ? const Color(0xFF132A21)
-                                        .withValues(alpha: 0.90)
-                                    : const Color(0xFFE8F5E9)
-                                        .withValues(alpha: 0.94),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(22),
-                                  side: BorderSide(
-                                    color: const Color(0xFF00C853)
-                                        .withValues(alpha: 0.38),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(22),
-                                  onTap: widget.onRestoreCall,
-                                  child: innerContent,
-                                ),
-                              ),
+        final bannerSection = ClipRect(
+          child: Align(
+            alignment: Alignment.topCenter,
+            heightFactor: _heightFactor.value,
+            child: SlideTransition(
+              position: _slideOffset,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(8, topInset + 3, 8, 4),
+                child: SizedBox(
+                  height: _barHeight,
+                  width: double.infinity,
+                  child: useGlass && glassProvider != null
+                      ? LiquidGlassLens(
+                          style: glassProvider.createStyle(
+                            context: context,
+                            cornerRadius: CallBannerPalette.compactRadius,
+                            color: tone.glassTint,
+                            refractionIndex: isFullGlass ? 1.09 : 1.04,
+                            refractionWidth: 18.0,
+                          ),
+                          touch: const LiquidGlassTouch.flexing(
+                            LiquidGlassFlex(
+                              stretch: 3,
+                              squeeze: 0.78,
+                              lean: 0.16,
+                              grip: 0.45,
                             ),
                           ),
-                  ),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(
+                                CallBannerPalette.compactRadius,
+                              ),
+                              border: Border.all(
+                                color: tone.border,
+                                width: 0.6,
+                              ),
+                            ),
+                            child: innerContent,
+                          ),
+                        )
+                      : AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          decoration: BoxDecoration(
+                            color: tone.background,
+                            borderRadius: BorderRadius.circular(
+                              CallBannerPalette.compactRadius,
+                            ),
+                            border: Border.all(
+                              color: tone.border,
+                              width: 0.5,
+                            ),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(
+                              CallBannerPalette.compactRadius,
+                            ),
+                            child: innerContent,
+                          ),
+                        ),
                 ),
               ),
             ),
-          );
-        }
+          ),
+        );
 
         final wrappedBanner = Material(
           color: Theme.of(context).scaffoldBackgroundColor,
@@ -420,6 +409,60 @@ class _ActiveCallTopBannerState extends State<ActiveCallTopBanner>
           ],
         );
       },
+    );
+  }
+}
+
+class _CompactCallBarAction extends StatelessWidget {
+  final IconData icon;
+  final double iconSize;
+  final Color color;
+  final Color fillColor;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _CompactCallBarAction({
+    required this.icon,
+    required this.iconSize,
+    required this.color,
+    required this.fillColor,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: SizedBox(
+            width: 30,
+            height: _ActiveCallTopBannerState._barHeight,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                width: 26,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: fillColor,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(
+                  icon,
+                  size: iconSize,
+                  color: color,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

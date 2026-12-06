@@ -607,6 +607,11 @@ class CallForegroundService : Service() {
             putExtra(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD, tapPayload)
         }
         val contentIntent = PendingIntent.getActivity(this, 77710, launchIntent, pendingFlags)
+        val notifExtras = android.os.Bundle().apply {
+            if (currentCallId.isNotEmpty()) putString("call_id", currentCallId)
+            if (currentChatId.isNotEmpty()) putString("chat_id", currentChatId)
+            putString(ChatNotificationRenderer.EXTRA_TAP_PAYLOAD, tapPayload)
+        }
 
         val hangUpIntent = Intent(this, NotificationActionReceiver::class.java).apply {
             action = ACTION_HANG_UP
@@ -670,6 +675,7 @@ class CallForegroundService : Service() {
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setContentIntent(contentIntent)
+                .addExtras(notifExtras)
                 .setShowWhen(true)
                 .setWhen(effectiveStartedAt)
                 .setUsesChronometer(true)
@@ -701,6 +707,7 @@ class CallForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(contentIntent)
+            .addExtras(notifExtras)
             .setShowWhen(true)
             .setWhen(effectiveStartedAt)
             .setUsesChronometer(true)
