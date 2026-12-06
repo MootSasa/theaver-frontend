@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
 import '../../l10n/app_localizations.dart';
 import '../../models/chat_folder.dart';
@@ -6,91 +7,101 @@ import '../../services/account_manager.dart';
 import '../../services/chat_folder_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
+import '../../services/glass_toast_service.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/image_utils.dart';
+import '../../utils/swipe_back_route.dart';
 import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/folders/folder_icon_catalog.dart';
+import '../../widgets/privacy/privacy_visual_tokens.dart';
 import '../../widgets/settings/settings_floating_header.dart';
-import '../../widgets/settings/settings_group.dart';
+import 'folder_chat_picker_screen.dart';
 
-/// Full-featured editor for creating and customizing chat folders:
-/// name, icon, included chat types, and specific included/excluded chats.
+/// Telegram-style chat folder editor supporting:
+/// - Name input with inline clickable `iconoir` icon picker & smart auto-icon
+/// - Included Chats section (chat types + specific chats via full-screen picker)
+/// - Excluded Chats section (Muted / Read / Archived + specific chats via picker)
+/// - Delete folder action when editing an existing folder
 class FolderEditScreen extends StatefulWidget {
   final ChatFolder? existingFolder;
+
+  /// Optional pre-loaded chats for widget tests.
+  final List<DbChat>? initialChats;
+
+  /// Skips local DB chat query when `true` (used in tests).
+  final bool skipChatsLoad;
+
+  /// Optional custom save callback (for tests).
+  final Future<void> Function(ChatFolder folder, {required bool isEditing})?
+      onSaveOverride;
+
+  /// Optional custom delete callback (for tests).
+  final Future<void> Function(String folderId)? onDeleteOverride;
 
   const FolderEditScreen({
     super.key,
     this.existingFolder,
+    this.initialChats,
+    this.skipChatsLoad = false,
+    this.onSaveOverride,
+    this.onDeleteOverride,
   });
-
-  static const List<({String name, IconData icon})> availableIcons = [
-    (name: 'folder', icon: Icons.folder_outlined),
-    (name: 'person', icon: Icons.person_outline),
-    (name: 'group', icon: Icons.group_outlined),
-    (name: 'campaign', icon: Icons.campaign_outlined),
-    (name: 'work', icon: Icons.work_outline),
-    (name: 'school', icon: Icons.school_outlined),
-    (name: 'star', icon: Icons.star_outline),
-    (name: 'favorite', icon: Icons.favorite_outline),
-    (name: 'bots', icon: Icons.smart_toy_outlined),
-    (name: 'unread', icon: Icons.mark_chat_unread_outlined),
-    (name: 'archive', icon: Icons.archive_outlined),
-    (name: 'games', icon: Icons.sports_esports_outlined),
-  ];
-
-  static IconData iconForName(String iconName, {String? folderId}) {
-    if (iconName == 'folder' && folderId != null) {
-      switch (folderId) {
-        case 'all':
-          return Icons.chat_bubble_outline;
-        case 'personal':
-          return Icons.person_outline;
-        case 'groups':
-          return Icons.group_outlined;
-        case 'channels':
-          return Icons.campaign_outlined;
-      }
-    }
-    for (final entry in availableIcons) {
-      if (entry.name == iconName) return entry.icon;
-    }
-    return Icons.folder_outlined;
-  }
 
   @override
   State<FolderEditScreen> createState() => _FolderEditScreenState();
 }
 
 class _FolderEditScreenState extends State<FolderEditScreen> {
+  static const int _kMaxFolderNameLength = 20;
+
   final TextEditingController _nameController = TextEditingController();
   late String _iconName;
-  late bool _includePrivate;
-  late bool _includeGroups;
-  late bool _includeChannels;
+  late bool _iconManuallyPicked;
+  late Set<String> _includedTypes;
   late List<String> _includedChatIds;
   late List<String> _excludedChatIds;
+  late bool _excludeMuted;
+  late bool _excludeRead;
+  late bool _excludeArchived;
 
   List<DbChat> _allChats = [];
-  bool _loadingChats = true;
   bool _saving = false;
 
   bool get _isEditing => widget.existingFolder != null;
+
+  bool get _hasIncludedSources =>
+      _includedTypes.isNotEmpty || _includedChatIds.isNotEmpty;
+
+  bool get _canSave =>
+      _nameController.text.trim().isNotEmpty && _hasIncludedSources && !_saving;
 
   @override
   void initState() {
     super.initState();
     final f = widget.existingFolder;
     _nameController.text = f?.name ?? '';
-    _iconName = f?.iconName ?? 'folder';
-    _includePrivate = f == null
-        ? true
-        : (f.includedTypes.contains('private') ||
-            f.includedTypes.contains('saved'));
-    _includeGroups = f?.includedTypes.contains('group') ?? false;
-    _includeChannels = f?.includedTypes.contains('channel') ?? false;
+    _iconName = FolderIconCatalog.normalizeName(
+      f?.iconName ?? 'folder',
+      folderId: f?.id,
+    );
+    _iconManuallyPicked = f != null;
+    _includedTypes = f != null
+        ? Set<String>.from(f.canonicalIncludedTypes)
+        : <String>{};
     _includedChatIds = List<String>.from(f?.includedChatIds ?? const []);
     _excludedChatIds = List<String>.from(f?.excludedChatIds ?? const []);
+    _excludeMuted = f?.excludeMuted ?? false;
+    _excludeRead = f?.excludeRead ?? false;
+    _excludeArchived = f?.excludeArchived ?? false;
+
+    if (widget.initialChats != null) {
+      _allChats = List<DbChat>.from(widget.initialChats!);
+    }
+
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
-    _loadChats();
+    if (!widget.skipChatsLoad) {
+      _loadChats();
+    }
   }
 
   void _onContactsRevisionChanged() {
@@ -111,487 +122,547 @@ class _FolderEditScreenState extends State<FolderEditScreen> {
       if (!mounted) return;
       setState(() {
         _allChats = chats;
-        _loadingChats = false;
       });
-    } catch (_) {
-      if (mounted) {
-        setState(() => _loadingChats = false);
-      }
-    }
+    } catch (_) {}
   }
 
-  String _resolvedChatTitle(DbChat c) {
-    if (c.chatType == 'saved') {
-      return context.l10n.translate('chat_saved_messages');
-    }
-    if (c.chatType == 'private' && !c.isBot) {
-      return ContactsService.resolvePeerName(
-        c.otherUserId,
-        c.name,
-        isBot: c.isBot,
-      );
-    }
-    return c.name;
+  void _maybeAutoUpdateIcon() {
+    if (_iconManuallyPicked) return;
+    _iconName = FolderIconCatalog.suggestIconName(
+      includedTypes: _includedTypes,
+      excludeRead: _excludeRead,
+      excludeMuted: _excludeMuted,
+      excludeArchived: _excludeArchived,
+    );
   }
 
-  String? _resolvedChatAvatar(DbChat c) {
-    if (c.chatType == 'private' && !c.isBot) {
-      return ContactsService.resolvePeerAvatarUrl(
-        c.otherUserId,
-        c.avatarUrl,
-        isBot: c.isBot,
-      );
-    }
-    return c.avatarUrl;
-  }
-
-  String _chatDisplayName(String chatId) {
+  DbChat? _findChat(String chatId) {
     for (final c in _allChats) {
-      if (c.chatId == chatId) {
-        return _resolvedChatTitle(c);
-      }
+      if (c.chatId == chatId) return c;
     }
-    return chatId;
+    return null;
   }
 
-  Future<void> _pickChats({required bool isIncluded}) async {
-    final l10n = context.l10n;
-    final initialSelected =
-        Set<String>.from(isIncluded ? _includedChatIds : _excludedChatIds);
-    String searchQuery = '';
+  Future<void> _openIconPicker() async {
+    HapticUtils.tap();
+    final picked = await showFolderIconPickerSheet(
+      context,
+      selectedIconName: _iconName,
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _iconName = picked;
+        _iconManuallyPicked = true;
+      });
+    }
+  }
 
-    final result = await showTheavModalSheet<Set<String>>(
-      context: context,
-      enableDrag: false,
-      builder: (_) => const SizedBox.shrink(),
-      customSheetBuilder: (sheetCtx) {
-        return ValueListenableBuilder<int>(
-          valueListenable: ContactsService.revisionNotifier,
-          builder: (_, __, ___) => StatefulBuilder(
-            builder: (context, setSheetState) {
-              final q = searchQuery.trim().toLowerCase();
-              final filtered = _allChats.where((c) {
-                if (q.isEmpty) return true;
-                final resolvedName = _resolvedChatTitle(c).toLowerCase();
-                return resolvedName.contains(q) ||
-                    c.name.toLowerCase().contains(q) ||
-                    (c.username?.toLowerCase().contains(q) ?? false);
-              }).toList();
-            final media = MediaQuery.of(context);
-            final double sheetHeight = media.size.height * 0.78;
-
-            return Align(
-              alignment: Alignment.bottomCenter,
-              heightFactor: 1.0,
-              child: SizedBox(
-                height: sheetHeight,
-                child: TheavSheetSurface(
-                  cornerRadius: 24.0,
-                  child: SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
-                      child: Column(
-                        children: [
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onVerticalDragEnd: (d) {
-                              if ((d.primaryVelocity ?? 0.0) > 650.0) {
-                                Navigator.pop(sheetCtx);
-                              }
-                            },
-                            child: Container(
-                              width: 112,
-                              padding: const EdgeInsets.only(top: 10, bottom: 4),
-                              alignment: Alignment.center,
-                              child: Container(
-                                width: 36,
-                                height: 4,
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .onSurface
-                                      .withValues(alpha: 0.24),
-                                  borderRadius: BorderRadius.circular(2),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    isIncluded
-                                        ? l10n.translate('folders_included_chats')
-                                        : l10n.translate('folders_excluded_chats'),
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.w600),
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: () =>
-                                      Navigator.pop(sheetCtx, initialSelected),
-                                  child: Text(l10n.translate('common_done')),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 4,
-                            ),
-                            child: TextField(
-                              decoration: InputDecoration(
-                                prefixIcon: const Icon(Icons.search),
-                                hintText: l10n.translate('search_hint'),
-                                isDense: true,
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              onChanged: (v) =>
-                                  setSheetState(() => searchQuery = v),
-                            ),
-                          ),
-                          Expanded(
-                            child: _loadingChats
-                                ? const Center(
-                                    child: CircularProgressIndicator())
-                                : filtered.isEmpty
-                                    ? Center(
-                                        child: Text(
-                                          l10n.translate('chat_no_chats'),
-                                          style: TextStyle(
-                                              color: Colors.grey[600]),
-                                        ),
-                                      )
-                                    : ListView.builder(
-                                        itemCount: filtered.length,
-                                        itemBuilder: (_, idx) {
-                                          final chat = filtered[idx];
-                                          final checked = initialSelected
-                                              .contains(chat.chatId);
-                                          final resolvedAvatar =
-                                              _resolvedChatAvatar(chat);
-                                          final provider =
-                                              resolvedAvatar != null &&
-                                                      resolvedAvatar.isNotEmpty
-                                                  ? avatarImageProvider(
-                                                      resolvedAvatar)
-                                                  : null;
-                                          final title = _resolvedChatTitle(chat);
-                                          return CheckboxListTile(
-                                            value: checked,
-                                            secondary: CircleAvatar(
-                                              radius: 18,
-                                              backgroundImage: provider,
-                                              onBackgroundImageError:
-                                                  provider != null
-                                                      ? (_, __) {}
-                                                      : null,
-                                              child: provider == null
-                                                  ? Text(
-                                                      title.isNotEmpty
-                                                          ? title[0]
-                                                              .toUpperCase()
-                                                          : '?',
-                                                    )
-                                                  : null,
-                                            ),
-                                            title: Text(
-                                              title,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            subtitle: Text(
-                                              chat.chatType,
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                color: Colors.grey[500],
-                                              ),
-                                            ),
-                                            onChanged: (val) {
-                                              setSheetState(() {
-                                                if (val == true) {
-                                                  initialSelected
-                                                      .add(chat.chatId);
-                                                } else {
-                                                  initialSelected
-                                                      .remove(chat.chatId);
-                                                }
-                                              });
-                                            },
-                                          );
-                                        },
-                                      ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          },
+  Future<void> _openChatPicker({required FolderPickerMode mode}) async {
+    HapticUtils.tap();
+    final result = await Navigator.of(context).push<FolderChatPickerResult>(
+      SwipeBackPageRoute(
+        builder: (_) => FolderChatPickerScreen(
+          mode: mode,
+          allChats: _allChats,
+          initialIncludedTypes: _includedTypes,
+          initialExcludeMuted: _excludeMuted,
+          initialExcludeRead: _excludeRead,
+          initialExcludeArchived: _excludeArchived,
+          initialChatIds: Set<String>.from(
+            mode == FolderPickerMode.include
+                ? _includedChatIds
+                : _excludedChatIds,
+          ),
         ),
-      );
-    },
+      ),
     );
 
-    if (result != null && mounted) {
-      setState(() {
-        if (isIncluded) {
-          _includedChatIds = result.toList();
-          _excludedChatIds.removeWhere((id) => result.contains(id));
-        } else {
-          _excludedChatIds = result.toList();
-          _includedChatIds.removeWhere((id) => result.contains(id));
-        }
-      });
-    }
+    if (result == null || !mounted) return;
+    setState(() {
+      if (mode == FolderPickerMode.include) {
+        _includedTypes = Set<String>.from(result.includedTypes);
+        _includedChatIds = result.chatIds.toList();
+        _excludedChatIds.removeWhere((id) => result.chatIds.contains(id));
+      } else {
+        _excludeMuted = result.excludeMuted;
+        _excludeRead = result.excludeRead;
+        _excludeArchived = result.excludeArchived;
+        _excludedChatIds = result.chatIds.toList();
+        _includedChatIds.removeWhere((id) => result.chatIds.contains(id));
+      }
+      _maybeAutoUpdateIcon();
+    });
   }
 
   Future<void> _save() async {
     final l10n = context.l10n;
     final name = _nameController.text.trim();
     if (name.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.translate('folders_name_required'))),
+      HapticUtils.selection();
+      GlassToastService().showError(
+        context,
+        l10n.translate('folders_name_required'),
       );
       return;
     }
 
-    final includedTypes = <String>[];
-    if (_includePrivate) {
-      includedTypes.add('private');
-      includedTypes.add('saved');
-    }
-    if (_includeGroups) includedTypes.add('group');
-    if (_includeChannels) includedTypes.add('channel');
-
-    if (includedTypes.isEmpty && _includedChatIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.translate('folders_select_source_hint'))),
+    if (!_hasIncludedSources) {
+      HapticUtils.selection();
+      GlassToastService().showError(
+        context,
+        l10n.translate('folders_select_source_hint'),
       );
       return;
     }
+
+    final persistedTypes = <String>[
+      for (final t in ChatFolder.selectableTypes)
+        if (_includedTypes.contains(t)) t,
+      if (_includedTypes.contains(ChatFolder.typeContacts)) 'saved',
+    ];
 
     setState(() => _saving = true);
     try {
       final service = ChatFolderService();
+      final ChatFolder folder;
       if (_isEditing) {
-        final updated = widget.existingFolder!.copyWith(
+        folder = widget.existingFolder!.copyWith(
           name: name,
           iconName: _iconName,
-          includedTypes: includedTypes,
+          includedTypes: persistedTypes,
           includedChatIds: _includedChatIds,
           excludedChatIds: _excludedChatIds,
+          excludeMuted: _excludeMuted,
+          excludeRead: _excludeRead,
+          excludeArchived: _excludeArchived,
         );
-        await service.updateFolder(updated);
+        if (widget.onSaveOverride != null) {
+          await widget.onSaveOverride!(folder, isEditing: true);
+        } else {
+          await service.updateFolder(folder);
+        }
       } else {
-        final created = ChatFolder(
+        folder = ChatFolder(
           id: 'folder_${DateTime.now().millisecondsSinceEpoch}',
           name: name,
           iconName: _iconName,
-          includedTypes: includedTypes,
+          includedTypes: persistedTypes,
           includedChatIds: _includedChatIds,
           excludedChatIds: _excludedChatIds,
+          excludeMuted: _excludeMuted,
+          excludeRead: _excludeRead,
+          excludeArchived: _excludeArchived,
           order: service.folders.length,
         );
-        await service.addFolder(created);
+        if (widget.onSaveOverride != null) {
+          await widget.onSaveOverride!(folder, isEditing: false);
+        } else {
+          await service.addFolder(folder);
+        }
       }
-      if (mounted) Navigator.of(context).pop();
+      HapticUtils.impact();
+      if (mounted) Navigator.of(context).pop(true);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
+  Future<void> _confirmDelete() async {
+    final existing = widget.existingFolder;
+    if (existing == null || existing.id == 'all') return;
+    final l10n = context.l10n;
+    final confirmed = await showTheavDialog<bool>(
+      context: context,
+      title: l10n.translate('folders_delete_folder'),
+      message: l10n
+          .translate('folders_delete_confirm')
+          .replaceAll('{folder}', existing.name),
+      actions: [
+        TheavDialogAction<bool>(
+          label: l10n.translate('folders_cancel'),
+          result: false,
+        ),
+        TheavDialogAction<bool>(
+          label: l10n.translate('folders_delete'),
+          result: true,
+          isDestructive: true,
+        ),
+      ],
+    );
+    if (confirmed != true || !mounted) return;
+    HapticUtils.heavy();
+    if (widget.onDeleteOverride != null) {
+      await widget.onDeleteOverride!(existing.id);
+    } else {
+      await ChatFolderService().removeFolder(existing.id);
+    }
+    if (mounted) Navigator.of(context).pop(true);
+  }
+
+  Widget _buildRemovableChatRow(
+    BuildContext context, {
+    required String chatId,
+    required VoidCallback onRemove,
+  }) {
+    final l10n = context.l10n;
+    final palette = context.theav;
+    final chat = _findChat(chatId);
+    final title = chat != null
+        ? FolderFilterMeta.resolvedChatTitle(l10n, chat)
+        : chatId;
+    final subtitle =
+        chat != null ? FolderFilterMeta.chatSubtitle(l10n, chat) : null;
+    final avatarUrl =
+        chat != null ? FolderFilterMeta.resolvedChatAvatar(chat) : null;
+    final provider = avatarUrl != null && avatarUrl.isNotEmpty
+        ? avatarImageProvider(avatarUrl)
+        : null;
+    final isSaved = chat?.chatType == 'saved';
+
+    return TheavListRow(
+      leading: isSaved
+          ? const PrivacyIconBadge(
+              icon: iconoir.Bookmark(),
+              tone: PrivacyTone.sky,
+            )
+          : CircleAvatar(
+              radius: 17,
+              backgroundColor: palette.primary.withValues(alpha: 0.16),
+              backgroundImage: provider,
+              onBackgroundImageError: provider != null ? (_, __) {} : null,
+              child: provider == null
+                  ? Text(
+                      title.isNotEmpty ? title[0].toUpperCase() : '?',
+                      style: TextStyle(
+                        color: palette.primary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14,
+                      ),
+                    )
+                  : null,
+            ),
+      title: title,
+      subtitle: subtitle,
+      trailing: _RemovePillIconButton(
+        tooltip: l10n.trOr('folders_remove_item', 'Убрать'),
+        onTap: onRemove,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final primary = Theme.of(context).colorScheme.primary;
+    final palette = context.theav;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 4;
+
+    final orderedIncludedTypes = ChatFolder.selectableTypes
+        .where((t) => _includedTypes.contains(t))
+        .toList();
+
+    final activeExcludeStates = <String>[
+      if (_excludeMuted) 'muted',
+      if (_excludeRead) 'read',
+      if (_excludeArchived) 'archived',
+    ];
 
     return SettingsFloatingScaffold(
       title: _isEditing
           ? l10n.translate('folders_edit_title')
           : l10n.translate('folders_new_folder'),
-      padBodyTop: true,
       actions: [
         SettingsHeaderAction(
-          icon: Icon(Icons.check, color: primary),
+          icon: iconoir.Check(
+            width: 22,
+            height: 22,
+            color: _canSave
+                ? palette.primary
+                : palette.subtext.withValues(alpha: 0.45),
+          ),
           tooltip: l10n.translate('save'),
-          enabled: !_saving,
+          enabled: _canSave,
           onTap: _save,
         ),
       ],
       body: ListView(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
+        padding: EdgeInsets.only(
+          top: topClearance,
+          bottom: MediaQuery.paddingOf(context).bottom + 36,
+        ),
         children: [
-          SettingsGroup(
-            title: l10n.translate('folders_folder_name'),
+          // 1. Folder name + inline clickable Iconoir icon badge (Telegram style)
+          TheavInsetGroup(
+            header: l10n.translate('folders_folder_name'),
+            footer: l10n.trOr(
+              'folders_icon_tap_hint',
+              'Нажмите на иконку слева, чтобы выбрать значок папки',
+            ),
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                child: TextField(
-                  controller: _nameController,
-                  decoration: InputDecoration(
-                    hintText: l10n.translate('folders_new_folder_name'),
-                    border: InputBorder.none,
-                  ),
-                  textCapitalization: TextCapitalization.sentences,
-                  autofocus: !_isEditing,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SettingsGroup(
-            title: l10n.translate('folders_icon_header'),
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(12),
-                child: Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: FolderEditScreen.availableIcons.map((entry) {
-                    final selected = _iconName == entry.name;
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () {
-                        HapticUtils.selection();
-                        setState(() => _iconName = entry.name);
-                      },
-                      child: Container(
-                        width: 46,
-                        height: 46,
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? primary.withValues(alpha: 0.16)
-                              : Colors.grey.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: selected ? primary : Colors.transparent,
-                            width: 1.5,
+                padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
+                child: Row(
+                  children: [
+                    Tooltip(
+                      message: l10n.trOr(
+                        'folders_pick_icon_title',
+                        'Иконка папки',
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          key: const ValueKey('folder_edit_icon_button'),
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: _openIconPicker,
+                          child: Container(
+                            width: 46,
+                            height: 46,
+                            decoration: BoxDecoration(
+                              color: palette.primary.withValues(
+                                alpha: isDark ? 0.18 : 0.12,
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: palette.primary.withValues(alpha: 0.32),
+                                width: 1.0,
+                              ),
+                            ),
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                FolderIconCatalog.buildIcon(
+                                  _iconName,
+                                  folderId: widget.existingFolder?.id,
+                                  color: palette.primary,
+                                  size: 23,
+                                ),
+                                Positioned(
+                                  right: 4,
+                                  bottom: 4,
+                                  child: Container(
+                                    width: 12,
+                                    height: 12,
+                                    decoration: BoxDecoration(
+                                      color: palette.primary,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: const Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      size: 10,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        child: Icon(
-                          entry.icon,
-                          color: selected ? primary : Colors.grey[600],
                         ),
                       ),
-                    );
-                  }).toList(),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SettingsGroup(
-            title: l10n.translate('folders_chat_types_header'),
-            children: [
-              CheckboxListTile(
-                title: Text(l10n.translate('folders_type_private')),
-                value: _includePrivate,
-                onChanged: (val) =>
-                    setState(() => _includePrivate = val ?? false),
-              ),
-              CheckboxListTile(
-                title: Text(l10n.translate('folders_type_groups')),
-                value: _includeGroups,
-                onChanged: (val) =>
-                    setState(() => _includeGroups = val ?? false),
-              ),
-              CheckboxListTile(
-                title: Text(l10n.translate('folders_type_channels')),
-                value: _includeChannels,
-                onChanged: (val) =>
-                    setState(() => _includeChannels = val ?? false),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          SettingsGroup(
-            title: l10n.translate('folders_included_chats'),
-            children: [
-              ListTile(
-                leading: Icon(Icons.add_circle_outline, color: primary),
-                title: Text(l10n.translate('folders_add_chats')),
-                trailing: Text(
-                  '${_includedChatIds.length}',
-                  style: TextStyle(color: Colors.grey[600]),
-                ),
-                onTap: () => _pickChats(isIncluded: true),
-              ),
-              if (_includedChatIds.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: _includedChatIds
-                        .map(
-                          (id) => InputChip(
-                            label: Text(_chatDisplayName(id)),
-                            onDeleted: () => setState(
-                              () => _includedChatIds.remove(id),
-                            ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        key: const ValueKey('folder_edit_name_field'),
+                        controller: _nameController,
+                        maxLength: _kMaxFolderNameLength,
+                        autofocus: !_isEditing && !widget.skipChatsLoad,
+                        textCapitalization: TextCapitalization.sentences,
+                        style: TextStyle(
+                          color: palette.onSurface,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: l10n.translate('folders_new_folder_name'),
+                          hintStyle: TextStyle(
+                            color: palette.subtext.withValues(alpha: 0.72),
+                            fontSize: 16,
+                            fontWeight: FontWeight.w400,
                           ),
-                        )
-                        .toList(),
+                          counterText: '',
+                          border: InputBorder.none,
+                          isDense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(vertical: 8),
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    if (_nameController.text.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: Text(
+                          '${_nameController.text.length}/$_kMaxFolderNameLength',
+                          style: TextStyle(
+                            color: palette.subtext.withValues(alpha: 0.75),
+                            fontSize: 12,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          // 2. Included Chats (chat types + specific chats)
+          TheavInsetGroup(
+            header: l10n.translate('folders_included_chats'),
+            footer: l10n.trOr(
+              'folders_included_footer',
+              'Выберите чаты или типы чатов, которые будут отображаться в этой папке.',
+            ),
+            children: [
+              TheavListRow(
+                key: const ValueKey('folder_edit_add_chats_row'),
+                leading: const PrivacyIconBadge(
+                  icon: iconoir.PlusCircle(),
+                  tone: PrivacyTone.sky,
+                ),
+                title: l10n.translate('folders_add_chats'),
+                showChevron: true,
+                onTap: () => _openChatPicker(mode: FolderPickerMode.include),
+              ),
+              for (final type in orderedIncludedTypes)
+                TheavListRow(
+                  key: ValueKey('folder_edit_included_type_$type'),
+                  leading: FolderFilterMeta.includeTypeBadge(type),
+                  title: FolderFilterMeta.includeTypeLabel(l10n, type),
+                  trailing: _RemovePillIconButton(
+                    tooltip: l10n.trOr('folders_remove_item', 'Убрать'),
+                    onTap: () {
+                      HapticUtils.selection();
+                      setState(() {
+                        _includedTypes.remove(type);
+                        _maybeAutoUpdateIcon();
+                      });
+                    },
                   ),
                 ),
+              for (final chatId in _includedChatIds)
+                _buildRemovableChatRow(
+                  context,
+                  chatId: chatId,
+                  onRemove: () {
+                    HapticUtils.selection();
+                    setState(() => _includedChatIds.remove(chatId));
+                  },
+                ),
             ],
           ),
-          const SizedBox(height: 12),
-          SettingsGroup(
-            title: l10n.translate('folders_excluded_chats'),
+
+          // 3. Excluded Chats (Muted / Read / Archived + specific chats)
+          TheavInsetGroup(
+            header: l10n.translate('folders_excluded_chats'),
+            footer: l10n.trOr(
+              'folders_excluded_footer',
+              'Выберите чаты или категории, которые не будут показаны в этой папке.',
+            ),
             children: [
-              ListTile(
-                leading: const Icon(Icons.remove_circle_outline, color: Colors.red),
-                title: Text(l10n.translate('folders_exclude_chats')),
-                trailing: Text(
-                  '${_excludedChatIds.length}',
-                  style: TextStyle(color: Colors.grey[600]),
+              TheavListRow(
+                key: const ValueKey('folder_edit_exclude_chats_row'),
+                leading: const PrivacyIconBadge(
+                  icon: iconoir.MinusCircle(),
+                  isDestructive: true,
                 ),
-                onTap: () => _pickChats(isIncluded: false),
+                title: l10n.translate('folders_exclude_chats'),
+                showChevron: true,
+                onTap: () => _openChatPicker(mode: FolderPickerMode.exclude),
               ),
-              if (_excludedChatIds.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: _excludedChatIds
-                        .map(
-                          (id) => InputChip(
-                            label: Text(_chatDisplayName(id)),
-                            onDeleted: () => setState(
-                              () => _excludedChatIds.remove(id),
-                            ),
-                          ),
-                        )
-                        .toList(),
+              for (final stateKey in activeExcludeStates)
+                TheavListRow(
+                  key: ValueKey('folder_edit_excluded_state_$stateKey'),
+                  leading: FolderFilterMeta.excludeStateBadge(stateKey),
+                  title: FolderFilterMeta.excludeStateLabel(l10n, stateKey),
+                  trailing: _RemovePillIconButton(
+                    tooltip: l10n.trOr('folders_remove_item', 'Убрать'),
+                    onTap: () {
+                      HapticUtils.selection();
+                      setState(() {
+                        if (stateKey == 'muted') _excludeMuted = false;
+                        if (stateKey == 'read') _excludeRead = false;
+                        if (stateKey == 'archived') _excludeArchived = false;
+                        _maybeAutoUpdateIcon();
+                      });
+                    },
                   ),
                 ),
+              for (final chatId in _excludedChatIds)
+                _buildRemovableChatRow(
+                  context,
+                  chatId: chatId,
+                  onRemove: () {
+                    HapticUtils.selection();
+                    setState(() => _excludedChatIds.remove(chatId));
+                  },
+                ),
             ],
           ),
-          const SizedBox(height: 20),
+
+          // 4. Delete action when editing an existing folder
+          if (_isEditing && widget.existingFolder!.id != 'all')
+            TheavInsetGroup(
+              children: [
+                TheavListRow(
+                  key: const ValueKey('folder_edit_delete_row'),
+                  leading: const PrivacyIconBadge(
+                    icon: iconoir.Trash(),
+                    isDestructive: true,
+                  ),
+                  title: l10n.translate('folders_delete_folder'),
+                  isDestructive: true,
+                  onTap: _confirmDelete,
+                ),
+              ],
+            ),
+
+          // Primary save action at bottom for easy reach on mobile & desktop
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: FilledButton(
-              onPressed: _saving ? null : _save,
-              child: Text(l10n.translate('save')),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: PrivacyActionButton(
+              key: const ValueKey('folder_edit_save_button'),
+              label: l10n.translate('save'),
+              isLoading: _saving,
+              onPressed: _canSave ? _save : null,
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _RemovePillIconButton extends StatelessWidget {
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _RemovePillIconButton({
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.theav;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: iconoir.Xmark(
+              width: 17,
+              height: 17,
+              color: palette.subtext.withValues(alpha: 0.78),
+            ),
+          ),
+        ),
       ),
     );
   }

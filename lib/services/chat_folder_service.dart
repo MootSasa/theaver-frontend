@@ -14,7 +14,7 @@ class ChatFolderService extends ChangeNotifier {
   static final ChatFolderService _instance = ChatFolderService._internal();
   factory ChatFolderService() => _instance;
 
-  late SharedPreferences _prefs;
+  SharedPreferences? _prefs;
   String? _currentUserId;
   List<ChatFolder> _folders = [];
 
@@ -23,7 +23,7 @@ class ChatFolderService extends ChangeNotifier {
   bool _initialized = false;
   bool get isInitialized => _initialized;
 
-  /// Initialize the folder service and hook into AccountManager
+  /// Initialize the folder service and hook into AccountManager.
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     final accountManager = AccountManager();
@@ -47,6 +47,11 @@ class ChatFolderService extends ChangeNotifier {
           ? 'user_${userId}_chat_folders'
           : 'chat_folders_default';
 
+  String _communitiesMigratedKey(String? userId) =>
+      userId != null && userId.isNotEmpty
+          ? 'user_${userId}_folders_communities_seeded_v1'
+          : 'folders_communities_seeded_v1';
+
   Future<void> _switchUser(String? userId) async {
     _currentUserId = userId;
     await _loadFromLocal();
@@ -55,32 +60,53 @@ class ChatFolderService extends ChangeNotifier {
     syncFromCloud();
   }
 
-  void _ensureCommunitiesFolder() {
-    for (int i = 0; i < _folders.length; i++) {
-      if (_folders[i].id == 'all' &&
-          !_folders[i].includedTypes.contains('community')) {
-        _folders[i] = _folders[i].copyWith(
-          includedTypes: [..._folders[i].includedTypes, 'community'],
-        );
+  /// Ensures the mandatory system `'all'` folder is always present and runs a
+  /// one-time migration to seed `'communities'` for pre-communities accounts
+  /// without ever re-adding it after a user explicitly deletes it.
+  void _normalizeLoadedFolders({required bool allowOneTimeCommunitiesSeed}) {
+    final hasAll = _folders.any((f) => f.id == 'all');
+    if (!hasAll) {
+      _folders.insert(0, ChatFolder.defaults.first);
+    } else {
+      for (int i = 0; i < _folders.length; i++) {
+        if (_folders[i].id == 'all' &&
+            !_folders[i].includedTypes.contains(ChatFolder.typeCommunity)) {
+          _folders[i] = _folders[i].copyWith(
+            includedTypes: [
+              ..._folders[i].includedTypes,
+              ChatFolder.typeCommunity,
+            ],
+          );
+        }
       }
     }
-    if (!_folders.any((f) => f.id == 'communities')) {
-      _folders.add(
-        ChatFolder(
-          id: 'communities',
-          name: 'Сообщества',
-          iconName: 'community',
-          includedTypes: const ['community'],
-          order: _folders.length,
-          isDefault: false,
-        ),
-      );
+
+    if (allowOneTimeCommunitiesSeed && _prefs != null) {
+      final seedKey = _communitiesMigratedKey(_currentUserId);
+      final alreadySeeded = _prefs!.getBool(seedKey) ?? false;
+      if (!alreadySeeded) {
+        if (!_folders.any((f) => f.id == 'communities')) {
+          _folders.add(
+            ChatFolder(
+              id: 'communities',
+              name: 'Сообщества',
+              iconName: 'community',
+              includedTypes: const [ChatFolder.typeCommunity],
+              order: _folders.length,
+              isDefault: false,
+            ),
+          );
+        }
+        _prefs!.setBool(seedKey, true);
+      }
     }
   }
 
   Future<void> _loadFromLocal() async {
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    _prefs = prefs;
     final key = _storageKey(_currentUserId);
-    final jsonStr = _prefs.getString(key);
+    final jsonStr = prefs.getString(key);
     if (jsonStr != null && jsonStr.isNotEmpty) {
       try {
         final List<dynamic> decoded = jsonDecode(jsonStr);
@@ -89,7 +115,7 @@ class ChatFolderService extends ChangeNotifier {
             .toList();
         _folders.sort((a, b) => a.order.compareTo(b.order));
         if (_folders.isNotEmpty) {
-          _ensureCommunitiesFolder();
+          _normalizeLoadedFolders(allowOneTimeCommunitiesSeed: true);
           return;
         }
       } catch (e) {
@@ -99,16 +125,19 @@ class ChatFolderService extends ChangeNotifier {
 
     // Default baseline if no folders stored
     _folders = List.from(ChatFolder.defaults);
+    await prefs.setBool(_communitiesMigratedKey(_currentUserId), true);
     await _saveToLocal();
   }
 
   Future<void> _saveToLocal() async {
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    _prefs = prefs;
     final key = _storageKey(_currentUserId);
     final jsonStr = jsonEncode(_folders.map((f) => f.toJson()).toList());
-    await _prefs.setString(key, jsonStr);
+    await prefs.setString(key, jsonStr);
   }
 
-  /// Sync folders from cloud API
+  /// Sync folders from cloud API.
   Future<void> syncFromCloud() async {
     try {
       final token = await AuthService.getToken();
@@ -131,7 +160,7 @@ class ChatFolderService extends ChangeNotifier {
                 .map((item) => ChatFolder.fromJson(item as Map<String, dynamic>))
                 .toList();
             _folders.sort((a, b) => a.order.compareTo(b.order));
-            _ensureCommunitiesFolder();
+            _normalizeLoadedFolders(allowOneTimeCommunitiesSeed: false);
             await _saveToLocal();
             notifyListeners();
           } else if (_folders.isNotEmpty) {
@@ -145,7 +174,7 @@ class ChatFolderService extends ChangeNotifier {
     }
   }
 
-  /// Push current folder configuration to cloud
+  /// Push current folder configuration to cloud.
   Future<void> _pushToCloud() async {
     try {
       final token = await AuthService.getToken();
@@ -166,7 +195,32 @@ class ChatFolderService extends ChangeNotifier {
     }
   }
 
-  /// Save full list of folders and propagate locally and to cloud
+  /// Whether a recommended [preset] is already represented in [folders].
+  static bool isPresetPresentIn(
+    List<ChatFolder> folders,
+    ChatFolder preset,
+  ) {
+    final presetTypes = preset.canonicalIncludedTypes;
+    for (final existing in folders) {
+      if (existing.id == preset.id) return true;
+      if (existing.id == 'all') continue;
+      if (existing.includedChatIds.isEmpty &&
+          existing.excludedChatIds.isEmpty &&
+          existing.excludeMuted == preset.excludeMuted &&
+          existing.excludeRead == preset.excludeRead &&
+          existing.excludeArchived == preset.excludeArchived &&
+          existing.canonicalIncludedTypes.length == presetTypes.length &&
+          existing.canonicalIncludedTypes.containsAll(presetTypes)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool isPresetPresent(ChatFolder preset) =>
+      isPresetPresentIn(_folders, preset);
+
+  /// Save full list of folders and propagate locally and to cloud.
   Future<void> saveFolders(List<ChatFolder> newFolders) async {
     _folders = List.from(newFolders);
     // Ensure order is normalized
@@ -178,7 +232,8 @@ class ChatFolderService extends ChangeNotifier {
     _pushToCloud();
   }
 
-  /// Reorder folders via drag-and-drop
+  /// Reorder folders via drag-and-drop (all folders including `'all'` may be
+  /// placed at any index so the user can pick their default opening folder).
   Future<void> reorderFolders(int oldIndex, int newIndex) async {
     if (oldIndex < 0 || oldIndex >= _folders.length) return;
     if (newIndex < 0 || newIndex > _folders.length) return;
@@ -186,20 +241,21 @@ class ChatFolderService extends ChangeNotifier {
     if (oldIndex < newIndex) {
       newIndex -= 1;
     }
+    if (oldIndex == newIndex) return;
     final item = _folders.removeAt(oldIndex);
     _folders.insert(newIndex, item);
 
     await saveFolders(_folders);
   }
 
-  /// Add a new folder
+  /// Add a new folder.
   Future<void> addFolder(ChatFolder folder) async {
     final updated = List<ChatFolder>.from(_folders);
     updated.add(folder.copyWith(order: updated.length));
     await saveFolders(updated);
   }
 
-  /// Update an existing folder
+  /// Update an existing folder.
   Future<void> updateFolder(ChatFolder folder) async {
     final idx = _folders.indexWhere((f) => f.id == folder.id);
     if (idx != -1) {
@@ -209,9 +265,12 @@ class ChatFolderService extends ChangeNotifier {
     }
   }
 
-  /// Remove a folder (cannot remove 'all')
+  /// Remove a folder (cannot remove `'all'`).
   Future<void> removeFolder(String folderId) async {
     if (folderId == 'all') return;
+    if (folderId == 'communities' && _prefs != null) {
+      await _prefs!.setBool(_communitiesMigratedKey(_currentUserId), true);
+    }
     final updated = _folders.where((f) => f.id != folderId).toList();
     await saveFolders(updated);
   }

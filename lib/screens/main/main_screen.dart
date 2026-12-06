@@ -63,6 +63,7 @@ import '../chat/archived_chats_screen.dart';
 import '../../models/chat_folder.dart';
 import '../../services/chat_folder_service.dart';
 import '../../services/chat_swipe_service.dart';
+import '../../widgets/folders/folder_icon_catalog.dart';
 import '../../services/voice_playback_service.dart';
 import '../../services/video_note_playback_service.dart';
 import '../../services/tiling_layout_controller.dart';
@@ -2573,15 +2574,20 @@ class _MainScreenState extends State<MainScreen>
     );
   }
 
+  List<Chat> _chatsForFolder(ChatFolder folder) {
+    final pool = folder.id == 'all'
+        ? _chatsWithCommunities
+        : <Chat>[..._chatsWithCommunities, ..._archivedChats];
+    return pool.where((chat) => folder.matchesChat(chat)).toList();
+  }
+
   Widget _buildAdaptiveTopBar(BuildContext context) {
     final notifProvider = context.watch<NotificationSettingsProvider>();
     final folders = _folderService.folders;
     final activeFolder = (_activeFilter >= 0 && _activeFilter < folders.length)
         ? folders[_activeFilter]
         : (folders.isNotEmpty ? folders.first : ChatFolder.defaults.first);
-    final folderChats = _chatsWithCommunities
-        .where((chat) => activeFolder.matchesChat(chat))
-        .toList();
+    final folderChats = _chatsForFolder(activeFolder);
     final selectedChats = folderChats
         .where((c) => _selectedChatIds.contains(c.id))
         .toList();
@@ -2760,8 +2766,7 @@ class _MainScreenState extends State<MainScreen>
     }
     final gs = notifProvider.globalSettings;
     int total = 0;
-    for (final chat in _chatsWithCommunities) {
-      if (!folder.matchesChat(chat)) continue;
+    for (final chat in _chatsForFolder(folder)) {
       if (chat.unreadCount <= 0 && chat.unreadCount != -1) continue;
       if (!gs.includeMutedChats &&
           notifProvider.isChatMuted(chat.id, chatType: chat.chatType)) {
@@ -2934,9 +2939,7 @@ class _MainScreenState extends State<MainScreen>
         ? folders[_activeFilter]
         : (folders.isNotEmpty ? folders.first : ChatFolder.defaults.first);
 
-    final allItems = _chatsWithCommunities;
-    final List<Chat> filteredChats =
-        allItems.where((chat) => activeFolder.matchesChat(chat)).toList();
+    final List<Chat> filteredChats = _chatsForFolder(activeFolder);
 
     final bool hasArchivedInAll =
         activeFolder.id == 'all' && _archivedChats.isNotEmpty;
@@ -5908,22 +5911,13 @@ class _FolderMorphMenu extends StatelessWidget {
     required this.onSelectFolder,
   });
 
-  Widget _buildFolderIcon(String iconName, Color color, double size) {
-    switch (iconName) {
-      case 'chat':
-        return iconoir.ChatBubble(color: color, width: size, height: size);
-      case 'user':
-        return iconoir.User(color: color, width: size, height: size);
-      case 'group':
-        return iconoir.Group(color: color, width: size, height: size);
-      case 'megaphone':
-        return iconoir.Megaphone(color: color, width: size, height: size);
-      case 'community':
-        return Icon(Icons.hub_outlined, color: color, size: size);
-      case 'folder':
-      default:
-        return iconoir.Folder(color: color, width: size, height: size);
-    }
+  Widget _buildFolderIcon(ChatFolder folder, Color color, double size) {
+    return FolderIconCatalog.buildIcon(
+      folder.iconName,
+      folderId: folder.id,
+      color: color,
+      size: size,
+    );
   }
 
   @override
@@ -5950,7 +5944,7 @@ class _FolderMorphMenu extends StatelessWidget {
         _FolderMenuItemData(
           index: i,
           label: label,
-          iconBuilder: (color, size) => _buildFolderIcon(f.iconName, color, size),
+          iconBuilder: (color, size) => _buildFolderIcon(f, color, size),
         ),
       );
     }
