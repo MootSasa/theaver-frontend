@@ -2579,7 +2579,8 @@ class AppDatabase extends _$AppDatabase {
           return t.chatId.equals(chatId) & hasFile;
         }
         return hasFile;
-      });
+      })
+      ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]);
     return stmt.get();
   }
 

@@ -1316,6 +1316,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           _registeredTileId!,
           _handleTileBack,
         );
+        TilingLayoutController.instance.unregisterTileJumpToMessageHandler(
+          _registeredTileId!,
+          _handleTileJumpToMessage,
+        );
       }
       _registeredTileId = tileId;
       _lastActiveTileId = TilingLayoutController.instance.activeTileId;
@@ -1324,8 +1328,29 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           tileId,
           _handleTileBack,
         );
+        TilingLayoutController.instance.registerTileJumpToMessageHandler(
+          tileId,
+          widget.chatId,
+          _handleTileJumpToMessage,
+        );
       }
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant PrivateChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextId = widget.initialMessageId?.trim();
+    final prevId = oldWidget.initialMessageId?.trim();
+    if (nextId != null && nextId.isNotEmpty && nextId != prevId) {
+      unawaited(_scrollToMessage(nextId));
+    }
+  }
+
+  Future<void> _handleTileJumpToMessage(String messageId) async {
+    final cleanId = messageId.trim();
+    if (!mounted || cleanId.isEmpty) return;
+    await _scrollToMessage(cleanId);
   }
 
   void _onTilingLayoutChanged() {
@@ -3881,8 +3906,27 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   int _findFeedIndexForMessage(String messageId) {
     return _feedItems.indexWhere((item) =>
         item.id == messageId ||
+        (item is FeedSingleItem && item.message.localId == messageId) ||
         (item is FeedAlbumItem &&
-            item.album.items.any((ai) => ai.id == messageId)));
+            item.album.items.any((ai) =>
+                ai.id == messageId || ai.message.localId == messageId)));
+  }
+
+  String _resolveCanonicalHighlightId(String messageId, int feedIndex) {
+    if (feedIndex < 0 || feedIndex >= _feedItems.length) return messageId;
+    final item = _feedItems[feedIndex];
+    if (item is FeedSingleItem) {
+      return item.message.id;
+    }
+    if (item is FeedAlbumItem) {
+      for (final ai in item.album.items) {
+        if (ai.id == messageId || ai.message.localId == messageId) {
+          return ai.id;
+        }
+      }
+      return item.album.primaryMessage.id;
+    }
+    return messageId;
   }
 
   void _sortMessagesDescending(List<Message> list) {
@@ -4205,46 +4249,82 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   /// Scroll to a specific message and highlight it using Theaver anchor navigation.
-  Future<void> _scrollToMessage(
+  Future<bool> _scrollToMessage(
     String messageId, {
     int retryCount = 0,
     double alignment = 0.5,
     bool highlight = true,
   }) async {
-    if (!mounted) return;
+    if (!mounted) return false;
 
     _isProgrammaticJump = true;
     try {
-      int index = _findFeedIndexForMessage(messageId);
-      if (index == -1) {
-        final loaded = await _fetchMessagesAround(messageId);
-        if (!loaded || !mounted) return;
-        index = _findFeedIndexForMessage(messageId);
-        if (index == -1) return;
+      if (_isDetachedHistoryWindow &&
+          _findFeedIndexForMessage(messageId) == -1 &&
+          _detachedLatestBackup.any(
+            (m) => m.id == messageId || m.localId == messageId,
+          )) {
+        await _restoreLatestMessagesTail();
+        if (!mounted) return false;
       }
 
+      int index = _findFeedIndexForMessage(messageId);
+      if (index == -1) {
+        await _fetchMessagesAround(messageId);
+        if (!mounted) return false;
+        index = _findFeedIndexForMessage(messageId);
+        int loadRetries = 0;
+        while (index == -1 && _hasMoreMessages && loadRetries < 3 && mounted) {
+          await _loadMoreMessages();
+          loadRetries++;
+          index = _findFeedIndexForMessage(messageId);
+        }
+        if (index == -1 || !mounted) return false;
+      }
+
+      final highlightId = _resolveCanonicalHighlightId(messageId, index);
       bool highlighted = false;
       void triggerHighlightOnce() {
         if (highlight && !highlighted && mounted) {
           highlighted = true;
-          _setHighlight(messageId);
+          _setHighlight(highlightId);
         }
       }
 
-      await ChatScrollNavigator.scrollToTarget(
-        scrollController: _scrollController,
-        targetIndex: index,
-        itemCount: _feedItems.length,
-        resolveTargetKey: () => _resolveFeedMessageKey(messageId),
-        keyForIndex: (idx) => idx >= 0 && idx < _feedItems.length
-            ? _messageKeys[_feedItems[idx].id]
-            : null,
-        isMounted: () => mounted,
-        alignment: alignment,
-        onTargetMounted: triggerHighlightOnce,
-      );
+      if (!_scrollController.hasClients) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return false;
+      }
 
-      triggerHighlightOnce();
+      Future<bool> attemptScroll() {
+        final liveIndex = _findFeedIndexForMessage(messageId);
+        if (liveIndex == -1) return Future<bool>.value(false);
+        return ChatScrollNavigator.scrollToTarget(
+          scrollController: _scrollController,
+          targetIndex: liveIndex,
+          itemCount: _feedItems.length,
+          resolveTargetKey: () => _resolveFeedMessageKey(messageId),
+          keyForIndex: (idx) => idx >= 0 && idx < _feedItems.length
+              ? _messageKeys[_feedItems[idx].id]
+              : null,
+          isMounted: () => mounted,
+          alignment: alignment,
+          onTargetMounted: triggerHighlightOnce,
+        );
+      }
+
+      bool reached = await attemptScroll();
+      if (!reached && mounted) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (mounted) {
+          reached = await attemptScroll();
+        }
+      }
+
+      if (reached) {
+        triggerHighlightOnce();
+      }
+      return reached;
     } finally {
       _isProgrammaticJump = false;
       if (mounted) {
@@ -4762,6 +4842,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final chatFuture = ChatService.getChat(widget.chatId);
     unawaited(_loadSavedKeyboardHeight());
 
+    final initialMsgId = widget.initialMessageId?.trim();
+    bool reachedInitialMessage = false;
+    if (initialMsgId != null &&
+        initialMsgId.isNotEmpty &&
+        _findFeedIndexForMessage(initialMsgId) != -1) {
+      reachedInitialMessage = await _scrollToMessage(initialMsgId);
+    }
+
     final userId = await userIdFuture;
     if (mounted && userId != _currentUserId) {
       setState(() {
@@ -4777,65 +4865,70 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     // Get unread info
     try {
-      final unreadInfo = await unreadFuture;
-      if (unreadInfo['success'] == true && mounted) {
-        final serverUnread = unreadInfo['unread_count'] as int? ?? 0;
-        final isMarkedUnread = unreadInfo['is_marked_unread'] == true ||
-            ((_unreadCountProvider ?? UnreadCountProvider.activeInstance)
-                    ?.isMarkedUnread(widget.chatId) ??
-                false);
-        final serverReactions =
-            unreadInfo['unread_reactions_count'] as int? ??
-                _unreadReactionsCount;
-        final bool keepManualMarkHidden = serverUnread == 0 &&
-            isMarkedUnread &&
-            (!_isTileVisible || !_isAppResumed);
-        final serverFirstUnread =
-            unreadInfo['first_unread_message_id'] as String?;
-        setState(() {
-          _unreadCount = keepManualMarkHidden ? -1 : serverUnread;
-          _unreadReactionsCount = serverReactions;
-          if (serverReactions == 0) {
-            _unreadReactionMessageIds.clear();
+      try {
+        final unreadInfo = await unreadFuture;
+        if (unreadInfo['success'] == true && mounted) {
+          final serverUnread = unreadInfo['unread_count'] as int? ?? 0;
+          final isMarkedUnread = unreadInfo['is_marked_unread'] == true ||
+              ((_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+                      ?.isMarkedUnread(widget.chatId) ??
+                  false);
+          final serverReactions =
+              unreadInfo['unread_reactions_count'] as int? ??
+                  _unreadReactionsCount;
+          final bool keepManualMarkHidden = serverUnread == 0 &&
+              isMarkedUnread &&
+              (!_isTileVisible || !_isAppResumed);
+          final serverFirstUnread =
+              unreadInfo['first_unread_message_id'] as String?;
+          setState(() {
+            _unreadCount = keepManualMarkHidden ? -1 : serverUnread;
+            _unreadReactionsCount = serverReactions;
+            if (serverReactions == 0) {
+              _unreadReactionMessageIds.clear();
+            }
+            if (serverUnread > 0 && serverFirstUnread != null) {
+              _firstUnreadMessageId = serverFirstUnread;
+              _showUnreadDivider = true;
+              _unreadDividerSeededLocally = false;
+            } else if (serverUnread == 0 && _unreadDividerSeededLocally) {
+              _clearUnreadDividerState();
+            } else if (serverFirstUnread != null) {
+              _firstUnreadMessageId = serverFirstUnread;
+            }
+            _updateFeedItems();
+          });
+          if (serverReactions > 0) {
+            unawaited(_refreshUnreadReactionIds());
           }
-          if (serverUnread > 0 && serverFirstUnread != null) {
-            _firstUnreadMessageId = serverFirstUnread;
-            _showUnreadDivider = true;
-            _unreadDividerSeededLocally = false;
-          } else if (serverUnread == 0 && _unreadDividerSeededLocally) {
-            _clearUnreadDividerState();
-          } else if (serverFirstUnread != null) {
-            _firstUnreadMessageId = serverFirstUnread;
-          }
-          _updateFeedItems();
-        });
-        if (serverReactions > 0) {
-          unawaited(_refreshUnreadReactionIds());
-        }
-        if (serverUnread == 0 && isMarkedUnread && _isTileVisible && _isAppResumed) {
-          (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
-              ?.clear(widget.chatId);
-          try {
-            await AppDatabase().updateUnreadCount(widget.chatId, 0);
-          } catch (_) {}
-          unawaited(ChatService.unmarkChatUnread(widget.chatId));
-        } else {
-          try {
+          if (serverUnread == 0 && isMarkedUnread && _isTileVisible && _isAppResumed) {
             (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
-                ?.setCount(
-              widget.chatId,
-              keepManualMarkHidden ? -1 : serverUnread,
-            );
-          } catch (_) {}
+                ?.clear(widget.chatId);
+            try {
+              await AppDatabase().updateUnreadCount(widget.chatId, 0);
+            } catch (_) {}
+            unawaited(ChatService.unmarkChatUnread(widget.chatId));
+          } else {
+            try {
+              (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+                  ?.setCount(
+                widget.chatId,
+                keepManualMarkHidden ? -1 : serverUnread,
+              );
+            } catch (_) {}
+          }
         }
-      }
+      } catch (_) {}
 
       // Ensure message loading has completed
       await loadMessagesFuture;
+      if (!mounted) return;
 
-      // Scroll to initial message if specified (e.g. from cross-chat navigation)
-      if (widget.initialMessageId != null) {
-        await _scrollToMessage(widget.initialMessageId!);
+      // Scroll to initial message if specified (e.g. from cross-chat or storage navigation)
+      if (initialMsgId != null && initialMsgId.isNotEmpty) {
+        if (!reachedInitialMessage) {
+          await _scrollToMessage(initialMsgId);
+        }
       } else if (_firstUnreadMessageId != null) {
         // Scroll to first unread message if exists (before marking as read,
         // so user can see where they left off)
@@ -9720,6 +9813,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       TilingLayoutController.instance.unregisterTileBackHandler(
         _registeredTileId!,
         _handleTileBack,
+      );
+      TilingLayoutController.instance.unregisterTileJumpToMessageHandler(
+        _registeredTileId!,
+        _handleTileJumpToMessage,
       );
     }
     StickerService.instance.unregisterInputTarget(_stickerInputTarget);

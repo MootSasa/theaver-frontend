@@ -943,7 +943,8 @@ class CacheService {
       if (item is! Map) continue;
       final pathStr = item['path'] as String;
       final size = item['size'] as int;
-      final chatInfo = fileToChat[pathStr];
+      final chatInfo =
+          fileToChat[pathStr] ?? fileToChat[_resolveCanonicalPathSync(pathStr)];
       final effectiveCategory =
           _resolveEffectiveCategory(pathStr, chatInfo?.messageType);
 
@@ -1081,6 +1082,20 @@ class CacheService {
     );
   }
 
+  /// Resolves the best navigation message ID from a Drift message row,
+  /// preferring a non-empty [DbMessage.serverId] and falling back to [DbMessage.localId].
+  static String? resolveMessageId(DbMessage msg) {
+    final srv = msg.serverId?.trim();
+    if (srv != null && srv.isNotEmpty) return srv;
+    final loc = msg.localId.trim();
+    return loc.isNotEmpty ? loc : null;
+  }
+
+  static bool _hasConfirmedServerMessageId(String? messageId) {
+    final clean = messageId?.trim();
+    return clean != null && clean.isNotEmpty && !clean.startsWith('local_');
+  }
+
   /// Resolves a map of canonical file path -> [_FileChatMeta]
   /// from local Drift messages so per-chat stats, categories, filenames, and TTL rules map cleanly.
   Future<Map<String, _FileChatMeta>> _buildFileToChatIndex({
@@ -1106,6 +1121,8 @@ class CacheService {
       final messages = await db.getMessagesWithFiles();
       for (final msg in messages) {
         final urls = _extractMessageMediaUrls(msg);
+        final resolvedMsgId = resolveMessageId(msg);
+        final hasServerId = _hasConfirmedServerMessageId(resolvedMsgId);
         for (int i = 0; i < urls.length; i++) {
           final url = urls[i];
           final isPrimary = i == 0;
@@ -1117,25 +1134,32 @@ class CacheService {
           );
           if (cachedFile != null) {
             final canonical = _resolveCanonicalPathSync(cachedFile.path);
-            final meta = chatMeta[msg.chatId] ?? (type: 'private', name: 'Чат');
-            final fileMeta = _extractMessageFileMeta(msg, isPrimary: isPrimary);
-            index.putIfAbsent(
-              canonical,
-              () => (
+            final existingMeta = index[canonical];
+            final shouldStore = existingMeta == null ||
+                (existingMeta.isThumbnail && isPrimary) ||
+                (!_hasConfirmedServerMessageId(existingMeta.messageId) &&
+                    hasServerId &&
+                    isPrimary == !existingMeta.isThumbnail);
+            if (shouldStore) {
+              final meta =
+                  chatMeta[msg.chatId] ?? (type: 'private', name: 'Чат');
+              final fileMeta =
+                  _extractMessageFileMeta(msg, isPrimary: isPrimary);
+              index[canonical] = (
                 chatId: msg.chatId,
                 chatType: meta.type,
                 chatName: meta.name,
                 messageType: effectiveMsgType,
                 displayName: fileMeta.displayName,
-                messageId: msg.serverId ?? msg.localId,
+                messageId: resolvedMsgId,
                 mediaUrl: url,
                 thumbBase64: fileMeta.thumbBase64,
                 durationSeconds: fileMeta.durationSeconds,
                 senderName: msg.senderName,
                 timestamp: fileMeta.timestamp,
                 isThumbnail: !isPrimary,
-              ),
-            );
+              );
+            }
           }
         }
       }
@@ -1164,12 +1188,12 @@ class CacheService {
       }
 
       final messages = await db.getMessagesWithFiles();
-      final seenChatFiles = <String, Set<String>>{};
-      final acc = <String, Map<String, int>>{};
-      final chatFiles = <String, List<CachedFileEntry>>{};
+      final chatFileEntries = <String, Map<String, CachedFileEntry>>{};
 
       for (final msg in messages) {
         final urls = _extractMessageMediaUrls(msg);
+        final resolvedMsgId = resolveMessageId(msg);
+        final hasServerId = _hasConfirmedServerMessageId(resolvedMsgId);
         for (int i = 0; i < urls.length; i++) {
           final url = urls[i];
           final isPrimary = i == 0;
@@ -1181,89 +1205,112 @@ class CacheService {
           );
           if (cachedFile == null) continue;
           final canonical = _resolveCanonicalPathSync(cachedFile.path);
-          final seen = seenChatFiles.putIfAbsent(msg.chatId, () => <String>{});
-          if (!seen.add(canonical)) continue;
+          final perChat = chatFileEntries.putIfAbsent(
+            msg.chatId,
+            () => <String, CachedFileEntry>{},
+          );
+          final existing = perChat[canonical];
+          final shouldStore = existing == null ||
+              (existing.isThumbnail && isPrimary) ||
+              (!_hasConfirmedServerMessageId(existing.messageId) &&
+                  hasServerId &&
+                  isPrimary == !existing.isThumbnail);
+          if (!shouldStore) continue;
 
-          int len = 0;
-          DateTime mtime = DateTime.now();
-          try {
-            final st = cachedFile.statSync();
-            len = st.size;
-            mtime = st.modified;
-          } catch (_) {}
+          int len = existing?.sizeBytes ?? 0;
+          DateTime mtime = existing?.modifiedAt ?? DateTime.now();
+          if (len <= 0) {
+            try {
+              final st = cachedFile.statSync();
+              len = st.size;
+              mtime = st.modified;
+            } catch (_) {}
+          }
           if (len <= 0) continue;
 
           final cat = _resolveEffectiveCategory(canonical, effectiveMsgType);
           final meta = chatMeta[msg.chatId] ?? (type: 'private', name: 'Чат');
           final fileMeta = _extractMessageFileMeta(msg, isPrimary: isPrimary);
-          final bucket = acc.putIfAbsent(
-            msg.chatId,
-            () => {
-              'total': 0,
-              'count': 0,
-              'photosB': 0,
-              'photosC': 0,
-              'videosB': 0,
-              'videosC': 0,
-              'audioB': 0,
-              'audioC': 0,
-              'filesB': 0,
-              'filesC': 0,
-              'otherB': 0,
-              'otherC': 0,
-            },
+          perChat[canonical] = CachedFileEntry(
+            path: canonical,
+            fileName: p.basename(canonical),
+            category: cat,
+            sizeBytes: len,
+            modifiedAt: fileMeta.timestamp ?? mtime,
+            chatId: msg.chatId,
+            chatName: meta.name,
+            displayName: fileMeta.displayName,
+            messageId: resolvedMsgId,
+            messageType: effectiveMsgType,
+            mediaUrl: url,
+            thumbBase64: fileMeta.thumbBase64,
+            durationSeconds: fileMeta.durationSeconds,
+            senderName: msg.senderName,
+            isThumbnail: !isPrimary,
           );
-          bucket['total'] = bucket['total']! + len;
-          bucket['count'] = bucket['count']! + 1;
-          bucket['${cat}B'] = bucket['${cat}B']! + len;
-          bucket['${cat}C'] = bucket['${cat}C']! + 1;
-
-          chatFiles.putIfAbsent(msg.chatId, () => <CachedFileEntry>[]).add(
-                CachedFileEntry(
-                  path: canonical,
-                  fileName: p.basename(canonical),
-                  category: cat,
-                  sizeBytes: len,
-                  modifiedAt: fileMeta.timestamp ?? mtime,
-                  chatId: msg.chatId,
-                  chatName: meta.name,
-                  displayName: fileMeta.displayName,
-                  messageId: msg.serverId ?? msg.localId,
-                  messageType: effectiveMsgType,
-                  mediaUrl: url,
-                  thumbBase64: fileMeta.thumbBase64,
-                  durationSeconds: fileMeta.durationSeconds,
-                  senderName: msg.senderName,
-                  isThumbnail: !isPrimary,
-                ),
-              );
         }
       }
 
       final result = <ChatCacheDetail>[];
-      for (final entry in acc.entries) {
-        final b = entry.value;
-        if ((b['total'] ?? 0) <= 0) continue;
+      for (final entry in chatFileEntries.entries) {
+        final filesList = entry.value.values.toList();
+        if (filesList.isEmpty) continue;
+        var total = 0;
+        var photosB = 0;
+        var photosC = 0;
+        var videosB = 0;
+        var videosC = 0;
+        var audioB = 0;
+        var audioC = 0;
+        var filesB = 0;
+        var filesC = 0;
+        var otherB = 0;
+        var otherC = 0;
+        for (final f in filesList) {
+          total += f.sizeBytes;
+          switch (f.category) {
+            case 'photos':
+              photosB += f.sizeBytes;
+              photosC++;
+              break;
+            case 'videos':
+              videosB += f.sizeBytes;
+              videosC++;
+              break;
+            case 'audio':
+              audioB += f.sizeBytes;
+              audioC++;
+              break;
+            case 'files':
+              filesB += f.sizeBytes;
+              filesC++;
+              break;
+            default:
+              otherB += f.sizeBytes;
+              otherC++;
+              break;
+          }
+        }
+        if (total <= 0) continue;
         final meta = chatMeta[entry.key] ?? (type: 'private', name: 'Чат');
-        final filesList = chatFiles[entry.key] ?? const <CachedFileEntry>[];
         filesList.sort((a, b) => b.sizeBytes.compareTo(a.sizeBytes));
         result.add(
           ChatCacheDetail(
             chatId: entry.key,
             chatName: meta.name,
             chatType: meta.type,
-            totalBytes: b['total']!,
-            fileCount: b['count']!,
-            photosBytes: b['photosB']!,
-            photosCount: b['photosC']!,
-            videosBytes: b['videosB']!,
-            videosCount: b['videosC']!,
-            audioBytes: b['audioB']!,
-            audioCount: b['audioC']!,
-            filesBytes: b['filesB']!,
-            filesCount: b['filesC']!,
-            otherBytes: b['otherB']!,
-            otherCount: b['otherC']!,
+            totalBytes: total,
+            fileCount: filesList.length,
+            photosBytes: photosB,
+            photosCount: photosC,
+            videosBytes: videosB,
+            videosCount: videosC,
+            audioBytes: audioB,
+            audioCount: audioC,
+            filesBytes: filesB,
+            filesCount: filesC,
+            otherBytes: otherB,
+            otherCount: otherC,
             files: filesList,
           ),
         );

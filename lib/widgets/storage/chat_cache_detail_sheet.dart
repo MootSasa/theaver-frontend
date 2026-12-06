@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../screens/settings/chat_storage_detail_screen.dart';
 import '../../services/cache_service.dart';
 import '../../services/storage_settings_provider.dart';
+import '../../utils/swipe_back_route.dart';
 
 /// Opens the Telegram-style per-chat storage explorer ([ChatStorageDetailScreen])
 /// with media gallery preview, inline audio playback, native document opening,
@@ -18,7 +19,7 @@ Future<void> showChatCacheDetailSheet({
   required bool isPrivateHuman,
 }) async {
   await Navigator.of(context).push<void>(
-    MaterialPageRoute<void>(
+    SwipeBackPageRoute<void>(
       builder: (_) => ChatStorageDetailScreen(
         provider: provider,
         initialChat: chat,

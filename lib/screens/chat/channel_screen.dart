@@ -213,6 +213,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   double _lastStickyDateEvalOffset = -1000.0;
   String? _highlightMessageId;
   bool _hasScrolledToHighlight = false;
+  Timer? _highlightTimer;
   final GlobalKey _inputKey = GlobalKey();
   double _inputHeight = 90.0;
   final Map<String, GlobalKey> _messageKeys = {};
@@ -1896,6 +1897,10 @@ class _ChannelScreenState extends State<ChannelScreen>
           _registeredTileId!,
           _handleTileBack,
         );
+        TilingLayoutController.instance.unregisterTileJumpToMessageHandler(
+          _registeredTileId!,
+          _handleTileJumpToMessage,
+        );
       }
       _registeredTileId = tileId;
       if (tileId != null) {
@@ -1903,7 +1908,33 @@ class _ChannelScreenState extends State<ChannelScreen>
           tileId,
           _handleTileBack,
         );
+        TilingLayoutController.instance.registerTileJumpToMessageHandler(
+          tileId,
+          widget.channelId,
+          _handleTileJumpToMessage,
+        );
       }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ChannelScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextId = widget.highlightMessageId?.trim();
+    final prevId = oldWidget.highlightMessageId?.trim();
+    if (nextId != null && nextId.isNotEmpty && nextId != prevId) {
+      _highlightMessageId = nextId;
+      _hasScrolledToHighlight = false;
+      unawaited(_scrollToMessage(nextId));
+    }
+  }
+
+  Future<void> _handleTileJumpToMessage(String messageId) async {
+    final cleanId = messageId.trim();
+    if (!mounted || cleanId.isEmpty) return;
+    final reached = await _scrollToMessage(cleanId);
+    if (reached) {
+      _hasScrolledToHighlight = true;
     }
   }
 
@@ -3315,6 +3346,17 @@ class _ChannelScreenState extends State<ChannelScreen>
       }());
     }
 
+    final initialHighlightId = _highlightMessageId?.trim();
+    if (initialHighlightId != null &&
+        initialHighlightId.isNotEmpty &&
+        !_hasScrolledToHighlight &&
+        _findFeedIndexForMessageId(initialHighlightId) != -1) {
+      final reachedEarly = await _scrollToMessage(initialHighlightId);
+      if (reachedEarly) {
+        _hasScrolledToHighlight = true;
+      }
+    }
+
     final userId = await userIdFuture;
     if (mounted && userId != _currentUserId) {
       setState(() => _currentUserId = userId);
@@ -3402,17 +3444,21 @@ class _ChannelScreenState extends State<ChannelScreen>
 
       if (_isMember) {
         if (_highlightMessageId != null && !_hasScrolledToHighlight) {
-          _hasScrolledToHighlight = true;
           // Do NOT wipe unread posts when jumping to a specific highlighted post
-          await _scrollToMessage(_highlightMessageId!);
+          final reached = await _scrollToMessage(_highlightMessageId!);
+          if (reached) {
+            _hasScrolledToHighlight = true;
+          }
         } else if (_firstUnreadMessageId != null && _unreadCount > 0) {
           await _scrollToFirstUnread();
         } else if (_unreadCount > 0 && _isTileVisible && _isAppResumed) {
           await _markMessagesAsRead();
         }
       } else if (_highlightMessageId != null && !_hasScrolledToHighlight) {
-        _hasScrolledToHighlight = true;
-        await _scrollToMessage(_highlightMessageId!);
+        final reached = await _scrollToMessage(_highlightMessageId!);
+        if (reached) {
+          _hasScrolledToHighlight = true;
+        }
       }
     } finally {
       if (!_isInitialPositionReady) {
@@ -3616,10 +3662,15 @@ class _ChannelScreenState extends State<ChannelScreen>
         if (_isInitialPositionReady &&
             _highlightMessageId != null &&
             !_hasScrolledToHighlight) {
-          _scrollToMessage(_highlightMessageId!);
-          _hasScrolledToHighlight = true;
+          final targetId = _highlightMessageId!;
+          unawaited(_scrollToMessage(targetId).then((reached) {
+            if (reached) {
+              _hasScrolledToHighlight = true;
+            }
+          }));
         } else if (!hadInitialMessages &&
             localMessages.isEmpty &&
+            _highlightMessageId == null &&
             !_showUnreadDivider) {
           _scrollToBottom();
         }
@@ -3959,8 +4010,27 @@ class _ChannelScreenState extends State<ChannelScreen>
   int _findFeedIndexForMessageId(String messageId) {
     return _feedItems.indexWhere((item) =>
         item.id == messageId ||
+        (item is FeedSingleItem && item.message.localId == messageId) ||
         (item is FeedAlbumItem &&
-            item.album.items.any((ai) => ai.id == messageId)));
+            item.album.items.any((ai) =>
+                ai.id == messageId || ai.message.localId == messageId)));
+  }
+
+  String _resolveCanonicalHighlightId(String messageId, int feedIndex) {
+    if (feedIndex < 0 || feedIndex >= _feedItems.length) return messageId;
+    final item = _feedItems[feedIndex];
+    if (item is FeedSingleItem) {
+      return item.message.id;
+    }
+    if (item is FeedAlbumItem) {
+      for (final ai in item.album.items) {
+        if (ai.id == messageId || ai.message.localId == messageId) {
+          return ai.id;
+        }
+      }
+      return item.album.primaryMessage.id;
+    }
+    return messageId;
   }
 
   String _feedItemKeyId(FeedItem item) {
@@ -3970,19 +4040,22 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   /// Scroll to a specific message and highlight it using RenderObject-guided seek
-  Future<void> _scrollToMessage(String messageId) async {
-    if (!mounted) return;
+  Future<bool> _scrollToMessage(String messageId) async {
+    if (!mounted) return false;
 
     if (_isDetachedHistoryWindow &&
-        !_messages.any((m) => m.id == messageId) &&
-        _detachedLatestBackup.any((m) => m.id == messageId)) {
+        _findFeedIndexForMessageId(messageId) == -1 &&
+        _detachedLatestBackup.any(
+          (m) => m.id == messageId || m.localId == messageId,
+        )) {
       await _restoreLatestMessagesTail();
+      if (!mounted) return false;
     }
 
     int feedIndex = _findFeedIndexForMessageId(messageId);
     if (feedIndex == -1) {
       await _fetchMessagesAround(messageId);
-      if (!mounted) return;
+      if (!mounted) return false;
       feedIndex = _findFeedIndexForMessageId(messageId);
       int loadRetries = 0;
       while (feedIndex == -1 && _hasMoreMessages && loadRetries < 3 && mounted) {
@@ -3990,29 +4063,59 @@ class _ChannelScreenState extends State<ChannelScreen>
         loadRetries++;
         feedIndex = _findFeedIndexForMessageId(messageId);
       }
-      if (feedIndex == -1) return;
+      if (feedIndex == -1 || !mounted) return false;
+    }
+
+    final highlightId = _resolveCanonicalHighlightId(messageId, feedIndex);
+    bool highlighted = false;
+    void triggerHighlightOnce() {
+      if (!highlighted && mounted) {
+        highlighted = true;
+        _setHighlight(highlightId);
+      }
     }
 
     _isProgrammaticJump = true;
     try {
-      final reached = await ChatScrollNavigator.scrollToTarget(
-        scrollController: _scrollController,
-        targetIndex: feedIndex,
-        itemCount: _feedItems.length,
-        isMounted: () => mounted,
-        keyForIndex: (i) => _messageKeys[_feedItemKeyId(_feedItems[i])],
-        resolveTargetKey: () {
-          final idx = _findFeedIndexForMessageId(messageId);
-          if (idx != -1) {
-            return _messageKeys[_feedItemKeyId(_feedItems[idx])];
-          }
-          return _messageKeys[messageId];
-        },
-        alignment: 0.5,
-      );
-      if (reached && mounted) {
-        _setHighlight(messageId);
+      if (!_scrollController.hasClients) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return false;
       }
+
+      Future<bool> attemptScroll() {
+        final liveIndex = _findFeedIndexForMessageId(messageId);
+        if (liveIndex == -1) return Future<bool>.value(false);
+        return ChatScrollNavigator.scrollToTarget(
+          scrollController: _scrollController,
+          targetIndex: liveIndex,
+          itemCount: _feedItems.length,
+          isMounted: () => mounted,
+          keyForIndex: (i) => i >= 0 && i < _feedItems.length
+              ? _messageKeys[_feedItemKeyId(_feedItems[i])]
+              : null,
+          resolveTargetKey: () {
+            final idx = _findFeedIndexForMessageId(messageId);
+            if (idx != -1) {
+              return _messageKeys[_feedItemKeyId(_feedItems[idx])];
+            }
+            return _messageKeys[messageId];
+          },
+          alignment: 0.5,
+          onTargetMounted: triggerHighlightOnce,
+        );
+      }
+
+      bool reached = await attemptScroll();
+      if (!reached && mounted) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (mounted) {
+          reached = await attemptScroll();
+        }
+      }
+      if (reached) {
+        triggerHighlightOnce();
+      }
+      return reached;
     } finally {
       _isProgrammaticJump = false;
       if (mounted) {
@@ -4241,8 +4344,8 @@ class _ChannelScreenState extends State<ChannelScreen>
       _highlightMessageId = messageId;
     });
 
-    // Clear highlight after a delay
-    Future.delayed(const Duration(seconds: 3), () {
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 3), () {
       if (mounted) {
         setState(() {
           _highlightMessageId = null;
@@ -5649,10 +5752,15 @@ class _ChannelScreenState extends State<ChannelScreen>
       HardwareKeyboard.instance.removeHandler(_handleGlobalDesktopKeyEvent);
     }
 
+    _highlightTimer?.cancel();
     if (_registeredTileId != null) {
       TilingLayoutController.instance.unregisterTileBackHandler(
         _registeredTileId!,
         _handleTileBack,
+      );
+      TilingLayoutController.instance.unregisterTileJumpToMessageHandler(
+        _registeredTileId!,
+        _handleTileJumpToMessage,
       );
     }
 

@@ -31,6 +31,7 @@ import '../design_system/theav_design_system.dart';
 import '../media_viewer/theav_media_viewer.dart';
 import '../message/blurred_media_placeholder.dart';
 import '../privacy/privacy_visual_tokens.dart';
+import '../tiling/tile_viewport_scope.dart';
 import 'storage_visual_tokens.dart';
 
 /// Sort ordering for cached file explorers (mirrors Telegram's Size / Date toggle).
@@ -97,10 +98,20 @@ class StorageMediaActions {
   }) async {
     final cleanChatId = chatId.trim();
     if (cleanChatId.isEmpty) return;
-    final cleanMsgId =
-        (messageId != null && messageId.trim().isNotEmpty && !messageId.startsWith('local_'))
+    String? cleanMsgId =
+        (messageId != null && messageId.trim().isNotEmpty)
             ? messageId.trim()
             : null;
+    if (cleanMsgId != null && cleanMsgId.startsWith('local_')) {
+      try {
+        final dbMsg = await AppDatabase().getMessageByLocalId(cleanMsgId);
+        final resolvedServerId = dbMsg?.serverId?.trim();
+        if (resolvedServerId != null && resolvedServerId.isNotEmpty) {
+          cleanMsgId = resolvedServerId;
+        }
+      } catch (_) {}
+      if (!context.mounted) return;
+    }
 
     final l10n = context.l10n;
     final instantChat = ChatInstantCache.instance.getSync(cleanChatId)?.chat;
@@ -164,8 +175,11 @@ class StorageMediaActions {
           )
         : rawAvatar;
 
-    if (TilingLayoutController.instance.isWorkspaceMounted) {
-      TilingLayoutController.instance.openChatInActiveTile(
+    final tiling = TilingLayoutController.instance;
+    final tileId = TileViewportScope.maybeTileIdOf(context);
+    if (tiling.isWorkspaceMounted &&
+        (tileId == null || tileId == TilingLayoutController.kLeftTileId)) {
+      tiling.openChatInActiveTile(
         chatId: cleanChatId,
         chatType: chatType,
         chatName: displayName,
@@ -175,7 +189,6 @@ class StorageMediaActions {
         otherUserLastSeen: lastSeen,
         initialMessageId: cleanMsgId,
       );
-      Navigator.of(context).popUntil((route) => route.isFirst);
       return;
     }
 
@@ -894,7 +907,7 @@ class CachedMediaThumbnailGrid extends StatelessWidget {
 
           void openGallery() {
             StorageMediaActions.openCachedMediaGallery(
-              ctx,
+              context,
               mediaEntries: files,
               initialIndex: index,
               fallbackTitle: fallbackChatTitle,
@@ -905,7 +918,7 @@ class CachedMediaThumbnailGrid extends StatelessWidget {
 
           void openContextMenu(Offset globalPos) {
             StorageMediaActions.showEntryContextMenu(
-              ctx,
+              context,
               entry: entry,
               anchorPosition: globalPos,
               isSelected: selected,

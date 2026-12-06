@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'chat_service.dart';
 import 'desktop_tray_service.dart';
@@ -24,6 +25,32 @@ enum TilingDropSlot {
   replace,
 }
 
+class _TileRevisionNotifier extends ValueNotifier<int> {
+  _TileRevisionNotifier(super.value);
+
+  bool _disposed = false;
+
+  void setRevision(int nextValue) {
+    if (_disposed) return;
+    value = nextValue;
+  }
+
+  void disposeWhenDetached() {
+    if (_disposed) return;
+    if (!hasListeners) {
+      _disposed = true;
+      super.dispose();
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed && !hasListeners) {
+        _disposed = true;
+        super.dispose();
+      }
+    });
+  }
+}
+
 /// Описание открытого тайла чата в правой области рабочего пространства.
 class ChatTileDescriptor {
   final String tileId;
@@ -38,6 +65,9 @@ class ChatTileDescriptor {
   String? otherUserId;
   String? initialMessageId;
   int revision;
+  final _TileRevisionNotifier _contentRevisionNotifier;
+
+  ValueListenable<int> get contentRevisionNotifier => _contentRevisionNotifier;
 
   ChatTileDescriptor({
     required this.tileId,
@@ -50,7 +80,19 @@ class ChatTileDescriptor {
     this.otherUserId,
     this.initialMessageId,
     this.revision = 0,
-  }) : navigatorKey = GlobalKey<NavigatorState>(debugLabel: 'ChatTileNav_$tileId');
+  })  : navigatorKey = GlobalKey<NavigatorState>(debugLabel: 'ChatTileNav_$tileId'),
+        _contentRevisionNotifier = _TileRevisionNotifier(revision);
+
+  /// Increments [revision] and notifies the tile's root route builder so its
+  /// [KeyedSubtree] rebuilds even when [Navigator] reuses its cached [MaterialPageRoute].
+  void bumpRevision() {
+    revision++;
+    _contentRevisionNotifier.setRevision(revision);
+  }
+
+  void disposeWhenDetached() {
+    _contentRevisionNotifier.disposeWhenDetached();
+  }
 
   Key get contentKey => ValueKey<String>('${tileId}_${chatId}_$revision');
 }
@@ -295,6 +337,12 @@ class TilingLayoutController extends ChangeNotifier {
   /// возвращающие `true`, если действие «Назад» было перехвачено и обработано внутри экрана.
   final Map<String, List<bool Function()>> _tileBackHandlers = {};
 
+  /// Live scroll-to-message handlers registered by mounted chat screens so jumping
+  /// to a message inside an already-open tile scrolls & highlights smoothly without
+  /// tearing down or reloading the screen.
+  final Map<String, ({String chatId, Future<void> Function(String messageId) handler})>
+      _tileJumpToMessageHandlers = {};
+
   /// Колбэк для возврата `MainScreen` на вкладку чатов (индекс 1), если открыты настройки или поиск.
   bool Function()? onMainScreenHandleBack;
 
@@ -449,6 +497,39 @@ class TilingLayoutController extends ChangeNotifier {
 
   void unregisterTileBackHandler(String tileId, bool Function() handler) {
     _tileBackHandlers[tileId]?.remove(handler);
+  }
+
+  void registerTileJumpToMessageHandler(
+    String tileId,
+    String chatId,
+    Future<void> Function(String messageId) handler,
+  ) {
+    _tileJumpToMessageHandlers[tileId] = (chatId: chatId, handler: handler);
+  }
+
+  void unregisterTileJumpToMessageHandler(
+    String tileId,
+    Future<void> Function(String messageId) handler,
+  ) {
+    final existing = _tileJumpToMessageHandlers[tileId];
+    if (existing != null && identical(existing.handler, handler)) {
+      _tileJumpToMessageHandlers.remove(tileId);
+    }
+  }
+
+  void _dispatchJumpToMessageOnExistingTile(
+    ChatTileDescriptor tile,
+    String? initialMessageId,
+  ) {
+    final cleanMsgId = initialMessageId?.trim();
+    if (cleanMsgId == null || cleanMsgId.isEmpty) return;
+    tile.initialMessageId = cleanMsgId;
+    final registered = _tileJumpToMessageHandlers[tile.tileId];
+    if (registered != null && registered.chatId == tile.chatId) {
+      Future<void>.microtask(() => registered.handler(cleanMsgId));
+    } else {
+      tile.bumpRevision();
+    }
   }
 
   // === Управление фокусом тайлов ===
@@ -727,12 +808,9 @@ class TilingLayoutController extends ChangeNotifier {
             existing.avatarUrl != avatarUrl) {
           existing.avatarUrl = avatarUrl;
         }
-        if (initialMessageId != null && existing.initialMessageId != initialMessageId) {
-          existing.initialMessageId = initialMessageId;
-          existing.revision++;
-        }
         // Сбрасываем вложенные экраны (например, открытый профиль) обратно к чату
         existing.navigatorKey.currentState?.popUntil((route) => route.isFirst);
+        _dispatchJumpToMessageOnExistingTile(existing, initialMessageId);
         _activeTileId = existing.tileId;
         _lastFocusedChatTileId = existing.tileId;
         _singlePaneShowingChat = true;
@@ -765,6 +843,9 @@ class TilingLayoutController extends ChangeNotifier {
     // 3. Заменяем чат в активном (или последнем сфокусированном) тайле чата
     final target = focusedChatTile ?? _chatTiles.first;
     final previousChatId = target.chatId;
+    if (previousChatId != chatId) {
+      _tileJumpToMessageHandlers.remove(target.tileId);
+    }
     target.chatId = chatId;
     target.chatType = chatType;
     target.chatName = effectiveChatName;
@@ -773,7 +854,7 @@ class TilingLayoutController extends ChangeNotifier {
     target.lastSeen = effectiveLastSeen;
     target.otherUserId = otherUserId;
     target.initialMessageId = initialMessageId;
-    target.revision++;
+    target.bumpRevision();
 
     // Очищаем стек вложенных маршрутов этого тайла
     target.navigatorKey.currentState?.popUntil((route) => route.isFirst);
@@ -811,7 +892,10 @@ class TilingLayoutController extends ChangeNotifier {
     // Если этот чат уже открыт, а всего открыт 1 тайл — ничего не дублируем, просто фокусируем
     final existingIdx = _chatTiles.indexWhere((t) => t.chatId == chatId);
     if (existingIdx != -1 && _chatTiles.length == 1) {
-      _activeTileId = _chatTiles[existingIdx].tileId;
+      final existing = _chatTiles[existingIdx];
+      existing.navigatorKey.currentState?.popUntil((route) => route.isFirst);
+      _dispatchJumpToMessageOnExistingTile(existing, initialMessageId);
+      _activeTileId = existing.tileId;
       _lastFocusedChatTileId = _activeTileId;
       _singlePaneShowingChat = true;
       notifyListeners();
@@ -820,10 +904,13 @@ class TilingLayoutController extends ChangeNotifier {
 
     // Если уже открыт в одном из 2 тайлов — фокусируем его
     if (existingIdx != -1 && _chatTiles.length == 2) {
+      final existing = _chatTiles[existingIdx];
       if (splitAxis != null) {
         _preferredSplitAxis = splitAxis;
       }
-      _activeTileId = _chatTiles[existingIdx].tileId;
+      existing.navigatorKey.currentState?.popUntil((route) => route.isFirst);
+      _dispatchJumpToMessageOnExistingTile(existing, initialMessageId);
+      _activeTileId = existing.tileId;
       _lastFocusedChatTileId = _activeTileId;
       _recalculateSplitAndWindowLocks(expandWindowIfNeeded: true);
       notifyListeners();
@@ -890,6 +977,9 @@ class TilingLayoutController extends ChangeNotifier {
       );
     }
     final prevChatId = target.chatId;
+    if (prevChatId != chatId) {
+      _tileJumpToMessageHandlers.remove(target.tileId);
+    }
     target.chatId = chatId;
     target.chatType = chatType;
     target.chatName = effectiveChatName;
@@ -898,7 +988,7 @@ class TilingLayoutController extends ChangeNotifier {
     target.lastSeen = effectiveLastSeen;
     target.otherUserId = otherUserId;
     target.initialMessageId = initialMessageId;
-    target.revision++;
+    target.bumpRevision();
     target.navigatorKey.currentState?.popUntil((route) => route.isFirst);
 
     _activeTileId = target.tileId;
@@ -951,6 +1041,8 @@ class TilingLayoutController extends ChangeNotifier {
     // закрываем активный; если 1 чат — удаляем его и возвращаемся к списку чатов.
     final removed = _chatTiles.removeAt(idx);
     _tileBackHandlers.remove(tileId);
+    _tileJumpToMessageHandlers.remove(tileId);
+    removed.disposeWhenDetached();
     onChatTileClosed?.call(removed.chatId);
 
     if (_chatTiles.isNotEmpty) {
@@ -1022,8 +1114,13 @@ class TilingLayoutController extends ChangeNotifier {
   /// Закрывает все открытые тайлы чатов (например, при выходе или смене аккаунта).
   void closeAllChats() {
     if (_chatTiles.isEmpty && _activeDrag == null) return;
+    final removedTiles = List<ChatTileDescriptor>.from(_chatTiles);
     _chatTiles.clear();
+    for (final tile in removedTiles) {
+      tile.disposeWhenDetached();
+    }
     _tileBackHandlers.removeWhere((key, _) => key != kLeftTileId);
+    _tileJumpToMessageHandlers.clear();
     _activeTileId = kLeftTileId;
     _lastFocusedChatTileId = null;
     _singlePaneShowingChat = false;
@@ -1339,6 +1436,8 @@ class TilingLayoutController extends ChangeNotifier {
       final keepTile = _chatTiles[existingIdx];
       final otherTile = _chatTiles[existingIdx == 0 ? 1 : 0];
       _tileBackHandlers.remove(otherTile.tileId);
+      _tileJumpToMessageHandlers.remove(otherTile.tileId);
+      otherTile.disposeWhenDetached();
       _chatTiles
         ..clear()
         ..add(keepTile);
@@ -1357,11 +1456,16 @@ class TilingLayoutController extends ChangeNotifier {
     final removedTile = _chatTiles[1];
     final prevKeepChatId = keepTile.chatId;
     _tileBackHandlers.remove(removedTile.tileId);
+    _tileJumpToMessageHandlers.remove(removedTile.tileId);
+    removedTile.disposeWhenDetached();
     _chatTiles
       ..clear()
       ..add(keepTile);
     _chatSplitRatio = 0.5;
 
+    if (prevKeepChatId != drag.chatId) {
+      _tileJumpToMessageHandlers.remove(keepTile.tileId);
+    }
     keepTile.chatId = drag.chatId;
     keepTile.chatType = drag.chatType;
     keepTile.chatName = drag.chatName;
@@ -1370,7 +1474,7 @@ class TilingLayoutController extends ChangeNotifier {
     keepTile.lastSeen = drag.lastSeen;
     keepTile.otherUserId = drag.otherUserId;
     keepTile.initialMessageId = null;
-    keepTile.revision++;
+    keepTile.bumpRevision();
     keepTile.navigatorKey.currentState?.popUntil((route) => route.isFirst);
 
     _activeTileId = keepTile.tileId;
@@ -1421,6 +1525,9 @@ class TilingLayoutController extends ChangeNotifier {
 
     final target = _chatTiles[targetIdx];
     final previousChatId = target.chatId;
+    if (previousChatId != drag.chatId) {
+      _tileJumpToMessageHandlers.remove(target.tileId);
+    }
     target.chatId = drag.chatId;
     target.chatType = drag.chatType;
     target.chatName = drag.chatName;
@@ -1429,7 +1536,7 @@ class TilingLayoutController extends ChangeNotifier {
     target.lastSeen = drag.lastSeen;
     target.otherUserId = drag.otherUserId;
     target.initialMessageId = null;
-    target.revision++;
+    target.bumpRevision();
     target.navigatorKey.currentState?.popUntil((route) => route.isFirst);
 
     _activeTileId = target.tileId;
@@ -1497,6 +1604,8 @@ class TilingLayoutController extends ChangeNotifier {
       case TilingDropSlot.replace:
         // Схлопываем 2 открытых чата в 1 при перетаскивании чата на середину
         _tileBackHandlers.remove(otherTile.tileId);
+        _tileJumpToMessageHandlers.remove(otherTile.tileId);
+        otherTile.disposeWhenDetached();
         _chatTiles
           ..clear()
           ..add(srcTile);
