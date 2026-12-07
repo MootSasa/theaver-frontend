@@ -228,7 +228,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
             children: [
               TheavListRow(
                 key: const ValueKey<String>('appearance_advanced_entry_tile'),
-                leading: iconoir.ControlSlider(
+                leading: iconoir.Settings(
                   width: 22,
                   height: 22,
                   color: palette.primary,
@@ -410,6 +410,59 @@ class _ThemeCarouselSection extends StatelessWidget {
               _showThemeOptionsModal(context, t);
             }
           },
+          trailingCard: RepaintBoundary(
+            child: GestureDetector(
+              key: const ValueKey<String>('appearance_create_theme_card'),
+              onTap: () {
+                HapticUtils.tap();
+                Navigator.push(
+                  context,
+                  SwipeBackPageRoute<void>(
+                    builder: (_) => const ThemeEditorScreen(),
+                  ),
+                );
+              },
+              child: SizedBox(
+                width: 80,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 78,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        color: activeTheme.palette.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: activeTheme.palette.divider,
+                          width: 1.0,
+                        ),
+                      ),
+                      child: Center(
+                        child: iconoir.Plus(
+                          color: activePrimary,
+                          width: 28,
+                          height: 28,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      l10n.translate('theme_create_button'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: activePrimary,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ],
     );

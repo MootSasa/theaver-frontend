@@ -312,7 +312,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                   children: [
                     Row(
                       children: [
-                        iconoir.ControlSlider(
+                        iconoir.Settings(
                           width: 22,
                           height: 22,
                           color: palette.primary,
@@ -624,7 +624,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                                 behavior: HitTestBehavior.opaque,
                                 child: Padding(
                                   padding: const EdgeInsets.all(6),
-                                  child: iconoir.ControlSlider(
+                                  child: iconoir.Settings(
                                     width: 20,
                                     height: 20,
                                     color: palette.primary,

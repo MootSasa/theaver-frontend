@@ -23,6 +23,7 @@ import 'package:theaver/widgets/common/adaptive_switch.dart';
 import 'package:theaver/widgets/message/message_bubble.dart';
 import 'package:theaver/widgets/settings/chat_swipe_setting_card.dart';
 import 'package:theaver/widgets/theme/real_app_appearance_preview.dart';
+import 'package:theaver/widgets/theme/theme_carousel_strip.dart';
 import 'package:theaver/widgets/tiling/tile_viewport_scope.dart';
 import 'package:theaver/widgets/tiling/trackpad_swipe_back_indicator.dart';
 
@@ -326,7 +327,12 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 250));
 
-        // Main screen has single segmented Liquid Glass control and NO advanced tuning sliders.
+        // Main screen has single segmented Liquid Glass control, "+" trailing card
+        // at the end of ThemeCarouselStrip, and NO advanced tuning sliders.
+        final carousel = tester.widget<ThemeCarouselStrip>(
+          find.byType(ThemeCarouselStrip),
+        );
+        expect(carousel.trailingCard, isNotNull);
         expect(
           find.byKey(const ValueKey<String>('appearance_glass_mode_segmented')),
           findsOneWidget,
@@ -386,6 +392,8 @@ void main() {
           find.byKey(const ValueKey<String>('settings_glass_shader_blur_switch')),
           findsOneWidget,
         );
+        expect(find.text('Шейдерное размытие'), findsOneWidget);
+        expect(find.textContaining('5.2'), findsNothing);
 
         // Clean unmount so liquid glass animations settle cleanly.
         await gp.setMode(GlassMode.disabled);

@@ -486,7 +486,7 @@ class _AdvancedGlassTuningSectionState
           TheavListRow(
             title: context.trOr(
               'settings_glass_shader_blur',
-              'Шейдерное размытие (5.2)',
+              'Шейдерное размытие',
             ),
             subtitle: context.trOr(
               'settings_glass_shader_blur_desc',

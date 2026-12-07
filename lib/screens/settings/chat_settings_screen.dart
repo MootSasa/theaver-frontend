@@ -275,7 +275,7 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
                 ),
               TheavListRow(
                 key: const ValueKey<String>('chat_settings_advanced_tile'),
-                leading: iconoir.ControlSlider(
+                leading: iconoir.Settings(
                   width: 22,
                   height: 22,
                   color: palette.primary,
