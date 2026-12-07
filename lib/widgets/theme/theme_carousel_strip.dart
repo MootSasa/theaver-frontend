@@ -12,6 +12,110 @@ import '../../services/app_icon_service.dart';
 import '../../theme/app_icon_theme_presets.dart';
 import 'four_corner_gradient.dart';
 
+/// Asynchronous existence cache for custom SVG wallpaper files so
+/// [ThemeItemBubble.build] never performs synchronous disk I/O on the UI thread.
+class _CustomSvgPathCache {
+  static final Map<String, bool> _cache = <String, bool>{};
+  static final Map<String, Future<bool>> _inFlight = <String, Future<bool>>{};
+
+  static bool? cachedExists(String path) => _cache[path];
+
+  static Future<bool> checkExists(String path) {
+    final existing = _cache[path];
+    if (existing != null) return Future<bool>.value(existing);
+    return _inFlight.putIfAbsent(path, () async {
+      bool exists = false;
+      try {
+        exists = await File(path).exists();
+      } catch (_) {
+        exists = false;
+      }
+      _cache[path] = exists;
+      _inFlight.remove(path);
+      return exists;
+    });
+  }
+}
+
+class _AsyncCustomSvgPattern extends StatefulWidget {
+  final String customSvgPath;
+  final String? fallbackAssetPath;
+  final ColorFilter colorFilter;
+
+  const _AsyncCustomSvgPattern({
+    required this.customSvgPath,
+    required this.fallbackAssetPath,
+    required this.colorFilter,
+  });
+
+  @override
+  State<_AsyncCustomSvgPattern> createState() => _AsyncCustomSvgPatternState();
+}
+
+class _AsyncCustomSvgPatternState extends State<_AsyncCustomSvgPattern> {
+  bool? _exists;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AsyncCustomSvgPattern oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.customSvgPath != widget.customSvgPath) {
+      _resolve();
+    }
+  }
+
+  void _resolve() {
+    final cached = _CustomSvgPathCache.cachedExists(widget.customSvgPath);
+    if (cached != null) {
+      _exists = cached;
+      return;
+    }
+    _exists = null;
+    final path = widget.customSvgPath;
+    _CustomSvgPathCache.checkExists(path).then((ok) {
+      if (mounted && widget.customSvgPath == path && _exists != ok) {
+        setState(() => _exists = ok);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget? svgWidget;
+    if (_exists == true) {
+      svgWidget = SvgPicture.file(
+        File(widget.customSvgPath) as dynamic,
+        width: 210.0,
+        height: 210.0,
+        fit: BoxFit.cover,
+        colorFilter: widget.colorFilter,
+      );
+    } else if (widget.fallbackAssetPath != null &&
+        widget.fallbackAssetPath!.isNotEmpty) {
+      svgWidget = SvgPicture.asset(
+        widget.fallbackAssetPath!,
+        width: 210.0,
+        height: 210.0,
+        fit: BoxFit.cover,
+        colorFilter: widget.colorFilter,
+      );
+    }
+    if (svgWidget == null) return const SizedBox.shrink();
+    return OverflowBox(
+      minWidth: 0.0,
+      maxWidth: 210.0,
+      minHeight: 0.0,
+      maxHeight: 210.0,
+      child: svgWidget,
+    );
+  }
+}
+
 /// Shared theme swatch card displaying wallpaper gradient/pattern, incoming and
 /// outgoing bubble previews, selected state ring, and optional cloud sync badge.
 class ThemeItemBubble extends StatelessWidget {
@@ -47,10 +151,11 @@ class ThemeItemBubble extends StatelessWidget {
       final imgProvider = wp.getImageProvider();
       if (imgProvider != null) {
         Widget img = Image(
-          image: imgProvider,
+          image: ResizeImage.resizeIfNeeded(180, 160, imgProvider),
           fit: BoxFit.cover,
           width: double.infinity,
           height: double.infinity,
+          filterQuality: FilterQuality.low,
           errorBuilder: (context, error, stackTrace) =>
               Container(color: wp.backgroundColor),
         );
@@ -98,47 +203,40 @@ class ThemeItemBubble extends StatelessWidget {
     if (wp.patternOpacity > 0) {
       final double buttonPatternOpacity =
           (wp.patternOpacity * 1.6).clamp(0.24, 0.60);
-      Widget? svgWidget;
+      final colorFilter = ColorFilter.mode(
+        wp.patternColor.withValues(alpha: buttonPatternOpacity),
+        BlendMode.srcIn,
+      );
       if (!kIsWeb &&
           wp.customSvgPath != null &&
-          File(wp.customSvgPath!).existsSync()) {
-        svgWidget = SvgPicture.file(
-          File(wp.customSvgPath!) as dynamic,
-          width: 210.0,
-          height: 210.0,
-          fit: BoxFit.cover,
-          colorFilter: ColorFilter.mode(
-            wp.patternColor.withValues(alpha: buttonPatternOpacity),
-            BlendMode.srcIn,
-          ),
+          wp.customSvgPath!.isNotEmpty) {
+        patternOverlay = _AsyncCustomSvgPattern(
+          customSvgPath: wp.customSvgPath!,
+          fallbackAssetPath: wp.assetSvgPath,
+          colorFilter: colorFilter,
         );
       } else if (wp.assetSvgPath != null && wp.assetSvgPath!.isNotEmpty) {
-        svgWidget = SvgPicture.asset(
-          wp.assetSvgPath!,
-          width: 210.0,
-          height: 210.0,
-          fit: BoxFit.cover,
-          colorFilter: ColorFilter.mode(
-            wp.patternColor.withValues(alpha: buttonPatternOpacity),
-            BlendMode.srcIn,
-          ),
-        );
-      }
-      if (svgWidget != null) {
         patternOverlay = OverflowBox(
           minWidth: 0.0,
           maxWidth: 210.0,
           minHeight: 0.0,
           maxHeight: 210.0,
-          child: svgWidget,
+          child: SvgPicture.asset(
+            wp.assetSvgPath!,
+            width: 210.0,
+            height: 210.0,
+            fit: BoxFit.cover,
+            colorFilter: colorFilter,
+          ),
         );
       }
     }
 
-    return GestureDetector(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: SizedBox(
+    return RepaintBoundary(
+      child: GestureDetector(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: SizedBox(
         width: 80,
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -314,11 +412,12 @@ class ThemeItemBubble extends StatelessWidget {
           ],
         ),
       ),
+    ),
     );
   }
 }
 
-/// Reusable horizontal theme selector carousel shared by onboarding and ChatSettingsScreen.
+/// Reusable horizontal theme selector carousel shared by onboarding and AppearanceScreen.
 class ThemeCarouselStrip extends StatelessWidget {
   final List<TheavTheme> themes;
   final TheavTheme activeTheme;
@@ -364,6 +463,7 @@ class ThemeCarouselStrip extends StatelessWidget {
             final t = themes[index];
             final isSelected = t.id == activeTheme.id;
             return ThemeItemBubble(
+              key: ValueKey<String>('theme_swatch_${t.id}'),
               theme: isSelected ? activeTheme : t,
               isSelected: isSelected,
               activePrimary: activePrimary,

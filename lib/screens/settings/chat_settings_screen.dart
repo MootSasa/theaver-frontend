@@ -2,31 +2,29 @@ import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
-import 'package:provider/provider.dart';
 
 import '../../l10n/app_localizations.dart';
-import '../../services/browser_data_service.dart';
 import '../../services/chat_service.dart';
-import '../../services/emoji_haptic_service.dart';
-import '../../services/glass_toast_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/sticker_service.dart';
-import '../../theme/theme_provider.dart';
 import '../../utils/emoji_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/link_opener.dart';
 import '../../utils/swipe_back_route.dart';
 import '../../widgets/chat/sticker_item_widget.dart';
-import '../../widgets/common/adaptive_switch.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/settings/chat_swipe_setting_card.dart';
 import '../../widgets/settings/settings_floating_header.dart';
-import 'browser_vault_and_data_screen.dart';
-import 'folders_screen.dart';
+import 'chat_advanced_settings_screen.dart';
+import 'in_app_browser_settings_screen.dart';
 
-/// Screen for chat behavior and interaction settings: folders shortcut,
-/// swipe gesture, quick reaction, uniform haptics, Enter to send, raise to
-/// listen, and the in-app browser controls.
+/// Concise screen for chat behavior and interaction settings:
+/// - Scrollable Telegram-style chat swipe gesture wheel
+/// - Quick double-tap reaction
+/// - Send by Enter
+/// - Raise to listen (mobile platforms only)
+/// - In-app browser sub-screen entry (supported platforms only)
+/// - Advanced chat settings sub-screen (uniform emoji/dice haptics, etc.)
 class ChatSettingsScreen extends StatefulWidget {
   final bool openQuickReactionPicker;
 
@@ -78,6 +76,11 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
     '😡',
   ];
 
+  bool get _isMobilePlatform =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
   @override
   void initState() {
     super.initState();
@@ -125,329 +128,180 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final themeProvider = Provider.of<ThemeProvider?>(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final activePrimary = themeProvider != null
-        ? (isDark
-                ? themeProvider.activeDarkTheme
-                : themeProvider.activeLightTheme)
-            .palette
-            .primary
-        : Theme.of(context).colorScheme.primary;
-
-    final listView = ListView(
-      padding: EdgeInsets.only(
-        top: SettingsFloatingHeader.topClearanceOf(context) + 4,
-        bottom: 30,
-      ),
-      children: [
-        // Quick link to chat folders organization
-        ListTile(
-          key: const ValueKey('chat_settings_folders_tile'),
-          leading: iconoir.Folder(
-            width: 22,
-            height: 22,
-            color: activePrimary,
-          ),
-          title: Text(l10n.translate('settings_folders')),
-          subtitle: Text(
-            l10n.trOr(
-              'chat_settings_folders_subtitle',
-              'Сортировка диалогов и вкладки',
-            ),
-            style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-          ),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: () {
-            HapticUtils.tap();
-            Navigator.push(
-              context,
-              SwipeBackPageRoute<void>(
-                builder: (_) => const FoldersScreen(),
-              ),
-            );
-          },
-        ),
-
-        const SizedBox(height: 12),
-
-        // Chat Swipe Gesture Setting (Theaver style)
-        const ChatSwipeSettingCard(),
-
-        const SizedBox(height: 12),
-
-        // Quick Reaction (double-tap reaction)
-        ValueListenableBuilder<String>(
-          valueListenable: SettingsService().quickReactionNotifier,
-          builder: (context, quickReaction, _) {
-            return ListTile(
-              key: const ValueKey('chat_settings_quick_reaction_tile'),
-              leading: iconoir.Heart(
-                width: 22,
-                height: 22,
-                color: activePrimary,
-              ),
-              title: Text(
-                l10n.trOr('settings_quick_reaction_title', 'Быстрая реакция'),
-              ),
-              subtitle: Text(
-                l10n.trOr(
-                  'settings_quick_reaction_subtitle',
-                  'Реакция по двойному нажатию на сообщение',
-                ),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildQuickReactionPreview(quickReaction, size: 24),
-                  const SizedBox(width: 6),
-                  const Icon(Icons.chevron_right_rounded),
-                ],
-              ),
-              onTap: () => _showQuickReactionPicker(context),
-            );
-          },
-        ),
-
-        const SizedBox(height: 6),
-
-        // Emoji & Dice Uniform Haptic Feedback Setting
-        ListenableBuilder(
-          listenable: EmojiHapticService.instance,
-          builder: (context, _) {
-            final hapticService = EmojiHapticService.instance;
-            return ListTile(
-              leading: iconoir.SingleTapGesture(
-                color: hapticService.isUniformHaptics
-                    ? activePrimary
-                    : Colors.grey,
-                width: 22,
-                height: 22,
-              ),
-              title: Text(l10n.translate('settings_haptic_uniform_title')),
-              subtitle: Text(
-                l10n.translate('settings_haptic_uniform_subtitle'),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: AdaptiveSwitch(
-                value: hapticService.isUniformHaptics,
-                onChanged: (val) => hapticService.setUniformHaptics(val),
-              ),
-            );
-          },
-        ),
-
-        const SizedBox(height: 6),
-
-        // Send by Enter / Ctrl+Enter Setting
-        ValueListenableBuilder<bool>(
-          valueListenable: SettingsService().sendByEnterNotifier,
-          builder: (context, sendByEnter, _) {
-            return ListTile(
-              leading: iconoir.SendDiagonal(
-                color: sendByEnter ? activePrimary : Colors.grey,
-                width: 22,
-                height: 22,
-              ),
-              title: Text(l10n.translate('settings_send_by_enter_title')),
-              subtitle: Text(
-                l10n.translate(
-                  sendByEnter
-                      ? 'settings_send_by_enter_subtitle_on'
-                      : 'settings_send_by_enter_subtitle_off',
-                ),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: AdaptiveSwitch(
-                value: sendByEnter,
-                onChanged: (val) => SettingsService().setSendByEnter(val),
-              ),
-            );
-          },
-        ),
-
-        const SizedBox(height: 6),
-
-        // Raise to Listen Setting (Proximity Sensor + Earpiece routing)
-        ValueListenableBuilder<bool>(
-          valueListenable: SettingsService().raiseToListenNotifier,
-          builder: (context, raiseToListen, _) {
-            return ListTile(
-              leading: iconoir.SoundHigh(
-                color: raiseToListen ? activePrimary : Colors.grey,
-                width: 22,
-                height: 22,
-              ),
-              title: Text(l10n.translate('settings_raise_to_listen_title')),
-              subtitle: Text(
-                l10n.translate('settings_raise_to_listen_subtitle'),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: AdaptiveSwitch(
-                value: raiseToListen,
-                onChanged: (val) => SettingsService().setRaiseToListen(val),
-              ),
-            );
-          },
-        ),
-
-        if (!kIsWeb) ...[
-          const SizedBox(height: 6),
-          if (LinkOpener.isInAppBrowserSupported) ...[
-            ValueListenableBuilder<bool>(
-              valueListenable: SettingsService().inAppBrowserNotifier,
-              builder: (context, inAppBrowser, _) {
-                return ListTile(
-                  key: const ValueKey('settings_in_app_browser_tile'),
-                  leading: iconoir.Internet(
-                    color: inAppBrowser ? activePrimary : Colors.grey,
-                    width: 22,
-                    height: 22,
-                  ),
-                  title: Text(
-                    l10n.translate('settings_in_app_browser_title'),
-                  ),
-                  subtitle: Text(
-                    l10n.translate(
-                      inAppBrowser
-                          ? 'settings_in_app_browser_on'
-                          : 'settings_in_app_browser_off',
-                    ),
-                    style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-                  ),
-                  trailing: AdaptiveSwitch(
-                    value: inAppBrowser,
-                    onChanged: (val) => SettingsService().setInAppBrowser(val),
-                  ),
-                  onTap: () => _showInAppBrowserSheet(context, l10n, inAppBrowser),
-                );
-              },
-            ),
-            const SizedBox(height: 6),
-            ListTile(
-              key: const ValueKey('settings_browser_vault_tile'),
-              leading: const Icon(
-                Icons.key_rounded,
-                color: Colors.grey,
-                size: 22,
-              ),
-              title: Text(l10n.translate('settings_browser_vault_title')),
-              subtitle: Text(
-                l10n.translate('settings_browser_vault_subtitle'),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                HapticUtils.tap();
-                Navigator.of(context).push(
-                  SwipeBackPageRoute<void>(
-                    builder: (_) =>
-                        const BrowserVaultAndDataScreen(initialSection: 0),
-                  ),
-                );
-              },
-            ),
-            ListTile(
-              key: const ValueKey('settings_browser_cookies_tile'),
-              leading: const Icon(
-                Icons.cookie_outlined,
-                color: Colors.grey,
-                size: 22,
-              ),
-              title: Text(
-                l10n.translate('settings_browser_cookies_sites_title'),
-              ),
-              subtitle: Text(
-                l10n.translate('settings_browser_cookies_sites_subtitle'),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                HapticUtils.tap();
-                Navigator.of(context).push(
-                  SwipeBackPageRoute<void>(
-                    builder: (_) =>
-                        const BrowserVaultAndDataScreen(initialSection: 2),
-                  ),
-                );
-              },
-            ),
-            ListTile(
-              key: const ValueKey('settings_clear_browser_data_tile'),
-              leading: const iconoir.Trash(
-                color: Colors.grey,
-                width: 22,
-                height: 22,
-              ),
-              title: Text(
-                l10n.translate('settings_clear_browser_data_title'),
-              ),
-              subtitle: Text(
-                l10n.translate('settings_clear_browser_data_subtitle'),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              onTap: () => _confirmAndClearBrowserData(context, l10n),
-            ),
-          ] else ...[
-            ListTile(
-              key: const ValueKey('settings_in_app_browser_tile'),
-              enabled: false,
-              leading: const iconoir.Internet(
-                color: Colors.grey,
-                width: 22,
-                height: 22,
-              ),
-              title: Text(
-                l10n.translate('settings_in_app_browser_title'),
-                style: const TextStyle(color: Colors.grey),
-              ),
-              subtitle: Text(
-                context.trOr(
-                  'settings_in_app_browser_unsupported',
-                  l10n.locale.languageCode == 'en'
-                      ? 'In-app WebView browser is unavailable on this platform — links open in your system browser'
-                      : 'Встроенный браузер недоступен на этой платформе — ссылки открываются в системном браузере',
-                ),
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              trailing: const AdaptiveSwitch(
-                value: false,
-                onChanged: null,
-              ),
-            ),
-            const SizedBox(height: 6),
-            ListTile(
-              key: const ValueKey('settings_browser_vault_tile'),
-              leading: const Icon(
-                Icons.key_rounded,
-                color: Colors.grey,
-                size: 22,
-              ),
-              title: Text(l10n.translate('settings_browser_vault_title')),
-              subtitle: Text(
-                l10n.translate('settings_browser_vault_subtitle'),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                HapticUtils.tap();
-                Navigator.of(context).push(
-                  SwipeBackPageRoute<void>(
-                    builder: (_) =>
-                        const BrowserVaultAndDataScreen(initialSection: 0),
-                  ),
-                );
-              },
-            ),
-          ],
-        ],
-      ],
-    );
+    final palette = context.theav;
+    final showInAppBrowser = !kIsWeb && LinkOpener.isInAppBrowserSupported;
 
     return SettingsFloatingScaffold(
       title: l10n.translate('settings_chat_settings'),
-      body: listView,
+      body: ListView(
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
+        padding: EdgeInsets.only(
+          top: SettingsFloatingHeader.topClearanceOf(context) + 8,
+          bottom: 36,
+        ),
+        children: [
+          // 1. Scrollable Telegram-style Chat Swipe Gesture Card
+          const ChatSwipeSettingCard(),
+
+          // 2. Primary Chat Interaction Controls
+          TheavInsetGroup(
+            header: l10n.trOr(
+              'chat_settings_section_interaction',
+              'Взаимодействие',
+            ),
+            children: [
+              ValueListenableBuilder<String>(
+                valueListenable: SettingsService().quickReactionNotifier,
+                builder: (context, quickReaction, _) {
+                  return TheavListRow(
+                    key: const ValueKey<String>(
+                      'chat_settings_quick_reaction_tile',
+                    ),
+                    leading: iconoir.Heart(
+                      width: 22,
+                      height: 22,
+                      color: palette.primary,
+                    ),
+                    title: l10n.trOr(
+                      'settings_quick_reaction_title',
+                      'Быстрая реакция',
+                    ),
+                    subtitle: l10n.trOr(
+                      'settings_quick_reaction_subtitle',
+                      'Реакция по двойному нажатию на сообщение',
+                    ),
+                    trailing: _buildQuickReactionPreview(
+                      quickReaction,
+                      size: 24,
+                    ),
+                    showChevron: true,
+                    onTap: () => _showQuickReactionPicker(context),
+                  );
+                },
+              ),
+              ValueListenableBuilder<bool>(
+                valueListenable: SettingsService().sendByEnterNotifier,
+                builder: (context, sendByEnter, _) {
+                  return TheavListRow(
+                    key: const ValueKey<String>(
+                      'chat_settings_send_by_enter_tile',
+                    ),
+                    leading: iconoir.SendDiagonal(
+                      width: 22,
+                      height: 22,
+                      color: sendByEnter ? palette.primary : palette.subtext,
+                    ),
+                    title: l10n.translate('settings_send_by_enter_title'),
+                    subtitle: l10n.translate(
+                      sendByEnter
+                          ? 'settings_send_by_enter_subtitle_on'
+                          : 'settings_send_by_enter_subtitle_off',
+                    ),
+                    trailing: TheavSwitch(
+                      value: sendByEnter,
+                      onChanged: (val) =>
+                          SettingsService().setSendByEnter(val),
+                    ),
+                    onTap: () =>
+                        SettingsService().setSendByEnter(!sendByEnter),
+                  );
+                },
+              ),
+              if (_isMobilePlatform)
+                ValueListenableBuilder<bool>(
+                  valueListenable: SettingsService().raiseToListenNotifier,
+                  builder: (context, raiseToListen, _) {
+                    return TheavListRow(
+                      key: const ValueKey<String>(
+                        'chat_settings_raise_to_listen_tile',
+                      ),
+                      leading: iconoir.SoundHigh(
+                        width: 22,
+                        height: 22,
+                        color:
+                            raiseToListen ? palette.primary : palette.subtext,
+                      ),
+                      title: l10n.translate('settings_raise_to_listen_title'),
+                      subtitle:
+                          l10n.translate('settings_raise_to_listen_subtitle'),
+                      trailing: TheavSwitch(
+                        value: raiseToListen,
+                        onChanged: (val) =>
+                            SettingsService().setRaiseToListen(val),
+                      ),
+                      onTap: () =>
+                          SettingsService().setRaiseToListen(!raiseToListen),
+                    );
+                  },
+                ),
+            ],
+          ),
+
+          // 3. In-App Browser (supported platforms) + Advanced Chat Settings
+          TheavInsetGroup(
+            header: l10n.trOr('chat_settings_section_more', 'Дополнительно'),
+            children: [
+              if (showInAppBrowser)
+                ValueListenableBuilder<bool>(
+                  valueListenable: SettingsService().inAppBrowserNotifier,
+                  builder: (context, inAppBrowser, _) {
+                    return TheavListRow(
+                      key: const ValueKey<String>(
+                        'chat_settings_in_app_browser_entry_tile',
+                      ),
+                      leading: iconoir.Internet(
+                        width: 22,
+                        height: 22,
+                        color: inAppBrowser ? palette.primary : palette.subtext,
+                      ),
+                      title: l10n.translate('settings_in_app_browser_title'),
+                      valueText: inAppBrowser
+                          ? l10n.trOr('chat_settings_browser_status_on', 'Вкл')
+                          : l10n.trOr(
+                              'chat_settings_browser_status_off',
+                              'Выкл',
+                            ),
+                      showChevron: true,
+                      onTap: () {
+                        HapticUtils.tap();
+                        Navigator.of(context).push(
+                          SwipeBackPageRoute<void>(
+                            builder: (_) => const InAppBrowserSettingsScreen(),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              TheavListRow(
+                key: const ValueKey<String>('chat_settings_advanced_tile'),
+                leading: iconoir.ControlSlider(
+                  width: 22,
+                  height: 22,
+                  color: palette.primary,
+                ),
+                title: l10n.trOr(
+                  'chat_settings_advanced_title',
+                  'Расширенные настройки',
+                ),
+                subtitle: l10n.trOr(
+                  'chat_settings_advanced_subtitle',
+                  'Вибрация эмодзи и дополнительные параметры чатов',
+                ),
+                showChevron: true,
+                onTap: () {
+                  HapticUtils.tap();
+                  Navigator.of(context).push(
+                    SwipeBackPageRoute<void>(
+                      builder: (_) => const ChatAdvancedSettingsScreen(),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -473,106 +327,18 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
       ),
     );
   }
+}
 
-  Future<void> _showInAppBrowserSheet(
-    BuildContext context,
-    AppLocalizations l10n,
-    bool inAppBrowser,
-  ) async {
-    HapticUtils.tap();
-    await showTheavModalSheet<void>(
-      context: context,
-      title: l10n.translate('settings_in_app_browser_sheet_title'),
-      showCloseButton: true,
-      builder: (sheetCtx) {
-        final palette = sheetCtx.theav;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: iconoir.Internet(
-                width: 22,
-                height: 22,
-                color: inAppBrowser ? palette.primary : palette.subtext,
-              ),
-              title: Text(
-                l10n.translate('settings_in_app_browser_option_internal'),
-              ),
-              subtitle: Text(
-                l10n.translate('settings_in_app_browser_on'),
-                style: TextStyle(fontSize: 12, color: palette.subtext),
-              ),
-              trailing: inAppBrowser
-                  ? Icon(Icons.check_rounded, color: palette.primary)
-                  : null,
-              onTap: () async {
-                await SettingsService().setInAppBrowser(true);
-                if (sheetCtx.mounted) {
-                  Navigator.of(sheetCtx).pop();
-                }
-              },
-            ),
-            ListTile(
-              leading: iconoir.OpenNewWindow(
-                width: 22,
-                height: 22,
-                color: !inAppBrowser ? palette.primary : palette.subtext,
-              ),
-              title: Text(
-                l10n.translate('settings_in_app_browser_option_external'),
-              ),
-              subtitle: Text(
-                l10n.translate('settings_in_app_browser_off'),
-                style: TextStyle(fontSize: 12, color: palette.subtext),
-              ),
-              trailing: !inAppBrowser
-                  ? Icon(Icons.check_rounded, color: palette.primary)
-                  : null,
-              onTap: () async {
-                await SettingsService().setInAppBrowser(false);
-                if (sheetCtx.mounted) {
-                  Navigator.of(sheetCtx).pop();
-                }
-              },
-            ),
-          ],
-        );
-      },
-    );
-  }
+class _IndexedEmoji {
+  final String emoji;
+  final String name;
+  final String normalized;
 
-  Future<void> _confirmAndClearBrowserData(
-    BuildContext context,
-    AppLocalizations l10n,
-  ) async {
-    HapticUtils.tap();
-    final confirm = await showTheavDialog<bool>(
-          context: context,
-          title: l10n.translate('settings_clear_browser_data_title'),
-          message: l10n.translate('settings_clear_browser_data_confirm'),
-          actions: [
-            TheavDialogAction<bool>(
-              label: l10n.translate('storage_cancel'),
-              result: false,
-            ),
-            TheavDialogAction<bool>(
-              label: l10n.translate('storage_clear'),
-              result: true,
-              isDestructive: true,
-            ),
-          ],
-        ) ??
-        false;
-    if (!confirm) return;
-    await BrowserDataService.instance.clearHistoryAndCookies();
-    if (context.mounted) {
-      GlassToastService().show(
-        context,
-        l10n.translate('settings_clear_browser_data_done'),
-        icon: Icons.check,
-      );
-    }
-  }
+  const _IndexedEmoji({
+    required this.emoji,
+    required this.name,
+    required this.normalized,
+  });
 }
 
 class _QuickReactionPickerSheet extends StatefulWidget {
@@ -592,13 +358,97 @@ class _QuickReactionPickerSheet extends StatefulWidget {
 }
 
 class _QuickReactionPickerSheetState extends State<_QuickReactionPickerSheet> {
+  static List<_IndexedEmoji>? _cachedStandardCatalog;
+
+  static List<_IndexedEmoji> _getStandardCatalog() {
+    if (_cachedStandardCatalog != null) return _cachedStandardCatalog!;
+    final result = <_IndexedEmoji>[];
+    final seen = <String>{};
+    for (final cat in defaultEmojiSet) {
+      for (final e in cat.emoji) {
+        final norm = ReactionSettings.normalizeEmoji(e.emoji);
+        if (seen.add(norm)) {
+          result.add(
+            _IndexedEmoji(emoji: e.emoji, name: e.name, normalized: norm),
+          );
+        }
+      }
+    }
+    _cachedStandardCatalog = List<_IndexedEmoji>.unmodifiable(result);
+    return _cachedStandardCatalog!;
+  }
+
   final TextEditingController _searchController = TextEditingController();
   String _query = '';
+  late List<String> _filteredPopular;
+  late List<String> _filteredStandard;
+  late String _selectedNormalized;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedNormalized = widget.selectedEmoji.startsWith('custom:')
+        ? widget.selectedEmoji
+        : ReactionSettings.normalizeEmoji(widget.selectedEmoji);
+    _recomputeFilteredLists();
+  }
 
   @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onQueryChanged(String next) {
+    if (_query == next) return;
+    setState(() {
+      _query = next;
+      _recomputeFilteredLists();
+    });
+  }
+
+  void _recomputeFilteredLists() {
+    final query = _query.trim();
+    final catalog = _getStandardCatalog();
+    final seen = <String>{};
+
+    if (query.isEmpty) {
+      final popular = <String>[];
+      for (final e in widget.popularEmojis) {
+        final norm = ReactionSettings.normalizeEmoji(e);
+        if (seen.add(norm)) {
+          popular.add(e);
+        }
+      }
+      final rest = <String>[];
+      for (final entry in catalog) {
+        if (seen.add(entry.normalized)) {
+          rest.add(entry.emoji);
+        }
+      }
+      _filteredPopular = popular;
+      _filteredStandard = rest;
+      return;
+    }
+
+    _filteredPopular = const <String>[];
+    final matches = <String>[];
+    for (final e in widget.popularEmojis) {
+      if (EmojiUtils.matchesEmojiSearch(e, '', query)) {
+        final norm = ReactionSettings.normalizeEmoji(e);
+        if (seen.add(norm)) {
+          matches.add(e);
+        }
+      }
+    }
+    for (final entry in catalog) {
+      if (seen.contains(entry.normalized)) continue;
+      if (EmojiUtils.matchesEmojiSearch(entry.emoji, entry.name, query)) {
+        seen.add(entry.normalized);
+        matches.add(entry.emoji);
+      }
+    }
+    _filteredStandard = matches;
   }
 
   bool _isSelected(String candidate) {
@@ -607,8 +457,7 @@ class _QuickReactionPickerSheetState extends State<_QuickReactionPickerSheet> {
         widget.selectedEmoji.startsWith('custom:')) {
       return false;
     }
-    return ReactionSettings.normalizeEmoji(candidate) ==
-        ReactionSettings.normalizeEmoji(widget.selectedEmoji);
+    return ReactionSettings.normalizeEmoji(candidate) == _selectedNormalized;
   }
 
   @override
@@ -616,45 +465,12 @@ class _QuickReactionPickerSheetState extends State<_QuickReactionPickerSheet> {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final palette = context.theav;
-    final query = _query.trim();
-    final qLower = query.toLowerCase();
+    final qLower = _query.trim().toLowerCase();
 
     return ListenableBuilder(
       listenable: StickerService.instance,
       builder: (context, _) {
         final installedEmojiPacks = StickerService.instance.installedEmojiPacks;
-
-        final List<String> popularList = <String>[];
-        final Set<String> seenNormalized = <String>{};
-        if (query.isEmpty) {
-          for (final e in widget.popularEmojis) {
-            if (seenNormalized.add(ReactionSettings.normalizeEmoji(e))) {
-              popularList.add(e);
-            }
-          }
-        }
-
-        final List<String> allStandardEmojis = <String>[];
-        if (query.isNotEmpty) {
-          for (final e in widget.popularEmojis) {
-            if (EmojiUtils.matchesEmojiSearch(e, '', query) &&
-                seenNormalized.add(ReactionSettings.normalizeEmoji(e))) {
-              allStandardEmojis.add(e);
-            }
-          }
-        }
-        for (final cat in defaultEmojiSet) {
-          for (final e in cat.emoji) {
-            if (query.isEmpty ||
-                EmojiUtils.matchesEmojiSearch(e.emoji, e.name, query)) {
-              if (seenNormalized.add(
-                ReactionSettings.normalizeEmoji(e.emoji),
-              )) {
-                allStandardEmojis.add(e.emoji);
-              }
-            }
-          }
-        }
 
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -676,9 +492,9 @@ class _QuickReactionPickerSheetState extends State<_QuickReactionPickerSheet> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
-                      key: const ValueKey('quick_reaction_search_field'),
+                      key: const ValueKey<String>('quick_reaction_search_field'),
                       controller: _searchController,
-                      onChanged: (v) => setState(() => _query = v),
+                      onChanged: _onQueryChanged,
                       style: TextStyle(
                         fontSize: 14,
                         color: theme.colorScheme.onSurface,
@@ -706,7 +522,7 @@ class _QuickReactionPickerSheetState extends State<_QuickReactionPickerSheet> {
                     InkWell(
                       onTap: () {
                         _searchController.clear();
-                        setState(() => _query = '');
+                        _onQueryChanged('');
                       },
                       borderRadius: BorderRadius.circular(12),
                       child: Padding(
@@ -727,105 +543,107 @@ class _QuickReactionPickerSheetState extends State<_QuickReactionPickerSheet> {
                 constraints: const BoxConstraints(maxHeight: 440.0),
                 child: CustomScrollView(
                   shrinkWrap: true,
-                  physics: const ClampingScrollPhysics(),
+                  physics: TheavScrollBehavior.settingsPhysicsOf(
+                    context,
+                    listen: false,
+                  ),
                   slivers: [
-                  if (popularList.isNotEmpty) ...[
-                    _buildSectionHeader(
-                      l10n.trOr('settings_quick_reaction_popular', 'Популярные'),
-                      palette,
-                    ),
-                    _buildEmojiSliverGrid(
-                      emojis: popularList,
-                      primary: palette.primary,
-                    ),
-                  ],
-                  for (final pack in installedEmojiPacks) ...[
-                    Builder(
-                      builder: (context) {
-                        final filtered = pack.items
-                            .where(
-                              (item) =>
-                                  qLower.isEmpty ||
-                                  item.matchesLocalQuery(qLower),
-                            )
-                            .toList();
-                        if (filtered.isEmpty) {
-                          return const SliverToBoxAdapter(
-                            child: SizedBox.shrink(),
-                          );
-                        }
-                        return SliverMainAxisGroup(
-                          slivers: [
-                            _buildSectionHeader(pack.title, palette),
-                            SliverPadding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              sliver: SliverGrid(
-                                gridDelegate:
-                                    const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 7,
-                                  mainAxisSpacing: 6,
-                                  crossAxisSpacing: 6,
-                                ),
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, idx) {
-                                    final item = filtered[idx];
-                                    final keyStr = 'custom:${item.id}';
-                                    final selected = _isSelected(keyStr);
-                                    return InkWell(
-                                      key: ValueKey(
-                                        'quick_reaction_option_$keyStr',
-                                      ),
-                                      onTap: () => widget.onSelected(keyStr),
-                                      borderRadius: BorderRadius.circular(12),
-                                      child: Container(
-                                        decoration: selected
-                                            ? BoxDecoration(
-                                                color: palette.primary
-                                                    .withValues(alpha: 0.16),
-                                                borderRadius:
-                                                    BorderRadius.circular(12),
-                                                border: Border.all(
-                                                  color: palette.primary,
-                                                  width: 1.5,
-                                                ),
-                                              )
-                                            : null,
-                                        child: Center(
-                                          child: StickerMediaView(
-                                            fileUrl: item.fileUrl,
-                                            thumbnailUrl: item.thumbnailUrl,
-                                            stickerId: item.id,
-                                            format: item.format,
-                                            width: 28,
-                                            height: 28,
-                                            animate: true,
-                                            isAdaptiveOverride:
-                                                item.isAdaptiveTextColor,
+                    if (_filteredPopular.isNotEmpty) ...[
+                      _buildSectionHeader(
+                        l10n.trOr('settings_quick_reaction_popular', 'Популярные'),
+                        palette,
+                      ),
+                      _buildEmojiSliverGrid(
+                        emojis: _filteredPopular,
+                        primary: palette.primary,
+                      ),
+                    ],
+                    for (final pack in installedEmojiPacks)
+                      Builder(
+                        builder: (context) {
+                          final filtered = pack.items
+                              .where(
+                                (item) =>
+                                    qLower.isEmpty ||
+                                    item.matchesLocalQuery(qLower),
+                              )
+                              .toList();
+                          if (filtered.isEmpty) {
+                            return const SliverToBoxAdapter(
+                              child: SizedBox.shrink(),
+                            );
+                          }
+                          return SliverMainAxisGroup(
+                            slivers: [
+                              _buildSectionHeader(pack.title, palette),
+                              SliverPadding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                sliver: SliverGrid(
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: 7,
+                                    mainAxisSpacing: 6,
+                                    crossAxisSpacing: 6,
+                                  ),
+                                  delegate: SliverChildBuilderDelegate(
+                                    (context, idx) {
+                                      final item = filtered[idx];
+                                      final keyStr = 'custom:${item.id}';
+                                      final selected = _isSelected(keyStr);
+                                      return InkWell(
+                                        key: ValueKey<String>(
+                                          'quick_reaction_option_$keyStr',
+                                        ),
+                                        onTap: () => widget.onSelected(keyStr),
+                                        borderRadius: BorderRadius.circular(12),
+                                        child: Container(
+                                          decoration: selected
+                                              ? BoxDecoration(
+                                                  color: palette.primary
+                                                      .withValues(alpha: 0.16),
+                                                  borderRadius:
+                                                      BorderRadius.circular(12),
+                                                  border: Border.all(
+                                                    color: palette.primary,
+                                                    width: 1.5,
+                                                  ),
+                                                )
+                                              : null,
+                                          child: Center(
+                                            child: StickerMediaView(
+                                              fileUrl: item.fileUrl,
+                                              thumbnailUrl: item.thumbnailUrl,
+                                              stickerId: item.id,
+                                              format: item.format,
+                                              width: 28,
+                                              height: 28,
+                                              animate: true,
+                                              isAdaptiveOverride:
+                                                  item.isAdaptiveTextColor,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    );
-                                  },
-                                  childCount: filtered.length,
+                                      );
+                                    },
+                                    childCount: filtered.length,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
+                            ],
+                          );
+                        },
+                      ),
+                    if (_filteredStandard.isNotEmpty) ...[
+                      _buildSectionHeader(
+                        l10n.trOr('settings_quick_reaction_all', 'Все эмодзи'),
+                        palette,
+                      ),
+                      _buildEmojiSliverGrid(
+                        emojis: _filteredStandard,
+                        primary: palette.primary,
+                      ),
+                    ],
                   ],
-                  if (allStandardEmojis.isNotEmpty) ...[
-                    _buildSectionHeader(
-                      l10n.trOr('settings_quick_reaction_all', 'Все эмодзи'),
-                      palette,
-                    ),
-                    _buildEmojiSliverGrid(
-                      emojis: allStandardEmojis,
-                      primary: palette.primary,
-                    ),
-                  ],
-                ],
                 ),
               ),
             ),
@@ -868,26 +686,26 @@ class _QuickReactionPickerSheetState extends State<_QuickReactionPickerSheet> {
           (context, idx) {
             final emoji = emojis[idx];
             final selected = _isSelected(emoji);
-            return InkWell(
-              key: ValueKey('quick_reaction_option_$emoji'),
-              onTap: () => widget.onSelected(emoji),
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                decoration: selected
-                    ? BoxDecoration(
-                        color: primary.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: primary,
-                          width: 1.5,
-                        ),
-                      )
-                    : null,
-                child: Center(
-                  child: SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: Center(
+            return RepaintBoundary(
+              child: InkWell(
+                key: ValueKey<String>('quick_reaction_option_$emoji'),
+                onTap: () => widget.onSelected(emoji),
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  decoration: selected
+                      ? BoxDecoration(
+                          color: primary.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: primary,
+                            width: 1.5,
+                          ),
+                        )
+                      : null,
+                  child: Center(
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
                       child: FittedBox(
                         fit: BoxFit.contain,
                         child: EmojiUtils.appleEmoji(

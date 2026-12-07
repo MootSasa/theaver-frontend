@@ -379,9 +379,17 @@ void main() {
 
         expect(
           find.byKey(const ValueKey<String>('chat_settings_folders_tile')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(find.byType(ChatSwipeSettingCard), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('chat_settings_quick_reaction_tile')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('chat_settings_advanced_tile')),
+          findsOneWidget,
+        );
         expect(find.byType(ThemeCarouselStrip), findsNothing);
         expect(
           find.byKey(const ValueKey<String>('appearance_app_icon_tile')),

@@ -52,6 +52,15 @@ class TileViewportScope extends StatelessWidget {
   final bool hasTopNeighbor;
   final bool hasBottomNeighbor;
   final double? bottomDistanceFromWindow;
+
+  /// Whether this scope installs workspace tile gestures
+  /// ([TrackpadBackGestureWrapper], mouse back button handling, and
+  /// [TilingLayoutController.setFocusedTile]).
+  ///
+  /// Set to `false` for embedded previews (e.g. appearance preview or marketing
+  /// scenes) so they inherit bounded tile sizing without duplicating the
+  /// host route's back-swipe gesture or mutating workspace tile focus.
+  final bool enableTileGestures;
   final Widget child;
 
   const TileViewportScope({
@@ -62,6 +71,7 @@ class TileViewportScope extends StatelessWidget {
     this.hasTopNeighbor = false,
     this.hasBottomNeighbor = false,
     this.bottomDistanceFromWindow,
+    this.enableTileGestures = true,
     required this.child,
   });
 
@@ -171,15 +181,26 @@ class TileViewportScope extends StatelessWidget {
           );
         }
 
-        return _TileViewportInherited(
-          tileId: tileId,
-          isChatTile: isChatTile,
-          isVisible: isVisible,
-          tileSize: tileSize,
-          tileViewInsets: effectiveViewInsets,
-          hasTopNeighbor: hasTopNeighbor,
-          hasBottomNeighbor: hasBottomNeighbor,
-          child: Listener(
+        Widget boundedChild = ClipRect(
+          child: RepaintBoundary(
+            child: enableTileGestures
+                ? TrackpadBackGestureWrapper(
+                    onTriggerBack: () {
+                      final rootNav =
+                          Navigator.maybeOf(context, rootNavigator: true);
+                      TilingLayoutController.instance.handleBackAction(
+                        forTileId: tileId,
+                        rootNavigator: rootNav,
+                      );
+                    },
+                    child: scopedChild,
+                  )
+                : scopedChild,
+          ),
+        );
+
+        if (enableTileGestures) {
+          boundedChild = Listener(
             behavior: HitTestBehavior.translucent,
             onPointerDown: (event) {
               TilingLayoutController.instance.setFocusedTile(tileId);
@@ -191,21 +212,19 @@ class TileViewportScope extends StatelessWidget {
                 );
               }
             },
-            child: ClipRect(
-              child: RepaintBoundary(
-                child: TrackpadBackGestureWrapper(
-                  onTriggerBack: () {
-                    final rootNav = Navigator.maybeOf(context, rootNavigator: true);
-                    TilingLayoutController.instance.handleBackAction(
-                      forTileId: tileId,
-                      rootNavigator: rootNav,
-                    );
-                  },
-                  child: scopedChild,
-                ),
-              ),
-            ),
-          ),
+            child: boundedChild,
+          );
+        }
+
+        return _TileViewportInherited(
+          tileId: tileId,
+          isChatTile: isChatTile,
+          isVisible: isVisible,
+          tileSize: tileSize,
+          tileViewInsets: effectiveViewInsets,
+          hasTopNeighbor: hasTopNeighbor,
+          hasBottomNeighbor: hasBottomNeighbor,
+          child: boundedChild,
         );
       },
     );

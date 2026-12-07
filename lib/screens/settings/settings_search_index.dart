@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
+import '../../utils/link_opener.dart';
 import '../../utils/swipe_back_route.dart';
 import '../auth/login_screen.dart';
 import 'about_theaver_screen.dart';
@@ -9,17 +10,20 @@ import 'badge_settings_screen.dart';
 import 'blocked_users_screen.dart';
 import 'app_icon_screen.dart';
 import 'app_lock_screen.dart';
+import 'appearance_advanced_screen.dart';
 import 'appearance_screen.dart';
 import 'auto_delete_messages_screen.dart';
 import 'auto_download_settings_screen.dart';
 import 'bots_and_mini_apps_screen.dart';
 import 'change_email_screen.dart';
+import 'chat_advanced_settings_screen.dart';
 import 'chat_settings_screen.dart';
 import 'chat_type_notifications_screen.dart';
 import 'devices_screen.dart';
 import 'edit_profile_screen.dart';
 import 'folder_edit_screen.dart';
 import 'folders_screen.dart';
+import 'in_app_browser_settings_screen.dart';
 import 'language_screen.dart';
 import 'network_usage_screen.dart';
 import 'notification_exceptions_screen.dart';
@@ -371,6 +375,34 @@ class SettingsSearchIndex {
         onSelect: (c) => _push(c, const AppearanceScreen()),
       ),
       SettingsSearchEntry(
+        id: 'appearance_advanced',
+        titleKey: 'appearance_advanced_title',
+        fallbackTitle: 'Расширенные настройки оформления',
+        sectionKey: 'settings_appearance',
+        fallbackSection: 'Оформление',
+        keywords: const [
+          'advanced',
+          'colors',
+          'import',
+          'export',
+          'theavtheme',
+          'create theme',
+          'light angle',
+          'blur',
+          'shader',
+          'расширенные',
+          'цвета',
+          'импорт',
+          'экспорт',
+          'создать тему',
+          'угол света',
+          'размытие',
+          'шейдер',
+        ],
+        icon: Icons.tune_outlined,
+        onSelect: (c) => _push(c, const AppearanceAdvancedScreen()),
+      ),
+      SettingsSearchEntry(
         id: 'app_icon',
         titleKey: 'settings_app_icon_title',
         fallbackTitle: 'Иконка приложения',
@@ -404,17 +436,36 @@ class SettingsSearchIndex {
           'raise',
           'listen',
           'haptic',
-          'folders',
           'чат',
           'свайп',
           'реакция',
           'быстрая реакция',
           'отправка',
-          'папки',
           'вибрация',
         ],
         icon: Icons.chat_bubble_outline,
         onSelect: (c) => _push(c, const ChatSettingsScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'chat_advanced',
+        titleKey: 'chat_settings_advanced_title',
+        fallbackTitle: 'Расширенные настройки чатов',
+        sectionKey: 'settings_chat_settings',
+        fallbackSection: 'Настройки чатов',
+        keywords: const [
+          'haptic',
+          'vibration',
+          'emoji',
+          'dice',
+          'uniform',
+          'вибрация',
+          'отклик',
+          'эмодзи',
+          'кубики',
+          'расширенные',
+        ],
+        icon: Icons.tune_outlined,
+        onSelect: (c) => _push(c, const ChatAdvancedSettingsScreen()),
       ),
       SettingsSearchEntry(
         id: 'quick_reaction',
@@ -457,14 +508,21 @@ class SettingsSearchIndex {
           'webview',
           'cookies',
           'history',
+          'passwords',
           'браузер',
           'ссылки',
           'история',
           'куки',
+          'пароли',
         ],
         icon: Icons.public_outlined,
         isWebHidden: true,
-        onSelect: (c) => _push(c, const ChatSettingsScreen()),
+        onSelect: (c) => _push(
+          c,
+          LinkOpener.isInAppBrowserSupported
+              ? const InAppBrowserSettingsScreen()
+              : const ChatSettingsScreen(),
+        ),
       ),
       SettingsSearchEntry(
         id: 'profile_customization',

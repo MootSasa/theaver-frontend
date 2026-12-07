@@ -775,6 +775,7 @@ class _DemoWorkspacePaneState extends State<_DemoWorkspacePane> {
     return TileViewportScope(
       tileId: widget.tileId,
       isChatTile: false,
+      enableTileGestures: false,
       child: MediaQuery(
         data: MediaQuery.of(context).copyWith(
           padding: const EdgeInsets.only(top: 6, bottom: 6),
@@ -858,6 +859,7 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
     return TileViewportScope(
       tileId: widget.tileId,
       isChatTile: true,
+      enableTileGestures: false,
       child: MediaQuery(
         data: MediaQuery.of(context).copyWith(
           padding: const EdgeInsets.only(top: 6, bottom: 6),
@@ -1916,6 +1918,7 @@ class _DemoBotsMiniAppSceneState extends State<_DemoBotsMiniAppScene> {
           child: TileViewportScope(
             tileId: 'botmother_chat',
             isChatTile: true,
+            enableTileGestures: false,
             child: MediaQuery(
               data: MediaQuery.of(context).copyWith(
                 padding: const EdgeInsets.only(top: 6, bottom: 6),

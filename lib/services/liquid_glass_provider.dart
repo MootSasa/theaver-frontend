@@ -255,22 +255,32 @@ class LiquidGlassProvider extends ChangeNotifier {
   }
 
   /// Задать угол освещения (0°..360°)
-  Future<void> setManualLightAngle(double angle) async {
+  Future<void> setManualLightAngle(double angle, {bool persist = true}) async {
     final clamped = angle.clamp(0.0, 360.0);
-    if (_lightAngle == clamped) return;
+    final changed = _lightAngle != clamped;
+    if (!changed && !persist) return;
     _lightAngle = clamped;
-    await _settingsService.saveManualLightAngle(clamped);
-    notifyListeners();
+    if (changed) {
+      notifyListeners();
+    }
+    if (persist) {
+      await _settingsService.saveManualLightAngle(clamped);
+    }
   }
 
   /// Задать степень размытия стекла (0..30)
-  Future<void> setBlur(double blur) async {
+  Future<void> setBlur(double blur, {bool persist = true}) async {
     final clamped = blur.clamp(0.0, 30.0);
-    if (_blur == clamped) return;
+    final changed = _blur != clamped;
+    if (!changed && !persist) return;
     _blur = clamped;
     syncEngineConfiguration();
-    await _settingsService.saveGlassBlur(clamped);
-    notifyListeners();
+    if (changed) {
+      notifyListeners();
+    }
+    if (persist) {
+      await _settingsService.saveGlassBlur(clamped);
+    }
   }
 
   /// Safely looks up [LiquidGlassProvider] in [context] without throwing
