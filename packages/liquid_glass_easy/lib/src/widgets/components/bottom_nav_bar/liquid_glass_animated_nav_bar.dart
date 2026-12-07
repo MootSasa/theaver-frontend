@@ -873,8 +873,7 @@ class _LiquidGlassAnimatedNavBarState extends State<LiquidGlassAnimatedNavBar>
       // moves from there — not from wherever the flight had got to. At
       // rest the target is where the pill is, and it doesn't jump under
       // the finger.
-      _grabOffsetX =
-          _layout.pillOffset(_travelTarget) + _layout.pillWidth / 2 - rowX;
+      _grabOffsetX = _layout.pillCenterAt(_travelTarget) - rowX;
       // The hand takes the deformation back off the travel's key.
       _travelSign = 0;
       _landedAt = null;
@@ -1176,8 +1175,7 @@ class _LiquidGlassAnimatedNavBarState extends State<LiquidGlassAnimatedNavBar>
       final double frac = _tabDragging ? _dragFollow : _travelPos;
       final double pillX = layout.width <= 0
           ? 0.5
-          : ((layout.padding + layout.pillOffset(frac) + layout.pillWidth / 2) /
-                  layout.width)
+          : ((layout.padding + layout.pillCenterAt(frac)) / layout.width)
               .clamp(0.0, 1.0);
       final double grip = press.grip.clamp(0.0, 1.0);
       _pressAnchorX = 0.5 + (0.5 - pillX) * grip;
@@ -1209,11 +1207,7 @@ class _LiquidGlassAnimatedNavBarState extends State<LiquidGlassAnimatedNavBar>
     final double frac = _drawFrac;
     return Offset(
       _confinePillX(
-          _barLeft +
-              layout.padding +
-              layout.pillOffset(frac) +
-              layout.pillWidth / 2,
-          layout),
+          _barLeft + layout.padding + layout.pillCenterAt(frac), layout, frac),
       _pillCenter.dy,
     );
   }
@@ -1221,10 +1215,11 @@ class _LiquidGlassAnimatedNavBarState extends State<LiquidGlassAnimatedNavBar>
   /// [cx] moved in just far enough that the pill, at the width it is
   /// drawn this frame, stays inside the bar's ends — with
   /// [LiquidGlassAnimatedNavBar.confineToBar] only.
-  double _confinePillX(double cx, LiquidGlassTabBarLayout layout) {
+  double _confinePillX(
+      double cx, LiquidGlassTabBarLayout layout, double frac) {
     if (!widget.confineToBar) return cx;
-    final double pillW = layout.pillWidth;
-    final double liftedW = _pillLiftedSize(layout).width;
+    final double pillW = layout.pillWidthAt(frac);
+    final double liftedW = _pillLiftedSize(layout, frac).width;
     final double half =
         (pillW + (liftedW - pillW) * _mLift) * (1 + _deviation) / 2;
     final double lo = _barLeft + half;
@@ -1234,8 +1229,8 @@ class _LiquidGlassAnimatedNavBarState extends State<LiquidGlassAnimatedNavBar>
 
   /// The raised glass pill's size: a touch taller than the bar, with either
   /// the resting w:h ratio or its own extra width.
-  Size _pillLiftedSize(LiquidGlassTabBarLayout layout) {
-    final double pillW = layout.pillWidth;
+  Size _pillLiftedSize(LiquidGlassTabBarLayout layout, double frac) {
+    final double pillW = layout.pillWidthAt(frac);
     final double liftedH = layout.height + widget.pillGrowHeight;
     return Size(
         widget.pillGrowWidth == null
@@ -1287,27 +1282,26 @@ class _LiquidGlassAnimatedNavBarState extends State<LiquidGlassAnimatedNavBar>
       }
       final layout = _layout.copyWith(bottomMargin: _effBottomMargin);
 
+      final double pillFrac = _drawFrac;
+
       // The two ends of the lift: the cell the pill rests in, and the
       // raised glass it stands at while it is up: a touch taller than the
       // bar, and either the resting w:h ratio or its own extra width.
-      final Size pillRest = Size(layout.pillWidth, layout.cellHeight);
-      final Size pillLifted = _pillLiftedSize(layout);
+      final Size pillRest =
+          Size(layout.pillWidthAt(pillFrac), layout.cellHeight);
+      final Size pillLifted = _pillLiftedSize(layout, pillFrac);
 
       // How much of the glass is on. Its own spring, so the material
       // can be all the way in before the size is.
       final double morphProgress = _mLift.clamp(0.0, 1.0);
 
-      final double pillFrac = _drawFrac;
-
       // The pill's centre in the outer view's coordinates. Horizontally
       // it rides its cell; vertically the centre never moves, since the
       // morph is symmetric about the bar's row.
       final double pillCX = _confinePillX(
-          _barLeft +
-              layout.padding +
-              layout.pillOffset(pillFrac) +
-              layout.pillWidth / 2,
-          layout);
+          _barLeft + layout.padding + layout.pillCenterAt(pillFrac),
+          layout,
+          pillFrac);
       final double pillCY = parentHeight -
           (_effBottomMargin + layout.padding + layout.cellHeight / 2);
       // Hand the row's Y to the ticker, which re-derives X itself each

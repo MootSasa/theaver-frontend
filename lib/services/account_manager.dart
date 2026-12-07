@@ -645,7 +645,9 @@ class DeviceSession {
   final String os;
   final String osVersion;
   final DateTime lastActive;
+  final DateTime? createdAt;
   final bool isCurrent;
+  final bool isOnline;
   final String? location;
   final String? ipAddress;
   final String? city;
@@ -665,7 +667,9 @@ class DeviceSession {
     required this.os,
     required this.osVersion,
     required this.lastActive,
+    this.createdAt,
     required this.isCurrent,
+    this.isOnline = false,
     this.location,
     this.ipAddress,
     this.city,
@@ -687,7 +691,9 @@ class DeviceSession {
       'os': os,
       'osVersion': osVersion,
       'lastActive': lastActive.toIso8601String(),
+      if (createdAt != null) 'createdAt': createdAt!.toIso8601String(),
       'isCurrent': isCurrent,
+      'isOnline': isOnline,
       'location': location,
       'ipAddress': ipAddress,
       'city': city,
@@ -701,6 +707,12 @@ class DeviceSession {
   }
 
   factory DeviceSession.fromJson(Map<String, dynamic> json) {
+    DateTime? parsedCreatedAt;
+    final rawCreatedAt = json['createdAt'] as String?;
+    if (rawCreatedAt != null && rawCreatedAt.isNotEmpty) {
+      parsedCreatedAt = DateTime.tryParse(rawCreatedAt);
+    }
+    final isCurrent = json['isCurrent'] as bool;
     return DeviceSession(
       id: json['id'] as String,
       deviceId: json['deviceId'] as String,
@@ -710,7 +722,9 @@ class DeviceSession {
       os: json['os'] as String,
       osVersion: json['osVersion'] as String,
       lastActive: DateTime.parse(json['lastActive'] as String),
-      isCurrent: json['isCurrent'] as bool,
+      createdAt: parsedCreatedAt,
+      isCurrent: isCurrent,
+      isOnline: (json['isOnline'] as bool?) ?? isCurrent,
       location: json['location'] as String?,
       ipAddress: json['ipAddress'] as String?,
       city: json['city'] as String?,
@@ -732,7 +746,9 @@ class DeviceSession {
     String? os,
     String? osVersion,
     DateTime? lastActive,
+    DateTime? createdAt,
     bool? isCurrent,
+    bool? isOnline,
     String? location,
     String? ipAddress,
     String? city,
@@ -752,7 +768,9 @@ class DeviceSession {
       os: os ?? this.os,
       osVersion: osVersion ?? this.osVersion,
       lastActive: lastActive ?? this.lastActive,
+      createdAt: createdAt ?? this.createdAt,
       isCurrent: isCurrent ?? this.isCurrent,
+      isOnline: isOnline ?? this.isOnline,
       location: location ?? this.location,
       ipAddress: ipAddress ?? this.ipAddress,
       city: city ?? this.city,

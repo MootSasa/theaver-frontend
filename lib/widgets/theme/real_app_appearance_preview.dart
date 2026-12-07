@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/theav_theme.dart';
@@ -22,7 +24,6 @@ import '../design_system/theav_design_system.dart';
 import '../message/message_bubble.dart';
 import '../tiling/tile_viewport_scope.dart';
 import 'baked_chat_wallpaper.dart';
-import 'motion_wallpaper_wrapper.dart';
 
 /// Scene rendered inside [RealAppAppearancePreview].
 enum AppearancePreviewScene {
@@ -32,21 +33,32 @@ enum AppearancePreviewScene {
 
 /// Interactive live preview of the real Theaver UI using actual production
 /// widgets ([BakedChatWallpaper], [FloatingGlassAppBar], [MessageBubble],
-/// [LiquidGlassInputField], [ChatListItem], [LiquidGlassBottomBar], and
+/// [LiquidGlassInputField], [ChatListTileItem], [LiquidGlassTabBar], and
 /// [ClassicBottomBar]) inside a bounded [TileViewportScope].
 ///
-/// Shader-safe: never wraps [LiquidGlassLens] or [LiquidGlassMorph] descendants
-/// in [Opacity] or [FadeTransition].
+/// Performance & gesture guarantees:
+/// - Disables workspace tile gestures (`enableTileGestures: false`) so desktop
+///   trackpad swipe-back never fires twice (inside preview + host route).
+/// - Disables live motion/gyroscope listeners on the preview wallpaper.
+/// - Memoizes [ThemeData] and localized preview [Message]/[Chat] fixtures.
+/// - Supports live [bubbleRadiusListenable] and [messageFontSizeListenable]
+///   updates without triggering full-screen or root [MaterialApp] rebuilds.
+/// - Shader-safe: never wraps [LiquidGlassLens] or [LiquidGlassMorph]
+///   descendants in [Opacity] or [FadeTransition].
 class RealAppAppearancePreview extends StatefulWidget {
   final double height;
   final AppearancePreviewScene initialScene;
   final ValueChanged<AppearancePreviewScene>? onSceneChanged;
+  final ValueListenable<double>? bubbleRadiusListenable;
+  final ValueListenable<double>? messageFontSizeListenable;
 
   const RealAppAppearancePreview({
     super.key,
     this.height = 356,
     this.initialScene = AppearancePreviewScene.dialog,
     this.onSceneChanged,
+    this.bubbleRadiusListenable,
+    this.messageFontSizeListenable,
   });
 
   @override
@@ -62,6 +74,56 @@ class _RealAppAppearancePreviewState extends State<RealAppAppearancePreview> {
   final ScrollController _workspaceScrollCtrl = ScrollController();
   int _workspaceTabIndex = 1;
   bool _isTopMenuOpen = false;
+
+  late Listenable _overridesListenable;
+
+  // Cached ThemeData so slider drags or tab switches don't re-run
+  // AppTheme.fromTheavTheme unnecessarily.
+  TheavTheme? _cachedBaseTheme;
+  double? _cachedBubbleRadius;
+  double? _cachedFontSize;
+  ThemeData? _cachedThemeData;
+
+  // Cached localized preview fixtures so every rebuild reuses the exact same
+  // Message / Chat / menu instances instead of allocating with DateTime.now().
+  String? _cachedLocaleKey;
+  late String _cachedContactName;
+  late String _cachedOnlineText;
+  late String _cachedTodayText;
+  late String _cachedHintText;
+  late String _cachedChatsTitle;
+  late List<Message> _cachedDialogMessages;
+  late List<Chat> _cachedWorkspaceChats;
+  late List<SelectionMorphMenuItem> _cachedTopMenuItems;
+
+  @override
+  void initState() {
+    super.initState();
+    _overridesListenable = _buildOverridesListenable();
+  }
+
+  @override
+  void didUpdateWidget(covariant RealAppAppearancePreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.bubbleRadiusListenable != widget.bubbleRadiusListenable ||
+        oldWidget.messageFontSizeListenable !=
+            widget.messageFontSizeListenable) {
+      _overridesListenable = _buildOverridesListenable();
+    }
+  }
+
+  Listenable _buildOverridesListenable() {
+    final list = <Listenable>[
+      if (widget.bubbleRadiusListenable != null) widget.bubbleRadiusListenable!,
+      if (widget.messageFontSizeListenable != null)
+        widget.messageFontSizeListenable!,
+    ];
+    if (list.isEmpty) return _neverListenable;
+    if (list.length == 1) return list.first;
+    return Listenable.merge(list);
+  }
+
+  static final Listenable _neverListenable = _NoopListenable();
 
   @override
   void dispose() {
@@ -81,77 +143,331 @@ class _RealAppAppearancePreviewState extends State<RealAppAppearancePreview> {
     widget.onSceneChanged?.call(next);
   }
 
+  void _ensureLocalizedFixtures(AppLocalizations l10n) {
+    final localeKey = l10n.locale.toLanguageTag();
+    if (_cachedLocaleKey == localeKey) return;
+    _cachedLocaleKey = localeKey;
+
+    final contactName = l10n.trOr('onboarding_preview_contact_name', 'Anna');
+    final onlineText = l10n.trOr('online', 'online');
+    final todayText = l10n.trOr('today', 'Today');
+    final hintText = l10n.trOr('chat_type_message', 'Message');
+    final chatsTitle = l10n.trOr('nav_chats', 'Chats');
+
+    final msg1 = l10n.trOr(
+      'onboarding_preview_msg_1',
+      'Look how smooth the glass bar and message gradient look over this wallpaper.',
+    );
+    final msg2 = l10n.trOr(
+      'onboarding_preview_msg_2',
+      'And when scrolling under the header and input bar, the refraction updates live.',
+    );
+    final msg3 = l10n.trOr(
+      'onboarding_preview_msg_3',
+      'Everything switches cleanly between Material and Liquid Glass modes.',
+    );
+    final quoteTitle =
+        l10n.trOr('onboarding_preview_quote', 'This theme looks great');
+
+    _cachedContactName = contactName;
+    _cachedOnlineText = onlineText;
+    _cachedTodayText = todayText;
+    _cachedHintText = hintText;
+    _cachedChatsTitle = chatsTitle;
+
+    _cachedDialogMessages = <Message>[
+      Message(
+        id: 'onb_prev_1',
+        chatId: 'onb_preview',
+        senderId: 'anna',
+        senderName: contactName,
+        content: msg1,
+        messageType: 'text',
+        createdAt: '10:14',
+        isRead: true,
+        isEdited: false,
+      ),
+      Message(
+        id: 'onb_prev_2',
+        chatId: 'onb_preview',
+        senderId: 'anna',
+        senderName: contactName,
+        content: '',
+        messageType: 'voice',
+        fileUrl: 'preview_voice.m4a',
+        duration: 12,
+        waveform: const [
+          5, 9, 14, 19, 11, 16, 24, 29, 21, 15,
+          12, 18, 26, 28, 22, 16, 10, 14, 21, 27,
+          23, 17, 11, 15, 22, 26, 19, 12, 8,
+        ],
+        createdAt: '10:15',
+        isRead: true,
+        isEdited: false,
+      ),
+      Message(
+        id: 'onb_prev_3',
+        chatId: 'onb_preview',
+        senderId: 'me',
+        senderName: 'Me',
+        content: msg2,
+        messageType: 'text',
+        replyToMessageId: 'onb_prev_1',
+        isQuote: true,
+        quoteText: quoteTitle,
+        replyInfo: ReplyInfo(
+          messageId: 'onb_prev_1',
+          senderId: 'anna',
+          senderName: contactName,
+          content: quoteTitle,
+          messageType: 'text',
+        ),
+        createdAt: '10:16',
+        isRead: true,
+        isEdited: false,
+      ),
+      Message(
+        id: 'onb_prev_4',
+        chatId: 'onb_preview',
+        senderId: 'me',
+        senderName: 'Me',
+        content: msg3,
+        messageType: 'text',
+        createdAt: '10:17',
+        isRead: true,
+        isEdited: false,
+      ),
+    ];
+
+    final anchorNow = DateTime.now().toUtc();
+    String isoAgo(Duration delta) => anchorNow.subtract(delta).toIso8601String();
+
+    _cachedWorkspaceChats = <Chat>[
+      Chat(
+        id: 'onb_ws_saved',
+        chatType: 'saved',
+        name: l10n.trOr('chat_saved', 'Saved Messages'),
+        lastMessage: l10n.trOr(
+          'onboarding_preview_saved_subtitle',
+          'Notes, media, and links',
+        ),
+        lastMessageTime: isoAgo(const Duration(minutes: 2)),
+        lastMessageType: 'text',
+        updatedAt: isoAgo(const Duration(minutes: 2)),
+        unreadCount: 0,
+      ),
+      Chat(
+        id: 'onb_ws_anna',
+        chatType: 'private',
+        name: contactName,
+        lastMessage: l10n.trOr(
+          'onboarding_preview_msg_1',
+          'Look how smooth the glass bar looks over this wallpaper.',
+        ),
+        lastMessageTime: isoAgo(const Duration(minutes: 9)),
+        lastMessageType: 'text',
+        updatedAt: isoAgo(const Duration(minutes: 9)),
+        unreadCount: 2,
+        isOnline: true,
+      ),
+      Chat(
+        id: 'onb_ws_news',
+        chatType: 'channel',
+        name: l10n.trOr('onboarding_preview_news_name', 'Theaver News'),
+        lastMessage: l10n.trOr(
+          'onboarding_preview_news_subtitle',
+          'Themes, glass refraction, and instant cross-device sync.',
+        ),
+        lastMessageTime: isoAgo(const Duration(minutes: 26)),
+        lastMessageType: 'text',
+        updatedAt: isoAgo(const Duration(minutes: 26)),
+        unreadCount: 1,
+      ),
+      Chat(
+        id: 'onb_ws_team',
+        chatType: 'group',
+        name: l10n.trOr('onboarding_preview_team_name', 'Design Team'),
+        lastMessage: l10n.trOr(
+          'onboarding_preview_team_subtitle',
+          'Updated palette contrast for light and OLED themes.',
+        ),
+        lastMessageTime: isoAgo(const Duration(hours: 2)),
+        lastMessageType: 'text',
+        updatedAt: isoAgo(const Duration(hours: 2)),
+        lastMessageSenderId: 'me',
+        lastReadOutboxMessageId: 10,
+      ),
+    ];
+
+    _cachedTopMenuItems = <SelectionMorphMenuItem>[
+      SelectionMorphMenuItem(
+        id: 'saved',
+        label: l10n.trOr('chat_saved', 'Saved Messages'),
+        iconBuilder: (color, size) =>
+            iconoir.Bookmark(color: color, width: size, height: size),
+      ),
+      SelectionMorphMenuItem(
+        id: 'contacts',
+        label: l10n.trOr('contacts_title', 'Contacts'),
+        iconBuilder: (color, size) =>
+            iconoir.Group(color: color, width: size, height: size),
+      ),
+      SelectionMorphMenuItem(
+        id: 'settings',
+        label: l10n.trOr('nav_settings', 'Settings'),
+        iconBuilder: (color, size) =>
+            iconoir.Settings(color: color, width: size, height: size),
+      ),
+    ];
+  }
+
+  ThemeData _resolveThemeData(
+    TheavTheme baseTheme,
+    double effectiveBubbleRadius,
+    double effectiveFontSize,
+  ) {
+    if (identical(_cachedBaseTheme, baseTheme) &&
+        _cachedBubbleRadius == effectiveBubbleRadius &&
+        _cachedFontSize == effectiveFontSize &&
+        _cachedThemeData != null) {
+      return _cachedThemeData!;
+    }
+    final TheavTheme effectiveTheme =
+        (effectiveBubbleRadius - baseTheme.bubbleRadius).abs() < 0.01
+            ? baseTheme
+            : baseTheme.copyWith(bubbleRadius: effectiveBubbleRadius);
+    _cachedBaseTheme = baseTheme;
+    _cachedBubbleRadius = effectiveBubbleRadius;
+    _cachedFontSize = effectiveFontSize;
+    _cachedThemeData = AppTheme.fromTheavTheme(
+      effectiveTheme,
+      messageFontSize: effectiveFontSize,
+    );
+    return _cachedThemeData!;
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final themeProvider = context.watch<ThemeProvider>();
-    final glassProvider = context.watch<LiquidGlassProvider?>();
+    _ensureLocalizedFixtures(l10n);
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final activeTheme =
-        isDark ? themeProvider.activeDarkTheme : themeProvider.activeLightTheme;
-    final palette = activeTheme.palette;
-    final glassEnabled = glassProvider?.enabled ?? false;
-    final isLite = glassProvider?.isLite ?? false;
+    final themeSlice = context.select<ThemeProvider, (TheavTheme, double)>(
+      (p) => (
+        isDark ? p.activeDarkTheme : p.activeLightTheme,
+        p.messageFontSize,
+      ),
+    );
+    final activeTheme = themeSlice.$1;
+    final providerFontSize = themeSlice.$2;
 
-    final Widget rawScene = _scene == AppearancePreviewScene.dialog
-        ? _DialogPreviewScene(
-            theme: activeTheme,
-            glassEnabled: glassEnabled,
-            isLite: isLite,
-            controller: _previewInputCtrl,
-            focusNode: _previewFocusNode,
-            scrollController: _dialogScrollCtrl,
+    final LiquidGlassProvider? glassProvider =
+        LiquidGlassProvider.maybeOf(context, listen: false);
+    final (bool, bool, double, double, bool) glassSlice = glassProvider != null
+        ? context.select<LiquidGlassProvider, (bool, bool, double, double, bool)>(
+            (g) => (
+              g.enabled,
+              g.isLite,
+              g.lightAngle,
+              g.blur,
+              g.shaderBlur,
+            ),
           )
-        : _WorkspacePreviewScene(
-            theme: activeTheme,
-            glassEnabled: glassEnabled,
-            isLite: isLite,
-            scrollController: _workspaceScrollCtrl,
-            selectedTabIndex: _workspaceTabIndex,
-            isTopMenuOpen: _isTopMenuOpen,
-            onTabSelected: (idx) => setState(() => _workspaceTabIndex = idx),
-            onTopMenuOpenChanged: (open) =>
-                setState(() => _isTopMenuOpen = open),
-          );
+        : (false, false, 62.0, 8.0, true);
+    final glassEnabled = glassSlice.$1;
+    final isLite = glassSlice.$2;
+    final palette = activeTheme.palette;
 
-    final Widget previewContent = Theme(
-      data: AppTheme.fromTheavTheme(activeTheme),
-      child: rawScene,
+    final Widget previewContent = ListenableBuilder(
+      listenable: _overridesListenable,
+      builder: (context, _) {
+        final double effectiveBubbleRadius =
+            widget.bubbleRadiusListenable?.value ?? activeTheme.bubbleRadius;
+        final double effectiveFontSize =
+            widget.messageFontSizeListenable?.value ?? providerFontSize;
+        final ThemeData themeData = _resolveThemeData(
+          activeTheme,
+          effectiveBubbleRadius,
+          effectiveFontSize,
+        );
+
+        final Widget rawScene = _scene == AppearancePreviewScene.dialog
+            ? _DialogPreviewScene(
+                theme: activeTheme,
+                glassEnabled: glassEnabled,
+                isLite: isLite,
+                contactName: _cachedContactName,
+                onlineText: _cachedOnlineText,
+                todayText: _cachedTodayText,
+                hintText: _cachedHintText,
+                messages: _cachedDialogMessages,
+                controller: _previewInputCtrl,
+                focusNode: _previewFocusNode,
+                scrollController: _dialogScrollCtrl,
+              )
+            : _WorkspacePreviewScene(
+                theme: activeTheme,
+                glassProvider: glassProvider,
+                glassEnabled: glassEnabled,
+                isLite: isLite,
+                chatsTitle: _cachedChatsTitle,
+                chats: _cachedWorkspaceChats,
+                topMenuItems: _cachedTopMenuItems,
+                scrollController: _workspaceScrollCtrl,
+                selectedTabIndex: _workspaceTabIndex,
+                isTopMenuOpen: _isTopMenuOpen,
+                onTabSelected: (idx) => setState(() => _workspaceTabIndex = idx),
+                onTopMenuOpenChanged: (open) =>
+                    setState(() => _isTopMenuOpen = open),
+              );
+
+        return Theme(
+          data: themeData,
+          child: rawScene,
+        );
+      },
     );
 
-    final Widget framedScene = Container(
-      height: widget.height,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(
-          color: palette.onSurface.withValues(alpha: isDark ? 0.14 : 0.08),
-          width: 0.75,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.34 : 0.10),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
+    final Widget framedScene = RepaintBoundary(
+      child: Container(
+        height: widget.height,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(
+            color: palette.onSurface.withValues(alpha: isDark ? 0.14 : 0.08),
+            width: 0.75,
           ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(27.25),
-        child: TileViewportScope(
-          tileId: 'appearance_preview_tile',
-          isChatTile: _scene == AppearancePreviewScene.dialog,
-          child: MediaQuery(
-            // Preserve window MediaQuery.sizeOf so liquid_glass_easy shaders map
-            // backdrop coordinates without offset, while compacting inner edge
-            // padding to match the preview card frame.
-            data: MediaQuery.of(context).copyWith(
-              padding: const EdgeInsets.only(top: 6, bottom: 6),
-              viewPadding: const EdgeInsets.only(top: 6, bottom: 6),
-              viewInsets: EdgeInsets.zero,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.09),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
             ),
-            child: BackdropGroup.of(context) == null
-                ? BackdropGroup(child: previewContent)
-                : previewContent,
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(27.25),
+          child: TileViewportScope(
+            tileId: 'appearance_preview_tile',
+            isChatTile: _scene == AppearancePreviewScene.dialog,
+            enableTileGestures: false,
+            child: MediaQuery(
+              // Preserve window MediaQuery.sizeOf so liquid_glass_easy shaders
+              // map backdrop coordinates without offset, while compacting inner
+              // edge padding to match the preview card frame.
+              data: MediaQuery.of(context).copyWith(
+                padding: const EdgeInsets.only(top: 6, bottom: 6),
+                viewPadding: const EdgeInsets.only(top: 6, bottom: 6),
+                viewInsets: EdgeInsets.zero,
+              ),
+              child: LiquidGlassBatch.exclude(
+                child: BlurBatch.exclude(
+                  child: BackdropGroup(
+                    child: previewContent,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -207,10 +523,23 @@ class _RealAppAppearancePreviewState extends State<RealAppAppearancePreview> {
   }
 }
 
+class _NoopListenable extends Listenable {
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
+}
+
 class _DialogPreviewScene extends StatelessWidget {
   final TheavTheme theme;
   final bool glassEnabled;
   final bool isLite;
+  final String contactName;
+  final String onlineText;
+  final String todayText;
+  final String hintText;
+  final List<Message> messages;
   final TextEditingController controller;
   final FocusNode focusNode;
   final ScrollController scrollController;
@@ -219,46 +548,39 @@ class _DialogPreviewScene extends StatelessWidget {
     required this.theme,
     required this.glassEnabled,
     required this.isLite,
+    required this.contactName,
+    required this.onlineText,
+    required this.todayText,
+    required this.hintText,
+    required this.messages,
     required this.controller,
     required this.focusNode,
     required this.scrollController,
   });
 
+  static String _identityTime(String ts) => ts;
+  static void _noop() {}
+
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
     final palette = theme.palette;
-    final contactName = l10n.trOr('onboarding_preview_contact_name', 'Anna');
-    final onlineText = l10n.trOr('online', 'online');
-
-    final msg1 = l10n.trOr(
-      'onboarding_preview_msg_1',
-      'Look how smooth the glass bar and message gradient look over this wallpaper.',
-    );
-    final msg2 = l10n.trOr(
-      'onboarding_preview_msg_2',
-      'And when scrolling under the header and input bar, the refraction updates live.',
-    );
-    final msg3 = l10n.trOr(
-      'onboarding_preview_msg_3',
-      'Everything switches cleanly between Material and Liquid Glass modes.',
-    );
-    final quoteTitle = l10n.trOr('onboarding_preview_quote', 'This theme looks great');
 
     return Stack(
       fit: StackFit.expand,
       children: [
+        // Render static baked wallpaper directly inside a RepaintBoundary
+        // without MotionWallpaperWrapper sensor listeners.
         Positioned.fill(
-          child: MotionWallpaperWrapper(
-            enabled: theme.wallpaper.motionEnabled,
+          child: RepaintBoundary(
             child: BakedChatWallpaper(wallpaper: theme.wallpaper),
           ),
         ),
         Positioned.fill(
           child: ListView(
             controller: scrollController,
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
+            physics: TheavScrollBehavior.settingsPhysicsOf(
+              context,
+              listen: false,
             ),
             padding: const EdgeInsets.fromLTRB(10, 74, 10, 80),
             children: [
@@ -273,7 +595,7 @@ class _DialogPreviewScene extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    l10n.trOr('today', 'Today'),
+                    todayText,
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -284,88 +606,37 @@ class _DialogPreviewScene extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               MessageBubble(
-                message: Message(
-                  id: 'onb_prev_1',
-                  chatId: 'onb_preview',
-                  senderId: 'anna',
-                  senderName: contactName,
-                  content: msg1,
-                  messageType: 'text',
-                  createdAt: '10:14',
-                  isRead: true,
-                  isEdited: false,
-                ),
+                message: messages[0],
                 isMe: false,
                 currentUserId: 'me',
-                formatTime: (ts) => ts,
+                isFirstInCluster: true,
+                isLastInCluster: false,
+                formatTime: _identityTime,
               ),
-              const SizedBox(height: 8),
               MessageBubble(
-                message: Message(
-                  id: 'onb_prev_2',
-                  chatId: 'onb_preview',
-                  senderId: 'anna',
-                  senderName: contactName,
-                  content: '',
-                  messageType: 'voice',
-                  fileUrl: 'preview_voice.m4a',
-                  duration: 12,
-                  waveform: const [
-                    5, 9, 14, 19, 11, 16, 24, 29, 21, 15,
-                    12, 18, 26, 28, 22, 16, 10, 14, 21, 27,
-                    23, 17, 11, 15, 22, 26, 19, 12, 8,
-                  ],
-                  createdAt: '10:15',
-                  isRead: true,
-                  isEdited: false,
-                ),
+                message: messages[1],
                 isMe: false,
                 currentUserId: 'me',
-                formatTime: (ts) => ts,
+                isFirstInCluster: false,
+                isLastInCluster: true,
+                formatTime: _identityTime,
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               MessageBubble(
-                message: Message(
-                  id: 'onb_prev_3',
-                  chatId: 'onb_preview',
-                  senderId: 'me',
-                  senderName: 'Me',
-                  content: msg2,
-                  messageType: 'text',
-                  replyToMessageId: 'onb_prev_1',
-                  isQuote: true,
-                  quoteText: quoteTitle,
-                  replyInfo: ReplyInfo(
-                    messageId: 'onb_prev_1',
-                    senderId: 'anna',
-                    senderName: contactName,
-                    content: quoteTitle,
-                    messageType: 'text',
-                  ),
-                  createdAt: '10:16',
-                  isRead: true,
-                  isEdited: false,
-                ),
+                message: messages[2],
                 isMe: true,
                 currentUserId: 'me',
-                formatTime: (ts) => ts,
+                isFirstInCluster: true,
+                isLastInCluster: false,
+                formatTime: _identityTime,
               ),
-              const SizedBox(height: 8),
               MessageBubble(
-                message: Message(
-                  id: 'onb_prev_4',
-                  chatId: 'onb_preview',
-                  senderId: 'me',
-                  senderName: 'Me',
-                  content: msg3,
-                  messageType: 'text',
-                  createdAt: '10:17',
-                  isRead: true,
-                  isEdited: false,
-                ),
+                message: messages[3],
                 isMe: true,
                 currentUserId: 'me',
-                formatTime: (ts) => ts,
+                isFirstInCluster: false,
+                isLastInCluster: true,
+                formatTime: _identityTime,
               ),
             ],
           ),
@@ -378,10 +649,11 @@ class _DialogPreviewScene extends StatelessWidget {
           child: FloatingGlassAppBar(
             name: contactName,
             isOnline: true,
+            isConnected: true,
             statusText: onlineText,
-            onBack: () {},
-            onTitleTap: () {},
-            onVoiceCall: () {},
+            onBack: _noop,
+            onTitleTap: _noop,
+            onVoiceCall: _noop,
           ),
         ),
         Positioned(
@@ -393,11 +665,11 @@ class _DialogPreviewScene extends StatelessWidget {
             isLite: isLite,
             controller: controller,
             focusNode: focusNode,
-            hintText: l10n.trOr('chat_type_message', 'Message'),
-            onEmoji: () {},
-            onAttach: () {},
-            onVoice: () {},
-            onSend: () {},
+            hintText: hintText,
+            onEmoji: _noop,
+            onAttach: _noop,
+            onVoice: _noop,
+            onSend: _noop,
           ),
         ),
       ],
@@ -407,8 +679,12 @@ class _DialogPreviewScene extends StatelessWidget {
 
 class _WorkspacePreviewScene extends StatelessWidget {
   final TheavTheme theme;
+  final LiquidGlassProvider? glassProvider;
   final bool glassEnabled;
   final bool isLite;
+  final String chatsTitle;
+  final List<Chat> chats;
+  final List<SelectionMorphMenuItem> topMenuItems;
   final ScrollController scrollController;
   final int selectedTabIndex;
   final bool isTopMenuOpen;
@@ -417,8 +693,12 @@ class _WorkspacePreviewScene extends StatelessWidget {
 
   const _WorkspacePreviewScene({
     required this.theme,
+    required this.glassProvider,
     required this.glassEnabled,
     required this.isLite,
+    required this.chatsTitle,
+    required this.chats,
+    required this.topMenuItems,
     required this.scrollController,
     required this.selectedTabIndex,
     required this.isTopMenuOpen,
@@ -426,101 +706,19 @@ class _WorkspacePreviewScene extends StatelessWidget {
     required this.onTopMenuOpenChanged,
   });
 
-  List<Chat> _buildPreviewChats(AppLocalizations l10n) {
-    final now = DateTime.now().toUtc();
-    String isoAgo(Duration delta) => now.subtract(delta).toIso8601String();
-    return [
-      Chat(
-        id: 'onb_ws_saved',
-        chatType: 'saved',
-        name: l10n.trOr('chat_saved', 'Saved Messages'),
-        lastMessage: l10n.trOr(
-          'onboarding_preview_saved_subtitle',
-          'Notes, media, and links',
-        ),
-        lastMessageTime: isoAgo(const Duration(minutes: 2)),
-        lastMessageType: 'text',
-        updatedAt: isoAgo(const Duration(minutes: 2)),
-        unreadCount: 0,
-      ),
-      Chat(
-        id: 'onb_ws_anna',
-        chatType: 'private',
-        name: l10n.trOr('onboarding_preview_contact_name', 'Anna'),
-        lastMessage: l10n.trOr(
-          'onboarding_preview_msg_1',
-          'Look how smooth the glass bar looks over this wallpaper.',
-        ),
-        lastMessageTime: isoAgo(const Duration(minutes: 9)),
-        lastMessageType: 'text',
-        updatedAt: isoAgo(const Duration(minutes: 9)),
-        unreadCount: 2,
-        isOnline: true,
-      ),
-      Chat(
-        id: 'onb_ws_news',
-        chatType: 'channel',
-        name: l10n.trOr('onboarding_preview_news_name', 'Theaver News'),
-        lastMessage: l10n.trOr(
-          'onboarding_preview_news_subtitle',
-          'Themes, glass refraction, and instant cross-device sync.',
-        ),
-        lastMessageTime: isoAgo(const Duration(minutes: 26)),
-        lastMessageType: 'text',
-        updatedAt: isoAgo(const Duration(minutes: 26)),
-        unreadCount: 1,
-      ),
-      Chat(
-        id: 'onb_ws_team',
-        chatType: 'group',
-        name: l10n.trOr('onboarding_preview_team_name', 'Design Team'),
-        lastMessage: l10n.trOr(
-          'onboarding_preview_team_subtitle',
-          'Updated palette contrast for light and OLED themes.',
-        ),
-        lastMessageTime: isoAgo(const Duration(hours: 2)),
-        lastMessageType: 'text',
-        updatedAt: isoAgo(const Duration(hours: 2)),
-        lastMessageSenderId: 'me',
-        lastReadOutboxMessageId: 10,
-      ),
-    ];
-  }
+  static void _noop() {}
+  static Future<void> _noopSwipe(dynamic _) async {}
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
     final palette = theme.palette;
-    final glassProvider = context.watch<LiquidGlassProvider?>();
     final isDark = theme.isDark;
-    final chats = _buildPreviewChats(l10n);
-
-    final topMenuItems = <SelectionMorphMenuItem>[
-      SelectionMorphMenuItem(
-        id: 'saved',
-        label: l10n.trOr('chat_saved', 'Saved Messages'),
-        iconBuilder: (color, size) =>
-            iconoir.Bookmark(color: color, width: size, height: size),
-      ),
-      SelectionMorphMenuItem(
-        id: 'contacts',
-        label: l10n.trOr('contacts_title', 'Contacts'),
-        iconBuilder: (color, size) =>
-            iconoir.Group(color: color, width: size, height: size),
-      ),
-      SelectionMorphMenuItem(
-        id: 'settings',
-        label: l10n.trOr('nav_settings', 'Settings'),
-        iconBuilder: (color, size) =>
-            iconoir.Settings(color: color, width: size, height: size),
-      ),
-    ];
 
     final Widget topBar = ChatListAdaptiveTopBar(
       isSelectMode: false,
       selectedCount: 0,
-      onCancelSelection: () {},
-      normalTitle: l10n.trOr('nav_chats', 'Chats'),
+      onCancelSelection: _noop,
+      normalTitle: chatsTitle,
       normalTitleKey: 'preview_chats',
       isTitleConnected: true,
       normalMenuItems: topMenuItems,
@@ -531,9 +729,7 @@ class _WorkspacePreviewScene extends StatelessWidget {
 
     final Widget chatListView = ListView.builder(
       controller: scrollController,
-      physics: const BouncingScrollPhysics(
-        parent: AlwaysScrollableScrollPhysics(),
-      ),
+      physics: TheavScrollBehavior.settingsPhysicsOf(context, listen: false),
       padding: const EdgeInsets.only(top: 66, bottom: 84),
       itemCount: chats.length,
       itemBuilder: (ctx, i) {
@@ -548,13 +744,14 @@ class _WorkspacePreviewScene extends StatelessWidget {
           onTap: () {
             if (isTopMenuOpen) onTopMenuOpenChanged(false);
           },
-          onLongPress: () {},
-          onSwipeAction: (_) async {},
+          onLongPress: _noop,
+          onSwipeAction: _noopSwipe,
         );
       },
     );
 
-    if (glassEnabled && glassProvider != null) {
+    final provider = glassProvider;
+    if (glassEnabled && provider != null) {
       return LayoutBuilder(
         builder: (layoutCtx, constraints) {
           final double width = constraints.maxWidth.isFinite &&
@@ -571,14 +768,14 @@ class _WorkspacePreviewScene extends StatelessWidget {
             width - edgePadding * 2 - actionSize - spacing,
           );
 
-          final barStyle = glassProvider.createStyle(
+          final barStyle = provider.createStyle(
             context: layoutCtx,
             cornerRadius: barHeight / 2,
             refractionIndex: 1.1,
             refractionWidth: 24.0,
             isLiteOverride: isLite,
           );
-          final actionStyle = glassProvider.createStyle(
+          final actionStyle = provider.createStyle(
             context: layoutCtx,
             cornerRadius: barHeight / 2,
             refractionIndex: 1.1,
@@ -771,7 +968,7 @@ class _WorkspacePreviewScene extends StatelessWidget {
           child: ClassicBottomBar(
             selectedIndex: selectedTabIndex,
             onTabSelected: onTabSelected,
-            onAddTap: () {},
+            onAddTap: _noop,
             unreadCount: 3,
             horizontalPadding: 12,
             bottomPadding: 10,

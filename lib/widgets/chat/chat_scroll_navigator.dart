@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'unread_separator.dart' show isChatRenderBoxActivelyLaidOut;
+import 'visible_message_detector.dart' show ensureEndOfFrame;
 
 /// Theaver scroll navigator for variable-height reverse/forward chat lists.
 ///
@@ -34,7 +35,7 @@ class ChatScrollNavigator {
 
     if (!scrollController.hasClients ||
         !scrollController.position.hasContentDimensions) {
-      await WidgetsBinding.instance.endOfFrame;
+      await ensureEndOfFrame();
       if (!isMounted() ||
           !scrollController.hasClients ||
           !scrollController.position.hasContentDimensions) {
@@ -71,7 +72,7 @@ class ChatScrollNavigator {
                 scrollController.position.maxScrollExtent,
               );
           scrollController.jumpTo(preOffset);
-          await WidgetsBinding.instance.endOfFrame;
+          await ensureEndOfFrame();
           if (!isMounted()) return false;
         }
 
@@ -143,7 +144,7 @@ class ChatScrollNavigator {
         if ((scrollController.offset - fallbackOffset).abs() > 1.0) {
           scrollController.jumpTo(fallbackOffset);
         }
-        await WidgetsBinding.instance.endOfFrame;
+        await ensureEndOfFrame();
         continue;
       }
 
@@ -182,7 +183,7 @@ class ChatScrollNavigator {
         if ((scrollController.offset - clamped).abs() > 1.0) {
           scrollController.jumpTo(clamped);
         }
-        await WidgetsBinding.instance.endOfFrame;
+        await ensureEndOfFrame();
         break;
       }
 
@@ -220,7 +221,7 @@ class ChatScrollNavigator {
         scrollController.jumpTo(clampedOffset);
       }
 
-      await WidgetsBinding.instance.endOfFrame;
+      await ensureEndOfFrame();
     }
 
     if (!isMounted() || !scrollController.hasClients) return false;
@@ -252,7 +253,7 @@ class ChatScrollNavigator {
           scrollController.position.maxScrollExtent,
         );
         scrollController.jumpTo(preSettleOffset);
-        await WidgetsBinding.instance.endOfFrame;
+        await ensureEndOfFrame();
         if (!isMounted()) return false;
       }
     }
@@ -287,7 +288,7 @@ class ChatScrollNavigator {
     required double alignment,
     required bool Function() isMounted,
   }) async {
-    await WidgetsBinding.instance.endOfFrame;
+    await ensureEndOfFrame();
     if (!isMounted() ||
         !scrollController.hasClients ||
         !scrollController.position.hasContentDimensions) {

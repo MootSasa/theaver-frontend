@@ -9,26 +9,33 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../config/app_config.dart';
 import '../../l10n/app_localizations.dart';
+import '../../services/app_icon_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/update_service.dart';
-import '../../theme/theav_theme.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/link_opener.dart';
 import '../../utils/swipe_back_route.dart';
-import '../../widgets/common/adaptive_switch.dart';
 import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/settings/os_standard_app_icons.dart' show SquircleBorder;
 import '../../widgets/settings/settings_floating_header.dart';
-import '../../widgets/settings/settings_group.dart';
 import 'service_menu_screen.dart';
 import 'widgets/update_dialog.dart';
 
-/// "About Theaver" settings screen modeled after clean grouped translucent cards
-/// with Iconoir outline icons, floating pill header, update channel controls,
-/// and 5-tap hidden debug menu activation.
+/// "About Theaver" settings screen built on Theaver's unified design system:
+/// - Compact hero header with 5-tap hidden `Debug // W.I.P` activation
+/// - Update status & channel switcher (`TheavSwitch` + `TheavCheckCircle`)
+/// - Direct in-app links to official channels & community chats (`@theaver_*`)
+/// - Source code commit badge and Privacy Policy sheet
 class AboutTheaverScreen extends StatefulWidget {
   static const String debugMenuUnlockedKey = 'debug_menu_unlocked';
 
-  const AboutTheaverScreen({super.key});
+  /// Optional link opener hook for widget tests.
+  final Future<void> Function(String url)? onOpenLinkOverride;
+
+  const AboutTheaverScreen({
+    super.key,
+    this.onOpenLinkOverride,
+  });
 
   @override
   State<AboutTheaverScreen> createState() => _AboutTheaverScreenState();
@@ -147,6 +154,10 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
 
   Future<void> _openLink(String rawUrl) async {
     HapticUtils.tap();
+    if (widget.onOpenLinkOverride != null) {
+      await widget.onOpenLinkOverride!(rawUrl);
+      return;
+    }
     if (!mounted) return;
     await LinkOpener.openUrl(context, rawUrl);
   }
@@ -165,6 +176,10 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
     final url = commit.isNotEmpty
         ? '${AppConfig.sourceCodeUrl}/commit/$commit'
         : AppConfig.sourceCodeUrl;
+    if (widget.onOpenLinkOverride != null) {
+      await widget.onOpenLinkOverride!(url);
+      return;
+    }
     if (!mounted) return;
     await LinkOpener.openUrl(context, url);
   }
@@ -178,11 +193,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
       enableDrag: false,
       builder: (_) => const SizedBox.shrink(),
       customSheetBuilder: (sheetCtx) {
-        final theav = TheavTheme.of(sheetCtx);
-        final accent = theav.accent;
-        final textPrimary = theav.textPrimary;
-        final textSecondary = theav.textSecondary;
-        final hairline = theav.dividerColor;
+        final palette = sheetCtx.theav;
 
         return SettingsAttachedSheet(
           child: Column(
@@ -194,7 +205,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                   iconoir.ShieldCheck(
                     width: 24,
                     height: 24,
-                    color: accent,
+                    color: palette.primary,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -204,13 +215,13 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                         fontSize: 18,
                         fontWeight: FontWeight.w700,
                         letterSpacing: -0.3,
-                        color: textPrimary,
+                        color: palette.onSurface,
                       ),
                     ),
                   ),
                   _SheetCloseButton(
-                    iconColor: textSecondary,
-                    borderColor: hairline,
+                    iconColor: palette.subtext,
+                    borderColor: palette.divider,
                     onTap: () => Navigator.of(sheetCtx).maybePop(),
                   ),
                 ],
@@ -221,46 +232,27 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                 style: TextStyle(
                   fontSize: 14.5,
                   height: 1.48,
-                  color: textPrimary.withValues(alpha: 0.88),
+                  color: palette.onSurface.withValues(alpha: 0.88),
                 ),
               ),
               const SizedBox(height: 20),
-              Material(
-                color: accent,
-                borderRadius: BorderRadius.circular(16),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: () async {
-                    HapticUtils.tap();
-                    Navigator.of(sheetCtx).maybePop();
-                    final uri = Uri.tryParse(AppConfig.privacyPolicyUrl);
-                    if (uri != null) {
-                      await _openExternalUri(uri);
-                    }
-                  },
-                  child: SizedBox(
-                    height: 48,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const iconoir.OpenNewWindow(
-                          width: 18,
-                          height: 18,
-                          color: Colors.white,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          l10n.translate('about_open_in_browser'),
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+              TheavFloatingPillButton(
+                label: l10n.translate('about_open_in_browser'),
+                icon: const iconoir.OpenNewWindow(
+                  width: 18,
+                  height: 18,
+                  color: Colors.white,
                 ),
+                isPrimary: true,
+                height: 48,
+                onTap: () async {
+                  HapticUtils.tap();
+                  Navigator.of(sheetCtx).maybePop();
+                  final uri = Uri.tryParse(AppConfig.privacyPolicyUrl);
+                  if (uri != null) {
+                    await _openExternalUri(uri);
+                  }
+                },
               ),
             ],
           ),
@@ -271,7 +263,6 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
 
   void _showUpdateSettingsSheet() {
     HapticUtils.tap();
-    final hasGlassProvider = maybeLiquidGlassProvider(context, listen: false) != null;
 
     showTheavModalSheet<void>(
       context: context,
@@ -279,19 +270,15 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
       builder: (_) => const SizedBox.shrink(),
       customSheetBuilder: (sheetCtx) {
         final l10n = sheetCtx.l10n;
-        final theav = TheavTheme.of(sheetCtx);
+        final palette = sheetCtx.theav;
         final isDark = Theme.of(sheetCtx).brightness == Brightness.dark;
-        final accent = theav.accent;
-        final textPrimary = theav.textPrimary;
-        final textSecondary = theav.textSecondary;
-        final hairline = theav.dividerColor;
         final cardBg = (isDark ? Colors.white : Colors.black)
             .withValues(alpha: isDark ? 0.06 : 0.04);
 
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             Future<void> selectChannel(String channel) async {
-              HapticUtils.tap();
+              HapticUtils.selection();
               if (kIsWeb && AppConfig.webDomainChannel != null) {
                 final targetUrl = AppConfig.getWebChannelUrl(channel);
                 final uri = Uri.tryParse(targetUrl);
@@ -309,7 +296,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
             }
 
             Future<void> toggleAutoCheck(bool value) async {
-              HapticUtils.tap();
+              HapticUtils.selection();
               await AppUpdateService.instance.setAutoCheckEnabled(value);
               if (mounted) {
                 setState(() => _autoCheckEnabled = value);
@@ -325,10 +312,10 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                   children: [
                     Row(
                       children: [
-                        iconoir.ControlSlider(
+                        iconoir.Settings(
                           width: 22,
                           height: 22,
-                          color: accent,
+                          color: palette.primary,
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -338,20 +325,19 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                               fontSize: 18,
                               fontWeight: FontWeight.w700,
                               letterSpacing: -0.3,
-                              color: textPrimary,
+                              color: palette.onSurface,
                             ),
                           ),
                         ),
                         _SheetCloseButton(
-                          iconColor: textSecondary,
-                          borderColor: hairline,
+                          iconColor: palette.subtext,
+                          borderColor: palette.divider,
                           onTap: () => Navigator.of(sheetCtx).maybePop(),
                         ),
                       ],
                     ),
                     const SizedBox(height: 16),
 
-                    // Auto-check toggle card (hidden switch only if fixed; matches previous behavior)
                     if (!kIsWeb) ...[
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -373,7 +359,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                                     style: TextStyle(
                                       fontSize: 15,
                                       fontWeight: FontWeight.w600,
-                                      color: textPrimary,
+                                      color: palette.onSurface,
                                     ),
                                   ),
                                   const SizedBox(height: 3),
@@ -384,24 +370,17 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       height: 1.35,
-                                      color: textSecondary,
+                                      color: palette.subtext,
                                     ),
                                   ),
                                 ],
                               ),
                             ),
                             const SizedBox(width: 12),
-                            if (hasGlassProvider)
-                              AdaptiveSwitch(
-                                value: _autoCheckEnabled,
-                                onChanged: toggleAutoCheck,
-                              )
-                            else
-                              Switch.adaptive(
-                                value: _autoCheckEnabled,
-                                onChanged: toggleAutoCheck,
-                                activeTrackColor: accent,
-                              ),
+                            TheavSwitch(
+                              value: _autoCheckEnabled,
+                              onChanged: toggleAutoCheck,
+                            ),
                           ],
                         ),
                       ),
@@ -415,7 +394,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
-                          color: accent,
+                          color: palette.primary,
                           letterSpacing: 0.2,
                         ),
                       ),
@@ -425,10 +404,10 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                       title: kIsWeb ? 'Stable (theaver.app)' : 'Stable',
                       subtitle: l10n.translate('about_channel_stable_desc'),
                       selected: _selectedChannel == 'stable',
-                      accent: accent,
+                      accent: palette.primary,
                       cardBg: cardBg,
-                      textPrimary: textPrimary,
-                      textSecondary: textSecondary,
+                      textPrimary: palette.onSurface,
+                      textSecondary: palette.subtext,
                       onTap: () => selectChannel('stable'),
                     ),
                     const SizedBox(height: 8),
@@ -436,10 +415,10 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                       title: kIsWeb ? 'Beta (beta.theaver.app)' : 'Beta',
                       subtitle: l10n.translate('about_channel_beta_desc'),
                       selected: _selectedChannel == 'beta',
-                      accent: accent,
+                      accent: palette.primary,
                       cardBg: cardBg,
-                      textPrimary: textPrimary,
-                      textSecondary: textSecondary,
+                      textPrimary: palette.onSurface,
+                      textSecondary: palette.subtext,
                       onTap: () => selectChannel('beta'),
                     ),
                     const SizedBox(height: 8),
@@ -447,10 +426,10 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                       title: kIsWeb ? 'Alpha (alpha.theaver.app)' : 'Alpha',
                       subtitle: l10n.translate('about_channel_alpha_desc'),
                       selected: _selectedChannel == 'alpha',
-                      accent: accent,
+                      accent: palette.primary,
                       cardBg: cardBg,
-                      textPrimary: textPrimary,
-                      textSecondary: textSecondary,
+                      textPrimary: palette.onSurface,
+                      textSecondary: palette.subtext,
                       onTap: () => selectChannel('alpha'),
                     ),
                   ],
@@ -479,16 +458,89 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
     });
   }
 
+  Widget _buildHeroHeader(
+    BuildContext context,
+    AppLocalizations l10n,
+    String versionTitle,
+  ) {
+    final palette = context.theav;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final iconService = AppIconService.of(context, listen: false);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 6, 24, 14),
+      child: GestureDetector(
+        key: const ValueKey('about_hero_version'),
+        behavior: HitTestBehavior.opaque,
+        onTap: _handleInfoTap,
+        child: Column(
+          children: [
+            ListenableBuilder(
+              listenable: iconService,
+              builder: (context, _) {
+                final activeVariant = iconService.activeVariant;
+                return Container(
+                  key: ValueKey('about_app_icon_${activeVariant.id}'),
+                  width: 72,
+                  height: 72,
+                  decoration: ShapeDecoration(
+                    shape: const SquircleBorder(),
+                    shadows: [
+                      BoxShadow(
+                        color: Colors.black
+                            .withValues(alpha: isDark ? 0.42 : 0.16),
+                        blurRadius: 14,
+                        offset: const Offset(0, 5),
+                      ),
+                    ],
+                  ),
+                  child: ClipPath(
+                    clipper: const ShapeBorderClipper(
+                      shape: SquircleBorder(),
+                    ),
+                    child: Image.asset(
+                      activeVariant.assetPath,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.high,
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 14),
+            Text(
+              versionTitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.3,
+                color: palette.onSurface,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              l10n.translate('about_app_description'),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.4,
+                color: palette.subtext,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final theav = TheavTheme.of(context);
-    final accent = theav.accent;
-    final textPrimary = theav.textPrimary;
-    final textSecondary = theav.textSecondary;
-    final topClearance = SettingsFloatingHeader.topClearanceOf(context);
+    final palette = context.theav;
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 4;
     final bottomPadding =
-        math.max(32.0, MediaQuery.paddingOf(context).bottom + 24.0);
+        math.max(36.0, MediaQuery.paddingOf(context).bottom + 24.0);
 
     final versionTitle =
         'Theaver ${AppConfig.currentVersion}${AppConfig.currentBuildNumber > 0 ? ' (${AppConfig.currentBuildNumber})' : ''}';
@@ -496,220 +548,201 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
     return SettingsFloatingScaffold(
       title: l10n.translate('about_title'),
       body: ListView(
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
         padding: EdgeInsets.only(
-          top: topClearance + 4,
+          top: topClearance,
           bottom: bottomPadding,
         ),
         children: [
-          // 1. Information + Updates + Debug // W.I.P
-          SettingsGroup(
-            title: l10n.translate('about_info_section'),
-            children: [
-              InkWell(
-                onTap: _handleInfoTap,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 14,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        versionTitle,
-                        style: TextStyle(
-                          fontSize: 19,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.3,
-                          color: textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        l10n.translate('about_app_description'),
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          height: 1.4,
-                          color: textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (!kIsWeb)
-                ValueListenableBuilder<AppUpdateDownloadState>(
-                  valueListenable: AppUpdateService.instance.stateNotifier,
-                  builder: (context, state, _) {
-                    final checking =
-                        _isChecking || state.status == AppUpdateStatus.checking;
-                    final update = state.availableUpdate;
-                    final hasUpdate =
-                        state.hasAvailableUpdate && update != null;
-                    final subtitleText = hasUpdate
-                        ? l10n.translate('about_update_available_sub', {
-                            'version': update.latestVersion,
-                            'build': update.latestBuild.toString(),
-                          })
-                        : _formatLastChecked(l10n, state.lastCheckedAt);
+          _buildHeroHeader(context, l10n, versionTitle),
 
-                    return ListTile(
-                      leading: checking
-                          ? SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.0,
-                                valueColor:
-                                    AlwaysStoppedAnimation<Color>(accent),
+          // 1. Updates & hidden Debug // W.I.P
+          if (!kIsWeb || _debugUnlocked)
+            TheavInsetGroup(
+              header: l10n.translate('about_info_section'),
+              children: [
+                if (!kIsWeb)
+                  ValueListenableBuilder<AppUpdateDownloadState>(
+                    valueListenable: AppUpdateService.instance.stateNotifier,
+                    builder: (context, state, _) {
+                      final checking = _isChecking ||
+                          state.status == AppUpdateStatus.checking;
+                      final update = state.availableUpdate;
+                      final hasUpdate =
+                          state.hasAvailableUpdate && update != null;
+                      final subtitleText = hasUpdate
+                          ? l10n.translate('about_update_available_sub', {
+                              'version': update.latestVersion,
+                              'build': update.latestBuild.toString(),
+                            })
+                          : _formatLastChecked(l10n, state.lastCheckedAt);
+
+                      return TheavListRow(
+                        key: const ValueKey('about_updates_row'),
+                        leading: checking
+                            ? SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.0,
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                    palette.primary,
+                                  ),
+                                ),
+                              )
+                            : iconoir.RefreshDouble(
+                                width: 22,
+                                height: 22,
+                                color: palette.primary,
                               ),
-                            )
-                          : iconoir.RefreshDouble(
-                              width: 22,
-                              height: 22,
-                              color: accent,
-                            ),
-                      title: Text(l10n.translate('about_updates_title')),
-                      subtitle: Text(
-                        subtitleText,
-                        style: TextStyle(
-                          color: hasUpdate ? accent : textSecondary,
+                        title: l10n.translate('about_updates_title'),
+                        subtitleWidget: Text(
+                          subtitleText,
+                          style: TextStyle(
+                            color: hasUpdate ? palette.primary : palette.subtext,
+                            fontSize: 13,
+                            height: 1.3,
+                          ),
                         ),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (hasUpdate)
-                            Container(
-                              width: 8,
-                              height: 8,
-                              margin: const EdgeInsets.only(right: 6),
-                              decoration: BoxDecoration(
-                                color: accent,
-                                shape: BoxShape.circle,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (hasUpdate)
+                              Container(
+                                width: 8,
+                                height: 8,
+                                margin: const EdgeInsets.only(right: 6),
+                                decoration: BoxDecoration(
+                                  color: palette.primary,
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
-                          Tooltip(
-                            message: l10n.translate('about_update_settings'),
-                            child: GestureDetector(
-                              onTap: _showUpdateSettingsSheet,
-                              behavior: HitTestBehavior.opaque,
-                              child: Padding(
-                                padding: const EdgeInsets.all(6),
-                                child: iconoir.ControlSlider(
-                                  width: 20,
-                                  height: 20,
-                                  color: accent,
+                            Tooltip(
+                              message: l10n.translate('about_update_settings'),
+                              child: GestureDetector(
+                                onTap: _showUpdateSettingsSheet,
+                                behavior: HitTestBehavior.opaque,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: iconoir.Settings(
+                                    width: 20,
+                                    height: 20,
+                                    color: palette.primary,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                      onTap: _checkForUpdates,
-                    );
-                  },
-                ),
-              if (_debugUnlocked)
-                ListTile(
-                  leading: iconoir.Flask(
-                    width: 22,
-                    height: 22,
-                    color: accent,
+                          ],
+                        ),
+                        onTap: _checkForUpdates,
+                      );
+                    },
                   ),
-                  title: const Text('Debug // W.I.P'),
-                  subtitle: Text(l10n.translate('about_debug_subtitle')),
-                  trailing: iconoir.NavArrowRight(
-                    width: 18,
-                    height: 18,
-                    color: textSecondary,
+                if (_debugUnlocked)
+                  TheavListRow(
+                    key: const ValueKey('about_debug_row'),
+                    leading: iconoir.Flask(
+                      width: 22,
+                      height: 22,
+                      color: palette.primary,
+                    ),
+                    title: 'Debug // W.I.P',
+                    subtitle: l10n.translate('about_debug_subtitle'),
+                    showChevron: true,
+                    onTap: _openServiceMenu,
                   ),
-                  onTap: _openServiceMenu,
-                ),
-            ],
-          ),
+              ],
+            ),
 
-          // 2. Channels ("Ссылки")
-          SettingsGroup(
-            title: l10n.translate('about_links_section'),
+          // 2. Official Channels
+          TheavInsetGroup(
+            header: l10n.translate('about_links_section'),
             children: [
-              ListTile(
+              TheavListRow(
+                key: const ValueKey('about_link_news'),
                 leading: iconoir.Megaphone(
                   width: 22,
                   height: 22,
-                  color: accent,
+                  color: palette.primary,
                 ),
-                title: Text(l10n.translate('about_news_channel')),
+                title: l10n.translate('about_news_channel'),
+                showChevron: true,
                 onTap: () => _openLink(AppConfig.newsChannelUrl),
               ),
-              ListTile(
+              TheavListRow(
+                key: const ValueKey('about_link_beta'),
                 leading: iconoir.Megaphone(
                   width: 22,
                   height: 22,
-                  color: accent,
+                  color: palette.primary,
                 ),
-                title: Text(l10n.translate('about_beta_channel')),
+                title: l10n.translate('about_beta_channel'),
+                showChevron: true,
                 onTap: () => _openLink(AppConfig.betaChannelUrl),
               ),
             ],
           ),
 
           // 3. Community Chats
-          SettingsGroup(
+          TheavInsetGroup(
+            header: l10n.trOr('about_community_section', 'Сообщество'),
             children: [
-              ListTile(
+              TheavListRow(
+                key: const ValueKey('about_link_chat'),
                 leading: iconoir.Community(
                   width: 22,
                   height: 22,
-                  color: accent,
+                  color: palette.primary,
                 ),
-                title: Text(l10n.translate('about_official_chat')),
+                title: l10n.translate('about_official_chat'),
+                showChevron: true,
                 onTap: () => _openLink(AppConfig.officialChatUrl),
               ),
-              ListTile(
+              TheavListRow(
+                key: const ValueKey('about_link_discussion'),
                 leading: iconoir.ChatBubble(
                   width: 22,
                   height: 22,
-                  color: accent,
+                  color: palette.primary,
                 ),
-                title: Text(l10n.translate('about_discussion_chat')),
+                title: l10n.translate('about_discussion_chat'),
+                showChevron: true,
                 onTap: () => _openLink(AppConfig.floodChatUrl),
               ),
             ],
           ),
 
           // 4. Source Code & Privacy Policy
-          SettingsGroup(
+          TheavInsetGroup(
+            header: l10n.trOr('about_project_section', 'О проекте'),
             children: [
-              ListTile(
+              TheavListRow(
+                key: const ValueKey('about_link_source'),
                 leading: iconoir.Github(
                   width: 22,
                   height: 22,
-                  color: accent,
+                  color: palette.primary,
                 ),
-                title: Text(l10n.translate('about_source_code')),
+                title: l10n.translate('about_source_code'),
                 trailing: Text(
                   'commit ${AppConfig.shortGitCommit}',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
-                    color: accent,
+                    color: palette.primary,
                   ),
                 ),
                 onTap: _openSourceCommit,
               ),
-              ListTile(
+              TheavListRow(
+                key: const ValueKey('about_link_privacy'),
                 leading: iconoir.ShieldCheck(
                   width: 22,
                   height: 22,
-                  color: accent,
+                  color: palette.primary,
                 ),
-                title: Text(l10n.translate('about_privacy_policy')),
-                trailing: iconoir.NavArrowRight(
-                  width: 18,
-                  height: 18,
-                  color: textSecondary,
-                ),
+                title: l10n.translate('about_privacy_policy'),
+                showChevron: true,
                 onTap: _showPrivacySheet,
               ),
             ],
@@ -800,7 +833,7 @@ class _ChannelOptionTile extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
-                        color: selected ? accent : textPrimary,
+                        color: textPrimary,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -814,15 +847,12 @@ class _ChannelOptionTile extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 10),
-              if (selected)
-                iconoir.Check(
-                  width: 20,
-                  height: 20,
-                  color: accent,
-                )
-              else
-                const SizedBox(width: 20, height: 20),
+              const SizedBox(width: 12),
+              TheavCheckCircle(
+                selected: selected,
+                size: 22,
+                activeColor: accent,
+              ),
             ],
           ),
         ),

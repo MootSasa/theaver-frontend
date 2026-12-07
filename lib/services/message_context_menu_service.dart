@@ -110,6 +110,12 @@ class MessageContextMenuService {
     Function(Message message)? onDelete,
     required Function(String messageId, String emoji) onReaction,
     Set<String>? selectedEmojis,
+    ReactionSettings? reactionSettings,
+    bool canReact = true,
+    Map<String, int>? messageReactions,
+    Map<String, List<ReactionUser>>? reactionUsers,
+    Map<String, ReactionCustomMeta>? reactionCustomMeta,
+    ValueChanged<String>? onOpenReactionUser,
     String? currentUserId,
     bool canManagePoll = false,
     ValueChanged<Map<String, dynamic>>? onPollUpdated,
@@ -137,15 +143,30 @@ class MessageContextMenuService {
 
     final originalWidget = messageKey.currentContext?.widget;
     String? detectedChatType;
+    Map<String, int>? detectedReactions = messageReactions;
+    Map<String, List<ReactionUser>>? detectedReactionUsers = reactionUsers;
+    Map<String, ReactionCustomMeta>? detectedReactionMeta = reactionCustomMeta;
+    ReactionSettings? detectedReactionSettings = reactionSettings;
     Widget Function(GlobalKey focusedKey)? focusedMessageBuilder;
     if (originalWidget is MessageBubble) {
       detectedChatType = originalWidget.chatType;
+      detectedReactions ??= originalWidget.reactions;
+      detectedReactionUsers ??= originalWidget.reactionUsers;
+      detectedReactionMeta ??= originalWidget.reactionCustomMeta;
       focusedMessageBuilder = (focusedKey) => originalWidget.copyWithKey(focusedKey);
     } else if (originalWidget is MediaAlbumWidget) {
       detectedChatType = originalWidget.chatType;
+      detectedReactions ??= originalWidget.reactions;
+      detectedReactionUsers ??= originalWidget.reactionUsers;
+      detectedReactionMeta ??= originalWidget.reactionCustomMeta;
       focusedMessageBuilder = (focusedKey) => originalWidget.copyWithKey(focusedKey);
     } else if (originalWidget is ChannelPostCard) {
       detectedChatType = 'channel';
+      detectedReactions ??= originalWidget.reactionsOverride ??
+          originalWidget.effectiveMessage.reactions;
+      detectedReactionMeta ??= originalWidget.reactionCustomMetaOverride ??
+          originalWidget.effectiveMessage.reactionCustomMeta;
+      detectedReactionSettings ??= originalWidget.reactionSettings;
       focusedMessageBuilder = (focusedKey) => originalWidget.copyWithKey(focusedKey);
     }
 
@@ -267,6 +288,12 @@ class MessageContextMenuService {
         onDelete: onDelete != null ? () => onDelete(message) : null,
         onReaction: (emoji) => onReaction(message.id, emoji),
         selectedEmojis: selectedEmojis ?? message.myReactions,
+        reactionSettings: detectedReactionSettings,
+        canReact: canReact,
+        messageReactions: detectedReactions ?? message.reactions,
+        reactionUsers: detectedReactionUsers ?? message.reactionUsers,
+        reactionCustomMeta: detectedReactionMeta ?? message.reactionCustomMeta,
+        onOpenReactionUser: onOpenReactionUser,
       ),
     );
 

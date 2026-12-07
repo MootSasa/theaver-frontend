@@ -22,6 +22,7 @@ import '../theme/viewport_gradient_box.dart';
 import '../tiling/static_tile_cache_boundary.dart';
 import '../design_system/theav_design_system.dart';
 import 'message_seen_view.dart';
+import 'reactions_panel.dart';
 import 'sticker_item_widget.dart';
 import 'theav_avatar_stack.dart';
 
@@ -104,6 +105,12 @@ class MessageContextMenu extends StatefulWidget {
   final VoidCallback? onDelete;
   final Function(String emoji) onReaction;
   final Set<String> selectedEmojis;
+  final ReactionSettings? reactionSettings;
+  final bool canReact;
+  final Map<String, int> messageReactions;
+  final Map<String, List<ReactionUser>> reactionUsers;
+  final Map<String, ReactionCustomMeta> reactionCustomMeta;
+  final ValueChanged<String>? onOpenReactionUser;
 
   const MessageContextMenu({
     Key? key,
@@ -142,6 +149,12 @@ class MessageContextMenu extends StatefulWidget {
     this.onDelete,
     required this.onReaction,
     this.selectedEmojis = const {},
+    this.reactionSettings,
+    this.canReact = true,
+    this.messageReactions = const {},
+    this.reactionUsers = const {},
+    this.reactionCustomMeta = const {},
+    this.onOpenReactionUser,
   }) : super(key: key);
 
   @override
@@ -165,6 +178,7 @@ class MessageContextMenuState extends State<MessageContextMenu>
   VoidCallback? _releaseBackdropIsolation;
 
   bool _isDismissing = false;
+  bool _hideFocusedCloneForReaction = false;
 
   // Read / Listened status & group readers sub-view state
   bool _showingReadersList = false;
@@ -219,14 +233,50 @@ class MessageContextMenuState extends State<MessageContextMenu>
     return msg.isRound || (msg.messageType == 'video' && msg.isRound);
   }
 
+  bool get _canShowReactions {
+    if (!widget.canReact) return false;
+    if (widget.reactionSettings?.isNone == true) return false;
+    if (widget.sendStatus == 0 || widget.sendStatus == 2) return false;
+    final msg = widget.message;
+    if (msg != null) {
+      if (msg.id.isEmpty ||
+          msg.id.startsWith('local_') ||
+          msg.messageType == 'system') {
+        return false;
+      }
+    }
+    if (widget.reactionSettings?.isSelected == true &&
+        widget.reactionSettings!.allowedReactions.isEmpty &&
+        widget.selectedEmojis.isEmpty) {
+      return false;
+    }
+    return true;
+  }
+
+  bool get _shouldShowReactorsRow {
+    if (widget.chatType == 'channel') return false;
+    if (widget.message?.isMirroredChannelPost == true) return false;
+    final total = widget.messageReactions.values
+        .fold<int>(0, (acc, v) => acc + (v > 0 ? v : 0));
+    return total > 0;
+  }
+
   List<String> get _customEmojiIds {
     final msg = widget.message;
-    if (msg == null || msg.entities.isEmpty) return const [];
+    if (msg == null) return const [];
     final ids = <String>[];
     final seen = <String>{};
     for (final e in msg.entities) {
       if (e.type == 'custom_emoji') {
         final id = e.customEmojiId?.trim() ?? '';
+        if (id.isNotEmpty && seen.add(id)) {
+          ids.add(id);
+        }
+      }
+    }
+    for (final reactKey in widget.messageReactions.keys) {
+      if (reactKey.startsWith('custom:')) {
+        final id = reactKey.substring(7).trim();
         if (id.isNotEmpty && seen.add(id)) {
           ids.add(id);
         }
@@ -239,6 +289,9 @@ class MessageContextMenuState extends State<MessageContextMenu>
   void initState() {
     super.initState();
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
+    ReactionRecentsService.instance.ensureLoaded().then((_) {
+      if (mounted && !_isDismissing) setState(() {});
+    });
     _originGradientBounds = ViewportGradientBoundsScope.resolveFromRenderObject(
       widget.messageKey?.currentContext?.findRenderObject(),
     );
@@ -1084,7 +1137,9 @@ class MessageContextMenuState extends State<MessageContextMenu>
                 ),
 
                 // 2. Sharp Focused Message rendered ON TOP of the blur layer, with interactive text selection
-                if (widget.enableBlur && widget.focusedMessageBuilder != null)
+                if (widget.enableBlur &&
+                    widget.focusedMessageBuilder != null &&
+                    !_hideFocusedCloneForReaction)
                   Positioned(
                     left: widget.messageOffset.dx,
                     top: targetMessageTop,
@@ -1111,13 +1166,15 @@ class MessageContextMenuState extends State<MessageContextMenu>
                               });
                             }
                           },
-                          child: _originGradientBounds != null
-                              ? ViewportGradientBoundsScope(
-                                  globalBounds: _originGradientBounds!,
-                                  child: widget
-                                      .focusedMessageBuilder!(_focusedBubbleKey),
-                                )
-                              : widget.focusedMessageBuilder!(_focusedBubbleKey),
+                          child: IgnorePointer(
+                            child: _originGradientBounds != null
+                                ? ViewportGradientBoundsScope(
+                                    globalBounds: _originGradientBounds!,
+                                    child: widget
+                                        .focusedMessageBuilder!(_focusedBubbleKey),
+                                  )
+                                : widget.focusedMessageBuilder!(_focusedBubbleKey),
+                          ),
                         ),
                       ),
                     ),
@@ -1243,7 +1300,8 @@ class MessageContextMenuState extends State<MessageContextMenu>
                                         ? CrossAxisAlignment.end
                                         : CrossAxisAlignment.start,
                                     children: [
-                                      if (!_showingReadersList) ...[
+                                      if (!_showingReadersList &&
+                                          _canShowReactions) ...[
                                         _buildEmojiPanel(theme, maxAvailableHeight),
                                         const SizedBox(width: 8),
                                       ],
@@ -1357,19 +1415,57 @@ class MessageContextMenuState extends State<MessageContextMenu>
     );
   }
 
+  void _selectReactionFromMenu(
+    BuildContext itemContext,
+    String emoji,
+    bool isAlreadySelected,
+  ) {
+    if (_isDismissing) return;
+    if (!isAlreadySelected) {
+      HapticUtils.tap();
+      ReactionRecentsService.instance.recordReaction(emoji);
+      final msgId = widget.message?.id ?? '';
+      if (msgId.isNotEmpty) {
+        final ro = itemContext.findRenderObject();
+        if (ro is RenderBox && ro.attached && ro.hasSize) {
+          final center = ro.localToGlobal(ro.size.center(Offset.zero));
+          ReactionAnimationBus.recordOrigin(
+            messageId: msgId,
+            emoji: emoji,
+            globalOrigin: center,
+          );
+        }
+      }
+    } else {
+      HapticUtils.selection();
+    }
+    // Hand visibility back to the real in-list message immediately and apply
+    // the reaction in parallel with menu dismissal so bubble growth and emoji
+    // flight begin with zero pause.
+    setState(() => _hideFocusedCloneForReaction = true);
+    MessageContextMenuService().clearActiveBlurMessage();
+    widget.onReaction(emoji);
+    _handleDismiss();
+  }
+
   Widget _buildEmojiPanel(ThemeData theme, double maxHeight) {
-    final emojis = EmojiUtils.getFrequentEmojis();
+    final emojis = ReactionRecentsService.instance.getQuickEmojis(
+      settings: widget.reactionSettings,
+      selectedEmojis: widget.selectedEmojis,
+    );
+    if (emojis.isEmpty) return const SizedBox.shrink();
+    final bool canExpandAll = widget.reactionSettings?.isSelected != true;
     final surfaceStyle = TheavSurfaceStyle.of(context);
     return _wrapDualModePanel(
       style: surfaceStyle,
-      borderRadius: 22,
+      borderRadius: 25,
       panel: Container(
-        width: 44,
+        width: 50,
         constraints: BoxConstraints(maxHeight: maxHeight),
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: surfaceStyle.overlayFill,
-          borderRadius: BorderRadius.circular(22),
+          borderRadius: BorderRadius.circular(25),
           border: Border.all(
             color: surfaceStyle.hudBorder,
             width: surfaceStyle.isGlass ? 0.6 : 0.5,
@@ -1378,379 +1474,476 @@ class MessageContextMenuState extends State<MessageContextMenu>
         child: Material(
           type: MaterialType.transparency,
           child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: NotificationListener<ScrollNotification>(
-                onNotification: (notification) {
-                  if (notification is ScrollUpdateNotification &&
-                      notification.metrics.pixels -
-                              notification.metrics.maxScrollExtent >=
-                          36.0 &&
-                      !_showingExpandedReactions) {
-                    HapticUtils.selection();
-                    setState(() => _showingExpandedReactions = true);
-                  }
-                  return false;
-                },
-                child: ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(context).copyWith(
-                    overscroll: false,
-                    scrollbars: false,
-                  ),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.only(top: 8, bottom: 2),
-                    physics: const BouncingScrollPhysics(
-                      parent: AlwaysScrollableScrollPhysics(),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (canExpandAll &&
+                        notification is ScrollUpdateNotification &&
+                        notification.metrics.pixels -
+                                notification.metrics.maxScrollExtent >=
+                            36.0 &&
+                        !_showingExpandedReactions) {
+                      HapticUtils.selection();
+                      StickerService.instance.ensureInitialized();
+                      setState(() => _showingExpandedReactions = true);
+                    }
+                    return false;
+                  },
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(
+                      overscroll: false,
+                      scrollbars: false,
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: emojis.map((emoji) {
-                        final isSelected = widget.selectedEmojis.contains(emoji);
-                        return InkWell(
-                          onTap: () {
-                            HapticUtils.tap();
-                            _handleDismiss(() => widget.onReaction(emoji));
-                          },
-                          borderRadius: BorderRadius.circular(20),
-                          child: Container(
-                            margin: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 2,
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.only(
+                        top: 7,
+                        bottom: canExpandAll ? 2 : 7,
+                      ),
+                      physics: const BouncingScrollPhysics(
+                        parent: AlwaysScrollableScrollPhysics(),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: emojis.map((emoji) {
+                          final isSelected = widget.selectedEmojis.contains(emoji);
+                          final isCustom = emoji.startsWith('custom:');
+                          final customMeta = widget.reactionCustomMeta[emoji];
+                          return Builder(
+                            builder: (itemCtx) => InkWell(
+                              onTap: () => _selectReactionFromMenu(
+                                itemCtx,
+                                emoji,
+                                isSelected,
+                              ),
+                              borderRadius: BorderRadius.circular(20),
+                              child: Container(
+                                width: 40,
+                                height: 40,
+                                margin: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 2,
+                                ),
+                                decoration: isSelected
+                                    ? BoxDecoration(
+                                        color: theme.colorScheme.primary
+                                            .withValues(alpha: 0.18),
+                                        shape: BoxShape.circle,
+                                      )
+                                    : null,
+                                child: Center(
+                                  child: isCustom
+                                      ? InlineCustomEmojiWidget(
+                                          customEmojiId: emoji.substring(7),
+                                          directUrl: customMeta?.url,
+                                          directFormat: customMeta?.format,
+                                          size: 24,
+                                        )
+                                      : EmojiUtils.appleEmoji(emoji, size: 24),
+                                ),
+                              ),
                             ),
-                            padding: const EdgeInsets.all(4),
-                            decoration: isSelected
-                                ? BoxDecoration(
-                                    color: theme.colorScheme.primaryContainer,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: theme.colorScheme.primary,
-                                      width: 1.5,
-                                    ),
-                                  )
-                                : null,
-                            child: Center(
-                              child: EmojiUtils.appleEmoji(emoji, size: 24),
-                            ),
-                          ),
-                        );
-                      }).toList(),
+                          );
+                        }).toList(),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 2, bottom: 4),
-              child: InkWell(
-                onTap: () {
-                  HapticUtils.selection();
-                  StickerService.instance.ensureInitialized();
-                  setState(() => _showingExpandedReactions = true);
-                },
-                borderRadius: BorderRadius.circular(18),
-                child: Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.onSurface.withValues(alpha: 0.08),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Center(
-                    child: iconoir.NavArrowDown(
-                      width: 18,
-                      height: 18,
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-    );
-  }
-
-  Widget _buildExpandedReactionsView(ThemeData theme, double maxHeight) {
-    final query = _reactionSearchQuery.trim().toLowerCase();
-    final installedEmojiPacks = StickerService.instance.installedEmojiPacks;
-    final surfaceStyle = TheavSurfaceStyle.of(context);
-
-    final List<String> allStandardEmojis = [];
-    final seenStd = <String>{};
-    for (final e in EmojiUtils.getFrequentEmojis()) {
-      if (query.isEmpty || e.contains(query)) {
-        if (seenStd.add(e)) allStandardEmojis.add(e);
-      }
-    }
-    for (final cat in defaultEmojiSet) {
-      for (final e in cat.emoji) {
-        if (query.isEmpty ||
-            e.emoji.contains(query) ||
-            e.name.toLowerCase().contains(query)) {
-          if (seenStd.add(e.emoji)) allStandardEmojis.add(e.emoji);
-        }
-      }
-    }
-
-    return _wrapDualModePanel(
-      style: surfaceStyle,
-      borderRadius: 20,
-      panel: Container(
-        key: const ValueKey('expanded_reactions_view'),
-        width: 280,
-        constraints: BoxConstraints(
-          maxHeight: math.min(maxHeight, 340.0),
-        ),
-        clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          color: surfaceStyle.overlayFill,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: surfaceStyle.hudBorder,
-            width: surfaceStyle.isGlass ? 0.6 : 0.5,
-          ),
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              height: 44,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Row(
-                children: [
-                  InkWell(
+              if (canExpandAll)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 5),
+                  child: InkWell(
                     onTap: () {
                       HapticUtils.selection();
-                      setState(() => _showingExpandedReactions = false);
+                      StickerService.instance.ensureInitialized();
+                      setState(() => _showingExpandedReactions = true);
                     },
-                    borderRadius: BorderRadius.circular(16),
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: iconoir.NavArrowLeft(
-                        width: 18,
-                        height: 18,
-                        color: theme.colorScheme.onSurface,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
+                    borderRadius: BorderRadius.circular(20),
                     child: Container(
-                      height: 32,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      width: 38,
+                      height: 38,
                       decoration: BoxDecoration(
-                        color: theme.colorScheme.onSurface.withValues(alpha: 0.07),
-                        borderRadius: BorderRadius.circular(10),
+                        color: theme.colorScheme.onSurface.withValues(alpha: 0.08),
+                        shape: BoxShape.circle,
                       ),
-                      child: Row(
-                        children: [
-                          iconoir.Search(
-                            width: 15,
-                            height: 15,
-                            color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: TextField(
-                              controller: _reactionSearchController,
-                              onChanged: (v) =>
-                                  setState(() => _reactionSearchQuery = v),
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: theme.colorScheme.onSurface,
-                              ),
-                              decoration: InputDecoration(
-                                hintText: 'Поиск реакций',
-                                hintStyle: TextStyle(
-                                  fontSize: 13,
-                                  color: theme.colorScheme.onSurface
-                                      .withValues(alpha: 0.45),
-                                ),
-                                border: InputBorder.none,
-                                enabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                                filled: false,
-                                fillColor: Colors.transparent,
-                                isDense: true,
-                                contentPadding: EdgeInsets.zero,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Flexible(
-              child: CustomScrollView(
-                shrinkWrap: true,
-                physics: const ClampingScrollPhysics(),
-                slivers: [
-                  // All installed custom emoji packs 100% expanded
-                  for (final pack in installedEmojiPacks) ...[
-                    Builder(
-                      builder: (context) {
-                        final filtered = query.isEmpty
-                            ? pack.items
-                            : pack.items
-                                .where((i) => i.matchesLocalQuery(query))
-                                .toList();
-                        if (filtered.isEmpty) {
-                          return const SliverToBoxAdapter(
-                            child: SizedBox.shrink(),
-                          );
-                        }
-                        return SliverMainAxisGroup(
-                          slivers: [
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                                child: Text(
-                                  pack.title.toUpperCase(),
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: 0.4,
-                                    color: theme.colorScheme.onSurface
-                                        .withValues(alpha: 0.55),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            SliverPadding(
-                              padding: const EdgeInsets.symmetric(horizontal: 10),
-                              sliver: SliverGrid(
-                                gridDelegate:
-                                    const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 6,
-                                  mainAxisSpacing: 6,
-                                  crossAxisSpacing: 6,
-                                ),
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, idx) {
-                                    final item = filtered[idx];
-                                    final keyStr = 'custom:${item.id}';
-                                    final isSelected =
-                                        widget.selectedEmojis.contains(keyStr);
-                                    return InkWell(
-                                      onTap: () {
-                                        HapticUtils.tap();
-                                        _handleDismiss(
-                                          () => widget.onReaction(keyStr),
-                                        );
-                                      },
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: Container(
-                                        decoration: isSelected
-                                            ? BoxDecoration(
-                                                color: theme.colorScheme
-                                                    .primaryContainer,
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                                border: Border.all(
-                                                  color:
-                                                      theme.colorScheme.primary,
-                                                  width: 1.5,
-                                                ),
-                                              )
-                                            : null,
-                                        child: Center(
-                                          child: StickerMediaView(
-                                            fileUrl: item.fileUrl,
-                                            thumbnailUrl: item.thumbnailUrl,
-                                            stickerId: item.id,
-                                            format: item.format,
-                                            width: 26,
-                                            height: 26,
-                                            animate: true,
-                                            isAdaptiveOverride:
-                                                item.isAdaptiveTextColor,
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                  childCount: filtered.length,
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ],
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                      child: Text(
-                        'СТАНДАРТНЫЕ РЕАКЦИИ',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.4,
-                          color: theme.colorScheme.onSurface
-                              .withValues(alpha: 0.55),
+                      child: Center(
+                        child: iconoir.NavArrowDown(
+                          width: 18,
+                          height: 18,
+                          color: theme.colorScheme.onSurface.withValues(alpha: 0.78),
                         ),
                       ),
                     ),
                   ),
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                    sliver: SliverGrid(
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 6,
-                        mainAxisSpacing: 6,
-                        crossAxisSpacing: 6,
-                      ),
-                      delegate: SliverChildBuilderDelegate(
-                        (context, idx) {
-                          final emoji = allStandardEmojis[idx];
-                          final isSelected =
-                              widget.selectedEmojis.contains(emoji);
-                          return InkWell(
-                            onTap: () {
-                              HapticUtils.tap();
-                              _handleDismiss(() => widget.onReaction(emoji));
-                            },
-                            borderRadius: BorderRadius.circular(10),
-                            child: Container(
-                              decoration: isSelected
-                                  ? BoxDecoration(
-                                      color:
-                                          theme.colorScheme.primaryContainer,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(
-                                        color: theme.colorScheme.primary,
-                                        width: 1.5,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExpandedReactionsView(ThemeData theme, double maxHeight) {
+    return ListenableBuilder(
+      listenable: StickerService.instance,
+      builder: (context, _) {
+        final query = _reactionSearchQuery.trim();
+        final installedEmojiPacks = StickerService.instance.installedEmojiPacks;
+        final surfaceStyle = TheavSurfaceStyle.of(context);
+        final settings = widget.reactionSettings;
+
+        final List<String> allStandardEmojis = [];
+        final seenStd = <String>{};
+        void addStandardIfMatches(String emoji, String name) {
+          if (settings != null && !settings.isReactionAllowed(emoji)) return;
+          if (query.isEmpty || EmojiUtils.matchesEmojiSearch(emoji, name, query)) {
+            if (seenStd.add(emoji)) allStandardEmojis.add(emoji);
+          }
+        }
+
+        for (final e in ReactionRecentsService.instance.getQuickEmojis(
+          settings: settings,
+          selectedEmojis: widget.selectedEmojis,
+        )) {
+          if (!e.startsWith('custom:')) {
+            addStandardIfMatches(e, '');
+          }
+        }
+        for (final cat in defaultEmojiSet) {
+          for (final e in cat.emoji) {
+            addStandardIfMatches(e.emoji, e.name);
+          }
+        }
+
+        return _wrapDualModePanel(
+          style: surfaceStyle,
+          borderRadius: 20,
+          panel: Container(
+            key: const ValueKey('expanded_reactions_view'),
+            width: 284,
+            constraints: BoxConstraints(
+              maxHeight: math.min(maxHeight, 340.0),
+            ),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: surfaceStyle.overlayFill,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: surfaceStyle.hudBorder,
+                width: surfaceStyle.isGlass ? 0.6 : 0.5,
+              ),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    height: 44,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      children: [
+                        InkWell(
+                          onTap: () {
+                            HapticUtils.selection();
+                            setState(() => _showingExpandedReactions = false);
+                          },
+                          borderRadius: BorderRadius.circular(16),
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: iconoir.NavArrowLeft(
+                              width: 18,
+                              height: 18,
+                              color: theme.colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Container(
+                            height: 32,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.onSurface.withValues(alpha: 0.07),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              children: [
+                                iconoir.Search(
+                                  width: 15,
+                                  height: 15,
+                                  color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _reactionSearchController,
+                                    onChanged: (v) =>
+                                        setState(() => _reactionSearchQuery = v),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: theme.colorScheme.onSurface,
+                                    ),
+                                    decoration: InputDecoration(
+                                      hintText: 'Поиск реакций',
+                                      hintStyle: TextStyle(
+                                        fontSize: 13,
+                                        color: theme.colorScheme.onSurface
+                                            .withValues(alpha: 0.45),
                                       ),
-                                    )
-                                  : null,
-                              child: Center(
-                                child: EmojiUtils.appleEmoji(emoji, size: 24),
+                                      border: InputBorder.none,
+                                      enabledBorder: InputBorder.none,
+                                      focusedBorder: InputBorder.none,
+                                      filled: false,
+                                      fillColor: Colors.transparent,
+                                      isDense: true,
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: CustomScrollView(
+                      shrinkWrap: true,
+                      physics: const ClampingScrollPhysics(),
+                      slivers: [
+                        // All installed custom emoji packs 100% expanded
+                        for (final pack in installedEmojiPacks) ...[
+                          Builder(
+                            builder: (context) {
+                              final qLower = query.toLowerCase();
+                              final filtered = pack.items.where((i) {
+                                final keyStr = 'custom:${i.id}';
+                                if (settings != null &&
+                                    !settings.isReactionAllowed(keyStr)) {
+                                  return false;
+                                }
+                                return qLower.isEmpty ||
+                                    i.matchesLocalQuery(qLower);
+                              }).toList();
+                              if (filtered.isEmpty) {
+                                return const SliverToBoxAdapter(
+                                  child: SizedBox.shrink(),
+                                );
+                              }
+                              return SliverMainAxisGroup(
+                                slivers: [
+                                  SliverToBoxAdapter(
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                                      child: Text(
+                                        pack.title.toUpperCase(),
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: 0.4,
+                                          color: theme.colorScheme.onSurface
+                                              .withValues(alpha: 0.55),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  SliverPadding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                    sliver: SliverGrid(
+                                      gridDelegate:
+                                          const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 6,
+                                        mainAxisSpacing: 6,
+                                        crossAxisSpacing: 6,
+                                      ),
+                                      delegate: SliverChildBuilderDelegate(
+                                        (context, idx) {
+                                          final item = filtered[idx];
+                                          final keyStr = 'custom:${item.id}';
+                                          final isSelected =
+                                              widget.selectedEmojis.contains(keyStr);
+                                          return Builder(
+                                            builder: (itemCtx) => InkWell(
+                                              onTap: () => _selectReactionFromMenu(
+                                                itemCtx,
+                                                keyStr,
+                                                isSelected,
+                                              ),
+                                              borderRadius: BorderRadius.circular(10),
+                                              child: Container(
+                                                decoration: isSelected
+                                                    ? BoxDecoration(
+                                                        color: theme.colorScheme.primary
+                                                            .withValues(alpha: 0.18),
+                                                        borderRadius:
+                                                            BorderRadius.circular(10),
+                                                      )
+                                                    : null,
+                                                child: Center(
+                                                  child: StickerMediaView(
+                                                    fileUrl: item.fileUrl,
+                                                    thumbnailUrl: item.thumbnailUrl,
+                                                    stickerId: item.id,
+                                                    format: item.format,
+                                                    width: 26,
+                                                    height: 26,
+                                                    animate: true,
+                                                    isAdaptiveOverride:
+                                                        item.isAdaptiveTextColor,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                        childCount: filtered.length,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                        if (allStandardEmojis.isNotEmpty) ...[
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                              child: Text(
+                                'СТАНДАРТНЫЕ РЕАКЦИИ',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.4,
+                                  color: theme.colorScheme.onSurface
+                                      .withValues(alpha: 0.55),
+                                ),
                               ),
                             ),
-                          );
-                        },
-                        childCount: allStandardEmojis.length,
-                      ),
+                          ),
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                            sliver: SliverGrid(
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 6,
+                                mainAxisSpacing: 6,
+                                crossAxisSpacing: 6,
+                              ),
+                              delegate: SliverChildBuilderDelegate(
+                                (context, idx) {
+                                  final emoji = allStandardEmojis[idx];
+                                  final isSelected =
+                                      widget.selectedEmojis.contains(emoji);
+                                  return Builder(
+                                    builder: (itemCtx) => InkWell(
+                                      onTap: () => _selectReactionFromMenu(
+                                        itemCtx,
+                                        emoji,
+                                        isSelected,
+                                      ),
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Container(
+                                        decoration: isSelected
+                                            ? BoxDecoration(
+                                                color: theme.colorScheme.primary
+                                                    .withValues(alpha: 0.18),
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                              )
+                                            : null,
+                                        child: Center(
+                                          child: EmojiUtils.appleEmoji(emoji, size: 24),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                                childCount: allStandardEmojis.length,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ],
               ),
             ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildReactorsMenuItem(ThemeData theme, BuildContext navContext) {
+    final total = widget.messageReactions.values
+        .fold<int>(0, (acc, v) => acc + (v > 0 ? v : 0));
+    final seenUserIds = <String>{};
+    final uniqueUsers = <Map<String, dynamic>>[];
+    for (final list in widget.reactionUsers.values) {
+      for (final u in list) {
+        final key = u.userId.isNotEmpty ? u.userId : u.displayName;
+        if (seenUserIds.add(key)) {
+          uniqueUsers.add(u.toJson());
+        }
+      }
+    }
+    return InkWell(
+      onTap: () {
+        HapticUtils.selection();
+        _handleDismiss(() {
+          if (!navContext.mounted) return;
+          MessageReactionsRow.showReactorsSheet(
+            navContext,
+            reactions: widget.messageReactions,
+            reactionUsers: widget.reactionUsers,
+            customMeta: widget.reactionCustomMeta,
+            chatId: widget.message?.chatId,
+            messageId: widget.message?.id,
+            onUserTap: widget.onOpenReactionUser,
+          );
+        });
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            iconoir.Heart(
+              width: 18,
+              height: 18,
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.78),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Реакции · $total',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ),
+            if (uniqueUsers.isNotEmpty) ...[
+              const SizedBox(width: 6),
+              TheavAvatarStack(
+                users: uniqueUsers,
+                maxCount: 3,
+                size: 20.0,
+                gap: 1.5,
+              ),
+            ],
           ],
         ),
       ),
-    ),
     );
   }
 
@@ -1817,6 +2010,10 @@ class MessageContextMenuState extends State<MessageContextMenu>
                             const Divider(height: 1),
                           ] else if (_shouldShowReadStatus) ...[
                             _buildReadReceiptItem(theme),
+                            const Divider(height: 1),
+                          ],
+                          if (_shouldShowReactorsRow) ...[
+                            _buildReactorsMenuItem(theme, navContext),
                             const Divider(height: 1),
                           ],
                           if (widget.onReply != null)

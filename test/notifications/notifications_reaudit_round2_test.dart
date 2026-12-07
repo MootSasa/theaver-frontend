@@ -4,21 +4,24 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/models/call_models.dart';
 import 'package:theaver/models/community_models.dart';
+import 'package:theaver/screens/call/incoming_call_screen.dart';
 import 'package:theaver/services/call_state_provider.dart';
 import 'package:theaver/services/community_service.dart';
 import 'package:theaver/services/notification_settings_provider.dart';
+import 'package:theaver/services/notifications/message_notification_presenter.dart';
+import 'package:theaver/services/notifications/notification_payload.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/unread_count_provider.dart';
-import 'package:theaver/widgets/call/incoming_call_overlay.dart';
-import 'package:theaver/widgets/notifications/in_app_notification_banner.dart';
 
 class _FakeCallStateProvider extends CallStateProvider {
   CallSession? _mockIncoming;
+  bool _mockShowIncomingScreen = false;
   bool declinedCalled = false;
   bool? acceptedWithVideo;
 
-  void setMockIncoming(CallSession? call) {
+  void setMockIncoming(CallSession? call, {bool showFullScreen = false}) {
     _mockIncoming = call;
+    _mockShowIncomingScreen = call != null && showFullScreen;
     notifyListeners();
   }
 
@@ -26,12 +29,22 @@ class _FakeCallStateProvider extends CallStateProvider {
   bool get hasIncomingCall => _mockIncoming != null;
 
   @override
+  bool get showIncomingCallScreen => _mockShowIncomingScreen && hasIncomingCall;
+
+  @override
   CallSession? get incomingCall => _mockIncoming;
+
+  @override
+  void dismissIncomingCallScreen() {
+    _mockShowIncomingScreen = false;
+    notifyListeners();
+  }
 
   @override
   Future<void> declineIncomingCall() async {
     declinedCalled = true;
     _mockIncoming = null;
+    _mockShowIncomingScreen = false;
     notifyListeners();
   }
 
@@ -40,6 +53,7 @@ class _FakeCallStateProvider extends CallStateProvider {
     final prev = _mockIncoming;
     acceptedWithVideo = isVideo ?? prev?.isVideo ?? false;
     _mockIncoming = null;
+    _mockShowIncomingScreen = false;
     notifyListeners();
     return prev;
   }
@@ -51,7 +65,6 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     CommunityService.clearMemoryCache();
-    InAppNotificationBannerController.instance.dismiss();
   });
 
   group('Quiet Hours (DND) schedule & enforcement', () {
@@ -242,22 +255,22 @@ void main() {
     });
   });
 
-  group('IncomingCallOverlay & InAppNotificationBannerOverlay widgets', () {
-    testWidgets('IncomingCallOverlay shows Decline, Audio Accept, and Video Accept for video calls',
+  group('IncomingCallScreenHost widget', () {
+    testWidgets('hides in-app UI during OS ringing and opens full-screen screen only on open_call',
         (tester) async {
       final fakeCalls = _FakeCallStateProvider();
-      fakeCalls.setMockIncoming(
-        CallSession(
-          id: 'call-vid-1',
-          chatId: 'dm-42',
-          initiatorId: 'user-99',
-          title: 'Alice',
-          callType: 'video',
-          isVideo: true,
-          status: 'ringing',
-          startedAt: DateTime(2026, 12, 2, 12, 0),
-        ),
+      final sampleVideoCall = CallSession(
+        id: 'call-vid-1',
+        chatId: 'dm-42',
+        initiatorId: 'user-99',
+        title: 'Alice',
+        callType: 'video',
+        isVideo: true,
+        status: 'ringing',
+        startedAt: DateTime(2026, 12, 2, 12, 0),
       );
+      // Incoming call ringing via OS notification only: NO in-app card should appear.
+      fakeCalls.setMockIncoming(sampleVideoCall, showFullScreen: false);
       bool acceptedCallbackFired = false;
 
       await tester.pumpWidget(
@@ -268,7 +281,7 @@ void main() {
             builder: (context, child) => Stack(
               children: [
                 if (child != null) child,
-                IncomingCallOverlay(
+                IncomingCallScreenHost(
                   onCallAccepted: () => acceptedCallbackFired = true,
                 ),
               ],
@@ -278,107 +291,124 @@ void main() {
         ),
       );
 
+      expect(find.byType(IncomingCallScreen), findsNothing);
+      expect(find.byIcon(Icons.call_end_rounded), findsNothing);
+
+      // Opening from OS notification body (open_call) / lock screen shows full-screen IncomingCallScreen.
+      fakeCalls.setMockIncoming(sampleVideoCall, showFullScreen: true);
+      await tester.pump();
+
+      expect(find.byType(IncomingCallScreen), findsOneWidget);
       expect(find.byIcon(Icons.call_end_rounded), findsOneWidget);
       expect(find.byIcon(Icons.call_rounded), findsOneWidget);
       expect(find.byIcon(Icons.videocam_rounded), findsOneWidget);
 
-      // Long-pressing without any Overlay ancestor must NOT throw No Overlay widget found
+      // Collapse button dismisses full-screen view while keeping the call ringing.
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pump();
+      expect(find.byType(IncomingCallScreen), findsNothing);
+      expect(fakeCalls.hasIncomingCall, isTrue);
+
+      // Re-open and verify long-pressing Decline without an Overlay ancestor works cleanly.
+      fakeCalls.setMockIncoming(sampleVideoCall, showFullScreen: true);
+      await tester.pump();
       await tester.longPress(find.byIcon(Icons.call_end_rounded));
       await tester.pump();
       expect(fakeCalls.declinedCalled, isTrue);
+      expect(find.byType(IncomingCallScreen), findsNothing);
 
       // Re-show and verify Audio Accept passes isVideo: false
       fakeCalls.setMockIncoming(
-        CallSession(
-          id: 'call-vid-2',
-          chatId: 'dm-42',
-          initiatorId: 'user-99',
-          title: 'Alice',
-          callType: 'video',
-          isVideo: true,
-          status: 'ringing',
-          startedAt: DateTime(2026, 12, 2, 12, 0),
-        ),
+        sampleVideoCall.copyWith(id: 'call-vid-2'),
+        showFullScreen: true,
       );
       await tester.pump();
       await tester.tap(find.byIcon(Icons.call_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump();
       expect(fakeCalls.acceptedWithVideo, isFalse);
       expect(acceptedCallbackFired, isTrue);
 
       // Re-show and verify Video Accept passes isVideo: true
       acceptedCallbackFired = false;
       fakeCalls.setMockIncoming(
-        CallSession(
-          id: 'call-vid-3',
-          chatId: 'dm-42',
-          initiatorId: 'user-99',
-          title: 'Alice',
-          callType: 'video',
-          isVideo: true,
-          status: 'ringing',
-          startedAt: DateTime(2026, 12, 2, 12, 0),
-        ),
+        sampleVideoCall.copyWith(id: 'call-vid-3'),
+        showFullScreen: true,
       );
       await tester.pump();
       await tester.tap(find.byIcon(Icons.videocam_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump();
 
       expect(fakeCalls.acceptedWithVideo, isTrue);
       expect(acceptedCallbackFired, isTrue);
     });
+  });
 
-    testWidgets('InAppNotificationBannerOverlay renders, fires onTap, and dismisses by chatId',
-        (tester) async {
-      bool tapped = false;
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: Stack(
-              children: [
-                InAppNotificationBannerOverlay(),
-              ],
-            ),
-          ),
-        ),
+  group('Badge sync, DND alignment, and platform options', () {
+    test('GlobalNotificationSettings defaults DND end minute to 420 (07:00) matching backend', () {
+      final defaults = GlobalNotificationSettings();
+      expect(defaults.dndStartMinute, 1380);
+      expect(defaults.dndEndMinute, 420);
+      final parsed = GlobalNotificationSettings.fromJson(const {});
+      expect(parsed.dndEndMinute, 420);
+    });
+
+    test('UnreadCountProvider exposes hasLoadedInitialChats to guard cold-start badge wipes', () {
+      final provider = UnreadCountProvider();
+      expect(provider.hasLoadedInitialChats, isFalse);
+      provider.loadFromChats(const []);
+      expect(provider.hasLoadedInitialChats, isTrue);
+      provider.clearForAccountSwitch();
+      expect(provider.hasLoadedInitialChats, isFalse);
+    });
+
+    test('MessagePresentationOptions carries darwinSound for bundled iOS/macOS audio', () {
+      const opts = MessagePresentationOptions(
+        soundEnabled: true,
+        darwinSound: 'aurora.wav',
+      );
+      expect(opts.soundEnabled, isTrue);
+      expect(opts.darwinSound, 'aurora.wav');
+    });
+
+    test('GlobalNotificationSettings defaults popupEnabled to false (unified OS notifications)', () {
+      final defaults = GlobalNotificationSettings();
+      expect(defaults.popupEnabled, isFalse);
+      final parsed = GlobalNotificationSettings.fromJson(const {});
+      expect(parsed.popupEnabled, isFalse);
+      expect(defaults.foregroundNotifications, isTrue);
+    });
+
+    test('MessageNotificationPresenter separates Darwin IDs and thread identifiers per topic/reaction', () {
+      const m1 = ChatMessageNotification(
+        chatId: '42',
+        chatName: 'Team',
+        senderName: 'Alice',
+        text: 'One',
+        messageId: '101',
+        topicId: '5',
+      );
+      const m2 = ChatMessageNotification(
+        chatId: '42',
+        chatName: 'Team',
+        senderName: 'Bob',
+        text: 'Two',
+        messageId: '102',
+        topicId: '9',
+      );
+      const react = ChatMessageNotification(
+        chatId: '42',
+        chatName: 'Team',
+        senderName: 'Alice',
+        text: 'Reacted ❤️',
+        messageId: 'react_101',
+        isReaction: true,
+        notificationType: 'reaction',
       );
 
-      InAppNotificationBannerController.instance.show(
-        InAppBannerItem(
-          id: 'b1',
-          chatId: 'chat-7',
-          title: 'Bob',
-          body: 'Are you free?',
-          onTap: () => tapped = true,
-        ),
-        duration: const Duration(seconds: 30),
-      );
-      await tester.pump();
-
-      expect(find.text('Bob'), findsOneWidget);
-      expect(find.text('Are you free?'), findsOneWidget);
-
-      await tester.tap(find.text('Are you free?'));
-      await tester.pump();
-      expect(tapped, isTrue);
-      expect(find.text('Bob'), findsNothing);
-
-      // Re-show and verify dismissForChat clears it
-      InAppNotificationBannerController.instance.show(
-        const InAppBannerItem(
-          id: 'b2',
-          chatId: 'chat-8',
-          title: 'Carol',
-          body: 'Ping',
-        ),
-        duration: const Duration(seconds: 30),
-      );
-      await tester.pump();
-      expect(find.text('Carol'), findsOneWidget);
-
-      InAppNotificationBannerController.instance.dismissForChat('chat-8');
-      await tester.pump();
-      expect(find.text('Carol'), findsNothing);
+      expect(MessageNotificationPresenter.idForMessage(m1), isNot(MessageNotificationPresenter.idForMessage(m2)));
+      expect(MessageNotificationPresenter.threadIdFor(m1), 'chat_42_t_5');
+      expect(MessageNotificationPresenter.threadIdFor(m2), 'chat_42_t_9');
+      expect(MessageNotificationPresenter.threadIdFor(react), 'chat_42_react');
     });
   });
 }

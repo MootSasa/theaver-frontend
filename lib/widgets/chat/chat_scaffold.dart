@@ -8,6 +8,7 @@ import '../../services/liquid_glass_provider.dart';
 import '../../services/wallpaper_provider.dart';
 import '../../utils/blur_utils.dart';
 import '../../utils/swipe_back_route.dart';
+import '../design_system/theav_status_bar_blur.dart';
 import '../theme/baked_chat_wallpaper.dart';
 import '../theme/motion_wallpaper_wrapper.dart';
 import '../tiling/tile_viewport_scope.dart';
@@ -59,7 +60,6 @@ class ChatScaffold extends StatelessWidget {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final bool isKeyboardVisible = bottomInset > 0;
     final defaultCanPop = canPop ?? !isKeyboardVisible;
-    final glassProvider = LiquidGlassProvider.maybeOf(context);
 
     final Widget stackContent = Stack(
       fit: StackFit.expand,
@@ -82,7 +82,16 @@ class ChatScaffold extends StatelessWidget {
         ),
 
         // 3. Top scroll edge / status bar blur
-        _buildTopScrollEdge(context, glassProvider),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: TheavStatusBarBlur(
+            enabled: enableStatusBarBlur,
+            requireGlass: true,
+            useSharedBatch: true,
+          ),
+        ),
 
         // 4. Floating AppBar layer
         if (appBar != null)
@@ -128,36 +137,6 @@ class ChatScaffold extends StatelessWidget {
               backgroundColor ?? Theme.of(context).scaffoldBackgroundColor,
           body: groupedStack,
         ),
-      ),
-    );
-  }
-
-  Widget _buildTopScrollEdge(BuildContext context, LiquidGlassProvider? glassProvider) {
-    if (!enableStatusBarBlur || TileViewportScope.hasTopNeighborOf(context)) {
-      return const SizedBox.shrink();
-    }
-
-    final isGlass = glassProvider?.enabled ?? false;
-    if (!isGlass || !BlurUtils.shouldBlurMaterialHud(context)) {
-      return const SizedBox.shrink();
-    }
-
-    final statusBarHeight = MediaQuery.paddingOf(context).top;
-    // On PC / desktop / web, statusBarHeight is 0, so do not apply blur at all
-    if (statusBarHeight <= 0) return const SizedBox.shrink();
-
-    final double rawBlur = glassProvider?.blur ?? 8.0;
-    if (rawBlur <= 0.0) return const SizedBox.shrink();
-    final double effectiveBlur = math.max(rawBlur, 8.0);
-    return Positioned(
-      top: 0,
-      left: 0,
-      right: 0,
-      height: statusBarHeight,
-      child: ProgressiveEdgeBlur(
-        edge: BlurEdge.top,
-        sigma: effectiveBlur,
-        tintColor: Colors.transparent,
       ),
     );
   }

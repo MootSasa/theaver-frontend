@@ -4,6 +4,26 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+/// Smooth Telegram-style blur-to-sharp [ImageFrameBuilder] for [Image.file] and
+/// [Image.memory]. Displays frame 0 immediately when [wasSynchronouslyLoaded]
+/// (zero flicker while scrolling cached media), and otherwise crossfades in over
+/// 180ms once the first decoded frame is ready while keeping the underlying
+/// [BlurredMediaPlaceholder] visible with zero black flash.
+Widget theavMediaFadeInFrameBuilder(
+  BuildContext context,
+  Widget child,
+  int? frame,
+  bool wasSynchronouslyLoaded,
+) {
+  if (wasSynchronouslyLoaded) return child;
+  return AnimatedOpacity(
+    opacity: frame != null ? 1.0 : 0.0,
+    duration: const Duration(milliseconds: 180),
+    curve: Curves.easeOut,
+    child: child,
+  );
+}
+
 /// Renders a high-performance blurred preview placeholder for photos/videos
 /// using the micro-thumbnail or a subtle fallback background.
 ///
@@ -35,12 +55,13 @@ class BlurredMediaPlaceholder extends StatefulWidget {
 class _BlurredMediaPlaceholderState extends State<BlurredMediaPlaceholder> {
   static const int _kBakedSizePx = 160;
   static const int _kMaxCacheEntries = 64;
-  static final Map<int, ui.Image> _bakedThumbCache = <int, ui.Image>{};
-  static final Map<int, Future<ui.Image?>> _pendingBakes =
-      <int, Future<ui.Image?>>{};
+  static final Map<String, ui.Image> _bakedThumbCache = <String, ui.Image>{};
+  static final Map<String, Future<ui.Image?>> _pendingBakes =
+      <String, Future<ui.Image?>>{};
 
   ui.Image? _bakedImage;
-  int? _currentCacheKey;
+  String? _currentCacheKey;
+  bool _isBaking = false;
 
   @override
   void initState() {
@@ -58,22 +79,25 @@ class _BlurredMediaPlaceholderState extends State<BlurredMediaPlaceholder> {
   }
 
   void _resolveBakedThumb() {
-    final rawThumb = widget.thumbBase64;
+    final rawThumb = widget.thumbBase64?.trim();
     if (rawThumb == null || rawThumb.isEmpty) {
       _bakedImage = null;
       _currentCacheKey = null;
+      _isBaking = false;
       return;
     }
 
-    final int key = Object.hash(rawThumb, widget.blurSigma.round());
+    final String key = '$rawThumb|${widget.blurSigma.round()}';
     _currentCacheKey = key;
 
     final ui.Image? cached = _bakedThumbCache[key];
     if (cached != null) {
       _bakedImage = cached;
+      _isBaking = false;
       return;
     }
 
+    _isBaking = true;
     final Future<ui.Image?> future = _pendingBakes[key] ??= _bakeThumb(
       rawThumb: rawThumb,
       blurSigma: widget.blurSigma,
@@ -88,9 +112,10 @@ class _BlurredMediaPlaceholderState extends State<BlurredMediaPlaceholder> {
         }
         _bakedThumbCache[key] = img;
       }
-      if (mounted && _currentCacheKey == key && img != null) {
+      if (mounted && _currentCacheKey == key) {
         setState(() {
           _bakedImage = img;
+          _isBaking = false;
         });
       }
     });
@@ -113,16 +138,25 @@ class _BlurredMediaPlaceholderState extends State<BlurredMediaPlaceholder> {
       final ui.FrameInfo frame = await codec.getNextFrame();
       final ui.Image srcImg = frame.image;
 
+      // Preserve the source thumbnail's natural aspect ratio (longest edge = 160px)
+      // instead of cropping portrait/landscape thumbs into a 160x160 square.
+      final int srcW = srcImg.width > 0 ? srcImg.width : _kBakedSizePx;
+      final int srcH = srcImg.height > 0 ? srcImg.height : _kBakedSizePx;
+      final double maxSide = _kBakedSizePx.toDouble();
+      final double scale = maxSide / (srcW >= srcH ? srcW : srcH);
+      final int outW = (srcW * scale).round().clamp(32, _kBakedSizePx);
+      final int outH = (srcH * scale).round().clamp(32, _kBakedSizePx);
+
       final ui.PictureRecorder recorder = ui.PictureRecorder();
       final Canvas canvas = Canvas(recorder);
-      final double size = _kBakedSizePx.toDouble();
-      final Rect rect = Rect.fromLTWH(0, 0, size, size);
+      final Rect rect = Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble());
 
       // 1. Dark neutral base
       canvas.drawRect(rect, Paint()..color = const Color(0xFF181818));
 
-      // 2. Overscaled blurred micro-thumbnail in 160x160 space
-      final double scaledSigma = (blurSigma * 0.625).clamp(4.0, 20.0);
+      // 2. Telegram-style readable Gaussian blur (preserves silhouettes & colors
+      // instead of over-blurring micro-thumbnails into an unrecognizable smudge).
+      final double scaledSigma = (blurSigma * 0.36).clamp(3.0, 9.5);
       canvas.saveLayer(
         rect,
         Paint()
@@ -134,8 +168,8 @@ class _BlurredMediaPlaceholderState extends State<BlurredMediaPlaceholder> {
       );
       final Rect overscaledRect = Rect.fromCenter(
         center: rect.center,
-        width: size * 1.22,
-        height: size * 1.22,
+        width: rect.width * 1.12,
+        height: rect.height * 1.12,
       );
       paintImage(
         canvas: canvas,
@@ -153,7 +187,7 @@ class _BlurredMediaPlaceholderState extends State<BlurredMediaPlaceholder> {
       );
 
       final ui.Picture picture = recorder.endRecording();
-      final ui.Image baked = await picture.toImage(_kBakedSizePx, _kBakedSizePx);
+      final ui.Image baked = await picture.toImage(outW, outH);
       picture.dispose();
       srcImg.dispose();
       return baked;
@@ -174,6 +208,10 @@ class _BlurredMediaPlaceholderState extends State<BlurredMediaPlaceholder> {
         height: double.infinity,
         filterQuality: FilterQuality.medium,
       );
+    } else if (_isBaking) {
+      // Avoid flashing the broken/empty image icon while the micro-thumbnail is
+      // actively baking on the first frame.
+      content = const ColoredBox(color: Color(0xFF181818));
     } else {
       content = const ColoredBox(
         color: Color(0xFF181818),

@@ -5,9 +5,10 @@ import '../../l10n/app_localizations.dart';
 import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/glass_toast_service.dart';
+import '../../services/presence_store.dart';
 import '../../services/tiling_layout_controller.dart';
-import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
+import '../../utils/presence_formatter.dart';
 import '../../utils/swipe_back_route.dart';
 import '../../widgets/common/peer_badges_widget.dart';
 import '../../widgets/design_system/theav_design_system.dart';
@@ -38,10 +39,15 @@ class _ContactsScreenState extends State<ContactsScreen> {
     _contacts = ContactsService.getSavedContacts();
     _isLoading = _contacts.isEmpty;
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
+    PresenceStore.instance.addListener(_onPresenceChanged);
     _searchController.addListener(() {
       if (mounted) setState(() => _query = _searchController.text.trim());
     });
     _loadContacts(forceRefresh: true);
+  }
+
+  void _onPresenceChanged() {
+    if (mounted) setState(() {});
   }
 
   void _onContactsRevisionChanged() {
@@ -55,6 +61,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
   @override
   void dispose() {
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
+    PresenceStore.instance.removeListener(_onPresenceChanged);
     _searchController.dispose();
     super.dispose();
   }
@@ -302,11 +309,19 @@ class _ContactsScreenState extends State<ContactsScreen> {
   }
 
   String _subtitleFor(ContactItem c) {
-    final status = c.isOnline
-        ? 'в сети'
-        : (c.lastSeen != null
-            ? DateTimeUtils.formatLastSeen(c.lastSeen!, context)
-            : 'не в сети');
+    final live = PresenceStore.instance.get(c.contactUserId);
+    final isOnline = PresenceStore.instance.isEffectivelyOnline(
+      c.contactUserId,
+      fallback: c.isOnline,
+    );
+    final status = PresenceFormatter.format(
+      context,
+      isOnline: isOnline,
+      lastSeen: live?.lastSeenUtc ?? c.lastSeen,
+      lastSeenStatus: live?.lastSeenStatus ??
+          (c.lastSeenStatus.isNotEmpty ? c.lastSeenStatus : null),
+      isBot: c.isBot || (live?.isBot ?? false),
+    );
     if (c.isMutual) return '$status • взаимный контакт';
     return status;
   }
@@ -412,6 +427,8 @@ class _ContactsScreenState extends State<ContactsScreen> {
                           name: contact.effectiveName,
                           radius: 21,
                           isOnline: contact.isOnline,
+                          watchPresence: !contact.isBot,
+                          resolveContactOverride: !contact.isBot,
                         ),
                         titleWidget: Row(
                           children: [

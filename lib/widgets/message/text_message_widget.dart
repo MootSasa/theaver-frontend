@@ -1148,12 +1148,23 @@ class _DirectEntityMessageRendererState
       final effectivePreset = widget.nameColorPreset ??
           profileTheme?.currentNameColorPreset ??
           NameColorPresets.red;
-      final cardBgColor =
-          effectivePreset.getOpaqueCardBackgroundColor(widget.isDark);
+      final palette = Theme.of(context).extension<TheavThemeExtension>()?.palette;
+      final Color bubbleSurface = widget.isMe
+          ? (palette?.chatBubbleOutgoing ??
+              (widget.isDark
+                  ? const Color(0xFF2B5278)
+                  : const Color(0xFFE3F2FD)))
+          : (palette?.chatBubbleIncoming ??
+              (widget.isDark ? const Color(0xFF1F232A) : Colors.white));
+      final bool effectiveDarkSurface = bubbleSurface.computeLuminance() < 0.42;
+      final effectiveSurface = effectivePreset.resolveEffectiveCardSurface(
+        isDark: effectiveDarkSurface,
+        bubbleSurface: bubbleSurface,
+      );
       final readableQuoteTextColor =
-          NameColorPreset.resolveReadableTextColor(cardBgColor);
+          NameColorPreset.resolveReadableTextColor(effectiveSurface);
       final readableQuoteLinkColor = NameColorPreset.resolveReadableAccentColor(
-        cardBgColor,
+        effectiveSurface,
         widget.linkColor,
       );
 

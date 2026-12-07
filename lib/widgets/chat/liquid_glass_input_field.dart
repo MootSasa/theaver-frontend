@@ -10,6 +10,7 @@ import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../l10n/app_localizations.dart';
+import '../../models/name_color_preset.dart';
 import '../../models/theav_theme.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/profile_theme_provider.dart';
@@ -988,9 +989,21 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
 
     final profileTheme = context.watch<ProfileThemeProvider?>();
     final userPreset = profileTheme?.currentNameColorPreset;
-    final quoteAccentColor = userPreset?.primaryColor ?? _kMintAccent;
-    final quoteCardColor = userPreset?.getOpaqueCardBackgroundColor(isDark) ??
-        (isDark ? const Color(0x22FFFFFF) : const Color(0x15000000));
+    final inputSurface = themeExt?.palette.chatInputBackground ??
+        (isDark ? const Color(0xFF1C1F26) : Colors.white);
+    final bool inputIsDark = inputSurface.computeLuminance() < 0.42;
+    final quoteCardColor =
+        userPreset?.getReplyCardBackgroundColor(isDark: inputIsDark) ??
+            (inputIsDark ? const Color(0x22FFFFFF) : const Color(0x15000000));
+    final quoteAccentColor = userPreset != null
+        ? NameColorPreset.resolveReadableAccentColor(
+            userPreset.resolveEffectiveCardSurface(
+              isDark: inputIsDark,
+              bubbleSurface: inputSurface,
+            ),
+            userPreset.primaryColor,
+          )
+        : _kMintAccent;
 
     return Theme(
       data: theme.copyWith(

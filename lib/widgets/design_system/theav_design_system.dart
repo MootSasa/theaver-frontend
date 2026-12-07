@@ -9,11 +9,16 @@ import '../../utils/blur_utils.dart';
 
 export '../../models/theav_theme.dart' show TheavContextExtension, TheavPalette;
 export '../../services/liquid_glass_provider.dart' show GlassMode;
+export 'package:theav_skeleton/theav_skeleton.dart';
+export 'theav_context_menu.dart';
 export 'theav_controls.dart';
 export 'theav_floating_pill_button.dart';
 export 'theav_inset_group.dart';
 export 'theav_morph_menu.dart';
 export 'theav_overlays.dart';
+export 'theav_scroll_behavior.dart';
+export 'theav_skeleton_adapter.dart';
+export 'theav_status_bar_blur.dart';
 
 /// Forces a subtree (and modals opened from it when propagated) to render with
 /// clean matte surfaces without [LiquidGlassLens] or [BackdropFilter] shaders.

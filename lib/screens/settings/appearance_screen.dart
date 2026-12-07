@@ -1,17 +1,14 @@
-import 'dart:io';
+import 'dart:async';
 
-import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/app_icon_variant.dart';
 import '../../models/theav_theme.dart';
 import '../../services/app_icon_service.dart';
+import '../../services/glass_toast_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/theav_theme_service.dart';
 import '../../services/wallpaper_provider.dart';
@@ -24,250 +21,247 @@ import '../../widgets/settings/os_standard_app_icons.dart' show SquircleBorder;
 import '../../widgets/settings/settings_floating_header.dart';
 import '../../widgets/theme/real_app_appearance_preview.dart';
 import '../../widgets/theme/theme_carousel_strip.dart';
-import '../../widgets/theme/theme_preview_sheet.dart';
-import 'advanced_theme_colors_screen.dart';
 import 'app_icon_screen.dart';
+import 'appearance_advanced_screen.dart';
 import 'theme_editor_screen.dart';
 import 'wallpaper_screen.dart';
 
-/// Visual appearance hub: live interactive interface preview, app icon picker,
-/// themes carousel (including icon-adaptive sync), theme editor/.theavtheme
-/// import-export, dark/light/schedule mode, Liquid Glass, and chat visuals.
-class AppearanceScreen extends StatelessWidget {
+/// Concise visual appearance hub:
+/// - Real 1-to-1 interactive preview ([RealAppAppearancePreview]) driven by
+///   lightweight [ValueNotifier]s during slider drags (zero full-screen rebuilds
+///   and zero per-tick disk/cloud I/O)
+/// - Themes carousel (with long-press management for custom themes)
+/// - Light / Dark / System mode + schedule
+/// - Chat wallpaper & App Icon entry
+/// - Message font size & bubble corner radius sliders
+/// - Single compact Liquid Glass selector (`Off | Lite | Full`)
+/// - Entry to [AppearanceAdvancedScreen] for power-user colors, theme creation,
+///   import/export, and optical Liquid Glass fine-tuning.
+class AppearanceScreen extends StatefulWidget {
   const AppearanceScreen({super.key});
 
-  Future<void> _importTheme(BuildContext context) async {
-    final l10n = context.l10n;
-    try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.any,
-        withData: kIsWeb,
-      );
+  @override
+  State<AppearanceScreen> createState() => _AppearanceScreenState();
+}
 
-      if (result == null || result.files.isEmpty) {
-        return;
+class _AppearanceScreenState extends State<AppearanceScreen> {
+  final ValueNotifier<double> _draftBubbleRadius = ValueNotifier<double>(16.0);
+  final ValueNotifier<double> _draftFontSize = ValueNotifier<double>(16.0);
+
+  ThemeProvider? _themeProvider;
+  bool _isDark = false;
+  bool _isDraggingBubbleRadius = false;
+  bool _isDraggingFontSize = false;
+  bool _hasPendingBubbleCommit = false;
+  bool _hasPendingFontCommit = false;
+  Timer? _bubbleCommitTimer;
+  Timer? _fontCommitTimer;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _isDark = Theme.of(context).brightness == Brightness.dark;
+    final tp = Provider.of<ThemeProvider>(context, listen: false);
+    if (!identical(_themeProvider, tp)) {
+      _themeProvider?.removeListener(_syncDraftsFromProvider);
+      _themeProvider = tp;
+      _themeProvider!.addListener(_syncDraftsFromProvider);
+    }
+    _syncDraftsFromProvider();
+  }
+
+  @override
+  void dispose() {
+    _bubbleCommitTimer?.cancel();
+    _fontCommitTimer?.cancel();
+    if (_hasPendingBubbleCommit) {
+      _commitBubbleRadius(_draftBubbleRadius.value);
+    }
+    if (_hasPendingFontCommit) {
+      _commitFontSize(_draftFontSize.value);
+    }
+    _themeProvider?.removeListener(_syncDraftsFromProvider);
+    _draftBubbleRadius.dispose();
+    _draftFontSize.dispose();
+    super.dispose();
+  }
+
+  void _syncDraftsFromProvider() {
+    final tp = _themeProvider;
+    if (tp == null) return;
+    final activeTheme = _isDark ? tp.activeDarkTheme : tp.activeLightTheme;
+    if (!_isDraggingBubbleRadius && !_hasPendingBubbleCommit) {
+      final radius = activeTheme.bubbleRadius.clamp(0.0, 24.0).toDouble();
+      if ((_draftBubbleRadius.value - radius).abs() >= 0.01) {
+        _draftBubbleRadius.value = radius;
       }
-
-      final pickedFile = result.files.single;
-      final pickedFileName = pickedFile.name;
-      if (!pickedFileName.toLowerCase().endsWith('.theavtheme')) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(l10n.translate('theme_select_theavtheme'))),
-          );
-        }
-        return;
-      }
-
-      final Uint8List bytes;
-      if (kIsWeb) {
-        final pickedBytes = pickedFile.bytes;
-        if (pickedBytes == null) {
-          return;
-        }
-        bytes = pickedBytes;
-      } else {
-        if (pickedFile.path == null) {
-          return;
-        }
-        bytes = await File(pickedFile.path!).readAsBytes();
-      }
-
-      final defaultName = pickedFileName.toLowerCase().endsWith('.theavtheme')
-          ? pickedFileName.substring(
-              0,
-              pickedFileName.length - '.theavtheme'.length,
-            )
-          : pickedFileName;
-      final imported = await TheavThemeService().importThemePackage(
-        bytes,
-        defaultName: defaultName,
-      );
-
-      if (context.mounted) {
-        ThemePreviewSheet.show(
-          context,
-          theme: imported,
-          onApply: () async {
-            await context.read<ThemeProvider>().setActiveTheme(imported);
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(l10n.translate('theme_import_success'))),
-              );
-            }
-          },
-          onSaveToCloud: () async {
-            await TheavThemeService().saveTheme(imported, saveToCloud: true);
-            if (context.mounted) {
-              await context.read<ThemeProvider>().setActiveTheme(imported);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(l10n.translate('theme_saved_in_cloud')),
-                  ),
-                );
-              }
-            }
-          },
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              l10n.translate('theme_import_error').replaceAll(
-                    '{error}',
-                    e.toString(),
-                  ),
-            ),
-          ),
-        );
+    }
+    if (!_isDraggingFontSize && !_hasPendingFontCommit) {
+      final fontSize = tp.messageFontSize.clamp(12.0, 24.0).toDouble();
+      if ((_draftFontSize.value - fontSize).abs() >= 0.01) {
+        _draftFontSize.value = fontSize;
       }
     }
   }
 
-  Future<void> _exportTheme(
-    BuildContext context,
-    TheavTheme themeToExport,
-  ) async {
-    final l10n = context.l10n;
-    final shareText = context.trOr(
-      'theme_share_file_text',
-      'Тема Theaver: {name}',
-      {'name': themeToExport.name},
+  void _onBubbleRadiusChanged(double val) {
+    final snapped = val.roundToDouble().clamp(0.0, 24.0);
+    _isDraggingBubbleRadius = true;
+    _hasPendingBubbleCommit = true;
+    if ((_draftBubbleRadius.value - snapped).abs() >= 0.01) {
+      _draftBubbleRadius.value = snapped;
+    }
+    _bubbleCommitTimer?.cancel();
+    _bubbleCommitTimer = Timer(const Duration(milliseconds: 260), () {
+      _isDraggingBubbleRadius = false;
+      _commitBubbleRadius(_draftBubbleRadius.value);
+    });
+  }
+
+  void _onBubbleRadiusChangeEnd(double val) {
+    _bubbleCommitTimer?.cancel();
+    final snapped = val.roundToDouble().clamp(0.0, 24.0);
+    _draftBubbleRadius.value = snapped;
+    _isDraggingBubbleRadius = false;
+    _commitBubbleRadius(snapped);
+  }
+
+  void _commitBubbleRadius(double val) {
+    _hasPendingBubbleCommit = false;
+    final tp = _themeProvider;
+    if (tp == null) return;
+    final activeTheme = _isDark ? tp.activeDarkTheme : tp.activeLightTheme;
+    if ((activeTheme.bubbleRadius - val).abs() < 0.01) return;
+    final updated = activeTheme.copyWith(bubbleRadius: val);
+    tp.setActiveTheme(
+      updated,
+      preserveSystemMode: true,
     );
-    try {
-      final bytes = await TheavThemeService().exportThemePackage(themeToExport);
-      final cleanName = TheavThemeService.sanitizeFileName(themeToExport.name);
-      final XFile exportFile;
-      if (kIsWeb) {
-        exportFile = XFile.fromData(
-          Uint8List.fromList(bytes),
-          name: '$cleanName.theavtheme',
-          mimeType: 'application/octet-stream',
-        );
-      } else {
-        final tempDir = await getTemporaryDirectory();
-        final file = File('${tempDir.path}/$cleanName.theavtheme');
-        await file.writeAsBytes(bytes);
-        exportFile = XFile(file.path, name: '$cleanName.theavtheme');
-      }
+    TheavThemeService().saveTheme(
+      updated,
+      saveToCloud: !activeTheme.isBuiltIn || activeTheme.isCloudSaved,
+    );
+  }
 
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [exportFile],
-          text: shareText,
-        ),
-      );
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              l10n.translate('theme_export_error').replaceAll(
-                    '{error}',
-                    e.toString(),
-                  ),
-            ),
-          ),
-        );
-      }
+  void _onFontSizeChanged(double val) {
+    final snapped = val.roundToDouble().clamp(12.0, 24.0);
+    _isDraggingFontSize = true;
+    _hasPendingFontCommit = true;
+    if ((_draftFontSize.value - snapped).abs() >= 0.01) {
+      _draftFontSize.value = snapped;
     }
+    _fontCommitTimer?.cancel();
+    _fontCommitTimer = Timer(const Duration(milliseconds: 260), () {
+      _isDraggingFontSize = false;
+      _commitFontSize(_draftFontSize.value);
+    });
   }
 
-  Future<void> _exportActiveTheme(BuildContext context) async {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final themeProvider = context.read<ThemeProvider>();
-    final activeTheme =
-        isDark ? themeProvider.activeDarkTheme : themeProvider.activeLightTheme;
-    await _exportTheme(context, activeTheme);
+  void _onFontSizeChangeEnd(double val) {
+    _fontCommitTimer?.cancel();
+    final snapped = val.roundToDouble().clamp(12.0, 24.0);
+    _draftFontSize.value = snapped;
+    _isDraggingFontSize = false;
+    _commitFontSize(snapped);
   }
 
-  void _showThemeOptionsModal(BuildContext context, TheavTheme t) {
+  void _commitFontSize(double val) {
+    _hasPendingFontCommit = false;
+    final tp = _themeProvider;
+    if (tp == null) return;
+    if ((tp.messageFontSize - val).abs() < 0.01) return;
+    tp.setMessageFontSize(val, persist: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = context.l10n;
-    showTheavModalSheet<void>(
-      context: context,
-      title: t.name,
-      padding: const EdgeInsets.fromLTRB(0, 8, 0, 12),
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
+    final palette = context.theav;
+    final hasGlassProvider =
+        LiquidGlassProvider.maybeOf(context, listen: false) != null;
+
+    return SettingsFloatingScaffold(
+      title: l10n.trOr('settings_appearance', 'Оформление'),
+      body: ListView(
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
+        padding: EdgeInsets.only(
+          top: SettingsFloatingHeader.topClearanceOf(context) + 8,
+          bottom: 36,
+        ),
         children: [
-          ListTile(
-            leading: const iconoir.EditPencil(width: 22, height: 22),
-            title: Text(l10n.translate('theme_edit')),
-            onTap: () {
-              Navigator.pop(ctx);
-              Navigator.push(
-                context,
-                SwipeBackPageRoute(
-                  builder: (_) => ThemeEditorScreen(themeToEdit: t),
-                ),
-              );
-            },
-          ),
-          ListTile(
-            leading: const iconoir.ShareAndroid(width: 22, height: 22),
-            title: Text(l10n.translate('theme_export')),
-            onTap: () {
-              Navigator.pop(ctx);
-              _exportTheme(context, t);
-            },
-          ),
-          ListTile(
-            leading: iconoir.Trash(
-              width: 22,
-              height: 22,
-              color: t.palette.error,
+          // 1. Live Interactive UI Preview ([Dialog | Main Screen])
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: RealAppAppearancePreview(
+              height: 312,
+              bubbleRadiusListenable: _draftBubbleRadius,
+              messageFontSizeListenable: _draftFontSize,
             ),
-            title: Text(
-              l10n.translate('theme_delete'),
-              style: TextStyle(
-                color: t.palette.error,
-                fontWeight: FontWeight.w600,
+          ),
+
+          // 2. Themes Carousel
+          const _ThemeCarouselSection(),
+
+          const SizedBox(height: 6),
+
+          // 3. Light / Dark / System Mode + Dark Schedule
+          const _ThemeModeAndScheduleSection(),
+
+          // 4. Chat Wallpaper & App Icon
+          const _ChatsAndIconSection(),
+
+          // 5. Message Font Size & Bubble Corner Radius
+          _TextAndBubblesSection(
+            fontSizeListenable: _draftFontSize,
+            bubbleRadiusListenable: _draftBubbleRadius,
+            onFontSizeChanged: _onFontSizeChanged,
+            onFontSizeChangeEnd: _onFontSizeChangeEnd,
+            onBubbleRadiusChanged: _onBubbleRadiusChanged,
+            onBubbleRadiusChangeEnd: _onBubbleRadiusChangeEnd,
+          ),
+
+          // 6. Compact Liquid Glass Mode selector (Off | Lite | Full)
+          if (hasGlassProvider) const _LiquidGlassSection(),
+
+          // 7. Advanced Appearance Settings entry
+          TheavInsetGroup(
+            children: [
+              TheavListRow(
+                key: const ValueKey<String>('appearance_advanced_entry_tile'),
+                leading: iconoir.Settings(
+                  width: 22,
+                  height: 22,
+                  color: palette.primary,
+                ),
+                title: l10n.trOr(
+                  'appearance_advanced_title',
+                  'Расширенные настройки',
+                ),
+                subtitle: l10n.trOr(
+                  'appearance_advanced_subtitle',
+                  'Цвета, создание и импорт тем, тонкая настройка стекла',
+                ),
+                showChevron: true,
+                onTap: () {
+                  HapticUtils.tap();
+                  Navigator.push(
+                    context,
+                    SwipeBackPageRoute<void>(
+                      builder: (_) => const AppearanceAdvancedScreen(),
+                    ),
+                  );
+                },
               ),
-            ),
-            onTap: () async {
-              Navigator.pop(ctx);
-              final confirm = await showDialog<bool>(
-                context: context,
-                builder: (dCtx) => AlertDialog(
-                  title: Text(l10n.translate('theme_delete')),
-                  content: Text(l10n.translate('theme_delete_confirm')),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(dCtx, false),
-                      child: Text(l10n.translate('cancel')),
-                    ),
-                    TextButton(
-                      onPressed: () => Navigator.pop(dCtx, true),
-                      child: Text(
-                        l10n.translate('common_delete'),
-                        style: TextStyle(color: t.palette.error),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-              if (confirm == true) {
-                await TheavThemeService().deleteTheme(t.id);
-              }
-            },
+            ],
           ),
         ],
       ),
     );
   }
+}
 
-  LiquidGlassProvider? _maybeGlassProvider(BuildContext context) {
-    try {
-      return Provider.of<LiquidGlassProvider?>(context);
-    } on ProviderNotFoundException {
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
+class _ThemeCarouselSection extends StatelessWidget {
+  const _ThemeCarouselSection();
 
   WallpaperProvider? _maybeWallpaperProvider(BuildContext context) {
     try {
@@ -279,92 +273,116 @@ class AppearanceScreen extends StatelessWidget {
     }
   }
 
+  void _showThemeOptionsModal(BuildContext context, TheavTheme t) {
+    final l10n = context.l10n;
+    final palette = context.theav;
+    showTheavModalSheet<void>(
+      context: context,
+      title: t.name,
+      padding: const EdgeInsets.fromLTRB(0, 8, 0, 12),
+      builder: (ctx) => TheavInsetGroup(
+        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        children: [
+          TheavListRow(
+            leading: iconoir.EditPencil(
+              width: 20,
+              height: 20,
+              color: palette.primary,
+            ),
+            title: l10n.translate('theme_edit'),
+            onTap: () {
+              Navigator.pop(ctx);
+              Navigator.push(
+                context,
+                SwipeBackPageRoute<void>(
+                  builder: (_) => ThemeEditorScreen(themeToEdit: t),
+                ),
+              );
+            },
+          ),
+          TheavListRow(
+            leading: iconoir.ShareAndroid(
+              width: 20,
+              height: 20,
+              color: palette.primary,
+            ),
+            title: l10n.translate('theme_export'),
+            onTap: () {
+              Navigator.pop(ctx);
+              AppearanceAdvancedScreen.exportTheme(context, t);
+            },
+          ),
+          TheavListRow(
+            leading: iconoir.Trash(
+              width: 20,
+              height: 20,
+              color: palette.error,
+            ),
+            title: l10n.translate('theme_delete'),
+            isDestructive: true,
+            onTap: () async {
+              Navigator.pop(ctx);
+              final confirm = await showTheavDialog<bool>(
+                    context: context,
+                    title: l10n.translate('theme_delete'),
+                    message: l10n.translate('theme_delete_confirm'),
+                    actions: [
+                      TheavDialogAction<bool>(
+                        label: l10n.translate('cancel'),
+                        result: false,
+                      ),
+                      TheavDialogAction<bool>(
+                        label: l10n.translate('common_delete'),
+                        result: true,
+                        isDestructive: true,
+                      ),
+                    ],
+                  ) ??
+                  false;
+              if (confirm) {
+                await TheavThemeService().deleteTheme(t.id);
+                if (context.mounted) {
+                  GlassToastService().show(
+                    context,
+                    l10n.translate('theme_delete'),
+                    icon: Icons.check_rounded,
+                  );
+                }
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final themeProvider = context.watch<ThemeProvider>();
-    final iconSvc = AppIconService.of(context);
-    final activeIcon = iconSvc.activeVariant;
-    final glassProvider = _maybeGlassProvider(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final activeTheme =
-        isDark ? themeProvider.activeDarkTheme : themeProvider.activeLightTheme;
+    final slice = context.select<ThemeProvider, (TheavTheme, int)>(
+      (tp) => (
+        isDark ? tp.activeDarkTheme : tp.activeLightTheme,
+        TheavThemeService().customThemes.length,
+      ),
+    );
+    final activeTheme = slice.$1;
     final activePrimary = activeTheme.palette.primary;
     final allThemes = TheavThemeService().getAllThemesForBrightness(isDark);
 
-    final headerFg = SettingsFloatingHeader.foregroundColorOf(context);
-    final headerActions = [
-      SettingsHeaderAction(
-        icon: iconoir.Download(width: 21, height: 21, color: headerFg),
-        tooltip: l10n.translate('theme_import'),
-        onTap: () => _importTheme(context),
-      ),
-      SettingsHeaderAction(
-        icon: iconoir.ShareAndroid(width: 20, height: 20, color: headerFg),
-        tooltip: l10n.translate('theme_export'),
-        onTap: () => _exportActiveTheme(context),
-      ),
-    ];
-
-    final listView = ListView(
-      padding: EdgeInsets.only(
-        top: SettingsFloatingHeader.topClearanceOf(context) + 8,
-        bottom: 36,
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 1. Live Interactive UI Preview ([Dialog | Main Screen])
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 4, 16, 12),
-          child: RealAppAppearancePreview(height: 336),
-        ),
-
-        // 2. App Icon Picker Entry Card
-        _AppIconEntryTile(
-          key: const ValueKey<String>('appearance_app_icon_tile'),
-          activeVariant: activeIcon,
-          title: l10n.trOr('settings_app_icon_title', 'Иконка приложения'),
-          subtitle: l10n.trOr(activeIcon.titleKey, activeIcon.fallbackTitle),
-          onTap: () {
-            HapticUtils.tap();
-            Navigator.of(context).push(
-              SwipeBackPageRoute<void>(
-                builder: (_) => const AppIconScreen(),
-              ),
-            );
-          },
-        ),
-
-        const SizedBox(height: 12),
-
-        // 3. Themes Carousel
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                l10n.translate('theme_custom_title'),
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              TextButton.icon(
-                icon: const iconoir.Plus(width: 18, height: 18),
-                label: Text(
-                  l10n.translate('theme_create_new'),
-                  style: const TextStyle(fontSize: 12.5),
-                ),
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    SwipeBackPageRoute(
-                      builder: (_) => const ThemeEditorScreen(),
-                    ),
-                  );
-                },
-              ),
-            ],
+          padding: const EdgeInsets.fromLTRB(32, 6, 32, 8),
+          child: Text(
+            l10n.trOr('appearance_section_themes', 'Темы'),
+            style: TextStyle(
+              color: activePrimary,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.15,
+            ),
           ),
         ),
         ThemeCarouselStrip(
@@ -372,11 +390,12 @@ class AppearanceScreen extends StatelessWidget {
           activeTheme: activeTheme,
           activePrimary: activePrimary,
           onThemeSelected: (t) {
-            themeProvider.setActiveTheme(
-              t,
-              syncCounterpart: t.isBuiltIn,
-              preserveSystemMode: t.isDark == isDark,
-            );
+            HapticUtils.selection();
+            context.read<ThemeProvider>().setActiveTheme(
+                  t,
+                  syncCounterpart: t.isBuiltIn,
+                  preserveSystemMode: t.isDark == isDark,
+                );
             final wp = _maybeWallpaperProvider(context);
             if (wp != null) {
               if (t.wallpaper.type != 'image') {
@@ -391,705 +410,575 @@ class AppearanceScreen extends StatelessWidget {
               _showThemeOptionsModal(context, t);
             }
           },
-          trailingCard: GestureDetector(
-            onTap: () {
-              Navigator.push(
-                context,
-                SwipeBackPageRoute(
-                  builder: (_) => const ThemeEditorScreen(),
-                ),
-              );
-            },
-            child: SizedBox(
-              width: 80,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 78,
-                    height: 68,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: Colors.grey.withValues(alpha: 0.3),
+          trailingCard: RepaintBoundary(
+            child: GestureDetector(
+              key: const ValueKey<String>('appearance_create_theme_card'),
+              onTap: () {
+                HapticUtils.tap();
+                Navigator.push(
+                  context,
+                  SwipeBackPageRoute<void>(
+                    builder: (_) => const ThemeEditorScreen(),
+                  ),
+                );
+              },
+              child: SizedBox(
+                width: 80,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 78,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        color: activeTheme.palette.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: activeTheme.palette.divider,
+                          width: 1.0,
+                        ),
+                      ),
+                      child: Center(
+                        child: iconoir.Plus(
+                          color: activePrimary,
+                          width: 28,
+                          height: 28,
+                        ),
                       ),
                     ),
-                    child: Center(
-                      child: iconoir.Plus(
+                    const SizedBox(height: 6),
+                    Text(
+                      l10n.translate('theme_create_button'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
                         color: activePrimary,
-                        width: 28,
-                        height: 28,
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    l10n.translate('theme_create_button'),
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: activePrimary,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-
-        const SizedBox(height: 8),
-
-        // 4. Advanced Theme Colors Tile
-        ListTile(
-          key: const ValueKey<String>('appearance_advanced_colors_tile'),
-          leading: iconoir.Palette(color: activePrimary, width: 22, height: 22),
-          title: Text(l10n.translate('theme_advanced_settings')),
-          subtitle: Text(
-            l10n.translate('theme_advanced_settings_desc'),
-            style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-          ),
-          trailing:
-              const iconoir.NavArrowRight(color: Colors.grey, width: 20, height: 20),
-          onTap: () {
-            Navigator.push(
-              context,
-              SwipeBackPageRoute(
-                builder: (_) =>
-                    AdvancedThemeColorsScreen(initialTheme: activeTheme),
-              ),
-            );
-          },
-        ),
-
-        const SizedBox(height: 8),
-
-        // 5. Light / Dark / System Mode + Schedule
-        Column(
-          children: [
-            ListTile(
-              leading: iconoir.HalfMoon(
-                color: themeProvider.themeMode == ThemeMode.dark ||
-                        themeProvider.themeMode == ThemeMode.light
-                    ? activePrimary
-                    : Colors.grey,
-                width: 22,
-                height: 22,
-              ),
-              title: Text(l10n.translate('settings_theme')),
-              subtitle: Text(
-                _themeModeLabel(themeProvider.themeMode, l10n),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  _ThemeModeButton(
-                    icon: const iconoir.SunLight(width: 22, height: 22),
-                    label: l10n.translate('theme_light'),
-                    isSelected: !themeProvider.scheduleEnabled &&
-                        themeProvider.themeMode == ThemeMode.light,
-                    onTap: () => themeProvider.setToLight(),
-                  ),
-                  const SizedBox(width: 8),
-                  _ThemeModeButton(
-                    icon: const iconoir.HalfMoon(width: 22, height: 22),
-                    label: l10n.translate('theme_dark'),
-                    isSelected: !themeProvider.scheduleEnabled &&
-                        themeProvider.themeMode == ThemeMode.dark,
-                    onTap: () => themeProvider.setToDark(),
-                  ),
-                  const SizedBox(width: 8),
-                  _ThemeModeButton(
-                    icon: const iconoir.Laptop(width: 22, height: 22),
-                    label: l10n.translate('theme_system'),
-                    isSelected: !themeProvider.scheduleEnabled &&
-                        themeProvider.themeMode == ThemeMode.system,
-                    onTap: () => themeProvider.setToSystem(),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-            ListTile(
-              leading: iconoir.Clock(
-                color: themeProvider.scheduleEnabled
-                    ? activePrimary
-                    : Colors.grey,
-                width: 22,
-                height: 22,
-              ),
-              title: Text(l10n.translate('theme_schedule_title')),
-              subtitle: Text(
-                themeProvider.scheduleEnabled
-                    ? '${_formatTod(themeProvider.darkStart)} – ${_formatTod(themeProvider.darkEnd)}'
-                    : l10n.translate('theme_schedule_desc'),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: AdaptiveSwitch(
-                value: themeProvider.scheduleEnabled,
-                onChanged: (val) => themeProvider.setScheduleEnabled(val),
-              ),
-            ),
-            if (themeProvider.scheduleEnabled)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const iconoir.HalfMoon(width: 16, height: 16),
-                        label: Text(
-                          '${l10n.translate('theme_schedule_dark_from')}: ${_formatTod(themeProvider.darkStart)}',
-                        ),
-                        onPressed: () async {
-                          final picked = await showTimePicker(
-                            context: context,
-                            initialTime: themeProvider.darkStart,
-                          );
-                          if (picked != null) {
-                            await themeProvider.setDarkSchedule(start: picked);
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const iconoir.SunLight(width: 16, height: 16),
-                        label: Text(
-                          '${l10n.translate('theme_schedule_light_from')}: ${_formatTod(themeProvider.darkEnd)}',
-                        ),
-                        onPressed: () async {
-                          final picked = await showTimePicker(
-                            context: context,
-                            initialTime: themeProvider.darkEnd,
-                          );
-                          if (picked != null) {
-                            await themeProvider.setDarkSchedule(end: picked);
-                          }
-                        },
-                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
                     ),
                   ],
                 ),
               ),
-          ],
-        ),
-
-        const SizedBox(height: 10),
-
-        // 6. Chat Visuals: Wallpaper, Bubble Corner Radius & Message Font Size
-        ListTile(
-          key: const ValueKey<String>('appearance_wallpaper_tile'),
-          leading: iconoir.MediaImage(color: activePrimary, width: 22, height: 22),
-          title: Text(l10n.translate('wallpaper_title')),
-          subtitle: Text(
-            activeTheme.wallpaper.type == 'pattern'
-                ? (activeTheme.wallpaper.patternName != null &&
-                        activeTheme.wallpaper.patternName != 'none'
-                    ? l10n
-                        .translate('theme_wallpaper_pattern_desc')
-                        .replaceAll('{pattern}', activeTheme.wallpaper.patternName!)
-                    : l10n.translate('theme_wallpaper_gradient_desc'))
-                : activeTheme.wallpaper.type == 'image'
-                    ? l10n.translate('theme_wallpaper_photo_desc')
-                    : l10n.translate('theme_wallpaper_default_desc'),
-            style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-          ),
-          trailing:
-              const iconoir.NavArrowRight(color: Colors.grey, width: 20, height: 20),
-          onTap: () {
-            Navigator.push(
-              context,
-              SwipeBackPageRoute(
-                builder: (_) => WallpaperScreen(
-                  initialWallpaper: activeTheme.wallpaper,
-                ),
-              ),
-            );
-          },
-        ),
-
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardColor,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      l10n.translate('theme_bubble_radius'),
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text('${activeTheme.bubbleRadius.round()} px'),
-                  ],
-                ),
-                AdaptiveSlider(
-                  key: const ValueKey<String>('appearance_bubble_radius_slider'),
-                  value: activeTheme.bubbleRadius.clamp(0.0, 24.0),
-                  min: 0,
-                  max: 24,
-                  divisions: 24,
-                  activeColor: activePrimary,
-                  onChanged: (val) {
-                    final updated = activeTheme.copyWith(bubbleRadius: val);
-                    themeProvider.setActiveTheme(updated);
-                    TheavThemeService().saveTheme(
-                      updated,
-                      saveToCloud:
-                          !activeTheme.isBuiltIn || activeTheme.isCloudSaved,
-                    );
-                  },
-                ),
-                const Divider(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      l10n.translate('theme_message_font_size'),
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text('${themeProvider.messageFontSize.round()} px'),
-                  ],
-                ),
-                AdaptiveSlider(
-                  key: const ValueKey<String>('appearance_font_size_slider'),
-                  value: themeProvider.messageFontSize.clamp(12.0, 24.0),
-                  min: 12,
-                  max: 24,
-                  divisions: 12,
-                  activeColor: activePrimary,
-                  onChanged: (val) {
-                    themeProvider.setMessageFontSize(val.roundToDouble());
-                  },
-                ),
-              ],
             ),
           ),
         ),
-
-        // 7. Liquid Glass Design Controls
-        if (glassProvider != null) ...[
-          const SizedBox(height: 10),
-          _buildLiquidGlassSection(context, glassProvider, activePrimary, l10n),
-        ],
-      ],
-    );
-
-    return SettingsFloatingScaffold(
-      title: l10n.trOr('settings_appearance', 'Оформление'),
-      actions: headerActions,
-      body: listView,
-    );
-  }
-
-  Widget _buildLiquidGlassSection(
-    BuildContext context,
-    LiquidGlassProvider provider,
-    Color activePrimary,
-    AppLocalizations l10n,
-  ) {
-    final isSupported = provider.isSupported;
-    final mode = provider.mode;
-
-    return Column(
-      children: [
-        ListTile(
-          leading: iconoir.Spark(
-            color: isSupported ? activePrimary : Colors.grey,
-            width: 22,
-            height: 22,
-          ),
-          title: Text(
-            l10n.translate('settings_liquid_glass'),
-            style: TextStyle(color: isSupported ? null : Colors.grey),
-          ),
-          subtitle: Text(
-            isSupported
-                ? l10n.translate('settings_liquid_glass_desc')
-                : l10n.translate('settings_liquid_glass_unsupported'),
-            style: TextStyle(
-              fontSize: 12,
-              color: isSupported ? Colors.grey[600] : Colors.grey,
-            ),
-          ),
-          trailing: isSupported
-              ? AdaptiveSwitch(
-                  value: provider.enabled,
-                  onChanged: (val) => provider.setMode(
-                    val ? GlassMode.full : GlassMode.disabled,
-                  ),
-                )
-              : null,
-        ),
-        if (isSupported)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                _ThemeModeButton(
-                  icon: const iconoir.Xmark(width: 20, height: 20),
-                  label: l10n.translate('settings_glass_off'),
-                  isSelected: mode == GlassMode.disabled,
-                  onTap: () => provider.setMode(GlassMode.disabled),
-                ),
-                const SizedBox(width: 8),
-                _ThemeModeButton(
-                  icon: const iconoir.Spark(width: 20, height: 20),
-                  label: l10n.translate('settings_glass_lite'),
-                  isSelected: mode == GlassMode.lite,
-                  onTap: () => provider.setMode(GlassMode.lite),
-                ),
-                const SizedBox(width: 8),
-                _ThemeModeButton(
-                  icon: const iconoir.Spark(width: 20, height: 20),
-                  label: l10n.translate('settings_glass_full'),
-                  isSelected: mode == GlassMode.full,
-                  onTap: () => provider.setMode(GlassMode.full),
-                ),
-              ],
-            ),
-          ),
-        if (isSupported && mode != GlassMode.disabled) ...[
-          const SizedBox(height: 16),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  l10n.translate('theme_glass_light_angle').replaceAll(
-                        '{value}',
-                        '${provider.manualLightAngle.round()}',
-                      ),
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: Colors.grey[700],
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 6),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: AdaptiveSlider(
-              value: provider.manualLightAngle.clamp(0.0, 360.0),
-              min: 0,
-              max: 360,
-              divisions: 72,
-              activeColor: activePrimary,
-              label: '${provider.manualLightAngle.round()}°',
-              onChanged: (val) => provider.setManualLightAngle(val),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Builder(
-            builder: (context) {
-              const blurSteps = [0.0, 4.0, 8.0, 16.0, 24.0];
-              int currentStepIndex = 0;
-              double minDiff = double.infinity;
-              for (int i = 0; i < blurSteps.length; i++) {
-                final diff = (blurSteps[i] - provider.blur).abs();
-                if (diff < minDiff) {
-                  minDiff = diff;
-                  currentStepIndex = i;
-                }
-              }
-
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          l10n.translate('theme_glass_blur').replaceAll(
-                                '{value}',
-                                blurSteps[currentStepIndex].toInt().toString(),
-                              ),
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: Colors.grey[700],
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: AdaptiveSlider(
-                      value: currentStepIndex.toDouble(),
-                      min: 0,
-                      max: (blurSteps.length - 1).toDouble(),
-                      divisions: blurSteps.length - 1,
-                      activeColor: activePrimary,
-                      label: blurSteps[currentStepIndex].toInt().toString(),
-                      onChanged: (val) {
-                        final idx = val.round().clamp(0, blurSteps.length - 1);
-                        provider.setBlur(blurSteps[idx]);
-                      },
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-          if (mode == GlassMode.full) ...[
-            const SizedBox(height: 8),
-            ListTile(
-              title: Text(
-                context.trOr(
-                  'settings_glass_shader_blur',
-                  'Шейдерное размытие (5.2)',
-                ),
-              ),
-              subtitle: Text(
-                context.trOr(
-                  'settings_glass_shader_blur_desc',
-                  'Однопроходный оптический иней внутри шейдера вместо классического Гаусса',
-                ),
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-              ),
-              trailing: AdaptiveSwitch(
-                key: const ValueKey('settings_glass_shader_blur_switch'),
-                value: provider.shaderBlur,
-                onChanged: (val) => provider.setShaderBlur(val),
-              ),
-            ),
-          ],
-        ],
       ],
     );
   }
+}
+
+class _ThemeModeAndScheduleSection extends StatelessWidget {
+  const _ThemeModeAndScheduleSection();
 
   String _formatTod(TimeOfDay tod) =>
       '${tod.hour.toString().padLeft(2, '0')}:${tod.minute.toString().padLeft(2, '0')}';
 
-  String _themeModeLabel(ThemeMode mode, AppLocalizations l10n) {
-    switch (mode) {
-      case ThemeMode.light:
-        return l10n.translate('theme_light');
-      case ThemeMode.dark:
-        return l10n.translate('theme_dark');
-      case ThemeMode.system:
-        return l10n.translate('theme_system');
-    }
-  }
-}
-
-class _AppIconEntryTile extends StatelessWidget {
-  final AppIconVariant activeVariant;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _AppIconEntryTile({
-    super.key,
-    required this.activeVariant,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final List<AppIconVariant> teaserVariants = AppIconVariant.all
-        .where((v) => v.id != activeVariant.id)
-        .take(2)
-        .toList();
+    final l10n = context.l10n;
+    final palette = context.theav;
+    final slice = context.select<
+        ThemeProvider,
+        (ThemeMode, bool, TimeOfDay, TimeOfDay)>(
+      (tp) => (tp.themeMode, tp.scheduleEnabled, tp.darkStart, tp.darkEnd),
+    );
+    final themeMode = slice.$1;
+    final scheduleEnabled = slice.$2;
+    final darkStart = slice.$3;
+    final darkEnd = slice.$4;
+    final useGlass = LiquidGlassProvider.glassModeOf(context) !=
+        GlassMode.disabled;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Material(
-        color: theme.cardColor,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: ShapeDecoration(
-                    shape: const SquircleBorder(),
-                    shadows: [
-                      BoxShadow(
-                        color: Colors.black
-                            .withValues(alpha: isDark ? 0.35 : 0.14),
-                        blurRadius: 8,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
-                  ),
-                  child: ClipPath(
-                    clipper: const ShapeBorderClipper(
-                      shape: SquircleBorder(),
-                    ),
-                    child: Image.asset(
-                      activeVariant.assetPath,
-                      fit: BoxFit.cover,
-                      filterQuality: FilterQuality.high,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: Colors.grey[600],
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                // Overlapping mini trio hint
-                SizedBox(
-                  width: 50,
-                  height: 28,
-                  child: Stack(
-                    alignment: Alignment.centerRight,
-                    children: [
-                      for (int i = teaserVariants.length - 1; i >= 0; i--)
-                        Positioned(
-                          right: (i * 14).toDouble(),
-                          child: Container(
-                            width: 24,
-                            height: 24,
-                            decoration: ShapeDecoration(
-                              shape: SquircleBorder(
-                                side: BorderSide(
-                                  color: theme.cardColor,
-                                  width: 1.5,
-                                ),
-                              ),
-                            ),
-                            child: ClipPath(
-                              clipper: const ShapeBorderClipper(
-                                shape: SquircleBorder(),
-                              ),
-                              child: Image.asset(
-                                teaserVariants[i].assetPath,
-                                fit: BoxFit.cover,
-                                filterQuality: FilterQuality.medium,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                const iconoir.NavArrowRight(
-                  color: Colors.grey,
-                  width: 20,
-                  height: 20,
-                ),
-              ],
-            ),
+    return TheavInsetGroup(
+      header: l10n.trOr('appearance_section_mode', 'Режим оформления'),
+      dividerIndent: 16,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+          child: TheavSegmentedControl<ThemeMode>(
+            key: const ValueKey<String>('appearance_theme_mode_segmented'),
+            selected: themeMode,
+            expand: true,
+            height: 40,
+            useGlass: useGlass,
+            onChanged: (mode) {
+              final tp = context.read<ThemeProvider>();
+              switch (mode) {
+                case ThemeMode.light:
+                  tp.setToLight();
+                  break;
+                case ThemeMode.dark:
+                  tp.setToDark();
+                  break;
+                case ThemeMode.system:
+                  tp.setToSystem();
+                  break;
+              }
+            },
+            options: [
+              TheavSegmentOption<ThemeMode>(
+                value: ThemeMode.light,
+                label: l10n.translate('theme_light'),
+                icon: const iconoir.SunLight(width: 16, height: 16),
+              ),
+              TheavSegmentOption<ThemeMode>(
+                value: ThemeMode.dark,
+                label: l10n.translate('theme_dark'),
+                icon: const iconoir.HalfMoon(width: 16, height: 16),
+              ),
+              TheavSegmentOption<ThemeMode>(
+                value: ThemeMode.system,
+                label: l10n.translate('theme_system'),
+                icon: const iconoir.Laptop(width: 16, height: 16),
+              ),
+            ],
           ),
         ),
-      ),
+        TheavListRow(
+          leading: iconoir.Clock(
+            width: 22,
+            height: 22,
+            color: scheduleEnabled ? palette.primary : palette.subtext,
+          ),
+          title: l10n.translate('theme_schedule_title'),
+          subtitle: scheduleEnabled
+              ? '${_formatTod(darkStart)} – ${_formatTod(darkEnd)}'
+              : l10n.translate('theme_schedule_desc'),
+          trailing: TheavSwitch(
+            key: const ValueKey<String>('appearance_schedule_switch'),
+            value: scheduleEnabled,
+            onChanged: (val) =>
+                context.read<ThemeProvider>().setScheduleEnabled(val),
+          ),
+          onTap: () =>
+              context.read<ThemeProvider>().setScheduleEnabled(!scheduleEnabled),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          child: scheduleEnabled
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _ScheduleTimePill(
+                          icon: iconoir.HalfMoon(
+                            width: 15,
+                            height: 15,
+                            color: palette.primary,
+                          ),
+                          label:
+                              '${l10n.translate('theme_schedule_dark_from')}: ${_formatTod(darkStart)}',
+                          onTap: () async {
+                            final picked = await showTimePicker(
+                              context: context,
+                              initialTime: darkStart,
+                            );
+                            if (picked != null && context.mounted) {
+                              await context
+                                  .read<ThemeProvider>()
+                                  .setDarkSchedule(start: picked);
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _ScheduleTimePill(
+                          icon: iconoir.SunLight(
+                            width: 15,
+                            height: 15,
+                            color: palette.primary,
+                          ),
+                          label:
+                              '${l10n.translate('theme_schedule_light_from')}: ${_formatTod(darkEnd)}',
+                          onTap: () async {
+                            final picked = await showTimePicker(
+                              context: context,
+                              initialTime: darkEnd,
+                            );
+                            if (picked != null && context.mounted) {
+                              await context
+                                  .read<ThemeProvider>()
+                                  .setDarkSchedule(end: picked);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
     );
   }
 }
 
-class _ThemeModeButton extends StatelessWidget {
-  const _ThemeModeButton({
+class _ScheduleTimePill extends StatelessWidget {
+  final Widget icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _ScheduleTimePill({
     required this.icon,
     required this.label,
-    required this.isSelected,
     required this.onTap,
   });
 
-  final Widget icon;
-  final String label;
-  final bool isSelected;
-  final VoidCallback onTap;
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final primary = theme.primaryColor;
-
-    return Expanded(
-      child: GestureDetector(
+    final palette = context.theav;
+    return Material(
+      color: palette.primary.withValues(alpha: 0.10),
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? primary.withValues(alpha: 0.12)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected ? primary : Colors.grey.withValues(alpha: 0.3),
-              width: isSelected ? 1.5 : 0.5,
-            ),
-          ),
-          child: Column(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               icon,
-              const SizedBox(height: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                  color: isSelected
-                      ? primary
-                      : theme.colorScheme.onSurface.withValues(alpha: 0.6),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.onSurface,
+                  ),
                 ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ChatsAndIconSection extends StatelessWidget {
+  const _ChatsAndIconSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final palette = context.theav;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final wallpaper = context.select<ThemeProvider, TheavWallpaper>(
+      (tp) => (isDark ? tp.activeDarkTheme : tp.activeLightTheme).wallpaper,
+    );
+
+    final String wallpaperSubtitle = wallpaper.type == 'pattern'
+        ? (wallpaper.patternName != null && wallpaper.patternName != 'none'
+            ? l10n
+                .translate('theme_wallpaper_pattern_desc')
+                .replaceAll('{pattern}', wallpaper.patternName!)
+            : l10n.translate('theme_wallpaper_gradient_desc'))
+        : wallpaper.type == 'image'
+            ? l10n.translate('theme_wallpaper_photo_desc')
+            : l10n.translate('theme_wallpaper_default_desc');
+
+    return TheavInsetGroup(
+      header: l10n.trOr('appearance_section_chats_icon', 'Чаты и иконка'),
+      children: [
+        TheavListRow(
+          key: const ValueKey<String>('appearance_wallpaper_tile'),
+          leading: iconoir.MediaImage(
+            width: 22,
+            height: 22,
+            color: palette.primary,
+          ),
+          title: l10n.translate('wallpaper_title'),
+          subtitle: wallpaperSubtitle,
+          showChevron: true,
+          onTap: () {
+            HapticUtils.tap();
+            Navigator.push(
+              context,
+              SwipeBackPageRoute<void>(
+                builder: (_) => WallpaperScreen(initialWallpaper: wallpaper),
+              ),
+            );
+          },
+        ),
+        const _AppIconRow(),
+      ],
+    );
+  }
+}
+
+class _AppIconRow extends StatelessWidget {
+  const _AppIconRow();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final palette = context.theav;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final activeVariant = AppIconService.of(context).activeVariant;
+    final List<AppIconVariant> teaserVariants = AppIconVariant.all
+        .where((v) => v.id != activeVariant.id)
+        .take(2)
+        .toList();
+
+    return TheavListRow(
+      key: const ValueKey<String>('appearance_app_icon_tile'),
+      leading: Container(
+        width: 34,
+        height: 34,
+        decoration: ShapeDecoration(
+          shape: const SquircleBorder(),
+          shadows: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.12),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: ClipPath(
+          clipper: const ShapeBorderClipper(shape: SquircleBorder()),
+          child: Image.asset(
+            activeVariant.assetPath,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.medium,
+          ),
+        ),
+      ),
+      title: l10n.trOr('settings_app_icon_title', 'Иконка приложения'),
+      subtitle: l10n.trOr(activeVariant.titleKey, activeVariant.fallbackTitle),
+      trailing: SizedBox(
+        width: 44,
+        height: 24,
+        child: Stack(
+          alignment: Alignment.centerRight,
+          children: [
+            for (int i = teaserVariants.length - 1; i >= 0; i--)
+              Positioned(
+                right: (i * 12).toDouble(),
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: ShapeDecoration(
+                    shape: SquircleBorder(
+                      side: BorderSide(
+                        color: palette.surface,
+                        width: 1.5,
+                      ),
+                    ),
+                  ),
+                  child: ClipPath(
+                    clipper: const ShapeBorderClipper(shape: SquircleBorder()),
+                    child: Image.asset(
+                      teaserVariants[i].assetPath,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.low,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      showChevron: true,
+      onTap: () {
+        HapticUtils.tap();
+        Navigator.of(context).push(
+          SwipeBackPageRoute<void>(
+            builder: (_) => const AppIconScreen(),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _TextAndBubblesSection extends StatelessWidget {
+  final ValueNotifier<double> fontSizeListenable;
+  final ValueNotifier<double> bubbleRadiusListenable;
+  final ValueChanged<double> onFontSizeChanged;
+  final ValueChanged<double> onFontSizeChangeEnd;
+  final ValueChanged<double> onBubbleRadiusChanged;
+  final ValueChanged<double> onBubbleRadiusChangeEnd;
+
+  const _TextAndBubblesSection({
+    required this.fontSizeListenable,
+    required this.bubbleRadiusListenable,
+    required this.onFontSizeChanged,
+    required this.onFontSizeChangeEnd,
+    required this.onBubbleRadiusChanged,
+    required this.onBubbleRadiusChangeEnd,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final palette = context.theav;
+
+    return TheavInsetGroup(
+      header: l10n.trOr('appearance_section_text_bubbles', 'Текст и пузыри'),
+      dividerIndent: 16,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+          child: ValueListenableBuilder<double>(
+            valueListenable: fontSizeListenable,
+            builder: (context, fontSize, _) {
+              final clamped = fontSize.clamp(12.0, 24.0).toDouble();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        l10n.translate('theme_message_font_size'),
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          color: palette.onSurface,
+                        ),
+                      ),
+                      Text(
+                        '${clamped.round()} px',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: palette.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  AdaptiveSlider(
+                    key: const ValueKey<String>('appearance_font_size_slider'),
+                    value: clamped,
+                    min: 12,
+                    max: 24,
+                    divisions: 12,
+                    activeColor: palette.primary,
+                    onChanged: onFontSizeChanged,
+                    onChangeEnd: onFontSizeChangeEnd,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+          child: ValueListenableBuilder<double>(
+            valueListenable: bubbleRadiusListenable,
+            builder: (context, radius, _) {
+              final clamped = radius.clamp(0.0, 24.0).toDouble();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        l10n.translate('theme_bubble_radius'),
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          color: palette.onSurface,
+                        ),
+                      ),
+                      Text(
+                        '${clamped.round()} px',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: palette.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  AdaptiveSlider(
+                    key: const ValueKey<String>(
+                      'appearance_bubble_radius_slider',
+                    ),
+                    value: clamped,
+                    min: 0,
+                    max: 24,
+                    divisions: 24,
+                    activeColor: palette.primary,
+                    onChanged: onBubbleRadiusChanged,
+                    onChangeEnd: onBubbleRadiusChangeEnd,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _LiquidGlassSection extends StatelessWidget {
+  const _LiquidGlassSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final provider = LiquidGlassProvider.maybeOf(context, listen: false);
+    if (provider == null) return const SizedBox.shrink();
+
+    final slice = context.select<LiquidGlassProvider, (bool, GlassMode)>(
+      (g) => (g.isSupported, g.mode),
+    );
+    final isSupported = slice.$1;
+    final mode = slice.$2;
+    if (!isSupported) return const SizedBox.shrink();
+
+    return TheavInsetGroup(
+      header: l10n.trOr('appearance_section_glass', 'Liquid Glass'),
+      footer: l10n.trOr(
+        'appearance_glass_footer',
+        'Выберите стиль стеклянных панелей. Тонкие параметры освещения и размытия доступны в расширенных настройках.',
+      ),
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: TheavSegmentedControl<GlassMode>(
+            key: const ValueKey<String>('appearance_glass_mode_segmented'),
+            selected: mode,
+            expand: true,
+            height: 40,
+            useGlass: mode != GlassMode.disabled,
+            onChanged: (next) => provider.setMode(next),
+            options: [
+              TheavSegmentOption<GlassMode>(
+                value: GlassMode.disabled,
+                label: l10n.translate('settings_glass_off'),
+                icon: const iconoir.Xmark(width: 15, height: 15),
+              ),
+              TheavSegmentOption<GlassMode>(
+                value: GlassMode.lite,
+                label: l10n.translate('settings_glass_lite'),
+                icon: const iconoir.Spark(width: 15, height: 15),
+              ),
+              TheavSegmentOption<GlassMode>(
+                value: GlassMode.full,
+                label: l10n.translate('settings_glass_full'),
+                icon: const iconoir.Sparks(width: 15, height: 15),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

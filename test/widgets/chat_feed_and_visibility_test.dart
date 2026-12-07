@@ -16,6 +16,7 @@ import 'package:theaver/widgets/message/sticker_message_widget.dart';
 Message _createMsg({
   required String id,
   required String content,
+  String messageType = 'text',
   String? groupedId,
   String? fileName,
   String? fileUrl,
@@ -27,7 +28,7 @@ Message _createMsg({
     chatId: 'chat_test',
     senderId: 'user_other',
     content: content,
-    messageType: 'text',
+    messageType: messageType,
     isEdited: false,
     senderName: 'TestUser',
     createdAt: DateTime.now().toIso8601String(),
@@ -73,9 +74,9 @@ void main() {
 
     test('Consecutive messages with same groupedId are grouped into FeedAlbumItem', () {
       final msgs = [
-        _createMsg(id: 'm1', content: 'Photo 1', groupedId: 'album_1'),
-        _createMsg(id: 'm2', content: 'Photo 2', groupedId: 'album_1'),
-        _createMsg(id: 'm3', content: 'Photo 3', groupedId: 'album_1'),
+        _createMsg(id: 'm1', content: 'Photo 1', messageType: 'image', groupedId: 'album_1'),
+        _createMsg(id: 'm2', content: 'Photo 2', messageType: 'image', groupedId: 'album_1'),
+        _createMsg(id: 'm3', content: 'Photo 3', messageType: 'image', groupedId: 'album_1'),
         _createMsg(id: 'm4', content: 'Independent msg'),
       ];
       final items = groupMessagesIntoFeedItems(msgs, isReversed: true);

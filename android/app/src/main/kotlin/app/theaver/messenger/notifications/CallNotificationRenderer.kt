@@ -211,7 +211,8 @@ object CallNotificationRenderer {
     fun show(context: Context, data: Map<String, String>, fromPush: Boolean) {
         val appContext = context.applicationContext
         val store = NotificationStore(appContext)
-        if (fromPush && (store.authToken.isEmpty() || store.userId.isEmpty())) {
+        val targetUserId = data["target_user_id"].orEmpty().trim()
+        if (fromPush && !store.isKnownUser(targetUserId)) {
             return
         }
 
@@ -262,6 +263,7 @@ object CallNotificationRenderer {
         val body = if (localeEn) "$callerName is calling you" else "$callerName звонит вам"
 
         val avatarSeed = callerId.ifEmpty { chatId.ifEmpty { callerName } }
+        val fetchAuthToken = store.tokenForUser(targetUserId).ifBlank { store.authToken }
         val avatar: Bitmap = ChatNotificationRenderer.loadAvatar(
             appContext,
             store,
@@ -269,6 +271,7 @@ object CallNotificationRenderer {
             callerName,
             avatarSeed,
             deadlineMs = SystemClock.elapsedRealtime() + 3_000L,
+            authTokenOverride = fetchAuthToken,
         )
 
         wakeScreenBriefly(appContext)

@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../config/app_config.dart';
 import '../../l10n/app_localizations.dart';
+import '../../models/media_album.dart';
 import '../../models/name_color_preset.dart';
 import '../../models/profile_customization.dart';
 import '../../models/theav_media_item.dart';
@@ -33,7 +34,9 @@ import '../../services/media_send_coordinator.dart';
 import '../../services/message_context_menu_service.dart';
 import '../../services/notification_service.dart';
 import '../../services/peer_customization_cache.dart';
+import '../../services/profile_instant_cache.dart';
 import '../../services/screen_protection_service.dart';
+import '../../services/settings_service.dart';
 import '../../services/sticker_service.dart';
 import '../../services/sync_service.dart';
 import '../../services/tiling_layout_controller.dart';
@@ -53,6 +56,8 @@ import '../../widgets/chat/floating_glass_app_bar.dart';
 import '../../widgets/chat/forward_chat_picker_sheet.dart';
 import '../../widgets/chat/groups_channels_parity_widgets.dart';
 import '../../widgets/chat/liquid_glass_input_field.dart';
+import '../../widgets/chat/message_reply_info.dart';
+import '../../widgets/chat/reactions_panel.dart';
 import '../../widgets/chat/swipe_to_reply_wrapper.dart';
 import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import '../../widgets/chat/unread_separator.dart';
@@ -61,6 +66,7 @@ import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/media_viewer/theav_media_viewer.dart';
 import '../../widgets/message/fullscreen_photo_viewer.dart';
 import '../../widgets/message/group_message_avatar_row.dart';
+import '../../widgets/message/media_album_widget.dart';
 import '../../widgets/message/message_bubble.dart';
 import '../settings/profile_screen.dart';
 import 'channel_screen.dart';
@@ -144,8 +150,10 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   );
   final Map<String, GlobalKey> _commentKeys = {};
   final Set<String> _selectedCommentIds = <String>{};
+  Offset? _lastDoubleTapGlobalPosition;
 
   late Message _rootPost;
+  MediaAlbum? _rootPostAlbum;
   final List<Message> _comments = [];
   String? _currentUserId;
   String? _linkedChatId;
@@ -163,10 +171,42 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   int _readRetryToken = 0;
   int _unreadNewCommentsCount = 0;
   UnreadCountProvider? _unreadCountProvider;
+  final Set<String> _observedVisibleCommentIds = <String>{};
   late final String _detectorScopeId =
       'comments_${widget.channelId}_${widget.postMessage.id}_${identityHashCode(this)}';
 
   bool get _canActivelyRead => _isTileVisible && _isAppResumed;
+
+  void _onCommentVisibilityObserved(String commentId, bool isVisible) {
+    if (isVisible) {
+      _observedVisibleCommentIds.add(commentId);
+    } else {
+      _observedVisibleCommentIds.remove(commentId);
+    }
+  }
+
+  void _flushVisibleCommentsOnExitOrPause() {
+    if (_canMarkThreadRead) {
+      if (mounted && _scrollController.hasClients) {
+        _queueBottomVisibleCommentIfNearBottom();
+      }
+      for (final id in _observedVisibleCommentIds) {
+        final parsed = int.tryParse(id);
+        if (parsed == null || parsed <= 0 || parsed <= _lastMarkedReadCommentId) {
+          continue;
+        }
+        final idx = _comments.indexWhere((c) => c.id == id);
+        if (idx != -1 && (_isOwnComment(_comments[idx]) || _comments[idx].isRead)) {
+          continue;
+        }
+        _pendingMarkRead.add(id);
+      }
+    }
+    _markReadTimer?.cancel();
+    if (_pendingMarkRead.isNotEmpty) {
+      unawaited(_flushPendingCommentReads(force: true));
+    }
+  }
 
   bool _isNearBottom() {
     if (!_scrollController.hasClients) return false;
@@ -196,7 +236,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     if (_pendingMarkRead.contains(commentId)) return;
     _pendingMarkRead.add(commentId);
     _markReadTimer?.cancel();
-    _markReadTimer = Timer(const Duration(milliseconds: 300), () {
+    _markReadTimer = Timer(const Duration(milliseconds: 150), () {
       unawaited(_flushPendingCommentReads());
     });
   }
@@ -502,10 +542,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     final visible = TileViewportScope.isTileVisibleOf(context);
     if (visible != _isTileVisible) {
       if (!visible) {
-        _markReadTimer?.cancel();
-        if (_pendingMarkRead.isNotEmpty) {
-          unawaited(_flushPendingCommentReads(force: true));
-        }
+        _flushVisibleCommentsOnExitOrPause();
       }
       _isTileVisible = visible;
       _syncActiveNotificationChat(_linkedChatId);
@@ -528,10 +565,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       }
     }
     if (!nextResumed) {
-      _markReadTimer?.cancel();
-      if (_pendingMarkRead.isNotEmpty) {
-        unawaited(_flushPendingCommentReads(force: true));
-      }
+      _flushVisibleCommentsOnExitOrPause();
     } else if (_isTileVisible) {
       if (_pendingMarkRead.isNotEmpty) {
         unawaited(_flushPendingCommentReads());
@@ -545,8 +579,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _markReadTimer?.cancel();
-    unawaited(_flushPendingCommentReads(force: true));
+    _flushVisibleCommentsOnExitOrPause();
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     _transitionTimer?.cancel();
     if (!_isEditing) {
@@ -814,6 +847,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     _groupSubscription = ChatRealtimeManager().bindChat(
       chatId: groupId,
       onNewMessage: _onLinkedGroupNewMessage,
+      onNewAlbum: _onLinkedGroupNewAlbum,
       onMessageEdited: _onLinkedGroupMessageEdited,
       onMessageDeleted: _onLinkedGroupMessageDeleted,
       onMessageRead: _onLinkedGroupMessageRead,
@@ -1116,6 +1150,65 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
   }
 
+  void _onLinkedGroupNewAlbum(WebSocketEvent event) {
+    final rawList = event.data['messages'];
+    if (rawList is! List || rawList.isEmpty || !mounted) return;
+
+    final incoming = <Message>[];
+    for (final raw in rawList) {
+      if (raw is Map) {
+        try {
+          final msg = Message.fromJson(Map<String, dynamic>.from(raw));
+          final threadRoot = msg.threadRootMessageId?.trim();
+          if (threadRoot == null || threadRoot.isEmpty) continue;
+          final matchesExistingLocal = msg.localId != null &&
+              msg.localId!.isNotEmpty &&
+              _comments.any(
+                (c) => c.localId == msg.localId || c.id == msg.localId,
+              );
+          if (_rootMessageId == null) {
+            if (!matchesExistingLocal) continue;
+            _rootMessageId = threadRoot;
+          } else if (threadRoot != _rootMessageId) {
+            continue;
+          }
+          incoming.add(msg);
+        } catch (_) {}
+      }
+    }
+    if (incoming.isEmpty) return;
+
+    final wasAtBottom = !_scrollController.hasClients ||
+        (_scrollController.position.maxScrollExtent -
+                _scrollController.offset) <
+            120;
+    final isActivelyAtBottom = wasAtBottom && _canActivelyRead;
+    final visibleToMark = <String>[];
+
+    setState(() {
+      for (final msg in incoming) {
+        final isNew = _upsertComment(msg);
+        final isIncoming = !_isOwnComment(msg);
+        if (isNew) {
+          _commentsCount = math.max(_commentsCount + 1, _comments.length);
+          _rootPost = _rootPost.copyWith(commentsCount: _commentsCount);
+          if (isIncoming && !isActivelyAtBottom) {
+            _unreadNewCommentsCount++;
+          } else if (isIncoming && isActivelyAtBottom) {
+            visibleToMark.add(msg.id);
+          }
+        }
+      }
+    });
+
+    if (isActivelyAtBottom) {
+      _scrollToBottom();
+    }
+    for (final cid in visibleToMark) {
+      _onCommentVisible(cid);
+    }
+  }
+
   void _onLinkedGroupMessageEdited(WebSocketEvent event) {
     final msgId = event.data['message_id']?.toString();
     if (msgId == null || !mounted) return;
@@ -1188,60 +1281,104 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
   }
 
+  ParsedMessageReactions _snapshotForMessage(Message m, {bool hideReactors = false}) {
+    return ParsedMessageReactions(
+      counts: Map<String, int>.from(m.reactions),
+      myReactions: Set<String>.from(m.myReactions),
+      users: hideReactors
+          ? const {}
+          : {
+              for (final e in m.reactionUsers.entries)
+                e.key: List<ReactionUser>.from(e.value),
+            },
+      customMeta: Map<String, ReactionCustomMeta>.from(m.reactionCustomMeta),
+    );
+  }
+
+  ReactionUser? _selfReactionUser() {
+    final uid = _currentUserId;
+    if (uid == null || uid.isEmpty) return null;
+    final me = ProfileInstantCache.instance.getSelfSnapshotSync();
+    final name = [me?.name ?? '', me?.surname ?? '']
+        .where((s) => s.trim().isNotEmpty)
+        .join(' ')
+        .trim();
+    return ReactionUser(
+      userId: uid,
+      displayName: name.isNotEmpty
+          ? name
+          : ((me?.username ?? '').trim().isNotEmpty ? me!.username : 'Вы'),
+      avatarUrl: me?.avatarUrl,
+    );
+  }
+
+  void _openReactionUserById(String userId) {
+    if (userId.isEmpty || !mounted) return;
+    Navigator.of(context).push(
+      SwipeBackPageRoute(
+        builder: (_) => ProfileScreen(
+          entityType: ProfileEntityType.user,
+          userId: userId,
+        ),
+      ),
+    );
+  }
+
   void _onLinkedGroupReactionUpdated(WebSocketEvent event) {
     final msgId = event.data['message_id']?.toString();
     if (msgId == null || !mounted) return;
     final idx = _comments.indexWhere((c) => c.id == msgId);
     if (idx == -1) return;
 
-    final parsed = _parseReactionPayload(event.data, _comments[idx]);
+    final current = _comments[idx];
+    final merged = ParsedMessageReactions.mergeFromWebSocket(
+      event.data,
+      currentUserId: _currentUserId,
+      existingMyReactions: current.myReactions,
+    );
+    final resolvedUsers = <String, List<ReactionUser>>{
+      for (final e in merged.users.entries)
+        e.key: e.value.map((u) => u.withResolvedContact()).toList(),
+    };
     setState(() {
-      _comments[idx] = _comments[idx].copyWith(
-        reactions: parsed.$1,
-        myReactions: parsed.$2,
+      _comments[idx] = current.copyWith(
+        reactions: merged.counts,
+        myReactions: merged.myReactions,
+        reactionUsers: resolvedUsers,
+        reactionCustomMeta: merged.customMeta,
       );
     });
+    try {
+      AppDatabase().updateMessageReactionsJson(msgId, merged.toDriftJson());
+    } catch (_) {}
   }
 
   void _applyReactionEventToPost(WebSocketEvent event) {
     if (!mounted) return;
-    final parsed = _parseReactionPayload(event.data, _rootPost);
+    final merged = ParsedMessageReactions.mergeFromWebSocket(
+      event.data,
+      currentUserId: _currentUserId,
+      existingMyReactions: _rootPost.myReactions,
+    );
     setState(() {
       _rootPost = _rootPost.copyWith(
-        reactions: parsed.$1,
-        myReactions: parsed.$2,
+        reactions: merged.counts,
+        myReactions: merged.myReactions,
+        reactionUsers: const {},
+        reactionCustomMeta: merged.customMeta,
       );
     });
-  }
-
-  (Map<String, int>, Set<String>) _parseReactionPayload(
-    Map<String, dynamic> data,
-    Message current,
-  ) {
-    final reactionsMap = <String, int>{};
-    if (data['reactions'] is List) {
-      for (final r in data['reactions'] as List) {
-        if (r is Map && r['emoji'] != null && r['count'] != null) {
-          final cnt = (r['count'] as num).toInt();
-          if (cnt > 0) {
-            reactionsMap[r['emoji'].toString()] = cnt;
-          }
-        }
-      }
-    }
-    final mySet = Set<String>.from(current.myReactions);
-    final userId = data['user_id']?.toString();
-    final emoji = data['emoji']?.toString();
-    final action = data['action']?.toString();
-    final bool? active = data['active'] is bool ? data['active'] as bool : null;
-    if (userId != null && userId == _currentUserId && emoji != null) {
-      if (action == 'added' || active == true) {
-        mySet.add(emoji);
-      } else if (action == 'removed' || active == false) {
-        mySet.remove(emoji);
-      }
-    }
-    return (reactionsMap, mySet);
+    try {
+      AppDatabase().updateMessageReactionsJson(
+        _rootPost.id,
+        ParsedMessageReactions(
+          counts: merged.counts,
+          myReactions: merged.myReactions,
+          users: const {},
+          customMeta: merged.customMeta,
+        ).toDriftJson(),
+      );
+    } catch (_) {}
   }
 
   void _promoteCommentKey({String? fromLocalId, required String toId}) {
@@ -1524,6 +1661,16 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         if (res.rootPost != null) {
           _rootPost = res.rootPost!;
         }
+        if (res.rootAlbum.length >= 2) {
+          final groupedRoot = groupMessagesIntoFeedItems(
+            res.rootAlbum,
+            isReversed: false,
+          );
+          final albumItem = groupedRoot.whereType<FeedAlbumItem>().firstOrNull;
+          _rootPostAlbum = albumItem?.album;
+        } else {
+          _rootPostAlbum = null;
+        }
         _hasMore = res.hasMore;
 
         for (final c in res.comments) {
@@ -1629,6 +1776,8 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     bool invertMedia = false,
     bool hasMediaSpoiler = false,
     bool asDocument = false,
+    bool groupItems = true,
+    bool? compressImages,
     bool isViewOnce = false,
     int ttlSeconds = 0,
     bool preserveComposerDraft = false,
@@ -1738,6 +1887,8 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           chatId: widget.channelId,
           files: filesToSend,
           asDocument: asDocument,
+          groupItems: groupItems,
+          compressImages: compressImages,
           caption: text,
           captionsByPath: captionsByPath,
           entities: resolvedEntities,
@@ -1957,121 +2108,211 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     }
   }
 
+  void _handleDoubleTapCommentReaction(Message comment) {
+    if (comment.sendStatus != 1 ||
+        comment.id.isEmpty ||
+        comment.id.startsWith('local_') ||
+        comment.messageType == 'system') {
+      return;
+    }
+    final settings = widget.reactionSettings ?? const ReactionSettings();
+    final quickEmoji = settings.resolveQuickReactionEmoji(
+      SettingsService().quickReaction,
+    );
+    if (quickEmoji == null) return;
+    if (!comment.myReactions.contains(quickEmoji)) {
+      HapticUtils.tap();
+      ReactionRecentsService.instance.recordReaction(quickEmoji);
+      if (_lastDoubleTapGlobalPosition != null) {
+        ReactionAnimationBus.recordOrigin(
+          messageId: comment.id,
+          emoji: quickEmoji,
+          globalOrigin: _lastDoubleTapGlobalPosition!,
+        );
+      }
+    } else {
+      HapticUtils.selection();
+    }
+    unawaited(_toggleCommentReaction(comment.id, quickEmoji));
+  }
+
+  void _handleDoubleTapRootPostReaction() {
+    if (_rootPost.sendStatus != 1 ||
+        _rootPost.id.isEmpty ||
+        _rootPost.id.startsWith('local_')) {
+      return;
+    }
+    final settings = widget.reactionSettings ?? const ReactionSettings();
+    final quickEmoji = settings.resolveQuickReactionEmoji(
+      SettingsService().quickReaction,
+    );
+    if (quickEmoji == null) return;
+    if (!_rootPost.myReactions.contains(quickEmoji)) {
+      HapticUtils.tap();
+      ReactionRecentsService.instance.recordReaction(quickEmoji);
+      if (_lastDoubleTapGlobalPosition != null) {
+        ReactionAnimationBus.recordOrigin(
+          messageId: _rootPost.id,
+          emoji: quickEmoji,
+          globalOrigin: _lastDoubleTapGlobalPosition!,
+        );
+      }
+    } else {
+      HapticUtils.selection();
+    }
+    unawaited(_toggleRootPostReaction(quickEmoji));
+  }
+
   Future<void> _toggleCommentReaction(String messageId, String emoji) async {
+    if (messageId.isEmpty || messageId.startsWith('local_')) return;
     final idx = _comments.indexWhere((c) => c.id == messageId);
     if (idx == -1) return;
     final current = _comments[idx];
-    final prevMy = Set<String>.from(current.myReactions);
-    final prevReactions = Map<String, int>.from(current.reactions);
-    final bool isRemoving = prevMy.contains(emoji);
+    final prevSnap = _snapshotForMessage(current);
+    final bool isRemoving = prevSnap.myReactions.contains(emoji);
 
     final settings = widget.reactionSettings;
-    if (!isRemoving && settings != null && !settings.isReactionAllowed(emoji)) {
+    if ((settings?.isNone ?? false) ||
+        (!isRemoving &&
+            settings != null &&
+            !settings.isReactionAllowed(emoji))) {
       GlassToastService().show(
         context,
-        settings.isNone
+        settings?.isNone == true
             ? 'Реакции отключены'
             : 'Эта реакция отключена администратором',
       );
       return;
     }
 
-    final nextMy = Set<String>.from(prevMy);
-    final nextReactions = Map<String, int>.from(prevReactions);
-    if (isRemoving) {
-      nextMy.remove(emoji);
-      final left = (nextReactions[emoji] ?? 1) - 1;
-      if (left <= 0) {
-        nextReactions.remove(emoji);
-      } else {
-        nextReactions[emoji] = left;
+    final optimistic = prevSnap.applyOptimisticToggle(
+      emoji,
+      maxPerUser: settings?.maxReactionsPerPost ?? 11,
+      selfUser: _selfReactionUser(),
+      hideReactors: current.isMirroredChannelPost,
+    );
+
+    void applyToComment(ParsedMessageReactions snap) {
+      final resolvedUsers = <String, List<ReactionUser>>{
+        for (final e in snap.users.entries)
+          e.key: e.value.map((u) => u.withResolvedContact()).toList(),
+      };
+      if (mounted) {
+        setState(() {
+          final targetIdx = _comments.indexWhere((c) => c.id == messageId);
+          if (targetIdx != -1) {
+            _comments[targetIdx] = _comments[targetIdx].copyWith(
+              reactions: Map<String, int>.from(snap.counts),
+              myReactions: Set<String>.from(snap.myReactions),
+              reactionUsers: resolvedUsers,
+              reactionCustomMeta:
+                  Map<String, ReactionCustomMeta>.from(snap.customMeta),
+            );
+          }
+        });
       }
-    } else {
-      nextMy.add(emoji);
-      nextReactions[emoji] = (nextReactions[emoji] ?? 0) + 1;
+      try {
+        AppDatabase().updateMessageReactionsJson(messageId, snap.toDriftJson());
+      } catch (_) {}
     }
 
-    setState(() {
-      _comments[idx] = current.copyWith(
-        reactions: nextReactions,
-        myReactions: nextMy,
-      );
-    });
+    applyToComment(optimistic);
 
     final targetChatId = current.chatId.isNotEmpty
         ? current.chatId
         : (_linkedChatId ?? widget.channelId);
-    final res = await ChatService.toggleReaction(
-      chatId: targetChatId,
-      messageId: messageId,
-      emoji: emoji,
-    );
-    if (res['success'] != true && mounted) {
-      setState(() {
-        final rollbackIdx = _comments.indexWhere((c) => c.id == messageId);
-        if (rollbackIdx != -1) {
-          _comments[rollbackIdx] = _comments[rollbackIdx].copyWith(
-            reactions: prevReactions,
-            myReactions: prevMy,
-          );
+    try {
+      final res = await ChatService.toggleReaction(
+        chatId: targetChatId,
+        messageId: messageId,
+        emoji: emoji,
+      );
+      if (res['success'] == true) {
+        if (res['reactions'] is List) {
+          applyToComment(ParsedMessageReactions.parse(res['reactions']));
         }
-      });
-      if (res['message'] != null) {
-        GlassToastService().show(context, res['message'].toString());
+      } else {
+        applyToComment(prevSnap);
+        if (res['message'] != null && mounted) {
+          GlassToastService().show(context, res['message'].toString());
+        }
       }
+    } catch (_) {
+      applyToComment(prevSnap);
     }
   }
 
   Future<void> _toggleRootPostReaction(String emoji) async {
-    final prevMy = Set<String>.from(_rootPost.myReactions);
-    final prevReactions = Map<String, int>.from(_rootPost.reactions);
-    final bool isRemoving = prevMy.contains(emoji);
+    if (_rootPost.id.isEmpty || _rootPost.id.startsWith('local_')) return;
+    final prevSnap = _snapshotForMessage(_rootPost, hideReactors: true);
+    final bool isRemoving = prevSnap.myReactions.contains(emoji);
 
     final settings = widget.reactionSettings;
-    if (!isRemoving && settings != null && !settings.isReactionAllowed(emoji)) {
+    if ((settings?.isNone ?? false) ||
+        (!isRemoving &&
+            settings != null &&
+            !settings.isReactionAllowed(emoji))) {
       GlassToastService().show(
         context,
-        settings.isNone
+        settings?.isNone == true
             ? 'Реакции отключены в этом канале'
             : 'Эта реакция отключена администратором',
       );
       return;
     }
 
-    final nextMy = Set<String>.from(prevMy);
-    final nextReactions = Map<String, int>.from(prevReactions);
-    if (isRemoving) {
-      nextMy.remove(emoji);
-      final left = (nextReactions[emoji] ?? 1) - 1;
-      if (left <= 0) {
-        nextReactions.remove(emoji);
-      } else {
-        nextReactions[emoji] = left;
+    final optimistic = prevSnap.applyOptimisticToggle(
+      emoji,
+      maxPerUser: settings?.maxReactionsPerPost ?? 11,
+      hideReactors: true,
+    );
+
+    void applyToRoot(ParsedMessageReactions snap) {
+      final channelSnap = ParsedMessageReactions(
+        counts: snap.counts,
+        myReactions: snap.myReactions,
+        users: const {},
+        customMeta: snap.customMeta,
+      );
+      if (mounted) {
+        setState(() {
+          _rootPost = _rootPost.copyWith(
+            reactions: Map<String, int>.from(channelSnap.counts),
+            myReactions: Set<String>.from(channelSnap.myReactions),
+            reactionUsers: const {},
+            reactionCustomMeta:
+                Map<String, ReactionCustomMeta>.from(channelSnap.customMeta),
+          );
+        });
       }
-    } else {
-      nextMy.add(emoji);
-      nextReactions[emoji] = (nextReactions[emoji] ?? 0) + 1;
+      try {
+        AppDatabase().updateMessageReactionsJson(
+          _rootPost.id,
+          channelSnap.toDriftJson(),
+        );
+      } catch (_) {}
     }
 
-    setState(() {
-      _rootPost = _rootPost.copyWith(
-        reactions: nextReactions,
-        myReactions: nextMy,
-      );
-    });
+    applyToRoot(optimistic);
 
-    final res = await ChatService.toggleReaction(
-      chatId: widget.channelId,
-      messageId: _rootPost.id,
-      emoji: emoji,
-    );
-    if (res['success'] != true && mounted) {
-      setState(() {
-        _rootPost = _rootPost.copyWith(
-          reactions: prevReactions,
-          myReactions: prevMy,
-        );
-      });
+    try {
+      final res = await ChatService.toggleReaction(
+        chatId: widget.channelId,
+        messageId: _rootPost.id,
+        emoji: emoji,
+      );
+      if (res['success'] == true) {
+        if (res['reactions'] is List) {
+          applyToRoot(ParsedMessageReactions.parse(res['reactions']));
+        }
+      } else {
+        applyToRoot(prevSnap);
+        if (res['message'] != null && mounted) {
+          GlassToastService().show(context, res['message'].toString());
+        }
+      }
+    } catch (_) {
+      applyToRoot(prevSnap);
     }
   }
 
@@ -2436,6 +2677,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           MaterialPageRoute(
             builder: (_) => MediaSendScreen(
               initialFiles: result.files!,
+              initialAsDocument: result.asDocument,
               showSilentOption: false,
             ),
           ),
@@ -2446,6 +2688,8 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
             entities: const [],
             hasMediaSpoiler: mediaRes.hasMediaSpoiler,
             asDocument: mediaRes.asDocument,
+            groupItems: mediaRes.groupItems,
+            compressImages: false,
             isViewOnce: mediaRes.isViewOnce,
             ttlSeconds: mediaRes.ttlSeconds,
             preserveComposerDraft: true,
@@ -2503,14 +2747,72 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           allowMultiple: true,
         );
         if (picked != null && picked.files.isNotEmpty && mounted) {
-          setState(() {
-            for (final f in picked.files) {
-              if (f.path != null) {
-                _attachedFiles.add(File(f.path!));
-                _attachedFileNames.add(f.name);
-              }
+          final files = picked.files
+              .where((f) => f.path != null)
+              .map((f) => File(f.path!))
+              .toList();
+          if (files.isNotEmpty && mounted) {
+            final mediaRes = await Navigator.push<MediaSendResult>(
+              context,
+              MaterialPageRoute(
+                builder: (_) => MediaSendScreen(
+                  initialFiles: files,
+                  initialAsDocument: true,
+                  showSilentOption: false,
+                ),
+              ),
+            );
+            if (mediaRes != null && mediaRes.files.isNotEmpty && mounted) {
+              await _sendComment(
+                cleanText: mediaRes.caption ?? '',
+                entities: const [],
+                hasMediaSpoiler: mediaRes.hasMediaSpoiler,
+                asDocument: mediaRes.asDocument,
+                groupItems: mediaRes.groupItems,
+                compressImages: false,
+                preserveComposerDraft: true,
+                overrideFiles: mediaRes.files,
+                captionsByPath: mediaRes.captionsByPath,
+              );
             }
-          });
+          }
+        }
+        break;
+      case AttachmentPickerAction.music:
+        final picked = await FilePicker.platform.pickFiles(
+          type: FileType.audio,
+          allowMultiple: true,
+        );
+        if (picked != null && picked.files.isNotEmpty && mounted) {
+          final files = picked.files
+              .where((f) => f.path != null)
+              .map((f) => File(f.path!))
+              .toList();
+          if (files.isNotEmpty && mounted) {
+            final mediaRes = await Navigator.push<MediaSendResult>(
+              context,
+              MaterialPageRoute(
+                builder: (_) => MediaSendScreen(
+                  initialFiles: files,
+                  initialAsDocument: false,
+                  showSilentOption: false,
+                ),
+              ),
+            );
+            if (mediaRes != null && mediaRes.files.isNotEmpty && mounted) {
+              await _sendComment(
+                cleanText: mediaRes.caption ?? '',
+                entities: const [],
+                hasMediaSpoiler: mediaRes.hasMediaSpoiler,
+                asDocument: mediaRes.asDocument,
+                groupItems: mediaRes.groupItems,
+                compressImages: false,
+                preserveComposerDraft: true,
+                overrideFiles: mediaRes.files,
+                captionsByPath: mediaRes.captionsByPath,
+              );
+            }
+          }
         }
         break;
       case AttachmentPickerAction.poll:
@@ -2993,6 +3295,14 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       onDelete: (isMe || _canDeleteOthers) ? _confirmDeleteComment : null,
       onReaction: (msgId, emoji) => _toggleCommentReaction(msgId, emoji),
       selectedEmojis: comment.myReactions,
+      reactionSettings: widget.reactionSettings,
+      canReact: comment.sendStatus == 1 &&
+          !comment.id.startsWith('local_') &&
+          comment.messageType != 'system',
+      messageReactions: comment.reactions,
+      reactionUsers: comment.reactionUsers,
+      reactionCustomMeta: comment.reactionCustomMeta,
+      onOpenReactionUser: _openReactionUserById,
     );
   }
 
@@ -3166,6 +3476,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
             effectiveBottom = bottomInset > 0 ? bottomInset : safeBottom;
           }
 
+          final commentFeedItems = groupMessagesIntoFeedItems(
+            _comments,
+            isReversed: false,
+          );
+
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -3177,11 +3492,12 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
                   right: 8.0,
                   bottom: _inputHeight + effectiveBottom + 14.0,
                 ),
-                itemCount: 2 + (_hasMore ? 1 : 0) + _comments.length,
+                itemCount: 2 + (_hasMore ? 1 : 0) + commentFeedItems.length,
                 itemBuilder: (context, index) {
                   if (index == 0) {
                     return ChannelPostCard(
-                      message: _rootPost,
+                      message: _rootPostAlbum == null ? _rootPost : null,
+                      album: _rootPostAlbum,
                       currentUserId: _currentUserId ?? '',
                       channelName: widget.channelName ?? '',
                       channelAvatar: widget.channelAvatar,
@@ -3192,6 +3508,9 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
                       reactionSettings: widget.reactionSettings,
                       hasProtectedContent: _hasProtectedContent,
                       onReactionTap: _toggleRootPostReaction,
+                      onDoubleTapDown: (details) =>
+                          _lastDoubleTapGlobalPosition = details.globalPosition,
+                      onDoubleTap: _handleDoubleTapRootPostReaction,
                       onFileTap: (url, name, type) => _openFile(
                         url,
                         name,
@@ -3242,7 +3561,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
                     );
                   }
 
-                  return _buildCommentRow(commentIdx);
+                  return _buildCommentFeedRow(commentFeedItems, commentIdx);
                 },
               ),
               if (!_isLoading && _comments.isEmpty && _errorMessage != null)
@@ -3427,18 +3746,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     Message targetMessage, {
     String? localFilePath,
   }) {
-    final timeline = buildChatMediaTimeline(
-      <Message>[_rootPost, ..._comments],
-      isReversed: false,
-      hasProtectedContent: _hasProtectedContent,
-    );
-    int initialIndex = timeline.indexWhere(
-      (it) =>
-          it.messageId == targetMessage.id ||
-          (targetMessage.localId != null && it.id == targetMessage.localId),
-    );
+    final bool isStandaloneGif =
+        TheavMediaItem.classifyMessageKind(targetMessage) == TheavMediaKind.gif;
     final List<TheavMediaItem> items;
-    if (initialIndex == -1 || timeline.isEmpty) {
+    int initialIndex = 0;
+    if (isStandaloneGif) {
       items = <TheavMediaItem>[
         TheavMediaItem.fromMessage(
           targetMessage,
@@ -3446,9 +3758,29 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
           hasProtectedContent: _hasProtectedContent,
         ),
       ];
-      initialIndex = 0;
     } else {
-      items = timeline;
+      final timeline = buildChatMediaTimeline(
+        <Message>[_rootPost, ..._comments],
+        isReversed: false,
+        hasProtectedContent: _hasProtectedContent,
+      );
+      initialIndex = timeline.indexWhere(
+        (it) =>
+            it.messageId == targetMessage.id ||
+            (targetMessage.localId != null && it.id == targetMessage.localId),
+      );
+      if (initialIndex == -1 || timeline.isEmpty) {
+        items = <TheavMediaItem>[
+          TheavMediaItem.fromMessage(
+            targetMessage,
+            localFilePathOverride: localFilePath,
+            hasProtectedContent: _hasProtectedContent,
+          ),
+        ];
+        initialIndex = 0;
+      } else {
+        items = timeline;
+      }
     }
 
     TheavMediaViewer.open<void>(
@@ -3543,11 +3875,283 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     );
   }
 
-  Widget _buildCommentRow(int index) {
-    if (index < 0 || index >= _comments.length) {
+  Widget _buildCommentFeedRow(List<FeedItem> feedItems, int feedIndex) {
+    if (feedIndex < 0 || feedIndex >= feedItems.length) {
       return const SizedBox.shrink();
     }
-    final comment = _comments[index];
+    final item = feedItems[feedIndex];
+    if (item is FeedSingleItem) {
+      return _buildCommentRow(item.message, feedItems, feedIndex);
+    }
+    if (item is FeedAlbumItem) {
+      return _buildCommentAlbumRow(item.album, feedItems, feedIndex);
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _buildCommentAlbumRow(
+    MediaAlbum album,
+    List<FeedItem> feedItems,
+    int feedIndex,
+  ) {
+    final comment = album.primaryMessage;
+    _promoteCommentKey(fromLocalId: comment.localId, toId: comment.id);
+    final key = _commentKeys.putIfAbsent(comment.id, () => GlobalKey());
+    final bool isMe = _isOwnComment(comment);
+
+    Message? neighborMessage(int idx) {
+      if (idx < 0 || idx >= feedItems.length) return null;
+      final f = feedItems[idx];
+      if (f is FeedSingleItem) return f.message;
+      if (f is FeedAlbumItem) return f.album.primaryMessage;
+      return null;
+    }
+
+    final bool firstInCluster = isFirstInSenderCluster(
+      current: comment,
+      olderNeighbor: neighborMessage(feedIndex - 1),
+    );
+    final bool lastInCluster = isLastInSenderCluster(
+      current: comment,
+      newerNeighbor: neighborMessage(feedIndex + 1),
+    );
+
+    final bool showAvatarGutter = !isMe;
+    final bool isSelected = _selectedCommentIds.contains(comment.id) ||
+        album.items.any((it) => _selectedCommentIds.contains(it.id));
+
+    final bool hasSenderChat =
+        comment.senderChatId != null &&
+        comment.senderChatId!.trim().isNotEmpty &&
+        comment.senderChatId!.trim() != '0';
+    final bool canResolveAuthor = ContactsService.shouldResolveUserIdentity(
+      comment.senderId,
+      senderChatId: comment.senderChatId,
+      isAnonymousAdmin: comment.isFromAnonymousAdmin,
+      isMirroredChannelPost: comment.isMirroredChannelPost,
+    );
+    final String resolvedSenderName = hasSenderChat
+        ? (comment.senderChatName?.trim().isNotEmpty == true
+              ? comment.senderChatName!
+              : (comment.senderName.trim().isNotEmpty
+                    ? comment.senderName
+                    : 'Канал'))
+        : (canResolveAuthor
+              ? ContactsService.resolvePeerName(
+                  comment.senderId,
+                  comment.senderName,
+                  senderChatId: comment.senderChatId,
+                  isAnonymousAdmin: comment.isFromAnonymousAdmin,
+                )
+              : comment.senderName);
+    final String? resolvedSenderAvatar = hasSenderChat
+        ? comment.senderChatAvatarUrl
+        : (canResolveAuthor
+              ? ContactsService.resolvePeerAvatarUrl(
+                  comment.senderId,
+                  comment.senderAvatarUrl,
+                  senderChatId: comment.senderChatId,
+                  isAnonymousAdmin: comment.isFromAnonymousAdmin,
+                )
+              : comment.senderAvatarUrl);
+    final VoidCallback? onSenderTap = _isSelectionMode
+        ? null
+        : (hasSenderChat
+              ? () => _openChannelProfileById(
+                  comment.senderChatId!,
+                  name: resolvedSenderName,
+                  avatarUrl: resolvedSenderAvatar,
+                )
+              : () => _openUserProfile(comment));
+
+    final Widget? senderHeaderWidget = firstInCluster && showAvatarGutter
+        ? SenderHeaderRow(
+            senderName: resolvedSenderName,
+            senderId: comment.senderId,
+            senderChatId: comment.senderChatId,
+            isFromAnonymousAdmin: comment.isFromAnonymousAdmin,
+            isMirroredChannelPost: comment.isMirroredChannelPost,
+            nameColor: _resolveSenderColor(comment),
+            onTapSender: onSenderTap,
+          )
+        : null;
+
+    void toggleWholeAlbum() {
+      final ids = album.items.map((it) => it.id).toList();
+      setState(() {
+        if (ids.any((id) => _selectedCommentIds.contains(id))) {
+          _selectedCommentIds.removeAll(ids);
+        } else {
+          _selectedCommentIds.addAll(ids);
+        }
+      });
+    }
+
+    final displayComment = PostCommentsScreen.stripRootPostReplyForThreadView(
+      comment,
+      rootMessageId: _rootMessageId,
+      rootPostId: _rootPost.id,
+    );
+    final Widget? replyOrForwardWidget = displayComment.hasReply
+        ? MessageReplyInfo(
+            replyInfo: displayComment.replyInfo,
+            isQuote: displayComment.isQuote,
+            quoteText: displayComment.quoteText,
+            quoteOffset: displayComment.quoteOffset,
+            quoteLength: displayComment.quoteLength,
+            isMe: isMe,
+            currentUserId: _currentUserId,
+            replySenderChatId: displayComment.replyInfo?.senderChatId ??
+                (displayComment.replyToChatType == 'channel'
+                    ? displayComment.replyToChatId
+                    : null),
+            replyIsFromAnonymousAdmin:
+                displayComment.replyInfo?.isFromAnonymousAdmin ?? false,
+            onTap: _isSelectionMode
+                ? null
+                : () => _scrollToComment(displayComment.replyToMessageId!),
+          )
+        : null;
+
+    Widget rowWidget = MediaAlbumWidget(
+      key: key,
+      album: album,
+      isMe: isMe,
+      currentUserId: _currentUserId ?? '',
+      chatType: 'group',
+      chatTitle: widget.channelName,
+      senderName: (isMe || showAvatarGutter) ? null : resolvedSenderName,
+      senderHeaderWidget: senderHeaderWidget,
+      replyOrForwardWidget: replyOrForwardWidget,
+      hasAvatarGutter: showAvatarGutter,
+      isFirstInCluster: firstInCluster,
+      isLastInCluster: lastInCluster,
+      reactions: comment.reactions.isNotEmpty ? comment.reactions : null,
+      myReactions: comment.myReactions.isNotEmpty ? comment.myReactions : null,
+      reactionUsers:
+          comment.reactionUsers.isNotEmpty ? comment.reactionUsers : null,
+      reactionCustomMeta: comment.reactionCustomMeta.isNotEmpty
+          ? comment.reactionCustomMeta
+          : null,
+      onReactionTap: (emoji) {
+        if (_isSelectionMode) {
+          toggleWholeAlbum();
+          return;
+        }
+        _toggleCommentReaction(comment.id, emoji);
+      },
+      onFileTap: (url, name, type) {
+        if (_isSelectionMode) {
+          toggleWholeAlbum();
+          return;
+        }
+        _openFile(url, name, type, sourceMessage: comment);
+      },
+      onAlbumItemTap: _isSelectionMode
+          ? null
+          : (_, __, item) => _openThreadMediaViewer(item.message),
+      formatTime: _formatTime,
+      isSelected: isSelected,
+      isSelectionMode: _isSelectionMode,
+      selectedMessageIds: _selectedCommentIds,
+      onToggleItemSelect: (msg) {
+        setState(() {
+          if (_selectedCommentIds.contains(msg.id)) {
+            _selectedCommentIds.remove(msg.id);
+          } else {
+            _selectedCommentIds.add(msg.id);
+          }
+        });
+      },
+      hasProtectedContent: _hasProtectedContent,
+    );
+
+    if (showAvatarGutter) {
+      rowWidget = GroupMessageAvatarRow(
+        senderId: hasSenderChat ? comment.senderChatId! : comment.senderId,
+        senderChatId: comment.senderChatId,
+        senderName: resolvedSenderName,
+        senderAvatarUrl: resolvedSenderAvatar,
+        showAvatar: lastInCluster,
+        isSelectionMode: _isSelectionMode,
+        isSelected: isSelected,
+        isFromAnonymousAdmin: !hasSenderChat && comment.isFromAnonymousAdmin,
+        groupAvatarUrl: widget.channelAvatar,
+        groupName: widget.channelName,
+        onTapGroupAvatar: _openLinkedGroupProfile,
+        onAvatarTap: _isSelectionMode ? toggleWholeAlbum : onSenderTap,
+        child: rowWidget,
+      );
+    }
+
+    rowWidget = SwipeToReplyWrapper(
+      onReply: () => _startReply(comment),
+      enabled: !_isSelectionMode && _canComment,
+      child: rowWidget,
+    );
+
+    if (!isMe && !album.isRead && album.sendStatus == 1) {
+      final lastId = album.items.last.id;
+      rowWidget = VisibleMessageDetector(
+        scopeId: _detectorScopeId,
+        retryToken: _readRetryToken,
+        enabled: _canActivelyRead,
+        messageId: lastId,
+        onVisibilityStateChanged: (isVisible) {
+          for (final ai in album.items) {
+            _onCommentVisibilityObserved(ai.id, isVisible);
+          }
+        },
+        onMessageSeen: () {
+          for (final ai in album.items) {
+            _onCommentVisible(ai.id);
+          }
+        },
+        visibilityThreshold: 0.3,
+        visibleDuration: const Duration(milliseconds: 150),
+        child: rowWidget,
+      );
+    }
+
+    final platform = Theme.of(context).platform;
+    final bool isDesktop = platform == TargetPlatform.windows ||
+        platform == TargetPlatform.linux ||
+        platform == TargetPlatform.macOS;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (_isSelectionMode) {
+          toggleWholeAlbum();
+          return;
+        }
+        if (!isDesktop) {
+          _showCommentContextMenu(comment, key, isMe);
+        }
+      },
+      onDoubleTapDown: _isSelectionMode
+          ? null
+          : (details) => _lastDoubleTapGlobalPosition = details.globalPosition,
+      onDoubleTap: _isSelectionMode
+          ? null
+          : () => _handleDoubleTapCommentReaction(comment),
+      onLongPress: isDesktop ? null : toggleWholeAlbum,
+      onSecondaryTapUp: (_) {
+        if (_isSelectionMode) {
+          toggleWholeAlbum();
+          return;
+        }
+        _showCommentContextMenu(comment, key, isMe);
+      },
+      child: rowWidget,
+    );
+  }
+
+  Widget _buildCommentRow(
+    Message comment,
+    List<FeedItem> feedItems,
+    int feedIndex,
+  ) {
     _promoteCommentKey(fromLocalId: comment.localId, toId: comment.id);
     final key = _commentKeys.putIfAbsent(comment.id, () => GlobalKey());
     final displayComment = PostCommentsScreen.stripRootPostReplyForThreadView(
@@ -3556,18 +4160,22 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       rootPostId: _rootPost.id,
     );
     final bool isMe = _isOwnComment(comment);
-    final Message? olderNeighbor = index > 0 ? _comments[index - 1] : null;
-    final Message? newerNeighbor = index + 1 < _comments.length
-        ? _comments[index + 1]
-        : null;
+
+    Message? neighborMessage(int idx) {
+      if (idx < 0 || idx >= feedItems.length) return null;
+      final f = feedItems[idx];
+      if (f is FeedSingleItem) return f.message;
+      if (f is FeedAlbumItem) return f.album.primaryMessage;
+      return null;
+    }
 
     final bool firstInCluster = isFirstInSenderCluster(
       current: comment,
-      olderNeighbor: olderNeighbor,
+      olderNeighbor: neighborMessage(feedIndex - 1),
     );
     final bool lastInCluster = isLastInSenderCluster(
       current: comment,
-      newerNeighbor: newerNeighbor,
+      newerNeighbor: neighborMessage(feedIndex + 1),
     );
 
     final bool showAvatarGutter = !isMe && comment.messageType != 'system';
@@ -3707,6 +4315,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
       hasProtectedContent: _hasProtectedContent,
       reactions: comment.reactions.isNotEmpty ? comment.reactions : null,
       myReactions: comment.myReactions.isNotEmpty ? comment.myReactions : null,
+      reactionUsers:
+          comment.reactionUsers.isNotEmpty ? comment.reactionUsers : null,
+      reactionCustomMeta: comment.reactionCustomMeta.isNotEmpty
+          ? comment.reactionCustomMeta
+          : null,
       onRetry: (msg) => _retryComment(msg),
       onReplyTap: (replyToId, _) => _scrollToComment(replyToId),
       onReactionTap: (emoji) {
@@ -3783,9 +4396,11 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         retryToken: _readRetryToken,
         enabled: _canActivelyRead,
         messageId: comment.id,
+        onVisibilityStateChanged: (isVisible) =>
+            _onCommentVisibilityObserved(comment.id, isVisible),
         onMessageSeen: () => _onCommentVisible(comment.id),
         visibilityThreshold: 0.3,
-        visibleDuration: const Duration(milliseconds: 300),
+        visibleDuration: const Duration(milliseconds: 150),
         child: rowWidget,
       );
     }
@@ -3796,40 +4411,47 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
         platform == TargetPlatform.linux ||
         platform == TargetPlatform.macOS;
 
-    rowWidget = GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (_isSelectionMode) {
-          setState(() {
-            if (isSelected) {
-              _selectedCommentIds.remove(comment.id);
-            } else {
-              _selectedCommentIds.add(comment.id);
-            }
-          });
-          return;
-        }
-        if (!isDesktop) {
+    rowWidget = ScopedDoubleTapReactionDetector(
+      targetKey: key,
+      enabled: !_isSelectionMode,
+      onDoubleTapDown: (details) =>
+          _lastDoubleTapGlobalPosition = details.globalPosition,
+      onDoubleTap: () => _handleDoubleTapCommentReaction(comment),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (_isSelectionMode) {
+            setState(() {
+              if (isSelected) {
+                _selectedCommentIds.remove(comment.id);
+              } else {
+                _selectedCommentIds.add(comment.id);
+              }
+            });
+            return;
+          }
+          if (!isDesktop) {
+            _showCommentContextMenu(comment, key, isMe);
+          }
+        },
+        onLongPress: isDesktop
+            ? null
+            : () => setState(() => _selectedCommentIds.add(comment.id)),
+        onSecondaryTapUp: (_) {
+          if (_isSelectionMode) {
+            setState(() {
+              if (isSelected) {
+                _selectedCommentIds.remove(comment.id);
+              } else {
+                _selectedCommentIds.add(comment.id);
+              }
+            });
+            return;
+          }
           _showCommentContextMenu(comment, key, isMe);
-        }
-      },
-      onLongPress: isDesktop
-          ? null
-          : () => setState(() => _selectedCommentIds.add(comment.id)),
-      onSecondaryTapUp: (_) {
-        if (_isSelectionMode) {
-          setState(() {
-            if (isSelected) {
-              _selectedCommentIds.remove(comment.id);
-            } else {
-              _selectedCommentIds.add(comment.id);
-            }
-          });
-          return;
-        }
-        _showCommentContextMenu(comment, key, isMe);
-      },
-      child: rowWidget,
+        },
+        child: rowWidget,
+      ),
     );
 
     return rowWidget;

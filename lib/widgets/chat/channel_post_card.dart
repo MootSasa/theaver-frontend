@@ -45,6 +45,7 @@ import '../message/theme_link_preview_card.dart';
 import '../message/unsupported_message_widget.dart';
 import '../message/video_message_widget.dart';
 import '../message/voice_message_widget.dart';
+import '../message/audio_message_widget.dart';
 import '../message/link_preview_card.dart';
 import '../theme/viewport_gradient_box.dart';
 import '../tiling/tile_viewport_scope.dart';
@@ -74,6 +75,7 @@ class ChannelPostCard extends StatelessWidget {
   final ReactionSettings? reactionSettings;
   final Map<String, int>? reactionsOverride;
   final Set<String>? myReactionsOverride;
+  final Map<String, ReactionCustomMeta>? reactionCustomMetaOverride;
   final bool isHighlighted;
   final bool isSelected;
   final bool isSelectionMode;
@@ -88,6 +90,7 @@ class ChannelPostCard extends StatelessWidget {
   final void Function(Message post, {String? localFilePath})? onMediaTap;
   final ValueChanged<Message>? onRetry;
   final VoidCallback? onBodyTap;
+  final GestureTapDownCallback? onDoubleTapDown;
   final VoidCallback? onDoubleTap;
   final bool hasProtectedContent;
   final ValueChanged<String>? onInsertInlineQuery;
@@ -112,6 +115,7 @@ class ChannelPostCard extends StatelessWidget {
     this.reactionSettings,
     this.reactionsOverride,
     this.myReactionsOverride,
+    this.reactionCustomMetaOverride,
     this.isHighlighted = false,
     this.isSelected = false,
     this.isSelectionMode = false,
@@ -126,6 +130,7 @@ class ChannelPostCard extends StatelessWidget {
     this.onMediaTap,
     this.onRetry,
     this.onBodyTap,
+    this.onDoubleTapDown,
     this.onDoubleTap,
     this.hasProtectedContent = false,
     this.onInsertInlineQuery,
@@ -252,10 +257,24 @@ class ChannelPostCard extends StatelessWidget {
   bool get _isSticker =>
       _hasSingleMedia && effectiveMessage.messageType == 'sticker';
 
+  bool _isGifUrl(String url) {
+    final clean = url.split('?').first.split('#').first.toLowerCase();
+    return clean.endsWith('.gif');
+  }
+
   bool get _isGif =>
       _hasSingleMedia &&
+      !_isExplicitDocument &&
+      !_isSticker &&
+      !_isRoundVideo &&
       (effectiveMessage.messageType == 'gif' ||
-          effectiveMessage.messageType == 'animation');
+          effectiveMessage.messageType == 'animation' ||
+          _isGifUrl(effectiveMessage.fileUrl!));
+
+  bool get _isExplicitDocument =>
+      _hasSingleMedia &&
+      (effectiveMessage.messageType == 'file' ||
+          effectiveMessage.messageType == 'document');
 
   bool get _isRoundVideo =>
       _hasSingleMedia &&
@@ -266,12 +285,15 @@ class ChannelPostCard extends StatelessWidget {
 
   bool get _isAudio =>
       _hasSingleMedia &&
+      !_isExplicitDocument &&
       !_isVoice &&
       (effectiveMessage.messageType == 'audio' ||
+          effectiveMessage.messageType == 'music' ||
           _isAudioUrl(effectiveMessage.fileUrl!));
 
   bool get _isImage =>
       _hasSingleMedia &&
+      !_isExplicitDocument &&
       !_isSticker &&
       !_isGif &&
       (effectiveMessage.messageType == 'image' ||
@@ -280,6 +302,7 @@ class ChannelPostCard extends StatelessWidget {
 
   bool get _isVideo =>
       _hasSingleMedia &&
+      !_isExplicitDocument &&
       !_isSticker &&
       !_isGif &&
       !_isRoundVideo &&
@@ -480,6 +503,7 @@ class ChannelPostCard extends StatelessWidget {
           hasCommentsBar: hasCommentsBar,
         );
 
+        final double cardRadius = themeExt?.bubbleRadius ?? 16.0;
         final Widget cardContainer = MetaData(
           metaData: 'message_bubble_box',
           child: Container(
@@ -492,7 +516,7 @@ class ChannelPostCard extends StatelessWidget {
             width: cardWidth,
             decoration: BoxDecoration(
               color: useGradient ? null : cardBgColor,
-              borderRadius: BorderRadius.circular(16.0),
+              borderRadius: BorderRadius.circular(cardRadius),
               border: Border.all(
                 color: isDark
                     ? Colors.white.withValues(alpha: 0.06)
@@ -510,9 +534,14 @@ class ChannelPostCard extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             child: useGradient
                 ? ViewportGradientBox(
-                    borderRadius: BorderRadius.circular(16.0),
+                    borderRadius: BorderRadius.circular(cardRadius),
                     gradientColors: activeGradientColors,
                     solidColor: cardBgColor,
+                    overlayTintColor: (showHighlighted &&
+                            themeExt?.palette.chatBubbleIncomingSelectedGradient ==
+                                null)
+                        ? theme.colorScheme.primary.withValues(alpha: 0.22)
+                        : null,
                     child: cardColumn,
                   )
                 : cardColumn,
@@ -521,11 +550,17 @@ class ChannelPostCard extends StatelessWidget {
 
         final Widget decoratedCard =
             (!isSelectionMode && (onBodyTap != null || onDoubleTap != null))
-            ? GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: onBodyTap,
+            ? ScopedDoubleTapReactionDetector(
+                enabled: !isSelectionMode && onDoubleTap != null,
+                onDoubleTapDown: onDoubleTapDown,
                 onDoubleTap: onDoubleTap,
-                child: cardContainer,
+                child: onBodyTap != null
+                    ? GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: onBodyTap,
+                        child: cardContainer,
+                      )
+                    : cardContainer,
               )
             : cardContainer;
 
@@ -852,14 +887,18 @@ class ChannelPostCard extends StatelessWidget {
 
     final bool hasTopHeader =
         showTopAuthorHeader || replyOrForwardWidget != null;
+    final double cardRadius = themeExt?.bubbleRadius ?? 16.0;
 
     // 3. Album OR Single Message body
     if (album != null) {
+      final bool albumTopCovered =
+          hasTopHeader || (msg.invertMedia && album!.hasCaption);
       final albumWidget = MediaAlbumWidget(
         album: album!,
         isMe: false,
         currentUserId: currentUserId,
         chatType: 'channel',
+        chatTitle: channelName,
         formatTime: formatTime,
         onFileTap: onFileTap,
         onAlbumItemTap: isSelectionMode
@@ -893,9 +932,9 @@ class ChannelPostCard extends StatelessWidget {
         suppressFooter: true,
         overrideWidth: cardWidth,
         hasProtectedContent: hasProtectedContent,
-        overrideBorderRadius: hasTopHeader
+        overrideBorderRadius: albumTopCovered
             ? BorderRadius.zero
-            : const BorderRadius.vertical(top: Radius.circular(16.0)),
+            : BorderRadius.vertical(top: Radius.circular(cardRadius)),
       );
 
       final Widget? albumCaptionWidget = album!.hasCaption
@@ -948,19 +987,21 @@ class ChannelPostCard extends StatelessWidget {
       );
     }
 
-    // 4. Reactions row inside card below text
-    if (hasReactions) {
-      children.add(
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12.0, 6.0, 12.0, 2.0),
-          child: MessageReactionsRow(
-            reactions: effectiveReactions!,
-            myReactions: effectiveMyReactions,
-            onTap: onReactionTap,
-          ),
-        ),
-      );
-    }
+    // 4. Reactions row inside card below text (kept mounted for smooth 1st/last animation)
+    children.add(
+      MessageReactionsRow(
+        messageId: msg.id,
+        chatId: msg.chatId,
+        reactions: effectiveReactions ?? const <String, int>{},
+        myReactions: effectiveMyReactions,
+        customMeta: reactionCustomMetaOverride ?? msg.reactionCustomMeta,
+        surfaceContext: ReactionSurfaceContext.insideChannelCard,
+        onBubbleColor: textColor,
+        showAvatars: false,
+        padding: const EdgeInsets.fromLTRB(12.0, 6.0, 12.0, 2.0),
+        onTap: onReactionTap,
+      ),
+    );
 
     // 5. Footer metadata row: [Eye 14dp] 1.4K · <authorSignature> · (изм.) · HH:mm
     children.add(
@@ -1196,13 +1237,14 @@ class ChannelPostCard extends StatelessWidget {
     if (hasMedia) {
       if (_isImage || _isVideo) {
         final String itemLocalId = msg.localId ?? msg.id;
+        final double cardRadius = themeExt?.bubbleRadius ?? 16.0;
         final double mediaHeight = _computeSingleMediaHeight(msg, cardWidth);
         final String heroTag = TheavMediaItem.heroTagForMessage(
           messageId: msg.id,
           rawOrResolvedUrl: resolvedFileUrl,
         );
         final Widget mediaWidget = MediaSpoilerOverlay(
-          messageId: msg.id,
+          messageId: itemLocalId,
           hasSpoiler: msg.hasMediaSpoiler,
           borderRadius: 0.0,
           child: _SingleChannelMediaView(
@@ -1210,6 +1252,7 @@ class ChannelPostCard extends StatelessWidget {
             messageId: msg.id,
             localId: itemLocalId,
             chatId: msg.chatId,
+            saveToGallery: !msg.isOwn,
             sendStatus: msg.sendStatus,
             url: resolvedFileUrl,
             thumbBase64: msg.thumbBase64,
@@ -1219,11 +1262,13 @@ class ChannelPostCard extends StatelessWidget {
             isVideo: _isVideo,
             width: cardWidth,
             height: mediaHeight,
-            topRadius: hasTopHeader ? 0.0 : 16.0,
+            topRadius:
+                (hasTopHeader || (msg.invertMedia && hasCaption)) ? 0.0 : cardRadius,
             heroTag: heroTag,
             autoDownload: MediaCacheManager.instance.shouldAutoDownload(
               messageType: _isVideo ? 'video' : 'image',
               fileSize: msg.mediaFileSize,
+              chatType: 'channel',
             ),
             onCancelUpload: () =>
                 MediaSendCoordinator.instance.cancelUpload(itemLocalId),
@@ -1288,33 +1333,36 @@ class ChannelPostCard extends StatelessWidget {
               2.0,
             ),
             child: Center(
-              child: GifMessageWidget(
-                key: ValueKey('ch_gif_${msg.localId ?? msg.id}'),
-                gifUrl: resolvedFileUrl,
-                previewUrl: meta['preview_url']?.toString(),
-                width: msg.mediaWidth,
-                height: msg.mediaHeight,
-                heroTag: TheavMediaItem.heroTagForMessage(
-                  messageId: msg.id,
-                  rawOrResolvedUrl: resolvedFileUrl,
+              child: MetaData(
+                metaData: MessageBubble.noDoubleTapReactionMeta,
+                child: GifMessageWidget(
+                  key: ValueKey('ch_gif_${msg.localId ?? msg.id}'),
+                  gifUrl: resolvedFileUrl,
+                  previewUrl: meta['preview_url']?.toString(),
+                  width: msg.mediaWidth,
+                  height: msg.mediaHeight,
+                  heroTag: TheavMediaItem.heroTagForMessage(
+                    messageId: msg.id,
+                    rawOrResolvedUrl: resolvedFileUrl,
+                  ),
+                  onTap: isSelectionMode
+                      ? null
+                      : () {
+                          if (onMediaTap != null) {
+                            onMediaTap!(msg);
+                          } else {
+                            TheavMediaViewer.open<void>(
+                              context,
+                              items: <TheavMediaItem>[
+                                TheavMediaItem.fromMessage(
+                                  msg,
+                                  hasProtectedContent: hasProtectedContent,
+                                ),
+                              ],
+                            );
+                          }
+                        },
                 ),
-                onTap: isSelectionMode
-                    ? null
-                    : () {
-                        if (onMediaTap != null) {
-                          onMediaTap!(msg);
-                        } else {
-                          TheavMediaViewer.open<void>(
-                            context,
-                            items: <TheavMediaItem>[
-                              TheavMediaItem.fromMessage(
-                                msg,
-                                hasProtectedContent: hasProtectedContent,
-                              ),
-                            ],
-                          );
-                        }
-                      },
               ),
             ),
           ),
@@ -1333,20 +1381,23 @@ class ChannelPostCard extends StatelessWidget {
             ),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: StickerMessageWidget(
-                key: ValueKey('ch_sticker_${msg.localId ?? msg.id}'),
-                imageUrl: resolvedFileUrl,
-                thumbnailUrl: meta['thumbnail_url']?.toString(),
-                format: meta['format']?.toString() ?? 'webp',
-                stickerId: meta['sticker_id']?.toString(),
-                packId: meta['pack_id']?.toString(),
-                effectAnimationUrl: meta['effect_animation_url']?.toString(),
-                fallbackEmoji: msg.content.trim().isNotEmpty
-                    ? msg.content.trim()
-                    : null,
-                isSentByMe: false,
-                autoPlayEffect: false,
-                messageKeyId: msg.localId ?? msg.id,
+              child: MetaData(
+                metaData: MessageBubble.noDoubleTapReactionMeta,
+                child: StickerMessageWidget(
+                  key: ValueKey('ch_sticker_${msg.localId ?? msg.id}'),
+                  imageUrl: resolvedFileUrl,
+                  thumbnailUrl: meta['thumbnail_url']?.toString(),
+                  format: meta['format']?.toString() ?? 'webp',
+                  stickerId: meta['sticker_id']?.toString(),
+                  packId: meta['pack_id']?.toString(),
+                  effectAnimationUrl: meta['effect_animation_url']?.toString(),
+                  fallbackEmoji: msg.content.trim().isNotEmpty
+                      ? msg.content.trim()
+                      : null,
+                  isSentByMe: false,
+                  autoPlayEffect: false,
+                  messageKeyId: msg.localId ?? msg.id,
+                ),
               ),
             ),
           ),
@@ -1408,29 +1459,59 @@ class ChannelPostCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                VoiceMessageWidget(
-                  key: ValueKey('ch_audio_$audioLocalId'),
-                  messageId: msg.id,
-                  localId: audioLocalId,
-                  audioUrl: resolvedFileUrl,
-                  title: _isAudio ? (msg.fileName ?? 'Audio') : null,
-                  duration: effectiveDurSec != null && effectiveDurSec > 0
-                      ? Duration(seconds: effectiveDurSec)
-                      : null,
-                  waveform: msg.waveform,
-                  fileSize: msg.mediaFileSize,
-                  isMe: false,
-                  isRead: true,
-                  isListened: true,
-                  sendStatus: msg.sendStatus,
-                  timeText: null,
-                  onCancelUpload: () =>
-                      MediaSendCoordinator.instance.cancelUpload(audioLocalId),
-                  onRetry: onRetry != null ? () => onRetry!(msg) : null,
-                  chatId: msg.chatId,
-                  chatType: 'channel',
-                  chatTitle: channelName,
-                ),
+                if (_isAudio)
+                  AudioMessageWidget(
+                    key: ValueKey('ch_audio_$audioLocalId'),
+                    messageId: msg.id,
+                    localId: audioLocalId,
+                    audioUrl: resolvedFileUrl,
+                    fileName: msg.fileName,
+                    title: msg.mediaTitle,
+                    artist: msg.mediaArtist,
+                    albumName: msg.mediaAlbum,
+                    thumbUrl: msg.thumbUrl,
+                    thumbBase64: msg.thumbBase64,
+                    codec: msg.mediaCodec,
+                    bitrate: msg.mediaBitrate,
+                    duration: effectiveDurSec != null && effectiveDurSec > 0
+                        ? Duration(seconds: effectiveDurSec)
+                        : null,
+                    fileSize: msg.mediaFileSize,
+                    isMe: false,
+                    isRead: true,
+                    sendStatus: msg.sendStatus,
+                    timeText: null,
+                    onCancelUpload: () =>
+                        MediaSendCoordinator.instance.cancelUpload(audioLocalId),
+                    onRetry: onRetry != null ? () => onRetry!(msg) : null,
+                    chatId: msg.chatId,
+                    chatType: 'channel',
+                    chatTitle: channelName,
+                  )
+                else
+                  VoiceMessageWidget(
+                    key: ValueKey('ch_audio_$audioLocalId'),
+                    messageId: msg.id,
+                    localId: audioLocalId,
+                    audioUrl: resolvedFileUrl,
+                    title: null,
+                    duration: effectiveDurSec != null && effectiveDurSec > 0
+                        ? Duration(seconds: effectiveDurSec)
+                        : null,
+                    waveform: msg.waveform,
+                    fileSize: msg.mediaFileSize,
+                    isMe: false,
+                    isRead: true,
+                    isListened: true,
+                    sendStatus: msg.sendStatus,
+                    timeText: null,
+                    onCancelUpload: () =>
+                        MediaSendCoordinator.instance.cancelUpload(audioLocalId),
+                    onRetry: onRetry != null ? () => onRetry!(msg) : null,
+                    chatId: msg.chatId,
+                    chatType: 'channel',
+                    chatTitle: channelName,
+                  ),
                 if (hasCaption)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4.0, 6.0, 4.0, 0.0),
@@ -1477,6 +1558,7 @@ class ChannelPostCard extends StatelessWidget {
                         : 'file'),
                 fileSize: (msg.mediaFileSize ?? 0).toDouble(),
                 localId: msg.localId ?? msg.id,
+                chatType: 'channel',
                 sendStatus: msg.sendStatus,
                 onCancelUpload: () => MediaSendCoordinator.instance.cancelUpload(
                   msg.localId ?? msg.id,
@@ -1518,13 +1600,16 @@ class ChannelPostCard extends StatelessWidget {
             4.0,
           ),
           child: Center(
-            child: DiceMessageWidget(
-              key: ValueKey('ch_dice_${msg.localId ?? msg.id}'),
-              emoji: msg.content,
-              value: val is num ? val.toInt() : null,
-              isMe: false,
-              size: 112.0,
-              autoPlay: false,
+            child: MetaData(
+              metaData: MessageBubble.noDoubleTapReactionMeta,
+              child: DiceMessageWidget(
+                key: ValueKey('ch_dice_${msg.localId ?? msg.id}'),
+                emoji: msg.content,
+                value: val is num ? val.toInt() : null,
+                isMe: false,
+                size: 112.0,
+                autoPlay: false,
+              ),
             ),
           ),
         ),
@@ -1960,12 +2045,14 @@ class _SingleChannelMediaView extends StatefulWidget {
   final VoidCallback? onCancelUpload;
   final VoidCallback? onRetry;
   final void Function([String? localPath]) onTap;
+  final bool saveToGallery;
 
   const _SingleChannelMediaView({
     super.key,
     required this.messageId,
     this.localId,
     this.chatId,
+    this.saveToGallery = false,
     this.sendStatus = 1,
     required this.url,
     this.thumbBase64,
@@ -2060,21 +2147,10 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
   }
 
   Future<void> _extractLocalFirstFrame(String filePath) async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      const channel = MethodChannel('com.example.app/media_muxer');
-      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
-        'getVideoThumbnail',
-        {'videoPath': filePath},
-      );
-      final bytes = res != null ? res['thumbnail'] as Uint8List? : null;
-      if (bytes != null) {
-        MediaCacheManager.instance.cacheVideoThumbnail(filePath, bytes);
-        if (mounted) {
-          setState(() => _cachedFirstFrame = bytes);
-        }
-      }
-    } catch (_) {}
+    final bytes = await MediaCacheManager.instance.extractVideoThumbnail(filePath);
+    if (bytes != null && mounted) {
+      setState(() => _cachedFirstFrame = bytes);
+    }
   }
 
   String _formatDuration(int seconds) {
@@ -2092,10 +2168,6 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
         ? (AppConfig.resolveMediaUrl(widget.thumbUrl!) ?? widget.thumbUrl!)
         : null;
     final radius = BorderRadius.vertical(top: Radius.circular(widget.topRadius));
-
-    final bool hasOpaqueMedia =
-        (!widget.isVideo && _cachedFile != null) ||
-        (widget.isVideo && _cachedFirstFrame != null);
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final int targetCacheWidth = (widget.width * dpr).round().clamp(240, 1280);
     final String effectiveHeroTag = widget.heroTag ??
@@ -2121,11 +2193,10 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (!hasOpaqueMedia)
-                BlurredMediaPlaceholder(
-                  thumbBase64: widget.thumbBase64,
-                  fit: BoxFit.cover,
-                ),
+              BlurredMediaPlaceholder(
+                thumbBase64: widget.thumbBase64,
+                fit: BoxFit.cover,
+              ),
               if (widget.isVideo)
                 Hero(
                   tag: effectiveHeroTag,
@@ -2137,6 +2208,7 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
                           fit: BoxFit.cover,
                           filterQuality: FilterQuality.low,
                           gaplessPlayback: true,
+                          frameBuilder: theavMediaFadeInFrameBuilder,
                         )
                       : RemoteVideoThumbnailImage(
                           thumbUrl: resolvedThumbUrl,
@@ -2156,6 +2228,7 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
                     filterQuality: FilterQuality.low,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
+                    frameBuilder: theavMediaFadeInFrameBuilder,
                   ),
                 ),
               if (isUploadingOrFailed)
@@ -2176,6 +2249,8 @@ class _SingleChannelMediaViewState extends State<_SingleChannelMediaView> {
                   fileSize: widget.fileSize,
                   isVideo: widget.isVideo,
                   autoDownload: widget.autoDownload,
+                  chatType: 'channel',
+                  saveToGallery: widget.saveToGallery,
                   onDownloaded: _checkCache,
                   onPlayVideo: () => widget.onTap(_cachedFile?.path),
                 ),

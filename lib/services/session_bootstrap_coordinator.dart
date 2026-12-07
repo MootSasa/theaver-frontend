@@ -11,12 +11,14 @@ import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'draft_service.dart';
 import 'liquid_glass_provider.dart';
+import 'network_usage_service.dart';
 import 'notification_service.dart';
 import 'notification_settings_provider.dart';
 import 'power_saving_provider.dart';
 import 'privacy_settings_provider.dart';
 import 'profile_instant_cache.dart';
 import 'settings_service.dart';
+import 'storage_settings_provider.dart';
 import 'theav_theme_service.dart';
 
 /// Atomically coordinates post-authentication session setup across account storage,
@@ -64,6 +66,7 @@ class SessionBootstrapCoordinator {
     LiquidGlassProvider? liquidGlass;
     PrivacySettingsProvider? privacy;
     NotificationSettingsProvider? notif;
+    StorageSettingsProvider? storage;
     final BuildContext? capturedContext =
         (context != null && context.mounted) ? context : null;
     if (capturedContext != null) {
@@ -78,6 +81,9 @@ class SessionBootstrapCoordinator {
       } catch (_) {}
       try {
         notif = capturedContext.read<NotificationSettingsProvider>();
+      } catch (_) {}
+      try {
+        storage = capturedContext.read<StorageSettingsProvider>();
       } catch (_) {}
     }
 
@@ -173,6 +179,10 @@ class SessionBootstrapCoordinator {
     try {
       await PowerSavingProvider.instance.reloadForUser();
     } catch (_) {}
+    try {
+      await NetworkUsageService.instance.reloadForUser(userId);
+    } catch (_) {}
+    storage?.clearForAccountSwitch();
 
     if (themeProvider != null) {
       try {

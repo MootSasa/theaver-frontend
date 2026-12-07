@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/app_localizations.dart';
+
 /// Available actions triggered when swiping left on a chat in the chat list.
 enum ChatSwipeAction {
   pin,
@@ -21,6 +23,21 @@ enum ChatSwipeAction {
         return 'Без звука';
       case ChatSwipeAction.delete:
         return 'Удалить';
+    }
+  }
+
+  String localizedLabel(AppLocalizations l10n) {
+    switch (this) {
+      case ChatSwipeAction.pin:
+        return l10n.trOr('chat_swipe_action_pin', label);
+      case ChatSwipeAction.read:
+        return l10n.trOr('chat_swipe_action_read', label);
+      case ChatSwipeAction.archive:
+        return l10n.trOr('chat_swipe_action_archive', label);
+      case ChatSwipeAction.mute:
+        return l10n.trOr('chat_swipe_action_mute', label);
+      case ChatSwipeAction.delete:
+        return l10n.trOr('chat_swipe_action_delete', label);
     }
   }
 

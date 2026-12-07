@@ -20,6 +20,7 @@ import 'package:theaver/widgets/message/media_album_widget.dart';
 import 'package:theaver/widgets/message/message_bubble.dart';
 import 'package:theaver/widgets/message/message_status_widget.dart';
 import 'package:theaver/widgets/message/theav_service_message_widget.dart';
+import 'package:theaver/widgets/theme/viewport_gradient_box.dart';
 import 'package:theaver/widgets/tiling/tile_viewport_scope.dart';
 import 'package:theaver/widgets/user/avatar_with_status.dart';
 
@@ -367,7 +368,7 @@ void main() {
       expect(incomingNoTailLast.bottomLeft.x, 16.0);
     });
 
-    testWidgets('MessageBubble paints BubbleTailPainter only when isLastInCluster',
+    testWidgets('MessageBubble paints unified ViewportGradientBox tail only when isLastInCluster',
         (tester) async {
       final msgFirst = _makeMessage(id: 'f1', senderId: 'bob', content: 'First');
       final msgLast = _makeMessage(id: 'f2', senderId: 'bob', content: 'Last');
@@ -398,17 +399,17 @@ void main() {
       );
       await tester.pump();
 
-      final tailPainters = find.byWidgetPredicate(
-        (w) => w is CustomPaint && w.painter is BubbleTailPainter,
+      final tailedBoxes = find.byWidgetPredicate(
+        (w) => w is ViewportGradientBox && w.hasTail,
       );
-      expect(tailPainters, findsOneWidget);
+      expect(tailedBoxes, findsOneWidget);
 
       final lastBubbleFinder = find.ancestor(
         of: find.text('Last'),
         matching: find.byType(MessageBubble),
       );
       expect(
-        find.descendant(of: lastBubbleFinder, matching: tailPainters),
+        find.descendant(of: lastBubbleFinder, matching: tailedBoxes),
         findsOneWidget,
       );
     });

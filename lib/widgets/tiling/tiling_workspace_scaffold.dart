@@ -395,9 +395,12 @@ class _TilingWorkspaceScaffoldState extends State<TilingWorkspaceScaffold>
                   final sub = _onGenerateSubRoute(settings);
                   if (sub != null) return sub;
                   final route = MaterialPageRoute(
-                    builder: (_) => KeyedSubtree(
-                      key: descriptor.contentKey,
-                      child: _buildChatRootScreen(descriptor),
+                    builder: (_) => ValueListenableBuilder<int>(
+                      valueListenable: descriptor.contentRevisionNotifier,
+                      builder: (_, __, ___) => KeyedSubtree(
+                        key: descriptor.contentKey,
+                        child: _buildChatRootScreen(descriptor),
+                      ),
                     ),
                     settings: settings,
                   );
@@ -430,6 +433,7 @@ class _TilingWorkspaceScaffoldState extends State<TilingWorkspaceScaffold>
             );
         return CommunityScreen(community: cached);
       case 'group':
+      case 'supergroup':
         return GroupChatScreen(
           chatId: descriptor.chatId,
           groupName: descriptor.chatName,

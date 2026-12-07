@@ -721,6 +721,7 @@ class _CreatePrivateChatScreenState extends State<CreatePrivateChatScreen> {
         name: userName,
         radius: 21,
         isOnline: user.isOnline,
+        watchPresence: !user.isBot,
         resolveContactOverride: !user.isBot,
       ),
       title: Row(

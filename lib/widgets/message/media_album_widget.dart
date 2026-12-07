@@ -8,14 +8,18 @@ import '../../config/app_config.dart';
 import '../../models/media_album.dart';
 import '../../models/theav_media_item.dart';
 import '../../models/theav_theme.dart';
+import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
 import '../media_viewer/theav_media_viewer.dart';
+import '../theme/viewport_gradient_box.dart';
 import 'blurred_media_placeholder.dart';
 import 'bubble_tail_painter.dart';
 import 'group_message_avatar_row.dart' show GroupMessageAvatarRow;
+import 'grouped_audio_bubble.dart';
+import 'grouped_documents_bubble.dart';
 import 'media_album_layout.dart';
 import 'media_download_button.dart';
 import 'media_spoiler_overlay.dart';
@@ -33,12 +37,15 @@ class MediaAlbumWidget extends StatelessWidget {
   final bool isMe;
   final String currentUserId;
   final String? chatType;
+  final String? chatTitle;
   final String? senderName;
   final Widget? senderHeaderWidget;
   final Widget? headerWidget;
   final Widget? replyOrForwardWidget;
   final Map<String, int>? reactions;
   final Set<String>? myReactions;
+  final Map<String, List<ReactionUser>>? reactionUsers;
+  final Map<String, ReactionCustomMeta>? reactionCustomMeta;
   final ValueChanged<String>? onReactionTap;
   final bool hasAvatarGutter;
   final String Function(String)? formatTime;
@@ -48,6 +55,8 @@ class MediaAlbumWidget extends StatelessWidget {
   final bool isHighlighted;
   final bool isSelected;
   final bool isSelectionMode;
+  final Set<String>? selectedMessageIds;
+  final ValueChanged<Message>? onToggleItemSelect;
   final String? highlightItemId;
   final bool isFirstInCluster;
   final bool isLastInCluster;
@@ -67,12 +76,15 @@ class MediaAlbumWidget extends StatelessWidget {
     required this.isMe,
     required this.currentUserId,
     this.chatType,
+    this.chatTitle,
     this.senderName,
     this.senderHeaderWidget,
     this.headerWidget,
     this.replyOrForwardWidget,
     this.reactions,
     this.myReactions,
+    this.reactionUsers,
+    this.reactionCustomMeta,
     this.onReactionTap,
     this.hasAvatarGutter = false,
     this.formatTime,
@@ -81,6 +93,8 @@ class MediaAlbumWidget extends StatelessWidget {
     this.isHighlighted = false,
     this.isSelected = false,
     this.isSelectionMode = false,
+    this.selectedMessageIds,
+    this.onToggleItemSelect,
     this.highlightItemId,
     this.isFirstInCluster = true,
     this.isLastInCluster = true,
@@ -140,12 +154,15 @@ class MediaAlbumWidget extends StatelessWidget {
       isMe: isMe,
       currentUserId: currentUserId,
       chatType: chatType,
+      chatTitle: chatTitle,
       senderName: senderName,
       senderHeaderWidget: senderHeaderWidget,
       headerWidget: headerWidget,
       replyOrForwardWidget: replyOrForwardWidget,
       reactions: reactions,
       myReactions: myReactions,
+      reactionUsers: reactionUsers,
+      reactionCustomMeta: reactionCustomMeta,
       onReactionTap: onReactionTap,
       hasAvatarGutter: hasAvatarGutter,
       formatTime: formatTime,
@@ -201,16 +218,16 @@ class MediaAlbumWidget extends StatelessWidget {
     final BorderRadius resolved = BorderRadius.only(
       topLeft: applyTopCorners && base.topLeft != Radius.zero
           ? outerRadius.topLeft
-          : base.topLeft,
+          : Radius.zero,
       topRight: applyTopCorners && base.topRight != Radius.zero
           ? outerRadius.topRight
-          : base.topRight,
+          : Radius.zero,
       bottomLeft: applyBottomCorners && base.bottomLeft != Radius.zero
           ? outerRadius.bottomLeft
-          : base.bottomLeft,
+          : Radius.zero,
       bottomRight: applyBottomCorners && base.bottomRight != Radius.zero
           ? outerRadius.bottomRight
-          : base.bottomRight,
+          : Radius.zero,
     );
     if (resolved == base) return pos;
     return AlbumTilePosition(
@@ -224,28 +241,105 @@ class MediaAlbumWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (album.kind == MediaAlbumKind.documents) {
+      return GroupedDocumentsBubble(
+        album: album,
+        isMe: isMe,
+        currentUserId: currentUserId,
+        chatType: chatType,
+        senderName: senderName,
+        senderHeaderWidget: senderHeaderWidget,
+        headerWidget: headerWidget,
+        replyOrForwardWidget: replyOrForwardWidget,
+        reactions: reactions,
+        myReactions: myReactions,
+        reactionUsers: reactionUsers,
+        reactionCustomMeta: reactionCustomMeta,
+        onReactionTap: onReactionTap,
+        hasAvatarGutter: hasAvatarGutter,
+        formatTime: formatTime,
+        onFileTap: onFileTap,
+        isHighlighted: isHighlighted,
+        isSelected: isSelected,
+        isSelectionMode: isSelectionMode,
+        selectedMessageIds: selectedMessageIds,
+        onToggleItemSelect: onToggleItemSelect,
+        highlightItemId: highlightItemId,
+        isFirstInCluster: isFirstInCluster,
+        isLastInCluster: isLastInCluster,
+        isChannelCard: isChannelCard,
+        suppressMargin: suppressMargin,
+        suppressFooter: suppressFooter,
+        overrideWidth: overrideWidth,
+        overrideBorderRadius: overrideBorderRadius,
+        onMentionTap: onMentionTap,
+        onCommandTap: onCommandTap,
+        onHashtagTap: onHashtagTap,
+      );
+    }
+
+    if (album.kind == MediaAlbumKind.audio) {
+      return GroupedAudioBubble(
+        album: album,
+        isMe: isMe,
+        currentUserId: currentUserId,
+        chatType: chatType,
+        chatTitle: chatTitle,
+        senderName: senderName,
+        senderHeaderWidget: senderHeaderWidget,
+        headerWidget: headerWidget,
+        replyOrForwardWidget: replyOrForwardWidget,
+        reactions: reactions,
+        myReactions: myReactions,
+        reactionUsers: reactionUsers,
+        reactionCustomMeta: reactionCustomMeta,
+        onReactionTap: onReactionTap,
+        hasAvatarGutter: hasAvatarGutter,
+        formatTime: formatTime,
+        isHighlighted: isHighlighted,
+        isSelected: isSelected,
+        isSelectionMode: isSelectionMode,
+        selectedMessageIds: selectedMessageIds,
+        onToggleItemSelect: onToggleItemSelect,
+        highlightItemId: highlightItemId,
+        isFirstInCluster: isFirstInCluster,
+        isLastInCluster: isLastInCluster,
+        isChannelCard: isChannelCard,
+        suppressMargin: suppressMargin,
+        suppressFooter: suppressFooter,
+        overrideWidth: overrideWidth,
+        overrideBorderRadius: overrideBorderRadius,
+        onMentionTap: onMentionTap,
+        onCommandTap: onCommandTap,
+        onHashtagTap: onHashtagTap,
+      );
+    }
+
     final screenWidth = TileViewportScope.widthOf(context) -
         (hasAvatarGutter ? GroupMessageAvatarRow.gutterWidth : 0.0);
     final double minAlbumWidth =
-        math.min(220.0, math.max(180.0, screenWidth - 16.0));
+        math.min(220.0, math.max(180.0, screenWidth - 20.0));
     final double albumWidth = (overrideWidth != null && overrideWidth! > 0)
         ? overrideWidth!
         : (screenWidth * 0.76).clamp(minAlbumWidth, 380.0);
-    // Dynamic height based on count
-    final albumHeight = album.items.length <= 2
-        ? albumWidth * 0.72
-        : (album.items.length <= 4 ? albumWidth * 0.88 : albumWidth * 1.05);
 
-    final positions = MediaAlbumLayoutCalculator.computePositions(
+    final double frameInset = isChannelCard ? 0.0 : 2.0;
+    final double mosaicWidth = math.max(120.0, albumWidth - frameInset * 2);
+
+    final layoutResult = MediaAlbumLayoutCalculator.computeLayout(
       items: album.items,
-      totalWidth: albumWidth,
-      totalHeight: albumHeight,
+      maxWidth: mosaicWidth,
       isMe: isMe,
     );
+    final albumHeight = layoutResult.totalHeight;
+    final positions = layoutResult.positions;
 
     final theme = Theme.of(context);
     final themeExt = theme.extension<TheavThemeExtension>();
+    final bool anyTileSelected = selectedMessageIds != null &&
+        album.items.any((it) => selectedMessageIds!.contains(it.id));
     final bool shouldHighlightAlbum = isSelected ||
+        anyTileSelected ||
         isHighlighted ||
         (highlightItemId != null &&
             album.items.any((it) => it.id == highlightItemId));
@@ -258,21 +352,13 @@ class MediaAlbumWidget extends StatelessWidget {
     final bool showReplyOrForward =
         !isChannelCard && replyOrForwardWidget != null;
     final bool hasTopBubbleSection = showSender || showReplyOrForward;
-    final bool hasTextBubble =
-        !isChannelCard && (album.hasCaption || hasTopBubbleSection);
-    final Color bubbleColor = hasTextBubble
-        ? (shouldHighlightAlbum
-            ? (isMe
-                ? (themeExt?.palette.chatBubbleOutgoingSelected ??
-                    theme.colorScheme.primary)
-                : (themeExt?.palette.chatBubbleIncomingSelected ??
-                    theme.colorScheme.secondaryContainer))
-            : (isMe
-                ? (themeExt?.palette.chatBubbleOutgoing ??
-                    theme.colorScheme.primary)
-                : (themeExt?.palette.chatBubbleIncoming ??
-                    theme.colorScheme.secondaryContainer)))
-        : Colors.transparent;
+
+    final BubbleSurfaceStyle surfaceStyle = BubbleSurfaceStyle.resolve(
+      theme: theme,
+      themeExt: themeExt,
+      isMe: isMe,
+      isHighlighted: shouldHighlightAlbum,
+    );
     final Color onBubbleColor = isMe
         ? (themeExt?.palette.chatBubbleOutgoingText ?? theme.colorScheme.onPrimary)
         : (themeExt?.palette.chatBubbleIncomingText ??
@@ -281,171 +367,293 @@ class MediaAlbumWidget extends StatelessWidget {
     final double baseBubbleRadius = themeExt?.bubbleRadius ?? 16.0;
     final bool showTail = !isChannelCard &&
         overrideBorderRadius == null &&
-        isLastInCluster &&
-        hasTextBubble;
+        isLastInCluster;
     final BorderRadius effectiveBorderRadius = overrideBorderRadius ??
         (isChannelCard
-            ? const BorderRadius.vertical(top: Radius.circular(16.0))
+            ? BorderRadius.vertical(top: Radius.circular(baseBubbleRadius))
             : computeClusterBubbleBorderRadius(
                 isMe: isMe,
                 isFirstInCluster: isFirstInCluster,
                 isLastInCluster: isLastInCluster,
                 outerRadius: baseBubbleRadius,
-                innerRadius: 6.0,
+                innerRadius: 5.0,
                 tailCornerRadius: 4.0,
                 hasTail: showTail,
               ));
 
+    // Concentric inner tile corners so the 2dp bubble frame follows the exact
+    // outer curvature without double-clipping fringes.
+    Radius insetCorner(Radius r) {
+      if (frameInset <= 0.0) return r;
+      return Radius.circular(math.max(0.0, r.x - frameInset));
+    }
+
+    final Radius tailPhotoCorner = Radius.circular(
+      math.min(10.0, math.max(4.0, baseBubbleRadius - 6.0)),
+    );
+    final BorderRadius mosaicOuterRadius = BorderRadius.only(
+      topLeft: insetCorner(effectiveBorderRadius.topLeft),
+      topRight: insetCorner(effectiveBorderRadius.topRight),
+      bottomLeft: (!isMe && showTail && !album.hasCaption)
+          ? tailPhotoCorner
+          : insetCorner(effectiveBorderRadius.bottomLeft),
+      bottomRight: (isMe && showTail && !album.hasCaption)
+          ? tailPhotoCorner
+          : insetCorner(effectiveBorderRadius.bottomRight),
+    );
+
     final bool applyTopTileCorners = isChannelCard || !hasTopBubbleSection;
     final bool applyBottomTileCorners = isChannelCard || !album.hasCaption;
 
-    final Widget albumBox = MetaData(
-      metaData: 'message_bubble_box',
-      child: Container(
-        width: albumWidth,
-        decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: effectiveBorderRadius,
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (showSender)
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  10,
-                  6,
-                  10,
-                  showReplyOrForward ? 2 : 4,
-                ),
-                child: resolvedHeaderWidget ??
-                    _buildFallbackSenderName(theme),
-              ),
-            if (showReplyOrForward)
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  8,
-                  showSender ? 2 : 6,
-                  8,
-                  6,
-                ),
-                child: replyOrForwardWidget!,
-              ),
-            // 1. Mosaic Collage Container
-            SizedBox(
-              width: albumWidth,
-              height: albumHeight,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: MediaSpoilerOverlay(
-                      messageId: album.primaryMessage.id,
-                      hasSpoiler: album.hasMediaSpoiler,
-                      borderRadius: 0.0,
-                      child: Stack(
-                        children: [
-                          for (int i = 0; i < positions.length; i++)
-                            _buildTile(
-                              context,
-                              album.items[i],
-                              _resolveTilePosition(
-                                pos: positions[i],
-                                outerRadius: effectiveBorderRadius,
-                                applyTopCorners: applyTopTileCorners,
-                                applyBottomCorners: applyBottomTileCorners,
-                              ),
-                              i,
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
+    final primaryMsg = album.primaryMessage;
+    final bool isEdited = primaryMsg.isEdited;
+    final String? effectId = primaryMsg.effectId;
+    final bool hasEffect = effectId != null && effectId.isNotEmpty;
+    final Map<String, int> effectiveReactions =
+        reactions ?? primaryMsg.reactions;
+    final Set<String> effectiveMyReactions =
+        myReactions ?? primaryMsg.myReactions;
+    final Map<String, List<ReactionUser>> effectiveReactionUsers =
+        reactionUsers ?? primaryMsg.reactionUsers;
+    final Map<String, ReactionCustomMeta> effectiveReactionMeta =
+        reactionCustomMeta ?? primaryMsg.reactionCustomMeta;
+    final bool showReactionAvatars =
+        chatType != 'channel' && !primaryMsg.isMirroredChannelPost;
+    final bool reactionsInsideAlbum = !isChannelCard;
 
-                  // Floating time pill if captionless
-                  if (!isChannelCard && !suppressFooter && !album.hasCaption)
-                    Positioned(
-                      bottom: 6,
-                      right: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
+    final Widget albumReactionsRow = MessageReactionsRow(
+      messageId: primaryMsg.id,
+      chatId: primaryMsg.chatId,
+      reactions: effectiveReactions,
+      myReactions: effectiveMyReactions,
+      reactionUsers: effectiveReactionUsers,
+      customMeta: effectiveReactionMeta,
+      surfaceContext: reactionsInsideAlbum
+          ? (isMe
+              ? ReactionSurfaceContext.insideOutgoing
+              : ReactionSurfaceContext.insideIncoming)
+          : ReactionSurfaceContext.outsideMedia,
+      bubbleBaseColor: surfaceStyle.backgroundColor,
+      onBubbleColor: onBubbleColor,
+      wrapEnd: false,
+      showAvatars: showReactionAvatars,
+      padding: album.hasCaption
+          ? const EdgeInsets.only(top: 6.0)
+          : const EdgeInsets.fromLTRB(8.0, 4.0, 8.0, 7.0),
+      onTap: onReactionTap,
+    );
+
+    final Widget mosaicWidget = Padding(
+      padding: EdgeInsets.fromLTRB(
+        frameInset,
+        (isChannelCard || hasTopBubbleSection) ? 0.0 : frameInset,
+        frameInset,
+        (isChannelCard || album.hasCaption) ? 0.0 : frameInset,
+      ),
+      child: SizedBox(
+        width: mosaicWidth,
+        height: albumHeight,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: MediaSpoilerOverlay(
+                messageId: primaryMsg.id,
+                hasSpoiler: album.hasMediaSpoiler,
+                borderRadius: 0.0,
+                child: Stack(
+                  children: [
+                    for (int i = 0; i < positions.length; i++)
+                      _buildTile(
+                        context,
+                        album.items[i],
+                        _resolveTilePosition(
+                          pos: positions[i],
+                          outerRadius: mosaicOuterRadius,
+                          applyTopCorners: applyTopTileCorners,
+                          applyBottomCorners: applyBottomTileCorners,
                         ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              _getTimeString(),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            if (isMe) ...[
-                              const SizedBox(width: 3),
-                              _buildStatusIcon(),
-                            ],
-                          ],
-                        ),
+                        i,
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
 
-            // 2. Caption Text & Meta (if present and not handled externally by ChannelPostCard)
-            if (!isChannelCard && album.hasCaption)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    MetaData(
-                      metaData: 'message_selectable_content',
-                      child: TextMessageWidget(
-                        text: album.caption!,
-                        entities: album.entities,
-                        isMe: isMe,
-                        style: TextStyle(
-                          color: onBubbleColor,
-                          fontSize: 15,
+            // Floating time pill if captionless
+            if (!isChannelCard && !suppressFooter && !album.hasCaption)
+              Positioned(
+                bottom: 6,
+                right: 6,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (hasEffect) ...[
+                        const Icon(
+                          Icons.auto_awesome,
+                          size: 11,
+                          color: Colors.white,
                         ),
-                        onMentionTap: onMentionTap,
-                        onCommandTap: onCommandTap,
-                        onHashtagTap: onHashtagTap,
-                      ),
-                    ),
-                    if (!suppressFooter) ...[
-                      const SizedBox(height: 4),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          Text(
-                            _getTimeString(),
-                            style: TextStyle(
-                              color: onBubbleColor.withValues(alpha: 0.7),
-                              fontSize: 11,
-                            ),
+                        const SizedBox(width: 3),
+                      ],
+                      if (isEdited) ...[
+                        const Text(
+                          'изм.',
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 10.5,
+                            fontStyle: FontStyle.italic,
                           ),
-                          if (isMe) ...[
-                            const SizedBox(width: 4),
-                            _buildStatusIcon(color: onBubbleColor),
-                          ],
-                        ],
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        _getTimeString(),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
+                      if (isMe) ...[
+                        const SizedBox(width: 3),
+                        _buildStatusIcon(),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
           ],
         ),
+      ),
+    );
+
+    final Widget innerColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showSender)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              10,
+              6,
+              10,
+              showReplyOrForward ? 2 : 4,
+            ),
+            child: resolvedHeaderWidget ?? _buildFallbackSenderName(theme),
+          ),
+        if (showReplyOrForward)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              8,
+              showSender ? 2 : 6,
+              8,
+              6,
+            ),
+            child: replyOrForwardWidget!,
+          ),
+        // 1. Mosaic Collage Container
+        mosaicWidget,
+
+        // 2. Caption Text & Meta (if present and not handled externally by ChannelPostCard)
+        if (!isChannelCard && album.hasCaption)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                MetaData(
+                  metaData: 'message_selectable_content',
+                  child: TextMessageWidget(
+                    text: album.caption!,
+                    entities: album.entities,
+                    isMe: isMe,
+                    style: TextStyle(
+                      color: onBubbleColor,
+                      fontSize: 15,
+                    ),
+                    onMentionTap: onMentionTap,
+                    onCommandTap: onCommandTap,
+                    onHashtagTap: onHashtagTap,
+                  ),
+                ),
+                if (!suppressFooter) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (hasEffect) ...[
+                        Icon(
+                          Icons.auto_awesome,
+                          size: 11,
+                          color: onBubbleColor.withValues(alpha: 0.7),
+                        ),
+                        const SizedBox(width: 3),
+                      ],
+                      if (isEdited) ...[
+                        Text(
+                          'изм.',
+                          style: TextStyle(
+                            color: onBubbleColor.withValues(alpha: 0.65),
+                            fontSize: 10.5,
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        _getTimeString(),
+                        style: TextStyle(
+                          color: onBubbleColor.withValues(alpha: 0.7),
+                          fontSize: 11,
+                        ),
+                      ),
+                      if (isMe) ...[
+                        const SizedBox(width: 4),
+                        _buildStatusIcon(color: onBubbleColor),
+                      ],
+                    ],
+                  ),
+                ],
+                albumReactionsRow,
+              ],
+            ),
+          )
+        else if (!isChannelCard)
+          albumReactionsRow,
+      ],
+    );
+
+    final Widget albumBox = MetaData(
+      metaData: 'message_bubble_box',
+      child: SizedBox(
+        width: albumWidth,
+        child: isChannelCard
+            ? ClipRRect(
+                borderRadius: effectiveBorderRadius,
+                child: ColoredBox(
+                  color: themeExt?.palette.chatBubbleIncoming ??
+                      theme.colorScheme.surfaceContainerHigh,
+                  child: innerColumn,
+                ),
+              )
+            : ViewportGradientBox(
+                borderRadius: effectiveBorderRadius,
+                gradientColors: surfaceStyle.gradientColors,
+                solidColor: surfaceStyle.backgroundColor,
+                overlayTintColor: surfaceStyle.selectionOverlayTint,
+                hasTail: showTail,
+                isMe: isMe,
+                child: innerColumn,
+              ),
       ),
     );
 
@@ -454,38 +662,15 @@ class MediaAlbumWidget extends StatelessWidget {
         : EdgeInsets.only(
             top: isFirstInCluster ? 4.0 : 2.0,
             bottom: isLastInCluster ? 4.0 : 2.0,
-            left: hasAvatarGutter ? 0.0 : 8.0,
-            right: 8.0,
+            left: hasAvatarGutter ? 0.0 : 10.0,
+            right: 10.0,
           );
 
     final Widget albumContent = Padding(
       padding: effectiveMargin,
-      child: showTail
-          ? Stack(
-              clipBehavior: Clip.none,
-              children: [
-                albumBox,
-                Positioned(
-                  right: isMe ? -BubbleTailPainter.horizontalOutset : null,
-                  left: isMe ? null : -BubbleTailPainter.horizontalOutset,
-                  bottom: 0.0,
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      size: BubbleTailPainter.defaultSize,
-                      painter: BubbleTailPainter(
-                        color: bubbleColor,
-                        isMe: isMe,
-                        cornerRadius: math.min(baseBubbleRadius, 4.0),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : albumBox,
+      child: albumBox,
     );
 
-    final primaryMsg = album.primaryMessage;
     final String interactiveAlbumKey =
         (primaryMsg.localId != null && primaryMsg.localId!.isNotEmpty)
             ? primaryMsg.localId!
@@ -500,38 +685,20 @@ class MediaAlbumWidget extends StatelessWidget {
       );
     }
 
-    final Map<String, int> effectiveReactions =
-        reactions ?? primaryMsg.reactions;
-    final Set<String> effectiveMyReactions =
-        myReactions ?? primaryMsg.myReactions;
-    final bool hasAlbumReactions = effectiveReactions.isNotEmpty;
-
-    final Widget albumWithReactions = hasAlbumReactions
-        ? Column(
+    final Widget albumWithReactions = reactionsInsideAlbum
+        ? albumContent
+        : Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment:
                 isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
             children: [
               albumContent,
-              Padding(
-                padding: EdgeInsets.only(
-                  top: 2.0,
-                  bottom: 2.0,
-                  left: hasAvatarGutter ? 4.0 : 12.0,
-                  right: 12.0,
-                ),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: albumWidth),
-                  child: MessageReactionsRow(
-                    reactions: effectiveReactions,
-                    myReactions: effectiveMyReactions,
-                    onTap: onReactionTap,
-                  ),
-                ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: albumWidth + 20.0),
+                child: albumReactionsRow,
               ),
             ],
-          )
-        : albumContent;
+          );
 
     final Widget alignedAlbum = Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -541,8 +708,10 @@ class MediaAlbumWidget extends StatelessWidget {
     final Color rowHighlightColor = themeExt?.palette.messageSelectionOverlay ??
         theme.colorScheme.primary.withValues(alpha: 0.18);
 
+    final bool usePerTileSelection =
+        isSelectionMode && onToggleItemSelect != null && !isChannelCard;
     Widget rowContent = alignedAlbum;
-    if (isSelectionMode && !hasAvatarGutter) {
+    if (isSelectionMode && !usePerTileSelection && !hasAvatarGutter) {
       rowContent = Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -553,7 +722,7 @@ class MediaAlbumWidget extends StatelessWidget {
           Expanded(child: alignedAlbum),
         ],
       );
-    } else if (isSelectionMode) {
+    } else if (isSelectionMode && !usePerTileSelection) {
       rowContent = IgnorePointer(
         child: alignedAlbum,
       );
@@ -580,13 +749,23 @@ class MediaAlbumWidget extends StatelessWidget {
     int index,
   ) {
     final stableId = item.message.localId ?? item.id;
+    final bool perTileSelect =
+        isSelectionMode && onToggleItemSelect != null && !isChannelCard;
+    final bool isTileSelected =
+        perTileSelect && (selectedMessageIds?.contains(item.id) ?? false);
     return _AlbumTileWidget(
       key: ValueKey('album_tile_$stableId'),
       item: item,
       pos: pos,
       index: index,
+      chatType: chatType,
+      saveToGallery: !isMe,
       isHighlighted: highlightItemId != null && item.id == highlightItemId,
-      onTap: () => _openViewer(context, index),
+      isSelectionMode: perTileSelect,
+      isTileSelected: isTileSelected,
+      onTap: perTileSelect
+          ? () => onToggleItemSelect!(item.message)
+          : () => _openViewer(context, index),
     );
   }
 
@@ -625,7 +804,11 @@ class _AlbumTileWidget extends StatefulWidget {
   final MediaAlbumItem item;
   final AlbumTilePosition pos;
   final int index;
+  final String? chatType;
+  final bool saveToGallery;
   final bool isHighlighted;
+  final bool isSelectionMode;
+  final bool isTileSelected;
   final VoidCallback onTap;
 
   const _AlbumTileWidget({
@@ -633,7 +816,11 @@ class _AlbumTileWidget extends StatefulWidget {
     required this.item,
     required this.pos,
     required this.index,
+    this.chatType,
+    this.saveToGallery = false,
     this.isHighlighted = false,
+    this.isSelectionMode = false,
+    this.isTileSelected = false,
     required this.onTap,
   }) : super(key: key);
 
@@ -721,23 +908,12 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
   }
 
   Future<void> _extractLocalFirstFrame(String filePath) async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      const channel = MethodChannel('com.example.app/media_muxer');
-      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
-        'getVideoThumbnail',
-        {'videoPath': filePath},
-      );
-      final bytes = res != null ? res['thumbnail'] as Uint8List? : null;
-      if (bytes != null) {
-        MediaCacheManager.instance.cacheVideoThumbnail(filePath, bytes);
-        if (mounted) {
-          setState(() {
-            _cachedFirstFrame = bytes;
-          });
-        }
-      }
-    } catch (_) {}
+    final bytes = await MediaCacheManager.instance.extractVideoThumbnail(filePath);
+    if (bytes != null && mounted) {
+      setState(() {
+        _cachedFirstFrame = bytes;
+      });
+    }
   }
 
   String _formatDuration(int seconds) {
@@ -762,6 +938,7 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
     final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
       messageType: item.isVideo ? 'video' : 'image',
       fileSize: item.fileSize,
+      chatType: widget.chatType,
     );
 
     final double dpr = MediaQuery.devicePixelRatioOf(context);
@@ -773,13 +950,12 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. Blurred placeholder (only mounted until opaque media is ready)
-          if (!((!item.isVideo && _cachedFile != null) ||
-              (item.isVideo && _cachedFirstFrame != null)))
-            BlurredMediaPlaceholder(
-              thumbBase64: item.thumbBase64,
-              aspectRatio: item.aspectRatio,
-            ),
+          // 1. Blurred placeholder stays mounted underneath so sharp media crossfades
+          // in seamlessly with zero black flash while async image decode completes.
+          BlurredMediaPlaceholder(
+            thumbBase64: item.thumbBase64,
+            aspectRatio: item.aspectRatio,
+          ),
 
           // 2. Real first frame / thumbnail for video (immediate, even before video cache finishes)
           if (item.isVideo) ...[
@@ -789,6 +965,7 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
                 fit: BoxFit.cover,
                 filterQuality: FilterQuality.low,
                 gaplessPlayback: true,
+                frameBuilder: theavMediaFadeInFrameBuilder,
               )
             else if (resolvedThumbUrl != null && resolvedThumbUrl.isNotEmpty)
               RemoteVideoThumbnailImage(
@@ -805,6 +982,7 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
               filterQuality: FilterQuality.low,
               fit: BoxFit.cover,
               gaplessPlayback: true,
+              frameBuilder: theavMediaFadeInFrameBuilder,
             ),
         ],
       ),
@@ -821,6 +999,10 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
           color: const Color(0xFF181818),
           child: GestureDetector(
             onTap: () {
+              if (widget.isSelectionMode) {
+                widget.onTap();
+                return;
+              }
               if (!isUploadingOrFailed && !isCached && !item.isVideo) {
                 _downloadButtonKey.currentState?.handleTap();
                 return;
@@ -864,6 +1046,8 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
                     fileSize: item.fileSize,
                     isVideo: item.isVideo,
                     autoDownload: autoDownload,
+                    chatType: widget.chatType,
+                    saveToGallery: widget.saveToGallery,
                     onDownloaded: _checkCache,
                     onPlayVideo: widget.onTap,
                   ),
@@ -906,16 +1090,40 @@ class _AlbumTileWidgetState extends State<_AlbumTileWidget> {
                     ),
                   ),
 
-                // 6. Highlight border & glow overlay when this specific tile is targeted
-                if (widget.isHighlighted)
+                // 6. Per-tile selection circle (Telegram parity)
+                if (widget.isSelectionMode)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.35),
+                            blurRadius: 4,
+                          ),
+                        ],
+                      ),
+                      child: MessageSelectionCheckbox(
+                        isSelected: widget.isTileSelected,
+                      ),
+                    ),
+                  ),
+
+                // 7. Highlight border & glow overlay when this specific tile is targeted
+                if (widget.isHighlighted || widget.isTileSelected)
                   Positioned.fill(
                     child: IgnorePointer(
                       child: Container(
                         decoration: BoxDecoration(
-                          color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.35),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: widget.isHighlighted ? 0.35 : 0.18),
                           border: Border.all(
                             color: Theme.of(context).colorScheme.primary,
-                            width: 3.0,
+                            width: widget.isHighlighted ? 3.0 : 2.0,
                           ),
                           borderRadius: pos.borderRadius,
                         ),

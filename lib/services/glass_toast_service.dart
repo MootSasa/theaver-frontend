@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 
@@ -32,7 +33,16 @@ class GlassToastService {
   }) {
     _removeImmediately();
 
-    final overlay = Overlay.maybeOf(context);
+    OverlayState? overlay =
+        Overlay.maybeOf(context, rootOverlay: true) ?? Overlay.maybeOf(context);
+    if (overlay == null && context is StatefulElement) {
+      final state = context.state;
+      if (state is OverlayState) {
+        overlay = state;
+      } else if (state is NavigatorState) {
+        overlay = state.overlay;
+      }
+    }
     if (overlay == null) return;
 
     late final OverlayEntry entry;
@@ -440,7 +450,13 @@ class _GlassToastWidgetState extends State<_GlassToastWidget>
       mainAxisSize: MainAxisSize.min,
       children: [
         if (leadingIcon != null) ...[
-          leadingIcon,
+          DefaultSvgTheme(
+            theme: SvgTheme(currentColor: iconColor),
+            child: IconTheme(
+              data: IconThemeData(color: iconColor, size: 19),
+              child: leadingIcon,
+            ),
+          ),
           const SizedBox(width: 10),
         ],
         Flexible(

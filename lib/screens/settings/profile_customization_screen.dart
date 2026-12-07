@@ -26,6 +26,7 @@ import '../../utils/image_utils.dart';
 import '../../widgets/common/adaptive_switch.dart';
 import '../../widgets/common/glass_modal_sheet.dart';
 import '../../widgets/common/peer_badges_widget.dart';
+import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/profile/color_palette_picker.dart';
 import '../../widgets/profile/floating_emoji_status_menu.dart';
 import '../../widgets/profile/floating_reply_emoji_menu.dart';
@@ -34,7 +35,6 @@ import '../../widgets/profile/profile_banner_layer.dart';
 import '../../widgets/profile/profile_floating_top_switcher.dart';
 import '../../widgets/profile/reply_background_emoji_layer.dart';
 import '../../widgets/profile/reply_message_preview_card.dart';
-import '../../widgets/settings/settings_group.dart';
 import '../../widgets/user/avatar_with_status.dart';
 import '../../widgets/user/emoji_status_badge.dart';
 import 'profile_banner_editor_screen.dart';
@@ -302,19 +302,14 @@ class _ProfileCustomizationScreenState
 
   void _showToast(String message, {bool isError = false}) {
     if (!mounted) return;
-    try {
-      GlassToastService().show(
-        context,
-        message,
-        icon: isError
-            ? Icons.error_outline_rounded
-            : Icons.check_circle_outline_rounded,
-      );
-    } catch (_) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
-      );
-    }
+    GlassToastService().show(
+      context,
+      message,
+      isError: isError,
+      icon: isError
+          ? Icons.error_outline_rounded
+          : Icons.check_circle_outline_rounded,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -923,35 +918,34 @@ class _ProfileCustomizationScreenState
               const SizedBox(height: 14),
               Flexible(
                 child: SingleChildScrollView(
-                  child: SettingsGroup(
+                  physics: TheavScrollBehavior.settingsPhysicsOf(
+                    sheetCtx,
+                    listen: false,
+                  ),
+                  child: TheavInsetGroup(
                     margin: EdgeInsets.zero,
+                    dividerIndent: 16,
                     children: [
                       for (final badge in catalog)
-                        ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
+                        TheavListRow(
+                          padding: const EdgeInsets.symmetric(
                             horizontal: 14,
-                            vertical: 4,
+                            vertical: 10,
                           ),
                           leading: PeerBadgesRow.buildCapsule(
                             label: badge.shortTag,
                             color: badge.accentColor,
                             isDark: isDark,
                           ),
-                          title: Text(
-                            translateOrFallback(
-                              sheetCtx,
-                              badge.nameKey,
-                              badge.shortTag,
-                            ),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                          title: translateOrFallback(
+                            sheetCtx,
+                            badge.nameKey,
+                            badge.shortTag,
                           ),
-                          subtitle: Text(
-                            translateOrFallback(sheetCtx, badge.descKey, ''),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theav.textSecondary,
-                            ),
+                          subtitle: translateOrFallback(
+                            sheetCtx,
+                            badge.descKey,
+                            '',
                           ),
                           trailing: ownBadge?.id == badge.id
                               ? iconoir.Check(
@@ -990,28 +984,31 @@ class _ProfileCustomizationScreenState
     final hasBanner = bannerUrl != null && bannerUrl.isNotEmpty;
     final activeStatus = themeProvider.currentEmojiStatus;
 
+    final appPalette = context.theav;
     final onCoverForeground =
         isDarkBackdrop ? Colors.white : const Color(0xFF1C1C1E);
     final secondaryForeground = isDarkBackdrop
         ? Colors.white.withValues(alpha: 0.62)
         : const Color(0xFF6C6C70);
     final statusTextColor =
-        isDarkBackdrop ? coverPreset.statusColor : const Color(0xFF007AFF);
+        isDarkBackdrop ? coverPreset.statusColor : appPalette.primary;
     final sectionAccent =
-        isDarkBackdrop ? coverPreset.ringColor : const Color(0xFF0088CC);
+        isDarkBackdrop ? coverPreset.ringColor : appPalette.primary;
     final destructiveColor =
-        isDarkBackdrop ? const Color(0xFFFF6B6B) : const Color(0xFFD32F2F);
+        isDarkBackdrop ? const Color(0xFFFF6B6B) : appPalette.error;
 
     final currentDecorationId = themeProvider.currentAvatarDecoration?.id;
     final decorations = cache.decorationsCatalog;
+    final bool showAvatarFrameSection = decorations.isNotEmpty ||
+        (currentDecorationId != null && currentDecorationId.isNotEmpty);
     final ownBadge = themeProvider.currentOwnBadge;
+    final badgesCatalog = cache.badgesCatalog;
+    final bool showBadgeSection = ownBadge != null || badgesCatalog.isNotEmpty;
 
     return ListView(
       key: const PageStorageKey<String>('profile_customization_tab_profile'),
       controller: _profileScrollController,
-      physics: const AlwaysScrollableScrollPhysics(
-        parent: BouncingScrollPhysics(),
-      ),
+      physics: TheavScrollBehavior.settingsPhysicsOf(context, listen: false),
       padding: EdgeInsets.only(top: topContentPadding, bottom: 44),
       children: [
         // 0. Живая шапка профиля как на реальном ProfileScreen (без кружка «в сети» у аватара)
@@ -1153,9 +1150,9 @@ class _ProfileCustomizationScreenState
             if (hasBanner)
               ListTile(
                 key: const ValueKey<String>('profile_banner_adjust_row'),
-                leading: Icon(
-                  Icons.tune_rounded,
-                  size: 22,
+                leading: iconoir.Settings(
+                  width: 22,
+                  height: 22,
                   color: sectionAccent,
                 ),
                 title: Text(
@@ -1296,178 +1293,164 @@ class _ProfileCustomizationScreenState
           ],
         ),
 
-        // 3. Рамка аватара
-        ProfileGlassSection(
-          title: translateOrFallback(
-            context,
-            'customizationSectionAvatarFrame',
-            'Avatar Frame',
-          ),
-          isDarkBackdrop: isDarkBackdrop,
-          accentColor: sectionAccent,
-          children: [
-            SizedBox(
-              height: 112,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                itemCount: decorations.length + 1,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
-                itemBuilder: (ctx, index) {
-                  final isNone = index == 0;
-                  final preset = isNone ? null : decorations[index - 1];
-                  final isSelected = isNone
-                      ? (currentDecorationId == null ||
-                          currentDecorationId.isEmpty)
-                      : currentDecorationId == preset!.id;
-                  final label = isNone
-                      ? translateOrFallback(ctx, 'decoNone', 'None')
-                      : translateOrFallback(ctx, preset!.nameKey, preset.id);
+        // 3. Рамка аватара (скрывается, если каталог пуст и активная рамка не выбрана)
+        if (showAvatarFrameSection)
+          ProfileGlassSection(
+            key: const ValueKey<String>('profile_avatar_frame_section'),
+            title: translateOrFallback(
+              context,
+              'customizationSectionAvatarFrame',
+              'Avatar Frame',
+            ),
+            isDarkBackdrop: isDarkBackdrop,
+            accentColor: sectionAccent,
+            children: [
+              SizedBox(
+                height: 112,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  itemCount: decorations.length + 1,
+                  separatorBuilder: (_, __) => const SizedBox(width: 6),
+                  itemBuilder: (ctx, index) {
+                    final isNone = index == 0;
+                    final preset = isNone ? null : decorations[index - 1];
+                    final isSelected = isNone
+                        ? (currentDecorationId == null ||
+                            currentDecorationId.isEmpty)
+                        : currentDecorationId == preset!.id;
+                    final label = isNone
+                        ? translateOrFallback(ctx, 'decoNone', 'None')
+                        : translateOrFallback(ctx, preset!.nameKey, preset.id);
 
-                  return Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(14),
-                      onTap: () => _selectDecoration(preset),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        width: 82,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isSelected
-                              ? (isDarkBackdrop
-                                  ? Colors.white.withValues(alpha: 0.16)
-                                  : sectionAccent.withValues(alpha: 0.12))
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            AvatarWithStatus(
-                              avatarUrl: avatarUrl,
-                              name: displayName,
-                              radius: 24,
-                              isOnline: false,
-                              decorationOverride: preset,
-                              showDecoration: preset != null,
-                              animateDecoration: isSelected,
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: isSelected
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                                color: isSelected
-                                    ? onCoverForeground
-                                    : secondaryForeground,
+                    return Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _selectDecoration(preset),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          curve: Curves.easeOutCubic,
+                          width: 82,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? (isDarkBackdrop
+                                    ? Colors.white.withValues(alpha: 0.16)
+                                    : sectionAccent.withValues(alpha: 0.12))
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              AvatarWithStatus(
+                                avatarUrl: avatarUrl,
+                                name: displayName,
+                                radius: 24,
+                                isOnline: false,
+                                decorationOverride: preset,
+                                showDecoration: preset != null,
+                                animateDecoration: isSelected,
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 8),
+                              Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: isSelected
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                  color: isSelected
+                                      ? onCoverForeground
+                                      : secondaryForeground,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
-            ),
-          ],
-        ),
-
-        // 4. Бейдж профиля
-        ProfileGlassSection(
-          title: translateOrFallback(
-            context,
-            'customizationSectionBadge',
-            'Profile Badge',
+            ],
           ),
-          isDarkBackdrop: isDarkBackdrop,
-          accentColor: sectionAccent,
-          children: [
-            if (ownBadge != null)
-              ListTile(
-                leading: PeerBadgesRow.buildCapsule(
-                  label: ownBadge.shortTag,
-                  color: ownBadge.accentColor,
-                  isDark: isDarkBackdrop,
-                ),
-                title: Text(
-                  translateOrFallback(
-                    context,
-                    ownBadge.nameKey,
-                    ownBadge.shortTag,
+
+        // 4. Бейдж профиля (скрывается, если нет ни собственного бейджа, ни каталога)
+        if (showBadgeSection)
+          ProfileGlassSection(
+            key: const ValueKey<String>('profile_badge_section'),
+            title: translateOrFallback(
+              context,
+              'customizationSectionBadge',
+              'Profile Badge',
+            ),
+            isDarkBackdrop: isDarkBackdrop,
+            accentColor: sectionAccent,
+            children: [
+              if (ownBadge != null)
+                ListTile(
+                  leading: PeerBadgesRow.buildCapsule(
+                    label: ownBadge.shortTag,
+                    color: ownBadge.accentColor,
+                    isDark: isDarkBackdrop,
                   ),
-                ),
-                subtitle: Text(
-                  translateOrFallback(
-                    context,
-                    'badgesDisplaySwitch',
-                    'Show badge next to name',
+                  title: Text(
+                    translateOrFallback(
+                      context,
+                      ownBadge.nameKey,
+                      ownBadge.shortTag,
+                    ),
                   ),
-                ),
-                trailing: AdaptiveSwitch(
-                  value: themeProvider.isBadgeDisplayed,
-                  onChanged: _toggleBadgeDisplayed,
-                ),
-                onTap: () =>
-                    _toggleBadgeDisplayed(!themeProvider.isBadgeDisplayed),
-              )
-            else
-              ListTile(
-                leading: iconoir.Medal(
-                  width: 22,
-                  height: 22,
-                  color: secondaryForeground,
-                ),
-                title: Text(
-                  translateOrFallback(
-                    context,
-                    'badgesEmpty',
-                    "You don't have a badge assigned yet",
+                  subtitle: Text(
+                    translateOrFallback(
+                      context,
+                      'badgesDisplaySwitch',
+                      'Show badge next to name',
+                    ),
                   ),
-                  style: TextStyle(
-                    fontSize: 14.5,
+                  trailing: AdaptiveSwitch(
+                    value: themeProvider.isBadgeDisplayed,
+                    onChanged: _toggleBadgeDisplayed,
+                  ),
+                  onTap: () =>
+                      _toggleBadgeDisplayed(!themeProvider.isBadgeDisplayed),
+                ),
+              if (badgesCatalog.isNotEmpty)
+                ListTile(
+                  leading: iconoir.InfoCircle(
+                    width: 22,
+                    height: 22,
+                    color: sectionAccent,
+                  ),
+                  title: Text(
+                    translateOrFallback(
+                      context,
+                      'customizationAllBadges',
+                      'All Platform Badges',
+                    ),
+                  ),
+                  trailing: iconoir.NavArrowRight(
+                    width: 18,
+                    height: 18,
                     color: secondaryForeground,
                   ),
+                  onTap: () => _showAllBadgesSheet(
+                    context,
+                    ownBadge,
+                    badgesCatalog,
+                  ),
                 ),
-              ),
-            ListTile(
-              leading: iconoir.InfoCircle(
-                width: 22,
-                height: 22,
-                color: sectionAccent,
-              ),
-              title: Text(
-                translateOrFallback(
-                  context,
-                  'customizationAllBadges',
-                  'All Platform Badges',
-                ),
-              ),
-              trailing: iconoir.NavArrowRight(
-                width: 18,
-                height: 18,
-                color: secondaryForeground,
-              ),
-              onTap: () => _showAllBadgesSheet(
-                context,
-                ownBadge,
-                cache.badgesCatalog,
-              ),
-            ),
-          ],
-        ),
+            ],
+          ),
       ],
     );
   }
@@ -1514,14 +1497,12 @@ class _ProfileCustomizationScreenState
             ? Colors.white.withValues(alpha: 0.80)
             : const Color(0xFF24272D);
     final panelAccent =
-        panelIsDark ? coverPreset.ringColor : const Color(0xFF0088CC);
+        panelIsDark ? coverPreset.ringColor : context.theav.primary;
 
     return ListView(
       key: const PageStorageKey<String>('profile_customization_tab_name'),
       controller: _nameScrollController,
-      physics: const AlwaysScrollableScrollPhysics(
-        parent: BouncingScrollPhysics(),
-      ),
+      physics: TheavScrollBehavior.settingsPhysicsOf(context, listen: false),
       padding: EdgeInsets.only(top: topContentPadding, bottom: 44),
       children: [
         // 1. Одиночный холст предпросмотра сообщения в чате (без обёртки во вторую панель!)

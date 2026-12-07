@@ -21,3 +21,5 @@ Future<void> deleteAllDatabaseFiles() async {
   // Web does not delete files directly
 }
 
+Future<int> getDatabaseFileSizeBytes(String name) async => 0;
+

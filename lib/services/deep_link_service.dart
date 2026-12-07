@@ -5,19 +5,25 @@ import 'package:provider/provider.dart';
 
 import 'auth_service.dart';
 import 'chat_service.dart';
+import 'network_usage_service.dart';
 import 'notification_settings_provider.dart';
 import 'privacy_settings_provider.dart';
 import 'search_service.dart';
 import 'settings_service.dart';
+import 'storage_settings_provider.dart';
 import 'account_manager.dart';
 import 'bot_service.dart';
 import 'draft_service.dart';
+import 'glass_toast_service.dart';
 import 'tiling_layout_controller.dart';
 import 'websocket_service.dart';
 import '../l10n/app_localizations.dart';
+import '../widgets/auth/theav_auth_primitives.dart';
 import '../widgets/bot/mini_app_webview_sheet.dart';
 import '../widgets/bot/thv_invoice_sheet.dart';
+import '../widgets/design_system/theav_design_system.dart';
 import '../widgets/profile/user_profile_popup.dart';
+import '../widgets/qr/qr_login_confirm_sheet.dart';
 import '../widgets/tiling/tiling_workspace_scaffold.dart';
 import '../screens/chat/private_chat_screen.dart';
 import '../screens/chat/group_chat_screen.dart';
@@ -588,8 +594,13 @@ class DeepLinkService with WidgetsBindingObserver {
     return null;
   }
 
+  /// Optional test hook overriding [SearchService.search] inside `_handleChannel`.
+  @visibleForTesting
+  static Future<UnifiedSearchResult> Function(String query)?
+      debugChannelSearchOverrideForTest;
+
   /// Processes an incoming deep link URI.
-  Future<void> handleLink(Uri uri) async {
+  Future<void> handleLink(Uri uri, {BuildContext? context}) async {
     debugPrint('DeepLink: received $uri');
 
     final parsed = parseUri(uri);
@@ -610,7 +621,7 @@ class DeepLinkService with WidgetsBindingObserver {
         await _handleGroupInvite(parsed.identifier);
         break;
       case DeepLinkType.channel:
-        await _handleChannel(parsed.identifier);
+        await _handleChannel(parsed.identifier, fallbackContext: context);
         break;
       case DeepLinkType.addTheme:
         await _handleThemeLink(parsed.identifier);
@@ -951,39 +962,97 @@ class DeepLinkService with WidgetsBindingObserver {
     }
   }
 
-  /// Handles channel deep link (`/c/{channelName}`).
-  Future<void> _handleChannel(String channelName) async {
-    final context = navigatorKey.currentContext;
-    if (context == null) {
+  /// Finds an exact case-insensitive `@username` match for a public channel or
+  /// group inside [result] (`myPeers` checked first, then `globalPeers`).
+  /// Returns `null` when no exact match exists (never falls back to an unrelated
+  /// fuzzy search hit).
+  static SearchPeer? findExactPublicChatPeer(
+    UnifiedSearchResult result,
+    String slug,
+  ) {
+    final normalized = slug.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
+    if (normalized.isEmpty) return null;
+
+    bool matches(SearchPeer p) {
+      if (!(p.isChannel || p.isGroup)) return false;
+      final uname =
+          p.username.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
+      return uname.isNotEmpty && uname == normalized;
+    }
+
+    for (final p in result.myPeers) {
+      if (matches(p)) return p;
+    }
+    for (final p in result.globalPeers) {
+      if (matches(p)) return p;
+    }
+    return null;
+  }
+
+  /// Handles channel or public group deep link (`/c/{slug}`).
+  Future<void> _handleChannel(
+    String channelName, {
+    BuildContext? fallbackContext,
+  }) async {
+    BuildContext? resolveContext() {
+      if (fallbackContext != null && fallbackContext.mounted) {
+        return fallbackContext;
+      }
+      final overlayCtx = navigatorKey.currentState?.overlay?.context;
+      if (overlayCtx != null && overlayCtx.mounted) {
+        return overlayCtx;
+      }
+      final navCtx = navigatorKey.currentContext;
+      if (navCtx != null && navCtx.mounted) {
+        return navCtx;
+      }
+      return null;
+    }
+
+    final initialCtx = resolveContext();
+    if (initialCtx == null) {
       debugPrint('DeepLink: no navigator context');
       return;
     }
 
+    final cleanSlug = channelName.trim().replaceFirst(RegExp(r'^@+'), '');
+    if (cleanSlug.isEmpty) return;
+
     try {
-      final channels = await SearchService.searchChannels(query: channelName);
-      if (channels.isNotEmpty && context.mounted) {
-        final match = channels.firstWhere(
-          (c) =>
-              (c.username.toLowerCase() == channelName.toLowerCase()) ||
-              c.name.toLowerCase() == channelName.toLowerCase(),
-          orElse: () => channels.first,
-        );
-        await ChatService.joinPublicChat(match.id);
-        if (!context.mounted) return;
-        _openGroupOrChannel(context, match.id, match.chatType, match.name);
+      final searchResult = debugChannelSearchOverrideForTest != null
+          ? await debugChannelSearchOverrideForTest!(cleanSlug)
+          : await SearchService.search(
+              query: cleanSlug,
+              type: 'all',
+              limit: 20,
+            );
+      final match = findExactPublicChatPeer(searchResult, cleanSlug);
+      if (match != null) {
+        final chatId = (match.chatId != null && match.chatId!.isNotEmpty)
+            ? match.chatId!
+            : match.id;
+        if (!match.isMember && match.isPublic) {
+          await ChatService.joinPublicChat(chatId);
+        }
+        final openCtx = resolveContext();
+        if (openCtx == null || !openCtx.mounted) return;
+        _openGroupOrChannel(openCtx, chatId, match.peerType, match.name);
         return;
       }
     } catch (e) {
-      debugPrint('DeepLink: error searching channel: $e');
+      debugPrint(
+        'DeepLink: error resolving public channel/group @$cleanSlug: $e',
+      );
     }
 
-    if (context.mounted) {
-      final l10n = context.l10n;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(l10n.translate('channel_not_found')),
-        ),
+    final toastCtx = resolveContext();
+    if (toastCtx != null && toastCtx.mounted) {
+      final message = toastCtx.trOr(
+        'about_link_not_ready',
+        'Канал или чат @{handle} пока недоступен',
+        {'handle': cleanSlug},
       );
+      GlassToastService().show(toastCtx, message);
     }
   }
 
@@ -1105,46 +1174,20 @@ class DeepLinkService with WidgetsBindingObserver {
     if (!context.mounted) return;
     final l10n = context.l10n;
     if (authToken == null || authToken.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.translate('devices_link_error'))),
+      GlassToastService().showError(
+        context,
+        l10n.trOr(
+          'qr_error_login_required',
+          'Войдите в аккаунт на этом устройстве, чтобы подтвердить вход по QR-коду.',
+        ),
       );
       return;
     }
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l10n.translate('qr_confirm_dialog_title')),
-        content: Text(l10n.translate('qr_confirm_dialog_body')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(l10n.translate('cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(l10n.translate('confirm')),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !context.mounted) return;
-
-    final res = await AuthService.confirmQrLogin(token: token);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          res['success'] == true
-              ? (res['status'] == 'awaiting_2fa'
-                  ? l10n.translate('devices_link_awaiting_2fa')
-                  : l10n.translate('devices_link_success'))
-              : (res['message']?.toString().isNotEmpty == true &&
-                      res['error'] != 'qr_expired_or_invalid'
-                  ? res['message'].toString()
-                  : l10n.translate('devices_link_error')),
-        ),
-      ),
+    await confirmQrLoginWithPreview(
+      context,
+      rawInput: 'theaver://qr-login?token=${Uri.encodeQueryComponent(token)}',
+      showToastOnResult: true,
     );
   }
 
@@ -1154,61 +1197,48 @@ class DeepLinkService with WidgetsBindingObserver {
     if (context == null) return;
     final l10n = context.l10n;
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showTheavDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l10n.translate('qr_confirm_dialog_title')),
-        content: Text(l10n.translate('qr_confirm_dialog_body')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(l10n.translate('cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(l10n.translate('confirm')),
-          ),
-        ],
+      title: l10n.trOr('qr_grant_dialog_title', 'Вход на этом устройстве'),
+      message: l10n.trOr(
+        'qr_grant_dialog_body',
+        'Войти в аккаунт Theaver на этом устройстве по QR-коду?',
       ),
+      actions: [
+        TheavDialogAction<bool>(
+          label: l10n.translate('cancel'),
+          result: false,
+        ),
+        TheavDialogAction<bool>(
+          label: l10n.translate('confirm'),
+          result: true,
+          isPrimary: true,
+        ),
+      ],
     );
     if (confirmed != true || !context.mounted) return;
 
     var res = await AuthService.claimQrGrantSession(token: token);
     if (!context.mounted) return;
 
-    if (res['requires_2fa'] == true) {
-      final pwdCtrl = TextEditingController();
-      final pwd = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(l10n.translate('security_2fa')),
-          content: TextField(
-            controller: pwdCtrl,
-            obscureText: true,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: l10n.translate('email_2fa_password_label'),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(l10n.translate('cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, pwdCtrl.text.trim()),
-              child: Text(l10n.translate('confirm')),
-            ),
-          ],
-        ),
-      );
-      pwdCtrl.dispose();
+    while (res['requires_2fa'] == true) {
+      final hint = res['password_hint']?.toString();
+      final pwd = await _promptTwoFactorSheet(context, passwordHint: hint);
       if (!context.mounted || pwd == null || pwd.isEmpty) return;
       res = await AuthService.claimQrGrantSession(
         token: token,
         twoFactorPassword: pwd,
       );
       if (!context.mounted) return;
+      if (res['success'] == true && res['auth_token'] != null) break;
+      if (res['error'] == 'invalid_2fa_password') {
+        GlassToastService().showError(
+          context,
+          formatQrAuthError(context, res, isClaimFlow: true),
+        );
+        continue;
+      }
+      break;
     }
 
     if (res['success'] == true && res['auth_token'] != null) {
@@ -1224,6 +1254,12 @@ class DeepLinkService with WidgetsBindingObserver {
         context: context,
       );
       await SettingsService().reloadForUser(userId);
+      await NetworkUsageService.instance.reloadForUser(userId);
+      if (context.mounted) {
+        try {
+          context.read<StorageSettingsProvider>().clearForAccountSwitch();
+        } catch (_) {}
+      }
       if (context.mounted) {
         try {
           await context.read<PrivacySettingsProvider>().reloadForUser();
@@ -1244,14 +1280,62 @@ class DeepLinkService with WidgetsBindingObserver {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          res['error'] == 'invalid_2fa_password'
-              ? l10n.translate('email_error_invalid_2fa')
-              : l10n.translate('devices_link_error'),
-        ),
-      ),
+    GlassToastService().showError(
+      context,
+      formatQrAuthError(context, res, isClaimFlow: true),
     );
+  }
+
+  Future<String?> _promptTwoFactorSheet(
+    BuildContext context, {
+    String? passwordHint,
+  }) async {
+    final l10n = context.l10n;
+    final ctrl = TextEditingController();
+    final result = await showTheavModalSheet<String>(
+      context: context,
+      useRootNavigator: true,
+      title: l10n.translate('security_2fa'),
+      showCloseButton: true,
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+      builder: (sheetCtx) {
+        final palette = sheetCtx.theav;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (passwordHint != null && passwordHint.trim().isNotEmpty) ...[
+              Text(
+                '${l10n.trOr('two_factor_hint_label', 'Подсказка')}: ${passwordHint.trim()}',
+                style: TextStyle(color: palette.subtext, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+            ],
+            TheavInsetGroup(
+              margin: EdgeInsets.zero,
+              children: [
+                TheavInlineTextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  obscureText: true,
+                  label: l10n.translate('email_2fa_password_label'),
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) =>
+                      Navigator.of(sheetCtx).pop(ctrl.text.trim()),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            TheavSpringButton(
+              variant: TheavSpringButtonVariant.primary,
+              label: l10n.translate('confirm'),
+              onPressed: () => Navigator.of(sheetCtx).pop(ctrl.text.trim()),
+            ),
+          ],
+        );
+      },
+    );
+    ctrl.dispose();
+    return result;
   }
 }

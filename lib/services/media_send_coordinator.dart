@@ -7,6 +7,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/media_album.dart';
 import '../utils/local_media_inspector.dart';
 import 'account_manager.dart';
 import 'auth_service.dart';
@@ -15,6 +16,7 @@ import 'database/app_database.dart';
 import 'file_service.dart';
 import 'media_cache_manager.dart';
 import 'sync_service.dart';
+import 'video_note_recorder_service.dart';
 
 /// Lifecycle phase for an optimistic outgoing media or file message.
 enum OutgoingUploadPhase {
@@ -151,6 +153,9 @@ class _TrackedUploadItem {
   String? sendAsChatId;
   String? sendAsMode;
   bool sendAsAnonymous;
+  bool asDocument;
+  bool compressImage;
+  bool isMultiSegment;
   OutgoingUploadPhase phase;
   CancelToken? cancelToken;
   bool cancelled = false;
@@ -190,6 +195,9 @@ class _TrackedUploadItem {
     this.sendAsChatId,
     this.sendAsMode,
     this.sendAsAnonymous = false,
+    this.asDocument = false,
+    this.compressImage = true,
+    this.isMultiSegment = false,
     this.phase = OutgoingUploadPhase.uploading,
   }) : extraPayload = extraPayload ?? <String, dynamic>{};
 }
@@ -395,12 +403,59 @@ class MediaSendCoordinator {
     return null;
   }
 
+  /// Groups contiguous items of the same homogeneous [MediaAlbumKind] into
+  /// batches of at most [maxBatchSize] items (Telegram parity: visual albums,
+  /// document groups, and audio playlists). When [groupItems] is `false`,
+  /// every item is sent as a standalone message.
+  static List<List<T>> batchHomogeneousItems<T>(
+    List<T> items,
+    MediaAlbumKind? Function(T item) kindOf, {
+    bool groupItems = true,
+    int maxBatchSize = _maxAlbumItems,
+  }) {
+    if (items.isEmpty) return const [];
+    if (!groupItems) {
+      return items.map((e) => <T>[e]).toList();
+    }
+    final batches = <List<T>>[];
+    var buffer = <T>[];
+    MediaAlbumKind? bufferKind;
+
+    void flush() {
+      if (buffer.isNotEmpty) {
+        batches.add(List<T>.of(buffer));
+        buffer.clear();
+        bufferKind = null;
+      }
+    }
+
+    for (final item in items) {
+      final kind = kindOf(item);
+      if (kind == null) {
+        flush();
+        batches.add(<T>[item]);
+        continue;
+      }
+      if (bufferKind == kind && buffer.length < maxBatchSize) {
+        buffer.add(item);
+      } else {
+        flush();
+        bufferKind = kind;
+        buffer.add(item);
+      }
+    }
+    flush();
+    return batches;
+  }
+
   /// Enqueues one or more local media files or documents for immediate chat
   /// insertion and background upload.
   Future<List<Message>> enqueueMediaOrFiles({
     required String chatId,
     required List<File> files,
     bool asDocument = false,
+    bool groupItems = true,
+    bool? compressImages,
     String caption = '',
     Map<String, String>? captionsByPath,
     List<MessageEntity>? entities,
@@ -457,39 +512,15 @@ class MediaSendCoordinator {
       ));
     }
 
-    // Group contiguous non-document visual media items (`image`, `video`, `gif`) into
-    // albums of 2..10 items; documents or singletons become standalone messages.
-    final batches =
-        <List<({String localId, File originalFile, OutboxStagedFile staged})>>[];
-    if (asDocument) {
-      for (final entry in stagedEntries) {
-        batches.add([entry]);
-      }
-    } else {
-      var visualBuffer =
-          <({String localId, File originalFile, OutboxStagedFile staged})>[];
-      void flushVisual() {
-        while (visualBuffer.length > _maxAlbumItems) {
-          batches.add(visualBuffer.sublist(0, _maxAlbumItems));
-          visualBuffer = visualBuffer.sublist(_maxAlbumItems);
-        }
-        if (visualBuffer.isNotEmpty) {
-          batches.add(List.of(visualBuffer));
-          visualBuffer.clear();
-        }
-      }
-
-      for (final entry in stagedEntries) {
-        final t = entry.staged.messageType;
-        if (t == 'image' || t == 'video' || t == 'gif') {
-          visualBuffer.add(entry);
-        } else {
-          flushVisual();
-          batches.add([entry]);
-        }
-      }
-      flushVisual();
-    }
+    // Group contiguous homogeneous items (`visual`, `documents`, `audio`) into
+    // albums of 2..10 items when `groupItems` is true; mixed selections auto-split
+    // into homogeneous batches, and ungrouped mode sends each file individually.
+    final batches = batchHomogeneousItems(
+      stagedEntries,
+      (entry) => albumKindForMessageType(entry.staged.messageType),
+      groupItems: groupItems,
+      maxBatchSize: _maxAlbumItems,
+    );
 
     final allInserted = <Message>[];
     final syncService = SyncService();
@@ -513,12 +544,18 @@ class MediaSendCoordinator {
         final itemEntities =
             itemCaption.isNotEmpty ? (entities ?? const <MessageEntity>[]) : const <MessageEntity>[];
 
+        final bool shouldCompressItem =
+            !asDocument &&
+            staged.messageType == 'image' &&
+            (compressImages ?? true);
+
         final payloadMap = _buildInitialMediaPayload(
           staged: staged,
           albumOrder: isAlbum ? i : null,
           sendAsChatId: sendAsChatId,
           sendAsMode: sendAsMode,
           topicId: topicId,
+          compressImage: shouldCompressItem,
         );
 
         final dbMsg = await syncService.createPendingMessage(
@@ -593,6 +630,8 @@ class MediaSendCoordinator {
           sendAsChatId: sendAsChatId,
           sendAsMode: sendAsMode,
           sendAsAnonymous: sendAsAnonymous,
+          asDocument: staged.asDocument,
+          compressImage: shouldCompressItem,
           phase: OutgoingUploadPhase.uploading,
         );
         _registerTrackedItem(tracked);
@@ -740,6 +779,10 @@ class MediaSendCoordinator {
       asDocument: false,
       preferVideo: true,
     );
+    final isMultiSegment = VideoNoteRecorderService.remapRecordedSegments(
+      videoFile.path,
+      staged.file.path,
+    );
     return _enqueueAudioOrRoundInternal(
       localId: localId,
       chatId: chatId,
@@ -748,6 +791,7 @@ class MediaSendCoordinator {
       fileSize: staged.fileSize,
       messageType: 'video',
       isRound: true,
+      isMultiSegment: isMultiSegment,
       durationSeconds: staged.durationSeconds ?? durationSeconds,
       waveform: waveform,
       replyToMessageId: replyToMessageId,
@@ -788,6 +832,7 @@ class MediaSendCoordinator {
     required int fileSize,
     required String messageType,
     required bool isRound,
+    bool isMultiSegment = false,
     required int durationSeconds,
     List<int>? waveform,
     String? replyToMessageId,
@@ -886,6 +931,8 @@ class MediaSendCoordinator {
       content: '',
       messageType: messageType,
       isRound: isRound,
+      compressImage: false,
+      isMultiSegment: isMultiSegment,
       fileName: fileName,
       localFilePath: stagedFile.path,
       totalBytes: fileSize,
@@ -1182,19 +1229,58 @@ class MediaSendCoordinator {
             uploadResult.duration > 0) {
           item.duration = uploadResult.duration;
         }
+        if ((item.waveform == null || item.waveform!.isEmpty) &&
+            uploadResult.waveform != null &&
+            uploadResult.waveform!.isNotEmpty) {
+          item.waveform = uploadResult.waveform;
+        }
 
         // Seed MediaCacheManager BEFORE sending the RPC so an early WebSocket
         // echo on the sender device never triggers a re-download.
-        if (!kIsWeb && remoteUrl.isNotEmpty) {
-          await MediaCacheManager.instance.seedCacheFromFile(
-            remoteUrl,
-            file,
-            deleteSourceIfTemp: false,
-            preserveSourceExtension: !FileService.shouldSeedUploadedFile(
+        // FileService already seeded the exact uploaded (possibly compressed)
+        // file when seedCache: true; only fall back to seeding the staged copy
+        // if not yet cached (e.g. test uploadOverride) and not a server-stitched
+        // multi-segment video note.
+        if (!kIsWeb && !item.isMultiSegment && remoteUrl.isNotEmpty) {
+          if (MediaCacheManager.instance.getCachedFileSync(remoteUrl) == null) {
+            await MediaCacheManager.instance.seedCacheFromFile(
+              remoteUrl,
               file,
-              uploadResult,
-            ),
-          );
+              deleteSourceIfTemp: false,
+              preserveSourceExtension: !FileService.shouldSeedUploadedFile(
+                file,
+                uploadResult,
+              ),
+            );
+          }
+        }
+        // Seed video poster thumbnail under the returned thumbUrl so the sender
+        // never re-downloads the poster frame it just extracted locally.
+        final uploadedThumbUrl = uploadResult.thumbUrl;
+        if (!kIsWeb && uploadedThumbUrl != null && uploadedThumbUrl.isNotEmpty) {
+          final localThumb =
+              MediaCacheManager.instance.getCachedVideoThumbnailSync(file.path);
+          if (localThumb != null && localThumb.isNotEmpty) {
+            await MediaCacheManager.instance.cacheThumbnailForUrl(
+              uploadedThumbUrl,
+              localThumb,
+            );
+          }
+        }
+      } else if (!kIsWeb && !item.isMultiSegment) {
+        // Retry after RPC failure: ensure the uploaded URL is still seeded locally.
+        if (MediaCacheManager.instance.getCachedFileSync(remoteUrl) == null &&
+            item.localFilePath != null &&
+            item.localFilePath!.isNotEmpty) {
+          final localFile = File(item.localFilePath!);
+          if (await localFile.exists()) {
+            uploadedLocalFile = localFile;
+            await MediaCacheManager.instance.seedCacheFromFile(
+              remoteUrl,
+              localFile,
+              deleteSourceIfTemp: false,
+            );
+          }
         }
       }
 
@@ -1223,26 +1309,37 @@ class MediaSendCoordinator {
           : remoteUrl;
 
       // Alias-seed finalRemoteUrl only if the RPC response normalized it to a different key.
+      // Prefer the already-seeded (compressed) cache copy over the raw staged outbox file.
       if (!kIsWeb &&
-          uploadedLocalFile != null &&
-          item.uploadResult != null &&
+          !item.isMultiSegment &&
           finalRemoteUrl.isNotEmpty &&
           MediaCacheManager.instance.canonicalCacheKey(finalRemoteUrl) !=
               MediaCacheManager.instance.canonicalCacheKey(remoteUrl)) {
-        await MediaCacheManager.instance.seedCacheFromFile(
-          finalRemoteUrl,
-          uploadedLocalFile,
-          deleteSourceIfTemp: false,
-          preserveSourceExtension: !FileService.shouldSeedUploadedFile(
-            uploadedLocalFile,
-            item.uploadResult!,
-          ),
-        );
+        final seedSource =
+            MediaCacheManager.instance.getCachedFileSync(remoteUrl) ??
+                uploadedLocalFile;
+        if (seedSource != null && await seedSource.exists()) {
+          await MediaCacheManager.instance.seedCacheFromFile(
+            finalRemoteUrl,
+            seedSource,
+            deleteSourceIfTemp: false,
+            preserveSourceExtension: item.uploadResult != null &&
+                !FileService.shouldSeedUploadedFile(
+                  seedSource,
+                  item.uploadResult!,
+                ),
+          );
+        }
       }
 
-      final persistedPayloadStr = rpcPayload != null && rpcPayload.isNotEmpty
-          ? jsonEncode(rpcPayload)
-          : null;
+      final mergedPayload = _mergeConfirmedMediaPayload(
+        rpcPayload,
+        sentMsg is Message ? sentMsg.mediaPayload : null,
+      );
+      final persistedPayloadStr =
+          mergedPayload != null && mergedPayload.isNotEmpty
+              ? jsonEncode(mergedPayload)
+              : null;
       if (serverId.isNotEmpty) {
         await SyncService().confirmMessageSent(
           item.localId,
@@ -1265,12 +1362,12 @@ class MediaSendCoordinator {
 
       _setPhase(item, OutgoingUploadPhase.sent);
       _clearTrackingForLocalId(item.localId, item.chatId);
-      await LocalMediaInspector.cleanupStagedFile(item.localFilePath);
 
       final normalizedMsg = sentMsg is Message
           ? sentMsg.copyWith(
               localId: item.localId,
               sendStatus: 1,
+              mediaPayload: mergedPayload ?? sentMsg.mediaPayload,
             )
           : null;
 
@@ -1282,6 +1379,18 @@ class MediaSendCoordinator {
         messages: normalizedMsg != null ? [normalizedMsg] : const [],
         groupedId: item.groupedId,
       ));
+
+      // Clean up the staged outbox copy AFTER notifying chat widgets so active
+      // players/image decoders hand off smoothly to the seeded cache file first.
+      if (item.isRound) {
+        final stagedPath = item.localFilePath;
+        unawaited(Future<void>.delayed(
+          const Duration(milliseconds: 600),
+          () => LocalMediaInspector.cleanupStagedFile(stagedPath),
+        ));
+      } else {
+        await LocalMediaInspector.cleanupStagedFile(item.localFilePath);
+      }
     } on FileUploadCancelledException {
       return;
     } catch (e) {
@@ -1311,6 +1420,20 @@ class MediaSendCoordinator {
           if (item.cancelled) continue;
 
           if (item.remoteFileUrl != null && item.remoteFileUrl!.isNotEmpty) {
+            if (!kIsWeb &&
+                MediaCacheManager.instance.getCachedFileSync(item.remoteFileUrl!) == null &&
+                item.localFilePath != null &&
+                item.localFilePath!.isNotEmpty) {
+              final f = File(item.localFilePath!);
+              if (await f.exists()) {
+                localFilesById[item.localId] = f;
+                await MediaCacheManager.instance.seedCacheFromFile(
+                  item.remoteFileUrl!,
+                  f,
+                  deleteSourceIfTemp: false,
+                );
+              }
+            }
             _setPhase(
               item,
               OutgoingUploadPhase.waitingAlbumSiblings,
@@ -1346,15 +1469,28 @@ class MediaSendCoordinator {
             item.uploadResult = res;
 
             if (!kIsWeb && res.url.isNotEmpty) {
-              await MediaCacheManager.instance.seedCacheFromFile(
-                res.url,
-                file,
-                deleteSourceIfTemp: false,
-                preserveSourceExtension: !FileService.shouldSeedUploadedFile(
+              if (MediaCacheManager.instance.getCachedFileSync(res.url) == null) {
+                await MediaCacheManager.instance.seedCacheFromFile(
+                  res.url,
                   file,
-                  res,
-                ),
-              );
+                  deleteSourceIfTemp: false,
+                  preserveSourceExtension: !FileService.shouldSeedUploadedFile(
+                    file,
+                    res,
+                  ),
+                );
+              }
+            }
+            final resThumbUrl = res.thumbUrl;
+            if (!kIsWeb && resThumbUrl != null && resThumbUrl.isNotEmpty) {
+              final localThumb =
+                  MediaCacheManager.instance.getCachedVideoThumbnailSync(file.path);
+              if (localThumb != null && localThumb.isNotEmpty) {
+                await MediaCacheManager.instance.cacheThumbnailForUrl(
+                  resThumbUrl,
+                  localThumb,
+                );
+              }
             }
 
             // Persist remote URL in DB so any partial-retry skips already-uploaded tiles.
@@ -1443,6 +1579,7 @@ class MediaSendCoordinator {
       }
 
       final confirmedMessages = <Message>[];
+      final stagedPathsToClean = <String?>[];
       for (var i = 0; i < currentSurviving.length; i++) {
         final item = currentSurviving[i];
         final matched = byLocalId[item.localId] ??
@@ -1453,25 +1590,32 @@ class MediaSendCoordinator {
         final localFile = localFilesById[item.localId];
         final ur = uploadResultsById[item.localId];
         if (!kIsWeb &&
-            localFile != null &&
-            ur != null &&
             remoteUrl.isNotEmpty &&
             MediaCacheManager.instance.canonicalCacheKey(remoteUrl) !=
                 MediaCacheManager.instance.canonicalCacheKey(
                   item.remoteFileUrl ?? '',
                 )) {
-          await MediaCacheManager.instance.seedCacheFromFile(
-            remoteUrl,
-            localFile,
-            deleteSourceIfTemp: false,
-            preserveSourceExtension: !FileService.shouldSeedUploadedFile(
-              localFile,
-              ur,
-            ),
-          );
+          final seedSource =
+              MediaCacheManager.instance.getCachedFileSync(item.remoteFileUrl ?? '') ??
+                  localFile;
+          if (seedSource != null && await seedSource.exists()) {
+            await MediaCacheManager.instance.seedCacheFromFile(
+              remoteUrl,
+              seedSource,
+              deleteSourceIfTemp: false,
+              preserveSourceExtension: ur != null &&
+                  !FileService.shouldSeedUploadedFile(
+                    seedSource,
+                    ur,
+                  ),
+            );
+          }
         }
 
-        final serverPayload = _buildRpcMediaPayload(item, item.remoteMediaPayload);
+        final serverPayload = _mergeConfirmedMediaPayload(
+          _buildRpcMediaPayload(item, item.remoteMediaPayload),
+          matched?.mediaPayload,
+        );
         final serverPayloadStr =
             serverPayload != null && serverPayload.isNotEmpty
                 ? jsonEncode(serverPayload)
@@ -1484,7 +1628,11 @@ class MediaSendCoordinator {
             mediaPayload: serverPayloadStr,
           );
           confirmedMessages.add(
-            matched.copyWith(localId: item.localId, sendStatus: 1),
+            matched.copyWith(
+              localId: item.localId,
+              sendStatus: 1,
+              mediaPayload: serverPayload ?? matched.mediaPayload,
+            ),
           );
         } else {
           await AppDatabase().updateLocalMessageFields(
@@ -1497,7 +1645,7 @@ class MediaSendCoordinator {
 
         _setPhase(item, OutgoingUploadPhase.sent);
         _clearTrackingForLocalId(item.localId, item.chatId);
-        await LocalMediaInspector.cleanupStagedFile(item.localFilePath);
+        stagedPathsToClean.add(item.localFilePath);
       }
 
       _albums.remove(job.groupedId);
@@ -1514,6 +1662,10 @@ class MediaSendCoordinator {
         messages: confirmedMessages,
         groupedId: job.groupedId,
       ));
+
+      for (final stagedPath in stagedPathsToClean) {
+        await LocalMediaInspector.cleanupStagedFile(stagedPath);
+      }
     } catch (e) {
       for (final item in job.items.where((i) => !i.cancelled)) {
         await _markItemFailed(item, e.toString());
@@ -1574,11 +1726,18 @@ class MediaSendCoordinator {
     }
 
     final fileService = _fileServiceOverride ?? FileService();
+    final isDocUpload = item.asDocument ||
+        item.messageType == 'file' ||
+        item.messageType == 'document';
     return await fileService.uploadFile(
       file,
       cancelToken: token,
-      seedCache: false,
+      seedCache: true,
       allowDeleteTempSource: false,
+      compressImage: !isDocUpload && item.compressImage && item.messageType == 'image',
+      asDocument: isDocUpload,
+      mediaKind: item.messageType,
+      overrideFileName: item.fileName,
       onSendBytes: onSendBytes,
     );
   }
@@ -1695,30 +1854,6 @@ class MediaSendCoordinator {
     _TrackedAlbumJob job,
     List<_TrackedUploadItem> surviving,
   ) async {
-    final threadRoot = job.threadRootMessageId;
-    if (threadRoot != null && threadRoot.isNotEmpty) {
-      final results = <Message>[];
-      for (final item in surviving) {
-        final res = await _sendSingleMessageRpc(
-          item,
-          item.remoteFileUrl ?? '',
-          _buildRpcMediaPayload(item, item.remoteMediaPayload),
-        );
-        if (res['success'] != true || res['message'] is! Message) {
-          return {
-            'success': false,
-            'message': res['message']?.toString() ?? 'Failed to post comment',
-          };
-        }
-        results.add(res['message'] as Message);
-      }
-      return {
-        'success': true,
-        'grouped_id': job.groupedId,
-        'messages': results,
-      };
-    }
-
     final primary = surviving.first;
     final itemsPayload = surviving.map((item) {
       final rpcMedia = _buildRpcMediaPayload(item, item.remoteMediaPayload);
@@ -1733,6 +1868,47 @@ class MediaSendCoordinator {
     }).toList();
 
     final caption = primary.content.isNotEmpty ? primary.content : null;
+
+    final threadRoot = job.threadRootMessageId;
+    if (threadRoot != null && threadRoot.isNotEmpty) {
+      if (_sendPostCommentOverride != null) {
+        final results = <Message>[];
+        for (final item in surviving) {
+          final res = await _sendSingleMessageRpc(
+            item,
+            item.remoteFileUrl ?? '',
+            _buildRpcMediaPayload(item, item.remoteMediaPayload),
+          );
+          if (res['success'] != true || res['message'] is! Message) {
+            return {
+              'success': false,
+              'message': res['message']?.toString() ?? 'Failed to post comment',
+            };
+          }
+          results.add(res['message'] as Message);
+        }
+        return {
+          'success': true,
+          'grouped_id': job.groupedId,
+          'messages': results,
+        };
+      }
+      return await ChatService.sendPostCommentAlbum(
+        channelId: job.chatId,
+        messageId: threadRoot,
+        items: itemsPayload,
+        groupedId: job.groupedId,
+        caption: caption,
+        entities: primary.entities,
+        invertMedia: primary.invertMedia,
+        replyToMessageId: primary.replyToMessageId,
+        isSilent: primary.isSilent,
+        sendAsAnonymous: primary.sendAsAnonymous,
+        hasMediaSpoiler: primary.hasMediaSpoiler,
+        sendAsChatId: primary.sendAsChatId,
+        sendAsMode: primary.sendAsMode,
+      );
+    }
 
     if (_sendAlbumRpcOverride != null) {
       return await _sendAlbumRpcOverride!(
@@ -1852,6 +2028,12 @@ class MediaSendCoordinator {
       sendAsChatId: row.senderChatId ?? payload['send_as_chat_id']?.toString(),
       sendAsMode: payload['send_as_mode']?.toString(),
       sendAsAnonymous: row.isFromAnonymousAdmin,
+      asDocument: payload['as_document'] == true ||
+          row.messageType == 'file' ||
+          row.messageType == 'document',
+      compressImage: payload['compress_image'] is bool
+          ? payload['compress_image'] as bool
+          : row.messageType == 'image',
       phase: OutgoingUploadPhase.uploading,
     );
   }
@@ -1862,12 +2044,15 @@ class MediaSendCoordinator {
     String? sendAsChatId,
     String? sendAsMode,
     int? topicId,
+    bool compressImage = true,
   }) {
     return <String, dynamic>{
       'local_file_path': staged.file.path,
       'file_size': staged.fileSize,
       'file_name': staged.fileName,
       'mime_type': staged.mimeType,
+      if (staged.asDocument) 'as_document': true,
+      if (!compressImage) 'compress_image': false,
       if (staged.width != null && staged.width! > 0) 'width': staged.width,
       if (staged.height != null && staged.height! > 0) 'height': staged.height,
       if (staged.durationSeconds != null && staged.durationSeconds! > 0)
@@ -1879,6 +2064,26 @@ class MediaSendCoordinator {
       if (sendAsMode != null && sendAsMode.isNotEmpty)
         'send_as_mode': sendAsMode,
     };
+  }
+
+  Map<String, dynamic>? _mergeConfirmedMediaPayload(
+    Map<String, dynamic>? rpcPayload,
+    Map<String, dynamic>? serverPayload,
+  ) {
+    final merged = <String, dynamic>{};
+    if (rpcPayload != null) {
+      merged.addAll(rpcPayload);
+    }
+    if (serverPayload != null) {
+      for (final entry in serverPayload.entries) {
+        final v = entry.value;
+        if (v == null) continue;
+        if (v is String && v.isEmpty) continue;
+        if (v is List && v.isEmpty) continue;
+        merged[entry.key] = v;
+      }
+    }
+    return merged.isNotEmpty ? merged : null;
   }
 
   Map<String, dynamic>? _buildRpcMediaPayload(
@@ -1895,6 +2100,7 @@ class MediaSendCoordinator {
           entry.key == 'remote_file_url' ||
           entry.key == 'remote_media_payload' ||
           entry.key == 'album_order' ||
+          entry.key == 'compress_image' ||
           entry.key == 'send_as_chat_id' ||
           entry.key == 'send_as_mode' ||
           entry.key == 'topic_id') {

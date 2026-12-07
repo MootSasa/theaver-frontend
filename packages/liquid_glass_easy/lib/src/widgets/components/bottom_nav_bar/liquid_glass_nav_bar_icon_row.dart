@@ -119,12 +119,17 @@ class NavBarTapRow extends StatelessWidget {
   /// item's target reaches halfway to its neighbours.
   final double? pillWidth;
 
+  /// Optional per-item widths inside the row; when supplied, each tap target
+  /// matches its item's exact slot bounds.
+  final List<double>? itemWidths;
+
   const NavBarTapRow({
     super.key,
     required this.itemCount,
     required this.onChanged,
     required this.cellHeight,
     this.pillWidth,
+    this.itemWidths,
   });
 
   @override
@@ -135,18 +140,24 @@ class NavBarTapRow extends StatelessWidget {
         itemCount: itemCount,
         width: constraints.maxWidth,
         padding: 0,
-        restPillWidth: pillWidth,
+        restPillWidth: itemWidths != null ? null : pillWidth,
+        itemWidths: itemWidths,
       );
       // Item i's centre; its target runs to the midpoints either side.
-      double centre(int i) => row.pillOffset(i.toDouble()) + row.pillWidth / 2;
+      double centre(int i) => row.itemCenter(i);
       return Stack(
         children: [
           for (int i = 0; i < itemCount; i++)
             Positioned(
-              left: i == 0 ? 0 : (centre(i - 1) + centre(i)) / 2,
-              right: i == itemCount - 1
-                  ? 0
-                  : constraints.maxWidth - (centre(i) + centre(i + 1)) / 2,
+              left: row.hasVariableWidths
+                  ? row.itemLeft(i)
+                  : (i == 0 ? 0 : (centre(i - 1) + centre(i)) / 2),
+              right: row.hasVariableWidths
+                  ? (constraints.maxWidth - (row.itemLeft(i) + row.itemWidth(i)))
+                      .clamp(0.0, constraints.maxWidth)
+                  : (i == itemCount - 1
+                      ? 0
+                      : constraints.maxWidth - (centre(i) + centre(i + 1)) / 2),
               top: 0,
               bottom: 0,
               child: Material(
@@ -218,8 +229,8 @@ class NavBarIconRow extends StatelessWidget {
         children: [
           for (int i = 0; i < items.length; i++)
             Positioned(
-              left: layout.pillOffset(i.toDouble()),
-              width: layout.pillWidth,
+              left: layout.itemLeft(i),
+              width: layout.itemWidth(i),
               top: 0,
               bottom: 0,
               child: LiquidGlassNavTabCell(

@@ -516,7 +516,7 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
     }
   }
 
-  void _openMoreMenu() {
+  Future<void> _openMoreMenu() async {
     if (_items.isEmpty) return;
     HapticUtils.selection();
     final int activeIndex = _currentIndex;
@@ -524,140 +524,125 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
     final extraActions =
         widget.config.extraActionsBuilder?.call(item, activeIndex) ??
             const <TheavMediaAction>[];
-    final palette = context.theav;
 
-    showTheavModalSheet<void>(
-      context: context,
-      title: _resolveSheetTitle(item),
-      showCloseButton: true,
-      builder: (sheetCtx) {
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (!item.hasProtectedContent)
-              TheavListRow(
-                leading: iconoir.Download(
-                  color: palette.primary,
-                  width: 20,
-                  height: 20,
+    final menuItems = <TheavContextMenuItem<String>>[
+      if (!item.hasProtectedContent)
+        TheavContextMenuItem(
+          value: 'save',
+          label: (!kIsWeb && (Platform.isAndroid || Platform.isIOS))
+              ? _tr(
+                  'media_viewer_save_to_gallery',
+                  'Сохранить в галерею',
+                )
+              : _tr(
+                  'media_viewer_save_to_downloads',
+                  'Сохранить в загрузки',
                 ),
-                title: (!kIsWeb && (Platform.isAndroid || Platform.isIOS))
-                    ? _tr(
-                        'media_viewer_save_to_gallery',
-                        'Сохранить в галерею',
-                      )
-                    : _tr(
-                        'media_viewer_save_to_downloads',
-                        'Сохранить в загрузки',
-                      ),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  unawaited(_saveCurrentItem());
-                },
-              ),
-            if (item.kind == TheavMediaKind.gif && !item.hasProtectedContent)
-              TheavListRow(
-                leading: Icon(
-                  Icons.gif_box_outlined,
-                  color: palette.primary,
-                  size: 21,
-                ),
-                title: _tr('media_viewer_save_gif', 'Сохранить в GIF'),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  unawaited(_saveCurrentGifToFavorites());
-                },
-              ),
-            if (!item.hasProtectedContent)
-              TheavListRow(
-                leading: iconoir.ShareIos(
-                  color: palette.primary,
-                  width: 20,
-                  height: 20,
-                ),
-                title: _tr('share', 'Поделиться'),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  unawaited(_shareCurrentItem());
-                },
-              ),
-            if (!item.hasProtectedContent &&
-                widget.config.onForwardItem != null &&
-                !item.id.startsWith('local_') &&
-                !AppConfig.isLocalFilePath(item.url))
-              TheavListRow(
-                leading: iconoir.ForwardMessage(
-                  color: palette.primary,
-                  width: 20,
-                  height: 20,
-                ),
-                title: _tr('forward', 'Переслать'),
-                onTap: () async {
-                  Navigator.pop(sheetCtx);
-                  await widget.config.onForwardItem!(context, item);
-                },
-              ),
-            if (widget.config.onJumpToMessage != null &&
-                item.messageId != null &&
-                item.messageId!.isNotEmpty)
-              TheavListRow(
-                leading: Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  color: palette.primary,
-                  size: 20,
-                ),
-                title: _tr(
-                  'media_viewer_jump_to_message',
-                  'Перейти к сообщению',
-                ),
-                onTap: () async {
-                  Navigator.pop(sheetCtx);
-                  await widget.config.onJumpToMessage!(context, item);
-                },
-              ),
-            for (final action in extraActions)
-              TheavListRow(
-                leading: action.icon != null
-                    ? Icon(
-                        action.icon,
-                        color: action.isDestructive
-                            ? palette.error
-                            : palette.primary,
-                        size: 20,
-                      )
-                    : null,
-                title: action.label,
-                isDestructive: action.isDestructive,
-                onTap: () async {
-                  Navigator.pop(sheetCtx);
-                  await action.onSelected(context, item, activeIndex);
-                },
-              ),
-            if (widget.config.onDeleteItem != null)
-              TheavListRow(
-                leading: iconoir.Trash(
-                  color: palette.error,
-                  width: 20,
-                  height: 20,
-                ),
-                title: _tr('delete', 'Удалить'),
-                isDestructive: true,
-                onTap: () async {
-                  Navigator.pop(sheetCtx);
-                  final bool deleted = await widget.config.onDeleteItem!(
-                    context,
-                    item,
-                    activeIndex,
-                  );
-                  if (deleted && mounted) {
-                    _handleItemDeleted(activeIndex);
-                  }
-                },
-              ),
-          ],
-        );
-      },
+          icon: const iconoir.Download(width: 19, height: 19),
+        ),
+      if (item.kind == TheavMediaKind.gif && !item.hasProtectedContent)
+        TheavContextMenuItem(
+          value: 'save_gif',
+          label: _tr('media_viewer_save_gif', 'Сохранить в GIF'),
+          icon: const Icon(Icons.gif_box_outlined, size: 20),
+        ),
+      if (!item.hasProtectedContent)
+        TheavContextMenuItem(
+          value: 'share',
+          label: _tr('share', 'Поделиться'),
+          icon: const iconoir.ShareIos(width: 19, height: 19),
+        ),
+      if (widget.config.onReplyItem != null &&
+          item.messageId != null &&
+          item.messageId!.isNotEmpty &&
+          !item.id.startsWith('local_'))
+        TheavContextMenuItem(
+          value: 'reply',
+          label: _tr('reply', 'Ответить'),
+          icon: const iconoir.Reply(width: 19, height: 19),
+        ),
+      if (!item.hasProtectedContent &&
+          widget.config.onForwardItem != null &&
+          !item.id.startsWith('local_') &&
+          !AppConfig.isLocalFilePath(item.url))
+        TheavContextMenuItem(
+          value: 'forward',
+          label: _tr('forward', 'Переслать'),
+          icon: const iconoir.ForwardMessage(width: 19, height: 19),
+        ),
+      if (widget.config.onJumpToMessage != null &&
+          item.messageId != null &&
+          item.messageId!.isNotEmpty)
+        TheavContextMenuItem(
+          value: 'jump',
+          label: _tr(
+            'media_viewer_jump_to_message',
+            'Перейти к сообщению',
+          ),
+          icon: const iconoir.ChatLines(width: 19, height: 19),
+        ),
+      for (int i = 0; i < extraActions.length; i++)
+        TheavContextMenuItem(
+          value: 'extra_$i',
+          label: extraActions[i].label,
+          icon: extraActions[i].icon != null
+              ? Icon(extraActions[i].icon, size: 19)
+              : null,
+          isDestructive: extraActions[i].isDestructive,
+        ),
+      if (widget.config.onDeleteItem != null)
+        TheavContextMenuItem(
+          value: 'delete',
+          label: _tr('delete', 'Удалить'),
+          icon: const iconoir.Trash(width: 19, height: 19),
+          isDestructive: true,
+          dividerBefore: true,
+        ),
+    ];
+
+    if (menuItems.isEmpty) return;
+    final screenSize = MediaQuery.sizeOf(context);
+    final safePadding = MediaQuery.paddingOf(context);
+    final anchor = Offset(
+      screenSize.width - safePadding.right - 12.0,
+      safePadding.top + 54.0,
     );
+
+    final choice = await showTheavContextMenu<String>(
+      context: context,
+      anchorPosition: anchor,
+      headerTitle: _resolveSheetTitle(item),
+      items: menuItems,
+    );
+    if (choice == null || !mounted) return;
+
+    if (choice == 'save') {
+      unawaited(_saveCurrentItem());
+    } else if (choice == 'save_gif') {
+      unawaited(_saveCurrentGifToFavorites());
+    } else if (choice == 'share') {
+      unawaited(_shareCurrentItem());
+    } else if (choice == 'reply') {
+      await widget.config.onReplyItem!(context, item);
+    } else if (choice == 'forward') {
+      await widget.config.onForwardItem!(context, item);
+    } else if (choice == 'jump') {
+      await widget.config.onJumpToMessage!(context, item);
+    } else if (choice == 'delete') {
+      final bool deleted = await widget.config.onDeleteItem!(
+        context,
+        item,
+        activeIndex,
+      );
+      if (deleted && mounted) {
+        _handleItemDeleted(activeIndex);
+      }
+    } else if (choice.startsWith('extra_')) {
+      final idx = int.tryParse(choice.substring('extra_'.length));
+      if (idx != null && idx >= 0 && idx < extraActions.length) {
+        await extraActions[idx].onSelected(context, item, activeIndex);
+      }
+    }
   }
 
   String _resolveSheetTitle(TheavMediaItem item) {
@@ -841,6 +826,51 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
     );
   }
 
+  Widget? _buildGifQuickActionsBar(BuildContext context, TheavMediaItem item) {
+    if (item.kind != TheavMediaKind.gif || item.hasProtectedContent) {
+      return null;
+    }
+    final bool canForward = widget.config.onForwardItem != null &&
+        item.messageId != null &&
+        item.messageId!.isNotEmpty &&
+        !item.id.startsWith('local_');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          _GifActionPillButton(
+            icon: const Icon(
+              Icons.gif_box_outlined,
+              color: Colors.white,
+              size: 19,
+            ),
+            label: _tr('media_viewer_save_gif', 'Сохранить в GIF'),
+            onTap: () {
+              HapticUtils.tap();
+              unawaited(_saveCurrentGifToFavorites());
+            },
+          ),
+          if (canForward) ...[
+            const SizedBox(width: 10),
+            _GifActionPillButton(
+              icon: const iconoir.ShareAndroid(
+                color: Colors.white,
+                width: 17,
+                height: 17,
+              ),
+              label: _tr('forward', 'Переслать'),
+              onTap: () async {
+                HapticUtils.tap();
+                await widget.config.onForwardItem!(context, item);
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildPage(BuildContext context, int index) {
     final item = _items[index];
     final bool isActive = index == _currentIndex;
@@ -979,7 +1009,8 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
                         ? _bridgeForIndex(_currentIndex)
                         : null,
                     bottomAccessory: widget.config.bottomAccessoryBuilder
-                        ?.call(context, currentItem, _currentIndex),
+                            ?.call(context, currentItem, _currentIndex) ??
+                        _buildGifQuickActionsBar(context, currentItem),
                     hasJumpToMessage: widget.config.onJumpToMessage != null &&
                         currentItem.messageId != null &&
                         currentItem.messageId!.isNotEmpty,
@@ -988,7 +1019,7 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
                     onEnterPip: currentItem.kind == TheavMediaKind.video
                         ? () => unawaited(_enterPipForCurrentVideo())
                         : null,
-                    onOpenMoreMenu: _openMoreMenu,
+                    onOpenMoreMenu: () => unawaited(_openMoreMenu()),
                     onPrevPage: _currentIndex > 0
                         ? () => _goToPage(_currentIndex - 1)
                         : null,
@@ -1008,6 +1039,57 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
           ],
         ),
       ),
+      ),
+    );
+  }
+}
+
+class _GifActionPillButton extends StatelessWidget {
+  final Widget icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _GifActionPillButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: const Color(0xB3101218),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.14),
+              width: 0.8,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              icon,
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  decoration: TextDecoration.none,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

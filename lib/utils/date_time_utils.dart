@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../l10n/app_localizations.dart';
+import 'presence_formatter.dart';
 
 /// Centralized utility for parsing and formatting dates & times in the user device's local timezone.
 class DateTimeUtils {
@@ -73,53 +74,23 @@ class DateTimeUtils {
   }
 
   /// Formats the last seen presence status text in the user device's local timezone.
-  /// Handles "был(а) только что", "был(а) N мин. назад", "был(а) сегодня в HH:mm",
-  /// "был(а) вчера в HH:mm" and fallback "был(а) недавно".
+  /// Delegates to [PresenceFormatter] for full Telegram-scale formatting across
+  /// just now, minutes ago, today, yesterday, same-year date+time, and older years.
   static String formatLastSeen(
     DateTime? lastSeen,
     BuildContext context, {
     DateTime? now,
+    String? lastSeenStatus,
+    bool isBot = false,
   }) {
-    if (lastSeen == null) {
-      return context.l10n.translate('chat_status_last_seen_recently');
-    }
-
-    final localLastSeen = lastSeen.toLocal();
-    final currentNow = (now ?? nowProvider()).toLocal();
-    final difference = currentNow.difference(localLastSeen);
-
-    // If future (clock skew) or < 60 seconds ago
-    if (difference.isNegative || difference.inSeconds < 60) {
-      return context.l10n.translate('chat_status_last_seen_just_now');
-    }
-
-    // Within 60 minutes
-    if (difference.inMinutes < 60) {
-      return context.l10n
-          .translate('chat_status_last_seen_minutes')
-          .replaceAll('{m}', difference.inMinutes.toString());
-    }
-
-    // Calendar comparison on the current user device
-    final today = startOfDay(currentNow);
-    final yesterday = today.subtract(const Duration(days: 1));
-    final lastSeenDay = startOfDay(localLastSeen);
-
-    final timeStr =
-        '${localLastSeen.hour.toString().padLeft(2, '0')}:${localLastSeen.minute.toString().padLeft(2, '0')}';
-
-    if (lastSeenDay == today) {
-      return context.l10n
-          .translate('chat_status_last_seen_today')
-          .replaceAll('{time}', timeStr);
-    }
-    if (lastSeenDay == yesterday) {
-      return context.l10n
-          .translate('chat_status_last_seen_yesterday')
-          .replaceAll('{time}', timeStr);
-    }
-
-    return context.l10n.translate('chat_status_last_seen_recently');
+    return PresenceFormatter.format(
+      context,
+      isOnline: false,
+      lastSeen: lastSeen,
+      lastSeenStatus: lastSeenStatus,
+      isBot: isBot,
+      now: now,
+    );
   }
 
   /// Formats a time string (HH:mm) in the local device timezone from any UTC/local timestamp.

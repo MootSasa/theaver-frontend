@@ -1,99 +1,124 @@
 import 'package:flutter/material.dart';
+import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
+
+import '../../l10n/app_localizations.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/settings_service.dart';
+import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/privacy/privacy_visual_tokens.dart';
 import '../../widgets/settings/settings_floating_header.dart';
-import '../../widgets/settings/settings_group.dart';
-import '../../widgets/common/adaptive_switch.dart';
-import '../../utils/haptic_utils.dart';
 
 class BadgeSettingsScreen extends StatelessWidget {
-  const BadgeSettingsScreen({Key? key}) : super(key: key);
+  const BadgeSettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    const title = 'Значок на иконке';
+    final l10n = context.l10n;
+    final topClearance = SettingsFloatingHeader.topClearanceOf(context) + 4;
+    final motionDuration =
+        PrivacyPastelPalette.motionDuration(context, milliseconds: 240);
 
     return SettingsFloatingScaffold(
-      title: title,
+      title: l10n.translate('notif_badge_screen_title'),
       body: Consumer<NotificationSettingsProvider>(
         builder: (context, provider, _) {
           final s = provider.globalSettings;
 
           return ListView(
-            physics: const ClampingScrollPhysics(),
-            padding: EdgeInsets.only(
-              top: SettingsFloatingHeader.topClearanceOf(context) + 8,
-              bottom: 24,
-            ),
-              children: [
-                SettingsGroup(
-                  title: 'Значок приложения',
-                  children: [
-                    AdaptiveSwitchListTile(
-                      secondary: const Icon(Icons.badge, color: Color(0xFF0088CC)),
-                      title: const Text('Показывать значок'),
-                      subtitle: const Text('Отображать количество непрочитанных на иконке приложения'),
+            physics: TheavScrollBehavior.settingsPhysicsOf(context),
+            padding: EdgeInsets.only(top: topClearance, bottom: 32),
+            children: [
+              TheavInsetGroup(
+                header: l10n.translate('notif_badge_section'),
+                children: [
+                  TheavListRow(
+                    leading: const PrivacyIconBadge(
+                      icon: iconoir.AppNotification(),
+                    ),
+                    title: l10n.translate('notif_badge_show'),
+                    subtitle: l10n.translate('notifications_badge_desc'),
+                    trailing: TheavSwitch(
                       value: s.badgeEnabled,
                       onChanged: (val) {
-                        HapticUtils.selection();
                         provider.updateGlobalSettings(badgeEnabled: val);
                       },
                     ),
-                  ],
-                ),
-                if (s.badgeEnabled) ...[
-                  SettingsGroup(
-                    title: 'Режим подсчёта',
-                    children: [
-                      RadioListTile<BadgeMode>(
-                        title: const Text('Количество сообщений'),
-                        subtitle: const Text('Считать каждое новое непрочитанное сообщение'),
-                        value: BadgeMode.messages,
-                        groupValue: s.badgeMode,
-                        activeColor: const Color(0xFF0088CC),
-                        onChanged: (val) {
-                          if (val != null) {
-                            HapticUtils.selection();
-                            provider.updateGlobalSettings(badgeMode: val);
-                          }
-                        },
-                      ),
-                      RadioListTile<BadgeMode>(
-                        title: const Text('Количество чатов'),
-                        subtitle: const Text('Считать только количество чатов с новыми сообщениями'),
-                        value: BadgeMode.chats,
-                        groupValue: s.badgeMode,
-                        activeColor: const Color(0xFF0088CC),
-                        onChanged: (val) {
-                          if (val != null) {
-                            HapticUtils.selection();
-                            provider.updateGlobalSettings(badgeMode: val);
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                  SettingsGroup(
-                    title: 'Беззвучные чаты',
-                    children: [
-                      AdaptiveSwitchListTile(
-                        secondary: const Icon(Icons.notifications_off_outlined, color: Color(0xFF0088CC)),
-                        title: const Text('Включать беззвучные чаты'),
-                        subtitle: const Text('Учитывать заглушённые чаты и каналы в счётчике значка'),
-                        value: s.includeMutedChats,
-                        onChanged: (val) {
-                          HapticUtils.selection();
-                          provider.updateGlobalSettings(includeMutedChats: val);
-                        },
-                      ),
-                    ],
                   ),
                 ],
-              ],
-            );
-          },
-        ),
-      );
+              ),
+              AnimatedSize(
+                duration: motionDuration,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: s.badgeEnabled
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TheavInsetGroup(
+                            header: l10n.translate('notif_badge_mode_section'),
+                            dividerIndent: 16,
+                            children: [
+                              TheavListRow(
+                                title:
+                                    l10n.translate('notif_badge_mode_messages'),
+                                subtitle: l10n.translate(
+                                  'notif_badge_mode_messages_desc',
+                                ),
+                                trailing: TheavCheckCircle(
+                                  selected: s.badgeMode == BadgeMode.messages,
+                                  size: 22,
+                                ),
+                                onTap: () => provider.updateGlobalSettings(
+                                  badgeMode: BadgeMode.messages,
+                                ),
+                              ),
+                              TheavListRow(
+                                title: l10n.translate('notif_badge_mode_chats'),
+                                subtitle: l10n.translate(
+                                  'notif_badge_mode_chats_desc',
+                                ),
+                                trailing: TheavCheckCircle(
+                                  selected: s.badgeMode == BadgeMode.chats,
+                                  size: 22,
+                                ),
+                                onTap: () => provider.updateGlobalSettings(
+                                  badgeMode: BadgeMode.chats,
+                                ),
+                              ),
+                            ],
+                          ),
+                          TheavInsetGroup(
+                            header: l10n.translate('notif_badge_muted_section'),
+                            children: [
+                              TheavListRow(
+                                leading: const PrivacyIconBadge(
+                                  icon: iconoir.BellOff(),
+                                ),
+                                title:
+                                    l10n.translate('notifications_include_muted'),
+                                subtitle: l10n.translate(
+                                  'notifications_include_muted_desc',
+                                ),
+                                trailing: TheavSwitch(
+                                  value: s.includeMutedChats,
+                                  onChanged: (val) {
+                                    provider.updateGlobalSettings(
+                                      includeMutedChats: val,
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 }

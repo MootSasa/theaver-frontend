@@ -49,6 +49,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   bool _isLeavingCall = false;
   bool _showControls = true;
   bool _showingTransferDialog = false;
+  Route<dynamic>? _callRoute;
+  CallStateProvider? _callProvider;
 
   void _showDeviceTransferDialog(
     BuildContext context,
@@ -127,12 +129,28 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     });
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final provider = context.read<CallStateProvider>();
+    _callProvider = provider;
+    final route = ModalRoute.of(context);
+    if (route != null && route != _callRoute) {
+      if (_callRoute != null) {
+        provider.unregisterActiveCallRoute(_callRoute);
+      }
+      _callRoute = route;
+      provider.registerActiveCallRoute(route);
+    }
+  }
+
   void _onContactsRevisionChanged() {
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _callProvider?.unregisterActiveCallRoute(_callRoute);
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     super.dispose();
   }

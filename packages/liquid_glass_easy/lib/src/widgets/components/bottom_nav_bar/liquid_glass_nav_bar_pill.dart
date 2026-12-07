@@ -93,7 +93,7 @@ LiquidGlass buildLiquidGlassBottomNavPill({
   // over the bar's inner row.
   final pillBottom = layout.bottomMargin + layout.padding - extra / 2;
   final pillH = layout.cellHeight + extra;
-  final pillW = layout.pillWidth + extraWidth;
+  final pillW = layout.pillWidthAt(animatedIndex) + extraWidth;
   // Center the extra width on the index so the pill doesn't drift
   // when stretching.
   final adjustedLeft = pillLeft - extraWidth / 2;

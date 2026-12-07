@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show ImageProvider, MaterialPageRoute;
+import 'package:flutter/material.dart' show ImageProvider, MaterialPageRoute, Route, WidgetsBinding;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -15,9 +15,13 @@ import 'account_manager.dart';
 import 'auth_service.dart';
 import 'call_service.dart';
 import 'chat_instant_cache.dart';
+import 'community_service.dart';
 import 'contacts_service.dart';
 import 'deep_link_service.dart';
+import 'media_cache_manager.dart';
+import 'network_usage_service.dart';
 import 'notification_service.dart';
+import 'settings_service.dart';
 import 'websocket_service.dart';
 
 class FloatingCallReaction {
@@ -341,7 +345,10 @@ class CallStateProvider extends ChangeNotifier {
 
   CallSession? _activeCall;
   CallSession? _incomingCall;
+  bool _showIncomingCallScreen = false;
   CallSession? _pendingOpenCallScreenSession;
+  final List<Route<dynamic>> _mountedCallRoutes = <Route<dynamic>>[];
+  bool _openingCallScreen = false;
   String? _currentUserId;
   StreamSubscription<WebSocketEvent>? _wsSubscription;
 
@@ -389,6 +396,9 @@ class CallStateProvider extends ChangeNotifier {
     _ringingTimeoutTimer = null;
     _activeCall = session;
     _incomingCall = null;
+    _showIncomingCallScreen = false;
+    _mountedCallRoutes.clear();
+    _openingCallScreen = false;
     _currentUserId = currentUserId;
     _elapsed = elapsed;
     _isMuted = isMuted;
@@ -560,6 +570,25 @@ class CallStateProvider extends ChangeNotifier {
     final isGroup =
         data['is_group'] == true || data['is_group'] == 'true' || data['chat_type'] == 'group';
 
+    if (action == 'open_active_call') {
+      openActiveCallScreen();
+      return;
+    }
+
+    if (action == 'toggle_mute_call') {
+      if (_activeCall != null) {
+        await toggleMute();
+      }
+      return;
+    }
+
+    if (action == 'hang_up_call') {
+      if (_activeCall != null) {
+        await leaveCall();
+      }
+      return;
+    }
+
     if (action == 'callback_missed_call') {
       if (chatId.isNotEmpty) {
         final session = await startOrJoinCall(
@@ -618,7 +647,13 @@ class CallStateProvider extends ChangeNotifier {
       return;
     }
 
-    // 'open_call' or 'incoming_push': ensure incoming banner is visible
+    if (action == 'open_call') {
+      // Only tapping the OS call notification body or waking a locked screen
+      // via full-screen intent opens the full-screen IncomingCallScreen.
+      if (_incomingCall != null && _activeCall == null) {
+        _showIncomingCallScreen = true;
+      }
+    }
     notifyListeners();
   }
 
@@ -706,12 +741,97 @@ class CallStateProvider extends ChangeNotifier {
     }
   }
 
-  /// Opens the full call screen for the currently active call (used by
-  /// IncomingCallOverlay, ActiveCallTopBanner, and CallPipOverlay).
+  /// Registers a mounted full-screen call route (`VoiceCallScreen`,
+  /// `VideoCallScreen`, or non-embedded `GroupCallScreen`) so tapping the
+  /// pinned ongoing-call notification knows whether a call route is already
+  /// visible or buried under another screen.
+  void registerActiveCallRoute(Route<dynamic>? route) {
+    if (route == null) return;
+    _mountedCallRoutes.remove(route);
+    _mountedCallRoutes.add(route);
+    _openingCallScreen = false;
+  }
+
+  /// Unregisters a call route when its screen disposes. If the call is still
+  /// active and no other full-screen call route remains mounted (e.g. a chat
+  /// notification called `popUntil(isFirst)`), automatically flips into
+  /// minimized mode so the in-app bar appears and tapping notifications restores it.
+  void unregisterActiveCallRoute(Route<dynamic>? route) {
+    if (route != null) {
+      _mountedCallRoutes.remove(route);
+    }
+    _mountedCallRoutes.removeWhere((r) => !r.isActive);
+    if (_mountedCallRoutes.isEmpty && _activeCall != null && !_isMinimized) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _mountedCallRoutes.removeWhere((r) => !r.isActive);
+        if (_mountedCallRoutes.isEmpty && _activeCall != null && !_isMinimized) {
+          _isMinimized = true;
+          notifyListeners();
+        }
+      });
+    }
+  }
+
+  /// Opens or brings to front the full call screen for the currently active call
+  /// (used by pinned call notification tap, ActiveCallTopBanner, CallPipOverlay,
+  /// IncomingCallScreen accept, and community voice dock).
   void openActiveCallScreen() {
     final call = _activeCall;
     if (call == null) return;
+
+    _mountedCallRoutes.removeWhere((r) => !r.isActive);
+    if (_mountedCallRoutes.isNotEmpty) {
+      final topCallRoute = _mountedCallRoutes.last;
+      if (topCallRoute.isCurrent) {
+        if (_isMinimized) {
+          _isMinimized = false;
+          notifyListeners();
+        }
+        return;
+      }
+      final nav =
+          topCallRoute.navigator ?? DeepLinkService().navigatorKey.currentState;
+      if (nav != null) {
+        if (_isMinimized) {
+          _isMinimized = false;
+          notifyListeners();
+        }
+        try {
+          nav.popUntil((route) => route == topCallRoute);
+          return;
+        } catch (_) {}
+      }
+    }
+
+    if (_openingCallScreen) return;
     _openCallScreenForSession(call);
+  }
+
+  /// Syncs the Android pinned ongoing-call notification (CallStyle.forOngoingCall)
+  /// with the current call title, mute/video/screen-share flags, community/stage
+  /// context, and stable start timestamp.
+  Future<void> _syncOngoingCallNotification({
+    bool? overrideIsVideo,
+    bool? overrideIsScreenShare,
+  }) async {
+    final call = _activeCall;
+    if (call == null) return;
+    final resolved = _resolveCallSession(call);
+    final isCommunity =
+        (resolved.communityId != null && resolved.communityId!.isNotEmpty) ||
+            CommunityService.isCommunityChannelId(resolved.chatId);
+    final isStage = resolved.callType == 'stage';
+    await NotificationService().startCallForegroundService(
+      title: resolved.title.isNotEmpty ? resolved.title : 'Активный звонок',
+      isVideo: overrideIsVideo ?? (_isVideoOn || resolved.isVideo),
+      isScreenShare: overrideIsScreenShare ?? _isScreenSharing,
+      isMuted: _isMuted,
+      isCommunity: isCommunity,
+      isStage: isStage,
+      callId: resolved.id,
+      chatId: resolved.chatId,
+      startedAtMs: resolved.startedAt.millisecondsSinceEpoch,
+    );
   }
 
   void _openCallScreenForSession(CallSession call) {
@@ -725,6 +845,10 @@ class CallStateProvider extends ChangeNotifier {
       return;
     }
     final resolvedCall = _resolveCallSession(call);
+    _openingCallScreen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openingCallScreen = false;
+    });
     _isMinimized = false;
     notifyListeners();
     if (resolvedCall.callType == 'group' || resolvedCall.callType == 'stage') {
@@ -733,6 +857,7 @@ class CallStateProvider extends ChangeNotifier {
           builder: (_) => GroupCallScreen(
             callId: resolvedCall.id,
             chatId: resolvedCall.chatId,
+            communityId: resolvedCall.communityId,
             userId: _currentUserId ?? 'local',
             title: resolvedCall.title,
             isStage: resolvedCall.callType == 'stage',
@@ -841,6 +966,15 @@ class CallStateProvider extends ChangeNotifier {
   String? get currentUserId => _currentUserId;
   bool get hasActiveCall => _activeCall != null;
   bool get hasIncomingCall => _incomingCall != null && _activeCall == null;
+  bool get showIncomingCallScreen => _showIncomingCallScreen && hasIncomingCall;
+
+  /// Closes the full-screen incoming call view while keeping the OS call
+  /// notification ringing until the user accepts or declines.
+  void dismissIncomingCallScreen() {
+    if (!_showIncomingCallScreen) return;
+    _showIncomingCallScreen = false;
+    notifyListeners();
+  }
   bool get isMinimized => _isMinimized;
   bool get isMuted => _isMuted;
   bool get isDeafened => _isDeafened;
@@ -1116,10 +1250,17 @@ class CallStateProvider extends ChangeNotifier {
         : chatTitle;
     await _ensureCallPermissions(video: isVideo);
     await _configureCallAudioSession();
+    final isCommunityInitial =
+        (communityId != null && communityId.isNotEmpty) ||
+            CommunityService.isCommunityChannelId(chatId);
     await NotificationService().startCallForegroundService(
       title: foregroundTitle.isNotEmpty ? foregroundTitle : 'Активный звонок',
       isVideo: isVideo,
       isScreenShare: false,
+      isMuted: _isMuted,
+      isCommunity: isCommunityInitial,
+      isStage: callType == 'stage',
+      chatId: chatId,
     );
     await _acquireUserMedia(audio: true, video: isVideo);
 
@@ -1138,6 +1279,7 @@ class CallStateProvider extends ChangeNotifier {
     }
 
     if (session != null && session.isActiveOnOtherDevice) {
+      unawaited(NotificationService().stopCallForegroundService());
       _conflictCallId = session.id;
       notifyListeners();
       return null;
@@ -1209,6 +1351,12 @@ class CallStateProvider extends ChangeNotifier {
       }
     }
 
+    if (communityId != null &&
+        communityId.isNotEmpty &&
+        (session.communityId == null || session.communityId!.isEmpty)) {
+      session = session.copyWith(communityId: communityId);
+    }
+
     _activeCall = session;
     final myServerParticipant = session.participants
         .where((p) => p.userId == currentUserId)
@@ -1223,6 +1371,7 @@ class CallStateProvider extends ChangeNotifier {
         t.enabled = false;
       }
     }
+    unawaited(_syncOngoingCallNotification());
     if (session.iceServers != null) {
       updateIceServers(session.iceServers);
     }
@@ -1307,6 +1456,7 @@ class CallStateProvider extends ChangeNotifier {
         }
         _ringingTimeoutTimer?.cancel();
         _startTimer(session.startedAt);
+        unawaited(_syncOngoingCallNotification());
         if (session.streams.isNotEmpty) {
           _focusedStream = session.streams.first;
           for (final s in session.streams) {
@@ -1341,6 +1491,7 @@ class CallStateProvider extends ChangeNotifier {
 
     final useVideo = isVideo ?? incoming.isVideo;
     _incomingCall = null;
+    _showIncomingCallScreen = false;
     _isMuted = false;
     _isDeafened = false;
     _isVideoOn = useVideo;
@@ -1350,12 +1501,22 @@ class CallStateProvider extends ChangeNotifier {
     final resolvedIncoming = _resolveCallSession(incoming);
     await _ensureCallPermissions(video: useVideo);
     await _configureCallAudioSession();
+    final isCommunityIncoming =
+        (resolvedIncoming.communityId != null &&
+                resolvedIncoming.communityId!.isNotEmpty) ||
+            CommunityService.isCommunityChannelId(resolvedIncoming.chatId);
     await NotificationService().startCallForegroundService(
       title: resolvedIncoming.title.isNotEmpty
           ? resolvedIncoming.title
           : 'Активный звонок',
       isVideo: useVideo,
       isScreenShare: false,
+      isMuted: _isMuted,
+      isCommunity: isCommunityIncoming,
+      isStage: resolvedIncoming.callType == 'stage',
+      callId: resolvedIncoming.id,
+      chatId: resolvedIncoming.chatId,
+      startedAtMs: resolvedIncoming.startedAt.millisecondsSinceEpoch,
     );
     await _acquireUserMedia(audio: true, video: useVideo);
 
@@ -1396,6 +1557,7 @@ class CallStateProvider extends ChangeNotifier {
     // BEFORE calling CallService.acceptCall so we are ready the instant caller's SDP offer arrives.
     _activeCall = session;
     _startTimer(now);
+    unawaited(_syncOngoingCallNotification());
     notifyListeners();
     await _syncPeerConnections(initiateOffers: false);
 
@@ -1441,6 +1603,7 @@ class CallStateProvider extends ChangeNotifier {
             unawaited(ensureStreamRenderer(s.streamerId));
           }
         }
+        unawaited(_syncOngoingCallNotification());
         notifyListeners();
         await _syncPeerConnections(initiateOffers: false);
       }
@@ -1479,6 +1642,7 @@ class CallStateProvider extends ChangeNotifier {
     final incoming = _incomingCall;
     if (incoming == null) return;
     _incomingCall = null;
+    _showIncomingCallScreen = false;
     notifyListeners();
     unawaited(
       NotificationService().cancelIncomingCallNotification(
@@ -1820,11 +1984,28 @@ class CallStateProvider extends ChangeNotifier {
     }
   }
 
+  bool _shouldUseLessDataForCall() {
+    final mode = SettingsService().storageSettings.callsUseLessData;
+    if (mode == 'always') return true;
+    if (mode == 'cellular') {
+      return MediaCacheManager.instance.currentNetworkType != 'wifi';
+    }
+    return false;
+  }
+
+  final Map<String, ({int sent, int received})> _lastPeerCallBytes = {};
+
   Future<void> _applySenderEncodingParameters(
     RTCRtpSender sender,
     StreamConfig config,
   ) async {
     try {
+      final lowData = _shouldUseLessDataForCall();
+      final effectiveBitrateKbps =
+          lowData ? math.min(config.bitrateKbps, 450) : config.bitrateKbps;
+      final effectiveFps = lowData ? math.min(config.fps, 20) : config.fps;
+      final effectiveHeight =
+          lowData && config.height > 480 ? 480 : config.height;
       final params = sender.parameters;
       if (params.encodings != null && params.encodings!.isNotEmpty) {
         double actualTrackHeight = 0;
@@ -1844,12 +2025,12 @@ class CallStateProvider extends ChangeNotifier {
         } catch (_) {}
 
         for (final encoding in params.encodings!) {
-          encoding.maxBitrate = config.bitrateKbps * 1000;
-          encoding.maxFramerate = config.fps;
+          encoding.maxBitrate = effectiveBitrateKbps * 1000;
+          encoding.maxFramerate = effectiveFps;
 
           double scale = 1.0;
-          if (config.height > 0 && actualTrackHeight > config.height) {
-            scale = (actualTrackHeight / config.height).clamp(1.0, 4.0);
+          if (effectiveHeight > 0 && actualTrackHeight > effectiveHeight) {
+            scale = (actualTrackHeight / effectiveHeight).clamp(1.0, 4.0);
           }
           encoding.scaleResolutionDownBy = scale;
         }
@@ -1904,11 +2085,15 @@ class CallStateProvider extends ChangeNotifier {
         }
       }
 
-      final maxBitrateKbps = config.bitrateKbps > 0 ? config.bitrateKbps : 6000;
+      final rawMaxBitrateKbps =
+          config.bitrateKbps > 0 ? config.bitrateKbps : 6000;
+      final maxBitrateKbps = _shouldUseLessDataForCall()
+          ? math.min(rawMaxBitrateKbps, 450)
+          : rawMaxBitrateKbps;
       final startBitrateKbps =
-          (maxBitrateKbps * 0.75).round().clamp(1500, maxBitrateKbps);
+          (maxBitrateKbps * 0.75).round().clamp(150, maxBitrateKbps);
       final minBitrateKbps =
-          (maxBitrateKbps * 0.25).round().clamp(600, startBitrateKbps);
+          (maxBitrateKbps * 0.25).round().clamp(100, startBitrateKbps);
       final fmtpSeenPts = <String>{};
 
       bool inVideoSection = false;
@@ -2466,6 +2651,7 @@ class CallStateProvider extends ChangeNotifier {
       t.enabled = !_isMuted;
     }
     _updateLocalParticipant(isMuted: _isMuted);
+    unawaited(_syncOngoingCallNotification());
     notifyListeners();
     if (call != null) {
       if (!call.id.startsWith('local_')) {
@@ -2489,6 +2675,7 @@ class CallStateProvider extends ChangeNotifier {
       }
     }
     _updateLocalParticipant(isMuted: _isMuted, isDeafened: _isDeafened);
+    unawaited(_syncOngoingCallNotification());
     notifyListeners();
     final call = _activeCall;
     if (call != null) {
@@ -2525,12 +2712,7 @@ class CallStateProvider extends ChangeNotifier {
       final targetVideoState = !_isVideoOn;
       if (targetVideoState) {
         await _ensureCallPermissions(video: true);
-        final callTitle = _activeCall?.title ?? 'Активный звонок';
-        await NotificationService().startCallForegroundService(
-          title: callTitle,
-          isVideo: true,
-          isScreenShare: _isScreenSharing,
-        );
+        await _syncOngoingCallNotification(overrideIsVideo: true);
         final existingTracks =
             _localCameraStream?.getVideoTracks() ?? const [];
         final hadTracks = existingTracks.isNotEmpty;
@@ -2558,6 +2740,7 @@ class CallStateProvider extends ChangeNotifier {
         }
       }
       _updateLocalParticipant(isVideoOn: _isVideoOn);
+      unawaited(_syncOngoingCallNotification());
       notifyListeners();
       final call = _activeCall;
       if (call != null) {
@@ -2637,11 +2820,7 @@ class CallStateProvider extends ChangeNotifier {
     try {
       if (!kIsWeb && Platform.isAndroid) {
         // 1. Ensure CallForegroundService is running before requesting screen capture
-        await NotificationService().startCallForegroundService(
-          title: call.title.isNotEmpty ? call.title : 'Активный звонок',
-          isVideo: _isVideoOn,
-          isScreenShare: false,
-        );
+        await _syncOngoingCallNotification(overrideIsScreenShare: false);
         // 2. Arm MainActivity MediaProjection flag and request Android capture consent;
         // MainActivity.onActivityResult synchronously promotes CallForegroundService
         // to FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION only for this armed request.
@@ -2761,6 +2940,7 @@ class CallStateProvider extends ChangeNotifier {
 
     _isScreenSharing = true;
     _updateLocalParticipant(isScreenSharing: true);
+    unawaited(_syncOngoingCallNotification());
 
     CallStream? createdStream;
     if (!call.id.startsWith('local_')) {
@@ -2899,13 +3079,7 @@ class CallStateProvider extends ChangeNotifier {
     }
 
     if (call != null) {
-      unawaited(
-        NotificationService().startCallForegroundService(
-          title: call.title.isNotEmpty ? call.title : 'Активный звонок',
-          isVideo: _isVideoOn,
-          isScreenShare: false,
-        ),
-      );
+      unawaited(_syncOngoingCallNotification());
     }
 
     if (displayStream != null) {
@@ -3157,6 +3331,9 @@ class CallStateProvider extends ChangeNotifier {
     _timer = null;
     _elapsed = Duration.zero;
     _activeCall = null;
+    _pendingOpenCallScreenSession = null;
+    _openingCallScreen = false;
+    _mountedCallRoutes.clear();
     _activeLocalStreamInfo = null;
     _focusedStream = null;
     _isMinimized = false;
@@ -3349,14 +3526,28 @@ class CallStateProvider extends ChangeNotifier {
     final speakingUserIds = <String>{};
     final myId = _currentUserId ?? 'local';
 
-    for (final entry in _peerConnections.entries) {
+    for (final entry in _peerConnections.entries.toList()) {
       final peerId = entry.key;
       final pc = entry.value;
+      if (pc.connectionState ==
+              RTCPeerConnectionState.RTCPeerConnectionStateClosed ||
+          pc.signalingState == RTCSignalingState.RTCSignalingStateClosed) {
+        continue;
+      }
       try {
         final stats = await pc.getStats();
+        int peerSentTotal = 0;
+        int peerRecvTotal = 0;
         for (final report in stats) {
           final type = report.type.toLowerCase();
           final vals = report.values;
+          if (type.contains('inbound-rtp')) {
+            final recv = vals['bytesReceived'];
+            if (recv is num && recv > 0) peerRecvTotal += recv.toInt();
+          } else if (type.contains('outbound-rtp')) {
+            final sent = vals['bytesSent'];
+            if (sent is num && sent > 0) peerSentTotal += sent.toInt();
+          }
           if (type.contains('inbound-rtp') || type.contains('track')) {
             final kind = (vals['kind'] ?? vals['mediaType'] ?? '').toString();
             if (kind == 'audio') {
@@ -3373,6 +3564,31 @@ class CallStateProvider extends ChangeNotifier {
                 speakingUserIds.add(myId);
               }
             }
+          }
+        }
+        if (peerSentTotal > 0 || peerRecvTotal > 0) {
+          final prev = _lastPeerCallBytes[peerId];
+          final sentDelta =
+              prev != null && peerSentTotal >= prev.sent
+                  ? peerSentTotal - prev.sent
+                  : 0;
+          final recvDelta =
+              prev != null && peerRecvTotal >= prev.received
+                  ? peerRecvTotal - prev.received
+                  : 0;
+          _lastPeerCallBytes[peerId] = (
+            sent: peerSentTotal,
+            received: peerRecvTotal,
+          );
+          if (sentDelta > 0 || recvDelta > 0) {
+            NetworkUsageService.instance.recordTransfer(
+              transport: NetworkTransport.fromNetworkType(
+                MediaCacheManager.instance.currentNetworkType,
+              ),
+              category: TrafficCategory.calls,
+              sentBytes: sentDelta,
+              receivedBytes: recvDelta,
+            );
           }
         }
       } catch (_) {}
@@ -3902,6 +4118,7 @@ class CallStateProvider extends ChangeNotifier {
         );
         if (_incomingCall?.id == callId) {
           _incomingCall = null;
+          _showIncomingCallScreen = false;
           notifyListeners();
         }
         break;
@@ -3946,6 +4163,7 @@ class CallStateProvider extends ChangeNotifier {
                 (chatId.isNotEmpty && _incomingCall!.chatId == chatId))) {
           final missedSession = _incomingCall!;
           _incomingCall = null;
+          _showIncomingCallScreen = false;
           notifyListeners();
           if (reason != 'declined' &&
               reason != 'answered_elsewhere' &&

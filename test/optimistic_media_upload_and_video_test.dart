@@ -24,6 +24,7 @@ import 'package:theaver/services/file_service.dart';
 import 'package:theaver/services/liquid_glass_provider.dart';
 import 'package:theaver/services/media_cache_manager.dart';
 import 'package:theaver/services/media_send_coordinator.dart';
+import 'package:theaver/services/network_usage_service.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/widgets/chat/chat_input_bar.dart';
 import 'package:theaver/widgets/media_viewer/theav_media_video_surface.dart';
@@ -193,6 +194,7 @@ void main() {
     MediaCacheManager.instance.dioForTesting.httpClientAdapter = originalCacheAdapter;
     MediaSendCoordinator.instance.resetForTesting();
     MediaCacheManager.instance.clearMemoryCache();
+    NetworkUsageService.instance.resetMemoryForTesting();
     await AppDatabase.closeAll();
     if (await tempDir.exists()) {
       await tempDir.delete(recursive: true);
@@ -1084,9 +1086,203 @@ void main() {
       expect(find.byIcon(Icons.more_vert_rounded), findsOneWidget);
       expect(httpHits, 1);
       expect(downloadsDir.listSync(), isEmpty);
+      NetworkUsageService.instance.resetMemoryForTesting();
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    test(
+      'document image upload skips compression, preserves filename, and seeds cache without re-download',
+      () async {
+        final rawPng = File(p.join(tempDir.path, 'Blueprint_Original.png'));
+        final payload = _minimalPngBytes();
+        await rawPng.writeAsBytes(payload);
+
+        String? uploadedFileName;
+        bool? receivedCompressFlag;
+        const remoteDocUrl = 'https://storage.theaver.app/media/files/blueprint_srv.png';
+
+        final recordingFileService = _RecordingFileService(
+          onUpload: (file, {required bool compressImage, String? overrideFileName, required bool seedCache}) async {
+            receivedCompressFlag = compressImage;
+            uploadedFileName = overrideFileName;
+            final res = UploadResult(
+              fileId: 99,
+              objectName: 'files/blueprint_srv.png',
+              url: remoteDocUrl,
+              fileName: overrideFileName ?? p.basename(file.path),
+              mimeType: 'image/png',
+              size: await file.length(),
+            );
+            if (seedCache) {
+              await MediaCacheManager.instance.seedCacheFromFile(
+                res.url,
+                file,
+                deleteSourceIfTemp: false,
+              );
+            }
+            return res;
+          },
+        );
+
+        MediaSendCoordinator.instance.configureForTesting(
+          fileService: recordingFileService,
+          sendSingleRpcOverride: (
+            chatId,
+            localId,
+            content,
+            messageType,
+            fileUrl,
+            fileName,
+            mediaPayload,
+            groupedId,
+            isRound,
+            duration,
+            waveform,
+          ) async {
+            return {
+              'success': true,
+              'message': Message(
+                id: 'srv_doc_png_1',
+                localId: localId,
+                chatId: chatId,
+                senderId: 'user_fixture_001',
+                senderName: 'Fixture User',
+                content: content,
+                messageType: messageType,
+                fileUrl: fileUrl,
+                fileName: fileName,
+                mediaPayload: mediaPayload,
+                createdAt: DateTime.now().toUtc().toIso8601String(),
+                isEdited: false,
+                sendStatus: 1,
+              ),
+            };
+          },
+        );
+
+        final inserted = await MediaSendCoordinator.instance.enqueueMediaOrFiles(
+          chatId: 'chat_1',
+          files: [rawPng],
+          asDocument: true,
+        );
+        expect(inserted.length, 1);
+
+        final seeded = await _waitForSeededFile(remoteDocUrl);
+        expect(receivedCompressFlag, isFalse);
+        expect(uploadedFileName, equals('Blueprint_Original.png'));
+        expect(seeded, isNotNull);
+        expect(await seeded!.readAsBytes(), equals(payload));
+      },
+    );
+
+    test(
+      'outgoing video upload seeds returned thumbUrl from locally extracted thumbnail',
+      () async {
+        final rawVid = File(p.join(tempDir.path, 'clip_demo.mp4'));
+        await rawVid.writeAsBytes(List<int>.filled(256, 0x2A));
+        final fakeThumbBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 7, 8, 9]);
+        const remoteVidUrl = 'https://storage.theaver.app/media/videos/clip_demo_srv.mp4';
+        const remoteThumbUrl = '/api/files/download/thumbnails/clip_demo_srv.jpg';
+
+        MediaSendCoordinator.instance.configureForTesting(
+          uploadOverride: (file, {onSendBytes, cancelToken}) async {
+            // Simulate native frame extraction having cached thumbnail for staged file
+            MediaCacheManager.instance.cacheVideoThumbnail(file.path, fakeThumbBytes);
+            return UploadResult(
+              fileId: 100,
+              objectName: 'videos/clip_demo_srv.mp4',
+              url: remoteVidUrl,
+              thumbUrl: remoteThumbUrl,
+              fileName: 'clip_demo.mp4',
+              mimeType: 'video/mp4',
+              size: 256,
+              duration: 12,
+            );
+          },
+          sendSingleRpcOverride: (
+            chatId,
+            localId,
+            content,
+            messageType,
+            fileUrl,
+            fileName,
+            mediaPayload,
+            groupedId,
+            isRound,
+            duration,
+            waveform,
+          ) async {
+            return {
+              'success': true,
+              'message': Message(
+                id: 'srv_vid_thumb_1',
+                localId: localId,
+                chatId: chatId,
+                senderId: 'user_fixture_001',
+                senderName: 'Fixture User',
+                content: content,
+                messageType: messageType,
+                fileUrl: fileUrl,
+                fileName: fileName,
+                mediaPayload: mediaPayload,
+                createdAt: DateTime.now().toUtc().toIso8601String(),
+                isEdited: false,
+                sendStatus: 1,
+              ),
+            };
+          },
+        );
+
+        await MediaSendCoordinator.instance.enqueueMediaOrFiles(
+          chatId: 'chat_1',
+          files: [rawVid],
+        );
+
+        final seededVideo = await _waitForSeededFile(remoteVidUrl);
+        expect(seededVideo, isNotNull);
+
+        final seededThumb = await _waitForSeededFile(remoteThumbUrl);
+        expect(seededThumb, isNotNull);
+        expect(await seededThumb!.readAsBytes(), equals(fakeThumbBytes));
+        expect(
+          MediaCacheManager.instance.getCachedVideoThumbnailSync(remoteThumbUrl),
+          equals(fakeThumbBytes),
+        );
+      },
+    );
   });
+}
+
+class _RecordingFileService extends FileService {
+  final Future<UploadResult> Function(
+    File file, {
+    required bool compressImage,
+    String? overrideFileName,
+    required bool seedCache,
+  }) onUpload;
+
+  _RecordingFileService({required this.onUpload});
+
+  @override
+  Future<UploadResult> uploadFile(
+    File file, {
+    void Function(double progress)? onProgress,
+    void Function(int sentBytes, int totalBytes)? onSendBytes,
+    CancelToken? cancelToken,
+    bool seedCache = true,
+    bool allowDeleteTempSource = false,
+    bool compressImage = true,
+    bool asDocument = false,
+    String? mediaKind,
+    String? overrideFileName,
+  }) {
+    return onUpload(
+      file,
+      compressImage: compressImage,
+      overrideFileName: overrideFileName,
+      seedCache: seedCache,
+    );
+  }
 }
 
 Future<File?> _waitForSeededFile(String url) async {

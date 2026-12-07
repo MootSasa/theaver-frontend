@@ -12,6 +12,7 @@ import '../utils/date_time_utils.dart';
 import 'account_manager.dart';
 import 'auth_service.dart';
 import 'database/app_database.dart';
+import 'presence_store.dart';
 import 'websocket_service.dart';
 
 String? _optNonEmptyString(dynamic value) {
@@ -897,6 +898,21 @@ class ContactsService {
               .map((m) => ContactItem.fromJson(Map<String, dynamic>.from(m)))
               .where((c) => c.contactUserId.isNotEmpty)
               .toList();
+
+          if (parsed.isNotEmpty) {
+            PresenceStore.instance.ingestBatch(
+              parsed.map(
+                (c) => (
+                  userId: c.contactUserId,
+                  isOnline: c.isOnline,
+                  lastSeen: c.lastSeen,
+                  lastSeenStatus:
+                      c.lastSeenStatus.isNotEmpty ? c.lastSeenStatus : null,
+                  isBot: c.isBot,
+                ),
+              ),
+            );
+          }
 
           final nextList = includeOverrides
               ? parsed

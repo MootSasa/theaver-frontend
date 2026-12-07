@@ -33,6 +33,7 @@ import '../../services/profile_instant_cache.dart';
 import '../../widgets/chat/liquid_glass_bottom_bar.dart';
 import '../../widgets/chat/classic_bottom_bar.dart';
 import '../../widgets/common/glass_modal_sheet.dart';
+import '../../widgets/design_system/theav_scroll_behavior.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 import '../../widgets/settings/settings_group.dart';
 import 'package:http/http.dart' as http;
@@ -445,10 +446,10 @@ class _SettingsScreenState extends State<SettingsScreen>
             },
           ),
 
-          // Privacy Section
+          // Privacy & Security Section
           ListTile(
             leading: iconoir.ShieldCheck(width: 22, height: 22, color: accent),
-            title: Text(l10n.translate('settings_privacy')),
+            title: Text(l10n.translate('privacy_and_security_title')),
             onTap: () {
               HapticUtils.tap();
               Navigator.push(
@@ -523,9 +524,14 @@ class _SettingsScreenState extends State<SettingsScreen>
           // Bots and Mini Apps Hub
           ListTile(
             leading: iconoir.AppWindow(width: 22, height: 22, color: accent),
-            title: const Text('Боты и Mini Apps'),
+            title: Text(
+              l10n.trOr('settings_bots_mini_apps', 'Боты и Mini Apps'),
+            ),
             subtitle: Text(
-              '@BotMother, мини-приложения и inline-боты',
+              l10n.trOr(
+                'settings_bots_mini_apps_subtitle',
+                '@BotMother, мини-приложения и inline-боты',
+              ),
               style: TextStyle(fontSize: 12, color: Colors.grey[600]),
             ),
             onTap: () {
@@ -567,7 +573,16 @@ class _SettingsScreenState extends State<SettingsScreen>
             subtitle: Text(
               powerSaving.isActive
                   ? l10n.translate('settings_status_enabled')
-                  : l10n.translate('settings_status_off'),
+                  : (powerSaving.settings.mode == PowerSavingMode.auto
+                      ? l10n.trOr(
+                          'power_saving_status_below',
+                          'Ниже {percent}%',
+                          {
+                            'percent':
+                                powerSaving.settings.batteryThreshold.toString(),
+                          },
+                        )
+                      : l10n.translate('settings_status_off')),
               style: TextStyle(fontSize: 12, color: Colors.grey[600]),
             ),
             onTap: () {
@@ -641,7 +656,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     // Встроенный режим — используется внутри PageView на главном экране
     if (widget.isEmbedded) {
       return ListView(
-        physics: const ClampingScrollPhysics(),
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
         padding: EdgeInsets.only(
           top: SettingsFloatingHeader.topClearanceOf(context),
           bottom: 100,
@@ -659,7 +674,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       title: l10n.translate('settings_title'),
       actions: headerActions,
       body: ListView(
-        physics: const ClampingScrollPhysics(),
+        physics: TheavScrollBehavior.settingsPhysicsOf(context),
         padding: EdgeInsets.only(
           top: SettingsFloatingHeader.topClearanceOf(context) + 8,
           bottom: 24,

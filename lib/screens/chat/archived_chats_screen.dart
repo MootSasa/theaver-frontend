@@ -6,6 +6,7 @@ import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../widgets/design_system/theav_status_bar_blur.dart';
 import '../../services/account_manager.dart';
 import '../../services/archive_preferences_service.dart';
 import '../../services/chat_service.dart';
@@ -1162,6 +1163,12 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
               appBar: headerWidget,
               appBarTopMargin: 8.0,
               lenses: [
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
+                ),
                 if (_isNormalMenuOpen || _isSelectionMenuOpen)
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
@@ -1187,6 +1194,12 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
                 Positioned.fill(
                   key: const ValueKey<String>('archive_classic_body'),
                   child: bodyList,
+                ),
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
                 ),
                 if (_isNormalMenuOpen || _isSelectionMenuOpen)
                   Positioned.fill(

@@ -441,16 +441,34 @@ class MessageReplyInfo extends StatelessWidget {
       stripStyle = profileTheme?.currentStripStyle ?? ReplyStripStyle.solid;
     }
 
-    // Accent and vibrant opaque background color derived from preset and theme palette
+    // Telegram-style translucent tinted reply card with adaptive WCAG contrast
+    // computed against the actual composited bubble surface.
     final themeExt = Theme.of(context).extension<TheavThemeExtension>();
     final p = themeExt?.palette;
-    final bgColor = preset.getOpaqueCardBackgroundColor(isDark);
+    final Color bubbleSurface = isMe
+        ? (p?.chatBubbleOutgoing ??
+            (isDark ? const Color(0xFF2B5278) : const Color(0xFFE3F2FD)))
+        : (p?.chatBubbleIncoming ??
+            (isDark ? const Color(0xFF1F232A) : Colors.white));
+    final bool effectiveDarkSurface = bubbleSurface.computeLuminance() < 0.42;
+    final bgColor = preset.getReplyCardBackgroundColor(
+      isDark: effectiveDarkSurface,
+    );
+    final effectiveSurface = preset.resolveEffectiveCardSurface(
+      isDark: effectiveDarkSurface,
+      bubbleSurface: bubbleSurface,
+    );
     final rawAccent = isReplyingToMe
-        ? ((p?.hasCustomChatReplyTitle ?? false) ? p!.chatReplyTitle : preset.primaryColor)
+        ? ((p?.hasCustomChatReplyTitle ?? false)
+            ? p!.chatReplyTitle
+            : preset.primaryColor)
         : preset.primaryColor;
-    final accentColor = NameColorPreset.resolveReadableAccentColor(bgColor, rawAccent);
+    final accentColor = NameColorPreset.resolveReadableAccentColor(
+      effectiveSurface,
+      rawAccent,
+    );
     final textColor = NameColorPreset.resolveReadableTextColor(
-      bgColor,
+      effectiveSurface,
       configuredColor: p?.chatReplyText,
       isExplicitCustom: p?.hasCustomChatReplyText ?? false,
     );

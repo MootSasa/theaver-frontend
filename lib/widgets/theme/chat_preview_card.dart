@@ -97,78 +97,80 @@ class _ChatPreviewCardState extends State<ChatPreviewCard> {
                             ),
                           ),
 
-                          // Incoming Bubble (Identical to real MessageBubble)
+                          // Incoming Bubble (Flat unified Telegram path)
                           Align(
                             alignment: Alignment.centerLeft,
                             child: Container(
                               constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-                              margin: const EdgeInsets.symmetric(vertical: 3.0),
-                              padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
-                              decoration: BoxDecoration(
-                                color: palette.chatBubbleIncoming,
+                              margin: const EdgeInsets.only(top: 3.0, bottom: 3.0, left: 6.0),
+                              child: ViewportGradientBox(
                                 borderRadius: BorderRadius.circular(radius),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.06),
-                                    blurRadius: 4,
-                                    offset: const Offset(0, 1.5),
-                                  ),
-                                ],
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  // Author Name
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 3.0),
-                                    child: Text(
-                                      'Алексей',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.bold,
-                                        color: NameColorPresets.red.primaryColor,
-                                      ),
-                                    ),
-                                  ),
-                                  // Message text & timestamp
-                                  Wrap(
-                                    alignment: WrapAlignment.end,
-                                    crossAxisAlignment: WrapCrossAlignment.end,
-                                    spacing: 8,
-                                    runSpacing: 2,
+                                viewportScopeKey: _previewScopeKey,
+                                gradientColors: (palette.chatBubbleIncomingGradient != null &&
+                                        palette.chatBubbleIncomingGradient!.length >= 2)
+                                    ? palette.chatBubbleIncomingGradient
+                                    : null,
+                                solidColor: palette.chatBubbleIncoming,
+                                hasTail: true,
+                                isMe: false,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(
-                                        'Привет! Как тебе эта тема Theaver? 🎨',
-                                        style: TextStyle(
-                                          fontSize: 15.0,
-                                          height: 1.35,
-                                          color: palette.chatBubbleIncomingText,
+                                      // Author Name
+                                      Padding(
+                                        padding: const EdgeInsets.only(bottom: 3.0),
+                                        child: Text(
+                                          'Алексей',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.bold,
+                                            color: NameColorPresets.red.primaryColor,
+                                          ),
                                         ),
                                       ),
-                                      Text(
-                                        '11:42',
-                                        style: TextStyle(
-                                          fontSize: 11.0,
-                                          fontWeight: FontWeight.w500,
-                                          color: palette.chatBubbleIncomingSubtext,
-                                        ),
+                                      // Message text & timestamp
+                                      Wrap(
+                                        alignment: WrapAlignment.end,
+                                        crossAxisAlignment: WrapCrossAlignment.end,
+                                        spacing: 8,
+                                        runSpacing: 2,
+                                        children: [
+                                          Text(
+                                            'Привет! Как тебе эта тема Theaver? 🎨',
+                                            style: TextStyle(
+                                              fontSize: 15.0,
+                                              height: 1.35,
+                                              color: palette.chatBubbleIncomingText,
+                                            ),
+                                          ),
+                                          Text(
+                                            '11:42',
+                                            style: TextStyle(
+                                              fontSize: 11.0,
+                                              fontWeight: FontWeight.w500,
+                                              color: palette.chatBubbleIncomingSubtext,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
-                                ],
+                                ),
                               ),
                             ),
                           ),
 
                           const SizedBox(height: 4),
 
-                          // Outgoing Bubble (Identical to real MessageBubble)
+                          // Outgoing Bubble (Flat unified Telegram path)
                           Align(
                             alignment: Alignment.centerRight,
                             child: Container(
                               constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-                              margin: const EdgeInsets.symmetric(vertical: 3.0),
+                              margin: const EdgeInsets.only(top: 3.0, bottom: 3.0, right: 6.0),
                               child: ViewportGradientBox(
                                 borderRadius: BorderRadius.circular(radius),
                                 viewportScopeKey: _previewScopeKey,
@@ -177,6 +179,8 @@ class _ChatPreviewCardState extends State<ChatPreviewCard> {
                                     ? palette.chatBubbleOutgoingGradient
                                     : null,
                                 solidColor: palette.chatBubbleOutgoing,
+                                hasTail: true,
+                                isMe: true,
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
                                   child: Wrap(

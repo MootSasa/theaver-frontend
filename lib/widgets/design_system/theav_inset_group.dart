@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
 import '../../utils/haptic_utils.dart';
@@ -169,6 +170,8 @@ class TheavListRow extends StatelessWidget {
   final bool showChevron;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  final GestureLongPressStartCallback? onLongPressStart;
+  final GestureTapUpCallback? onSecondaryTapUp;
   final bool isDestructive;
   final bool enabled;
   final EdgeInsetsGeometry padding;
@@ -186,6 +189,8 @@ class TheavListRow extends StatelessWidget {
     this.showChevron = false,
     this.onTap,
     this.onLongPress,
+    this.onLongPressStart,
+    this.onSecondaryTapUp,
     this.isDestructive = false,
     this.enabled = true,
     this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
@@ -211,14 +216,19 @@ class TheavListRow extends StatelessWidget {
         child: Row(
           children: [
             if (leading != null) ...[
-              IconTheme(
-                data: IconThemeData(
-                  color: isDestructive ? palette.error : palette.primary,
-                  size: 22,
+              DefaultSvgTheme(
+                theme: SvgTheme(
+                  currentColor: isDestructive ? palette.error : palette.primary,
                 ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 26),
-                  child: Center(widthFactor: 1.0, child: leading!),
+                child: IconTheme(
+                  data: IconThemeData(
+                    color: isDestructive ? palette.error : palette.primary,
+                    size: 22,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 26),
+                    child: Center(widthFactor: 1.0, child: leading!),
+                  ),
                 ),
               ),
               const SizedBox(width: 14),
@@ -288,22 +298,36 @@ class TheavListRow extends StatelessWidget {
       ),
     );
 
-    if (onTap == null && onLongPress == null) {
+    if (onTap == null &&
+        onLongPress == null &&
+        onLongPressStart == null &&
+        onSecondaryTapUp == null) {
       return content;
     }
 
-    return InkWell(
+    Widget interactive = InkWell(
       onTap: enabled && onTap != null
           ? () {
               HapticUtils.tap();
               onTap!();
             }
           : null,
-      onLongPress: enabled ? onLongPress : null,
+      onLongPress: enabled && onLongPressStart == null ? onLongPress : null,
       splashColor: palette.primary.withValues(alpha: 0.08),
       highlightColor: palette.onSurface.withValues(alpha: 0.04),
       child: content,
     );
+
+    if (onLongPressStart != null || onSecondaryTapUp != null) {
+      interactive = GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onLongPressStart: enabled ? onLongPressStart : null,
+        onSecondaryTapUp: enabled ? onSecondaryTapUp : null,
+        child: interactive,
+      );
+    }
+
+    return interactive;
   }
 }
 

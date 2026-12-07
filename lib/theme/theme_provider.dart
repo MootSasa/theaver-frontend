@@ -271,10 +271,15 @@ class ThemeProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setMessageFontSize(double size) async {
+  Future<void> setMessageFontSize(double size, {bool persist = true}) async {
     final clamped = size.clamp(12.0, 24.0);
+    final changed = _messageFontSize != clamped;
+    if (!changed && !persist) return;
     _messageFontSize = clamped;
-    notifyListeners();
+    if (changed) {
+      notifyListeners();
+    }
+    if (!persist) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_userKey(_currentUserId, 'message_font_size'), clamped);
   }

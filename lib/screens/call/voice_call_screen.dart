@@ -50,6 +50,8 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   bool _hadActiveCall = false;
   bool _isLeavingCall = false;
   bool _showingTransferDialog = false;
+  Route<dynamic>? _callRoute;
+  CallStateProvider? _callProvider;
 
   void _showDeviceTransferDialog(
     BuildContext context,
@@ -129,6 +131,21 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     });
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final provider = context.read<CallStateProvider>();
+    _callProvider = provider;
+    final route = ModalRoute.of(context);
+    if (route != null && route != _callRoute) {
+      if (_callRoute != null) {
+        provider.unregisterActiveCallRoute(_callRoute);
+      }
+      _callRoute = route;
+      provider.registerActiveCallRoute(route);
+    }
+  }
+
   void _onContactsRevisionChanged() {
     if (mounted) setState(() {});
   }
@@ -180,6 +197,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
 
   @override
   void dispose() {
+    _callProvider?.unregisterActiveCallRoute(_callRoute);
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     _pulseCtrl.dispose();
     super.dispose();

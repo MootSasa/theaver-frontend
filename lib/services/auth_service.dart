@@ -22,6 +22,7 @@ import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'deep_link_service.dart';
 import 'draft_service.dart';
+import 'presence_store.dart';
 import 'websocket_service.dart';
 import 'notification_service.dart';
 import 'session_bootstrap_coordinator.dart';
@@ -380,6 +381,7 @@ class AuthService {
             'requires_2fa': data['requires_2fa'] == true,
             'temp_2fa_token': data['temp_2fa_token'],
             'has_recovery_email': data['has_recovery_email'] == true,
+            'password_hint': data['password_hint']?.toString(),
             'error': data['error'],
             'message': data['message'] ?? 'Login failed',
           };
@@ -390,6 +392,7 @@ class AuthService {
           'requires_2fa': data['requires_2fa'] == true,
           'temp_2fa_token': data['temp_2fa_token'],
           'has_recovery_email': data['has_recovery_email'] == true,
+          'password_hint': data['password_hint']?.toString(),
           'error': data['error'],
           'message': data['requires_2fa'] == true
               ? (data['message'] ?? 'Two-factor authentication password required')
@@ -416,6 +419,7 @@ class AuthService {
       try {
         WebSocketService().disconnect();
       } catch (_) {}
+      PresenceStore.instance.clear();
 
       // Grab token & current account info before wiping
       final token = await getToken();
@@ -706,7 +710,11 @@ class AuthService {
 
       final data = _tryDecodeMap(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
-        return {'success': true};
+        return {
+          'success': true,
+          if (data['terminated_count'] != null)
+            'terminated_count': data['terminated_count'],
+        };
       }
       return {
         'success': false,
@@ -781,6 +789,51 @@ class AuthService {
     } catch (e) {
       debugPrint('setSessionsTTL error: $e');
       return false;
+    }
+  }
+
+  /// Rename an active device session by [deviceId].
+  static Future<Map<String, dynamic>> renameDeviceSession(
+    String deviceId,
+    String deviceName,
+  ) async {
+    try {
+      final token = await getToken();
+      if (token == null) {
+        return {'success': false, 'message': 'Not authenticated'};
+      }
+      final trimmedName = deviceName.trim();
+      if (trimmedName.isEmpty || trimmedName.length > 100) {
+        return {'success': false, 'message': 'Invalid device name'};
+      }
+
+      final response = await http.put(
+        Uri.parse(
+          '${AppConfig.baseUrl}/api/auth/sessions/${Uri.encodeComponent(deviceId)}/rename',
+        ),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode({'device_name': trimmedName}),
+      );
+
+      Map<String, dynamic> data = const {};
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          data = decoded;
+        }
+      } catch (_) {}
+
+      return {
+        'success': response.statusCode == 200 && data['success'] == true,
+        'message': data['message']?.toString(),
+        'device_name': data['device_name']?.toString() ?? trimmedName,
+      };
+    } catch (e) {
+      debugPrint('renameDeviceSession error: $e');
+      return {'success': false, 'message': e.toString()};
     }
   }
 
@@ -2048,11 +2101,13 @@ class AuthService {
       return {
         'success': response.statusCode == 200 && data['success'] == true,
         'status': data['status']?.toString(),
+        'mode': data['mode']?.toString(),
         'auth_token': data['auth_token']?.toString(),
         'device_id': data['device_id']?.toString(),
         'user_id': data['user_id']?.toString(),
         'user': data['user'] is Map ? Map<String, dynamic>.from(data['user'] as Map) : null,
         'requires_2fa': data['requires_2fa'] == true,
+        'password_hint': data['password_hint']?.toString(),
         'error': data['error'],
         'message': data['message']?.toString(),
       };
@@ -2074,6 +2129,7 @@ class AuthService {
       return {
         'statusCode': response.statusCode,
         'status': data['status']?.toString() ?? 'expired',
+        'password_hint': data['password_hint']?.toString(),
         'auth_token': data['auth_token']?.toString(),
         'token': data['token']?.toString(),
         'device_id': data['device_id']?.toString(),
@@ -2123,6 +2179,50 @@ class AuthService {
     }
   }
 
+  static Future<Map<String, dynamic>> previewQrLoginSession({
+    String? token,
+    String? shortCode,
+  }) async {
+    try {
+      final authToken = await getToken();
+      if (authToken == null) return {'success': false, 'error': 'unauthorized'};
+      final response = await http.post(
+        Uri.parse('${AppConfig.baseUrl}/api/auth/qr/preview'),
+        headers: await _buildDeviceHeaders(token: authToken),
+        body: jsonEncode({
+          if (token != null && token.trim().isNotEmpty) 'token': token.trim(),
+          if (shortCode != null && shortCode.trim().isNotEmpty)
+            'short_code': _normalizeShortCodeArg(shortCode),
+        }),
+      );
+      final data = _tryDecodeMap(response.body);
+      return {
+        'success': response.statusCode == 200 && data['success'] == true,
+        'statusCode': response.statusCode,
+        'mode': data['mode']?.toString(),
+        'scope': data['scope']?.toString(),
+        'status': data['status']?.toString(),
+        'device_name': data['device_name']?.toString(),
+        'device_type': data['device_type']?.toString(),
+        'os_name': data['os_name']?.toString(),
+        'os_version': data['os_version']?.toString(),
+        'app_version': data['app_version']?.toString(),
+        'client_app_name': data['client_app_name']?.toString(),
+        'is_official_client': data['is_official_client'] == true,
+        'ip_address': data['ip_address']?.toString(),
+        'city': data['city']?.toString(),
+        'country': data['country']?.toString(),
+        'country_code': data['country_code']?.toString(),
+        'requires_2fa': data['requires_2fa'] == true,
+        'expires_at': data['expires_at']?.toString(),
+        'error': data['error'],
+        'message': data['message']?.toString(),
+      };
+    } catch (e) {
+      return {'success': false, 'error': 'network_error', 'message': e.toString()};
+    }
+  }
+
   static Future<Map<String, dynamic>> confirmQrLogin({
     String? token,
     String? shortCode,
@@ -2143,7 +2243,10 @@ class AuthService {
       return {
         'success': response.statusCode == 200 && data['success'] == true,
         'status': data['status']?.toString(),
+        'mode': data['mode']?.toString(),
         'device_name': data['device_name']?.toString(),
+        'device_type': data['device_type']?.toString(),
+        'password_hint': data['password_hint']?.toString(),
         'error': data['error'],
         'message': data['message']?.toString(),
       };
@@ -2487,6 +2590,7 @@ class AuthService {
         'masked_email': data['masked_email']?.toString(),
         'requires_2fa': data['requires_2fa'] == true,
         'has_recovery_email': data['has_recovery_email'] == true,
+        'password_hint': data['password_hint']?.toString(),
         'prefill': prefill,
         'error': data['error']?.toString(),
         'message': data['message']?.toString(),

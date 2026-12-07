@@ -15,7 +15,11 @@ class TheaverFirebaseMessagingService : FlutterFirebaseMessagingService() {
         val data = remoteMessage.data
         if (data.isNotEmpty() && ChatNotificationRenderer.handlePush(applicationContext, data)) {
             val type = data["type"]
-            if (ChatNotificationRenderer.isProcessForeground() &&
+            val targetUid = data["target_user_id"].orEmpty().trim()
+            val activeUid = NotificationStore(applicationContext).userId
+            val isForActiveAccount = targetUid.isEmpty() || activeUid.isEmpty() || targetUid == activeUid
+            if (isForActiveAccount &&
+                ChatNotificationRenderer.isProcessForeground() &&
                 (type == "incoming_call" ||
                     type == "call_ended" ||
                     type == "app_update" ||

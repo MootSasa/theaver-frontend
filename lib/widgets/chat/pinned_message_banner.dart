@@ -10,6 +10,7 @@ import '../../services/chat_service.dart';
 import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
+import '../message/theav_upload_progress.dart';
 
 /// Compact floating capsule banner displayed directly below the chat AppBar
 /// when the chat has one or more pinned messages.
@@ -161,16 +162,27 @@ class _PinnedMessageBannerState extends State<PinnedMessageBanner>
         final resolvedThumb = AppConfig.resolveMediaUrl(thumbUrl) ?? thumbUrl;
         return ClipRRect(
           borderRadius: BorderRadius.circular(4),
-          child: Image.network(
-            resolvedThumb,
-            headers: AppConfig.authHeadersForUrl(resolvedThumb),
+          child: SizedBox(
             width: 18,
             height: 18,
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => iconoir.MediaImage(
-              width: 14,
-              height: 14,
-              color: iconColor,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Center(
+                  child: iconoir.MediaImage(
+                    width: 14,
+                    height: 14,
+                    color: iconColor,
+                  ),
+                ),
+                RemoteVideoThumbnailImage(
+                  thumbUrl: resolvedThumb,
+                  width: 18,
+                  height: 18,
+                  cacheWidth: 54,
+                  fit: BoxFit.cover,
+                ),
+              ],
             ),
           ),
         );

@@ -616,9 +616,13 @@ class StickerService extends ChangeNotifier {
   }
 
   /// Resolves relative backend URLs (e.g. `/api/stickers/media/...`) into full HTTP URLs.
+  /// Preserves local file paths unchanged (e.g. optimistic outgoing GIF uploads).
   static String resolveUrl(String rawUrl) {
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty) return '';
+    if (AppConfig.isLocalFilePath(trimmed)) {
+      return trimmed;
+    }
     if (trimmed.startsWith('/avatars/') || trimmed.startsWith('avatars/')) {
       return AppConfig.resolveMediaUrl(trimmed) ?? '';
     }
@@ -1759,6 +1763,49 @@ class StickerService extends ChangeNotifier {
     } finally {
       _inFlightRasterDownloads.remove(fullUrl);
     }
+  }
+
+  /// Looks up an existing disk-cached file for a sticker/GIF URL in either the
+  /// Lottie cache (`sticker_lottie_cache`) or raster cache (`sticker_raster_cache_v2`).
+  Future<File?> getCachedStickerDiskFile(String rawUrl) async {
+    if (kIsWeb || rawUrl.isEmpty) return null;
+    final fullUrl = resolveUrl(rawUrl);
+    if (fullUrl.isEmpty) return null;
+
+    try {
+      final lottieDir = await _getLottieCacheDir();
+      if (lottieDir != null) {
+        final safeKey =
+            base64Url.encode(utf8.encode(fullUrl)).replaceAll('=', '');
+        final f = File(p.join(lottieDir.path, '$safeKey.json'));
+        if (await f.exists() && await f.length() > 0) {
+          return f;
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final rasterDir = await _getRasterCacheDir();
+      if (rasterDir != null) {
+        final cacheKeySource = AppConfig.cacheKeyForUrl(fullUrl) ?? fullUrl;
+        final safeKey =
+            base64Url.encode(utf8.encode(cacheKeySource)).replaceAll('=', '');
+        for (final ext in const ['.webp', '.gif', '.png']) {
+          final f = File(p.join(rasterDir.path, '$safeKey$ext'));
+          if (await f.exists() && await f.length() > 0) {
+            return f;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  /// Clears in-memory Lottie/raster sticker caches (called when disk cache is cleared).
+  void clearMemoryMediaCaches() {
+    _lottieCompositionCache.clear();
+    _rasterFileCache.clear();
   }
 
   Future<File?> _downloadRasterFileInternal(String fullUrl) async {

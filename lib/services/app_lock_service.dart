@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'screen_protection_service.dart';
 import 'settings_service.dart';
 
 /// Local, hardware-backed App Lock service storing salted PBKDF2-HMAC-SHA256
@@ -40,6 +41,9 @@ class AppLockService extends ChangeNotifier {
   static const String _keyAutoLock = 'theaver_app_lock_timeout';
   static const String _keyFailed = 'theaver_app_lock_failed';
   static const String _keyLockoutUntil = 'theaver_app_lock_until_ms';
+  static const String _keyHideInRecents = 'theaver_app_lock_hide_recents';
+  static const String _keyBlockScreenshots = 'theaver_app_lock_block_screenshots';
+  static const String _screenshotProtectionKey = 'app_lock_screenshots';
 
   final FlutterSecureStorage _secureStorage;
   final LocalAuthentication _localAuth;
@@ -50,6 +54,8 @@ class AppLockService extends ChangeNotifier {
   bool _isLocked = false;
   bool _isPrivacyShieldActive = false;
   bool _biometricsEnabled = false;
+  bool _hideInRecents = true;
+  bool _blockScreenshots = false;
   String _autoLockTimeout = '5min';
   int _pinLength = 4;
   int _failedAttempts = 0;
@@ -63,8 +69,13 @@ class AppLockService extends ChangeNotifier {
   bool get isInitialized => _initialized;
   bool get hasPin => _hasPin;
   bool get isLocked => _isLocked;
+  bool get hideInRecents => _hideInRecents;
+  bool get blockScreenshots => _blockScreenshots;
   bool get isPrivacyShieldActive =>
-      _hasPin && _isPrivacyShieldActive && !_isAuthenticatingBiometrics;
+      _hasPin &&
+      _hideInRecents &&
+      _isPrivacyShieldActive &&
+      !_isAuthenticatingBiometrics;
   bool get biometricsEnabled => _hasPin && _biometricsEnabled && !kIsWeb;
   String get autoLockTimeout => _autoLockTimeout;
   int get pinLength => _pinLength;
@@ -144,6 +155,8 @@ class AppLockService extends ChangeNotifier {
     final timeoutStr = await _readKey(_keyAutoLock);
     final failedStr = await _readKey(_keyFailed);
     final lockoutStr = await _readKey(_keyLockoutUntil);
+    final hideRecentsStr = await _readKey(_keyHideInRecents);
+    final blockScreenshotsStr = await _readKey(_keyBlockScreenshots);
 
     _hasPin = (_saltB64 != null &&
         _saltB64!.isNotEmpty &&
@@ -154,6 +167,8 @@ class AppLockService extends ChangeNotifier {
       _pinLength = 4;
     }
     _biometricsEnabled = _hasPin && !kIsWeb && bioStr == 'true';
+    _hideInRecents = hideRecentsStr == null ? true : hideRecentsStr == 'true';
+    _blockScreenshots = blockScreenshotsStr == 'true';
     _autoLockTimeout =
         (timeoutStr != null && _isValidTimeout(timeoutStr)) ? timeoutStr : '5min';
     _failedAttempts = int.tryParse(failedStr ?? '') ?? 0;
@@ -162,6 +177,12 @@ class AppLockService extends ChangeNotifier {
       _isLocked = false;
     } else if (lockOnInitIfConfigured) {
       _isLocked = true;
+    }
+    if (!_isFlutterTestBinding) {
+      unawaited(
+        ScreenProtectionService.instance
+            .sync(_screenshotProtectionKey, _blockScreenshots),
+      );
     }
     _initialized = true;
     notifyListeners();
@@ -387,6 +408,22 @@ class AppLockService extends ChangeNotifier {
     if (!_isValidTimeout(timeout)) return;
     _autoLockTimeout = timeout;
     await _writeKey(_keyAutoLock, timeout);
+    notifyListeners();
+  }
+
+  Future<void> setHideInRecents(bool enabled) async {
+    _hideInRecents = enabled;
+    await _writeKey(_keyHideInRecents, enabled ? 'true' : 'false');
+    notifyListeners();
+  }
+
+  Future<void> setBlockScreenshots(bool enabled) async {
+    _blockScreenshots = enabled;
+    await _writeKey(_keyBlockScreenshots, enabled ? 'true' : 'false');
+    if (!_isFlutterTestBinding) {
+      await ScreenProtectionService.instance
+          .sync(_screenshotProtectionKey, enabled);
+    }
     notifyListeners();
   }
 

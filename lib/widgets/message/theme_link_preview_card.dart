@@ -93,9 +93,21 @@ class _ThemeLinkPreviewCardState extends State<ThemeLinkPreviewCard> {
     final effectivePreset = widget.preset ?? profileTheme.currentNameColorPreset;
     final effectiveStripStyle = widget.stripStyle ?? profileTheme.currentStripStyle;
 
-    final accentColor = effectivePreset.primaryColor;
-    final cardBgColor = effectivePreset.getOpaqueCardBackgroundColor(widget.isDark);
+    final palette = Theme.of(context).extension<TheavThemeExtension>()?.palette;
+    final Color bubbleSurface = widget.isMe
+        ? (palette?.chatBubbleOutgoing ??
+            (widget.isDark ? const Color(0xFF2B5278) : const Color(0xFFE3F2FD)))
+        : (palette?.chatBubbleIncoming ??
+            (widget.isDark ? const Color(0xFF1F232A) : Colors.white));
+    final bool effectiveDarkSurface = bubbleSurface.computeLuminance() < 0.42;
+    final cardBgColor = effectivePreset.getReplyCardBackgroundColor(
+      isDark: effectiveDarkSurface,
+    );
     final cardInnerBg = widget.isDark ? const Color(0xFF191F26) : const Color(0xFFF0F4F8);
+    final accentColor = NameColorPreset.resolveReadableAccentColor(
+      cardInnerBg,
+      effectivePreset.primaryColor,
+    );
     final borderColor = widget.isDark
         ? Colors.white.withValues(alpha: 0.08)
         : Colors.black.withValues(alpha: 0.06);

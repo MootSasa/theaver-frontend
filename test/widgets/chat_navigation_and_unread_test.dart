@@ -7,6 +7,7 @@ import 'package:theaver/widgets/message/media_album_widget.dart';
 Message _createMsg({
   required String id,
   required String content,
+  String? messageType,
   String? groupedId,
   String? fileUrl,
   String? fileName,
@@ -16,7 +17,7 @@ Message _createMsg({
     chatId: 'chat_test',
     senderId: 'user_other',
     content: content,
-    messageType: fileUrl != null ? 'image' : 'text',
+    messageType: messageType ?? (fileUrl != null ? 'image' : 'text'),
     isEdited: false,
     senderName: 'TestUser',
     createdAt: DateTime.now().toIso8601String(),
@@ -92,8 +93,8 @@ void main() {
   group('MediaAlbumWidget Highlighting Tests', () {
     testWidgets('Renders highlighted album and specific tile highlight', (tester) async {
       final albumMessages = [
-        _createMsg(id: 'img_1', content: '', groupedId: 'grp_1', fileUrl: null),
-        _createMsg(id: 'img_2', content: '', groupedId: 'grp_1', fileUrl: null),
+        _createMsg(id: 'img_1', content: '', messageType: 'image', groupedId: 'grp_1', fileUrl: null),
+        _createMsg(id: 'img_2', content: '', messageType: 'image', groupedId: 'grp_1', fileUrl: null),
       ];
       final feedItems = groupMessagesIntoFeedItems(albumMessages, isReversed: false);
       final album = (feedItems.first as FeedAlbumItem).album;

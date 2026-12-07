@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -24,13 +25,28 @@ class RoundVideoThumbnail extends StatefulWidget {
 
 class _RoundVideoThumbnailState extends State<RoundVideoThumbnail> {
   File? _cachedThumbFile;
+  Uint8List? _memoryThumbBytes;
   VideoPlayerController? _controller;
   bool _isInitialized = false;
 
   @override
   void initState() {
     super.initState();
+    _syncMemoryThumb();
     _loadThumbnail();
+  }
+
+  void _syncMemoryThumb() {
+    final rawUrl = widget.videoUrl;
+    if (rawUrl == null || rawUrl.isEmpty || kIsWeb) return;
+    _memoryThumbBytes = MediaCacheManager.instance.getCachedVideoThumbnailSync(rawUrl);
+    if (_memoryThumbBytes == null) {
+      final cachedFile = MediaCacheManager.instance.getCachedFileSync(rawUrl);
+      if (cachedFile != null) {
+        _memoryThumbBytes =
+            MediaCacheManager.instance.getCachedVideoThumbnailSync(cachedFile.path);
+      }
+    }
   }
 
   @override
@@ -41,6 +57,8 @@ class _RoundVideoThumbnailState extends State<RoundVideoThumbnail> {
       _controller = null;
       _isInitialized = false;
       _cachedThumbFile = null;
+      _memoryThumbBytes = null;
+      _syncMemoryThumb();
       _loadThumbnail();
     }
   }
@@ -102,10 +120,24 @@ class _RoundVideoThumbnailState extends State<RoundVideoThumbnail> {
       }
 
       if (localFile == null || !await localFile.exists()) return;
+      if (!mounted || widget.videoUrl != rawUrl) return;
 
       final cachedThumb = File('${localFile.path}.thumb.jpg');
       if (await cachedThumb.exists()) {
-        if (mounted) setState(() => _cachedThumbFile = cachedThumb);
+        if (mounted && widget.videoUrl == rawUrl) {
+          setState(() => _cachedThumbFile = cachedThumb);
+        }
+        return;
+      }
+
+      // Fast native thumbnail extraction (Android/iOS/macOS) avoids spinning up
+      // a heavyweight hardware VideoPlayerController for an 18x18 chat-list icon.
+      final extractedBytes = await MediaCacheManager.instance
+          .extractVideoThumbnail(localFile.path, maxSize: 128);
+      if (!mounted || widget.videoUrl != rawUrl) return;
+      if (extractedBytes != null && extractedBytes.isNotEmpty) {
+        MediaCacheManager.instance.cacheVideoThumbnail(rawUrl, extractedBytes);
+        setState(() => _memoryThumbBytes = extractedBytes);
         return;
       }
 
@@ -113,7 +145,7 @@ class _RoundVideoThumbnailState extends State<RoundVideoThumbnail> {
       await controller.initialize();
       await controller.setVolume(0.0);
 
-      if (mounted) {
+      if (mounted && widget.videoUrl == rawUrl) {
         setState(() {
           _controller = controller;
           _isInitialized = true;
@@ -139,7 +171,16 @@ class _RoundVideoThumbnailState extends State<RoundVideoThumbnail> {
     final size = widget.size;
 
     Widget previewContent;
-    if (!kIsWeb && _cachedThumbFile != null) {
+    if (_memoryThumbBytes != null && _memoryThumbBytes!.isNotEmpty) {
+      previewContent = Image.memory(
+        _memoryThumbBytes!,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => _buildFallback(primary),
+      );
+    } else if (!kIsWeb && _cachedThumbFile != null) {
       previewContent = Image.file(
         _cachedThumbFile!,
         width: size,
@@ -173,7 +214,11 @@ class _RoundVideoThumbnailState extends State<RoundVideoThumbnail> {
           children: [
             // 1. Real Video Thumbnail blurred
             ImageFiltered(
-              imageFilter: ImageFilter.blur(sigmaX: 1.5, sigmaY: 1.5),
+              imageFilter: ImageFilter.blur(
+                sigmaX: 1.5,
+                sigmaY: 1.5,
+                tileMode: TileMode.clamp,
+              ),
               child: SizedBox(
                 width: size,
                 height: size,

@@ -32,6 +32,11 @@ class NotificationSettingsProvider extends ChangeNotifier {
   List<ChatNotificationException> _exceptions = [];
   bool _backgroundConnection = false;
   bool _isInitialized = false;
+  bool _isLoadingSettings = false;
+  bool _hasLoadedSettings = false;
+  Future<void>? _loadSettingsInFlight;
+  bool _isLoadingExceptions = false;
+  bool _hasLoadedExceptions = false;
   int _exceptionsSeq = 0;
   StreamSubscription<WebSocketEvent>? _wsSub;
 
@@ -40,6 +45,10 @@ class NotificationSettingsProvider extends ChangeNotifier {
   List<ChatNotificationException> get exceptions => _exceptions;
   bool get backgroundConnection => _backgroundConnection;
   bool get isInitialized => _isInitialized;
+  bool get isLoadingSettings => _isLoadingSettings;
+  bool get hasLoadedSettings => _hasLoadedSettings;
+  bool get isLoadingExceptions => _isLoadingExceptions;
+  bool get hasLoadedExceptions => _hasLoadedExceptions;
 
   Future<Map<String, String>> _authHeaders() async {
     final token = await AuthService.getToken();
@@ -76,13 +85,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
     _wsSub?.cancel();
     _wsSub = WebSocketService().eventStream.listen((event) {
       if (event.type == WebSocketEventType.notificationSettingsUpdated) {
-        final scope = event.data['scope']?.toString() ?? 'all';
-        if (scope == 'global' || scope == 'all') {
-          unawaited(loadSettingsFromServer());
-        }
-        if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
-          unawaited(loadExceptionsFromServer());
-        }
+        handleNotificationSettingsEvent(event.data);
       }
     });
 
@@ -90,6 +93,26 @@ class NotificationSettingsProvider extends ChangeNotifier {
     // Фоновая синхронизация с сервером
     loadSettingsFromServer();
     loadExceptionsFromServer();
+  }
+
+  /// Processes a real-time `notification_settings_updated` WebSocket payload.
+  @visibleForTesting
+  void handleNotificationSettingsEvent(Map<String, dynamic> data) {
+    final scope = data['scope']?.toString() ?? 'all';
+    if (scope == 'global' || scope == 'all') {
+      unawaited(loadSettingsFromServer());
+    }
+    if (scope == 'exceptions_cleared') {
+      _exceptionsSeq++;
+      _exceptions = [];
+      _chatSettings = {};
+      unawaited(_settingsService.resetAllChatNotificationSettings());
+      unawaited(NotificationService().removeAllCustomChatChannels());
+      notifyListeners();
+      unawaited(loadExceptionsFromServer());
+    } else if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
+      unawaited(loadExceptionsFromServer());
+    }
   }
 
   @override
@@ -114,6 +137,8 @@ class NotificationSettingsProvider extends ChangeNotifier {
       _settingsService.allChatNotificationSettings,
     );
     _exceptions = [];
+    _hasLoadedSettings = false;
+    _hasLoadedExceptions = false;
     notifyListeners();
     await loadSettingsFromServer();
     await loadExceptionsFromServer();
@@ -126,8 +151,23 @@ class NotificationSettingsProvider extends ChangeNotifier {
     await WebSocketService().setKeepAliveEnabled(enabled);
   }
 
-  /// Загрузить настройки уведомлений с сервера
-  Future<void> loadSettingsFromServer() async {
+  /// Загрузить настройки уведомлений с сервера (коалесцирует параллельные запросы)
+  Future<void> loadSettingsFromServer() {
+    final existing = _loadSettingsInFlight;
+    if (existing != null) return existing;
+    final future = _doLoadSettingsFromServer();
+    _loadSettingsInFlight = future;
+    future.whenComplete(() {
+      if (identical(_loadSettingsInFlight, future)) {
+        _loadSettingsInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _doLoadSettingsFromServer() async {
+    _isLoadingSettings = true;
+    notifyListeners();
     try {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return;
@@ -138,20 +178,45 @@ class NotificationSettingsProvider extends ChangeNotifier {
       );
 
       if (res.statusCode == 200 && res.data != null) {
+        final prev = _globalSettings;
         final serverSettings = GlobalNotificationSettings.fromJson(res.data);
         _globalSettings = serverSettings;
         await _settingsService.saveNotificationSettings(serverSettings);
-        notifyListeners();
-        NotificationService().syncClientState();
+        final clientStateRelevantChanged = !_hasLoadedSettings ||
+            prev.foregroundNotifications != serverSettings.foregroundNotifications ||
+            prev.badgeEnabled != serverSettings.badgeEnabled ||
+            prev.badgeMode != serverSettings.badgeMode ||
+            prev.includeMutedChats != serverSettings.includeMutedChats ||
+            prev.repeatNotifications != serverSettings.repeatNotifications;
+        if (clientStateRelevantChanged) {
+          NotificationService().syncClientState();
+        }
+        // If Quiet Hours (DND) is enabled and the device moved to a new timezone,
+        // keep the server's DND timezone offset aligned automatically.
+        final localTzOffset = DateTime.now().timeZoneOffset.inMinutes;
+        if (serverSettings.dndEnabled &&
+            serverSettings.dndTimezoneOffsetMinutes != localTzOffset) {
+          unawaited(
+            saveGlobalSettings(
+              serverSettings.copyWith(dndTimezoneOffsetMinutes: localTzOffset),
+            ),
+          );
+        }
       }
     } catch (e) {
       debugPrint('NotificationSettingsProvider: loadSettingsFromServer error: $e');
+    } finally {
+      _isLoadingSettings = false;
+      _hasLoadedSettings = true;
+      notifyListeners();
     }
   }
 
   /// Загрузить список исключений чатов с сервера
   Future<void> loadExceptionsFromServer() async {
     final reqSeq = ++_exceptionsSeq;
+    _isLoadingExceptions = true;
+    notifyListeners();
     try {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return;
@@ -178,10 +243,15 @@ class NotificationSettingsProvider extends ChangeNotifier {
         for (final ex in list) {
           await _settingsService.saveChatNotificationSettings(ex.settings.chatId, ex.settings);
         }
-        notifyListeners();
       }
     } catch (e) {
       debugPrint('NotificationSettingsProvider: loadExceptionsFromServer error: $e');
+    } finally {
+      if (reqSeq == _exceptionsSeq) {
+        _isLoadingExceptions = false;
+        _hasLoadedExceptions = true;
+        notifyListeners();
+      }
     }
   }
 
@@ -195,13 +265,26 @@ class NotificationSettingsProvider extends ChangeNotifier {
     notifyListeners();
 
     if (prev.foregroundNotifications != settings.foregroundNotifications ||
-        prev.badgeEnabled != settings.badgeEnabled) {
+        prev.badgeEnabled != settings.badgeEnabled ||
+        prev.badgeMode != settings.badgeMode ||
+        prev.includeMutedChats != settings.includeMutedChats ||
+        prev.repeatNotifications != settings.repeatNotifications) {
       NotificationService().syncClientState();
+    }
+    if (prev.privateChatSoundUri != settings.privateChatSoundUri ||
+        prev.privateChatVibration != settings.privateChatVibration ||
+        prev.groupChatSoundUri != settings.groupChatSoundUri ||
+        prev.groupChatVibration != settings.groupChatVibration ||
+        prev.channelSoundUri != settings.channelSoundUri ||
+        prev.channelVibration != settings.channelVibration) {
+      unawaited(NotificationService().pruneAndroidDynamicChannels());
     }
     if (prev.accountNotifications && !settings.accountNotifications) {
       unawaited(_unregisterNonActiveAccountTokens());
+      unawaited(NotificationService().configureNativeNotifications());
     } else if (!prev.accountNotifications && settings.accountNotifications) {
       unawaited(_registerNonActiveAccountTokens());
+      unawaited(NotificationService().configureNativeNotifications());
     }
 
     try {
@@ -440,7 +523,7 @@ class NotificationSettingsProvider extends ChangeNotifier {
   }
 
   /// Сбросить все настройки уведомлений к дефолтным (глобальные и per-chat)
-  Future<void> resetAllSettings() async {
+  Future<bool> resetAllSettings() async {
     _exceptionsSeq++;
     _globalSettings = GlobalNotificationSettings.defaults();
     _chatSettings = {};
@@ -465,13 +548,15 @@ class NotificationSettingsProvider extends ChangeNotifier {
           options: Options(headers: headers),
         );
       }
+      return true;
     } catch (e) {
       debugPrint('NotificationSettingsProvider: resetAllSettings remote error: $e');
+      return false;
     }
   }
 
   /// Сбросить все per-chat настройки
-  Future<void> resetAllChatSettings() async {
+  Future<bool> resetAllChatSettings() async {
     _exceptionsSeq++;
     _chatSettings = {};
     _exceptions = [];
@@ -487,8 +572,10 @@ class NotificationSettingsProvider extends ChangeNotifier {
           options: Options(headers: await _authHeaders()),
         );
       }
+      return true;
     } catch (e) {
       debugPrint('NotificationSettingsProvider: resetAllChatSettings remote error: $e');
+      return false;
     }
   }
 

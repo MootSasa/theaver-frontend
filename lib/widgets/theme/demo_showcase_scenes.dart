@@ -775,6 +775,7 @@ class _DemoWorkspacePaneState extends State<_DemoWorkspacePane> {
     return TileViewportScope(
       tileId: widget.tileId,
       isChatTile: false,
+      enableTileGestures: false,
       child: MediaQuery(
         data: MediaQuery.of(context).copyWith(
           padding: const EdgeInsets.only(top: 6, bottom: 6),
@@ -858,6 +859,7 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
     return TileViewportScope(
       tileId: widget.tileId,
       isChatTile: true,
+      enableTileGestures: false,
       child: MediaQuery(
         data: MediaQuery.of(context).copyWith(
           padding: const EdgeInsets.only(top: 6, bottom: 6),
@@ -913,9 +915,10 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: false,
                     currentUserId: 'me',
+                    isFirstInCluster: true,
+                    isLastInCluster: false,
                     formatTime: (ts) => ts,
                   ),
-                  const SizedBox(height: 8),
                   MessageBubble(
                     message: Message(
                       id: 'demo_m2',
@@ -937,9 +940,11 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: false,
                     currentUserId: 'me',
+                    isFirstInCluster: false,
+                    isLastInCluster: true,
                     formatTime: (ts) => ts,
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   MessageBubble(
                     message: Message(
                       id: 'demo_m3',
@@ -965,9 +970,10 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: true,
                     currentUserId: 'me',
+                    isFirstInCluster: true,
+                    isLastInCluster: false,
                     formatTime: (ts) => ts,
                   ),
-                  const SizedBox(height: 8),
                   MessageBubble(
                     message: Message(
                       id: 'demo_m4',
@@ -982,9 +988,11 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: true,
                     currentUserId: 'me',
+                    isFirstInCluster: false,
+                    isLastInCluster: true,
                     formatTime: (ts) => ts,
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   MessageBubble(
                     message: Message(
                       id: 'demo_m5',
@@ -999,6 +1007,8 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
                     ),
                     isMe: false,
                     currentUserId: 'me',
+                    isFirstInCluster: true,
+                    isLastInCluster: true,
                     formatTime: (ts) => ts,
                   ),
                 ],
@@ -1012,6 +1022,7 @@ class _DemoDialogPaneState extends State<_DemoDialogPane> {
               child: FloatingGlassAppBar(
                 name: contactName,
                 isOnline: true,
+                isConnected: true,
                 statusText: onlineText,
                 onBack: () {},
                 onTitleTap: () {},
@@ -1102,6 +1113,7 @@ class _DemoInspectorPane extends StatelessWidget {
                     name: ru ? 'Анна' : 'Anna',
                     radius: 34,
                     isOnline: true,
+                    ignoreConnectionState: true,
                     showDecoration: false,
                     resolveContactOverride: false,
                   ),
@@ -1803,6 +1815,7 @@ class _CallParticipantTile extends StatelessWidget {
             name: name,
             radius: 20,
             isOnline: isSpeaking,
+            ignoreConnectionState: true,
             showDecoration: false,
             resolveContactOverride: false,
           ),
@@ -1905,6 +1918,7 @@ class _DemoBotsMiniAppSceneState extends State<_DemoBotsMiniAppScene> {
           child: TileViewportScope(
             tileId: 'botmother_chat',
             isChatTile: true,
+            enableTileGestures: false,
             child: MediaQuery(
               data: MediaQuery.of(context).copyWith(
                 padding: const EdgeInsets.only(top: 6, bottom: 6),
@@ -2007,6 +2021,7 @@ class _DemoBotsMiniAppSceneState extends State<_DemoBotsMiniAppScene> {
                     child: FloatingGlassAppBar(
                       name: 'BotMother',
                       isOnline: false,
+                      isConnected: true,
                       isBot: true,
                       isVerified: true,
                       statusText: ru ? 'системный бот' : 'bot',

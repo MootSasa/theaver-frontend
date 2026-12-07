@@ -151,6 +151,22 @@ class ChatInstantCache {
   static const String _inputHeightPrefix = 'instant_chat_input_h_v1_';
   static const int _maxCachedMessagesPerChat = 50;
 
+  static bool _reactionMapsEqual(Map<String, int> a, Map<String, int> b) {
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+
+  static bool _reactionSetsEqual(Set<String> a, Set<String> b) {
+    if (a.length != b.length) return false;
+    for (final item in a) {
+      if (!b.contains(item)) return false;
+    }
+    return true;
+  }
+
   /// Shallow structural comparison of two ordered message lists to avoid
   /// redundant `setState` rebuilds after Frame-0 cache hydration.
   static bool messagesEqual(List<Message> a, List<Message> b) {
@@ -165,8 +181,9 @@ class ChatInstantCache {
           ma.sendStatus != mb.sendStatus ||
           ma.isRead != mb.isRead ||
           ma.isListened != mb.isListened ||
-          ma.reactions.length != mb.reactions.length ||
-          ma.myReactions.length != mb.myReactions.length ||
+          !_reactionMapsEqual(ma.reactions, mb.reactions) ||
+          !_reactionSetsEqual(ma.myReactions, mb.myReactions) ||
+          ma.reactionUsers.length != mb.reactionUsers.length ||
           ma.commentsCount != mb.commentsCount ||
           ma.viewsCount != mb.viewsCount) {
         return false;

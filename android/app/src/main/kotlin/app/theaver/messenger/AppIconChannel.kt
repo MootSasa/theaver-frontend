@@ -143,6 +143,11 @@ object AppIconChannel {
                 .remove(KEY_PENDING_ICON)
                 .putString(KEY_APPLIED_ICON, pendingId)
                 .apply()
+
+            // Re-apply launcher badge onto the newly enabled activity-alias.
+            val notifStore = app.theaver.messenger.notifications.NotificationStore(appContext)
+            val badgeCount = if (notifStore.badgeEnabled) notifStore.lastBadgeCount else 0
+            app.theaver.messenger.notifications.AppBadgeUpdater.applyCount(appContext, badgeCount)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to apply pending app icon $pendingId", e)
         }

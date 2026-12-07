@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -18,6 +19,7 @@ import '../../services/websocket_service.dart';
 import '../../utils/emoji_utils.dart';
 import '../chat/message_reply_info.dart';
 import '../chat/reactions_panel.dart';
+import '../design_system/theav_design_system.dart';
 import '../media_viewer/theav_media_viewer.dart';
 import 'message_status_widget.dart';
 import '../../utils/entity_parser.dart';
@@ -26,6 +28,7 @@ import 'document_message_widget.dart';
 import 'dart:io';
 import 'video_message_widget.dart';
 import 'voice_message_widget.dart';
+import 'audio_message_widget.dart';
 import 'link_preview_card.dart';
 import 'theme_link_preview_card.dart';
 import '../../services/theav_theme_service.dart';
@@ -461,7 +464,7 @@ class RenderBubbleLayout extends RenderBox
       return;
     }
 
-    const double gap = 4.0;
+    const double gap = 6.0;
     const double senderSpacing = 2.0;
     const double replySpacing = 4.0;
     const double rowGap = 2.0;
@@ -663,6 +666,15 @@ class MessageBubbleLayout extends StatelessWidget {
         return emojiStack;
       }
 
+      final themeExt = Theme.of(context).extension<TheavThemeExtension>();
+      final Color pillBg = isMe
+          ? (themeExt?.palette.chatBubbleOutgoing ??
+                  Theme.of(context).colorScheme.primary)
+              .withValues(alpha: 0.92)
+          : (themeExt?.palette.chatBubbleIncoming ??
+                  Theme.of(context).colorScheme.secondaryContainer)
+              .withValues(alpha: 0.92);
+
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -672,9 +684,7 @@ class MessageBubbleLayout extends StatelessWidget {
             margin: const EdgeInsets.only(bottom: 4.0),
             padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 5.0),
             decoration: BoxDecoration(
-              color: isMe
-                  ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.9)
-                  : Theme.of(context).colorScheme.secondaryContainer.withValues(alpha: 0.9),
+              color: pillBg,
               borderRadius: BorderRadius.circular(14.0),
             ),
             child: Column(
@@ -720,6 +730,8 @@ class MessageBubble extends StatelessWidget {
   final Map<String, int>? reactions;
   final String? myReaction;
   final Set<String>? myReactions;
+  final Map<String, List<ReactionUser>>? reactionUsers;
+  final Map<String, ReactionCustomMeta>? reactionCustomMeta;
   final Function(String emoji)? onReactionTap;
   final Function(Message message)? onRetry;
   final Function(String replyToId, String? chatId)? onReplyTap;
@@ -759,6 +771,8 @@ class MessageBubble extends StatelessWidget {
     this.reactions,
     this.myReaction,
     this.myReactions,
+    this.reactionUsers,
+    this.reactionCustomMeta,
     this.onReactionTap,
     this.onRetry,
     this.onReplyTap,
@@ -800,6 +814,8 @@ class MessageBubble extends StatelessWidget {
       reactions: reactions,
       myReaction: myReaction,
       myReactions: myReactions,
+      reactionUsers: reactionUsers,
+      reactionCustomMeta: reactionCustomMeta,
       onReactionTap: onReactionTap,
       onRetry: onRetry,
       onReplyTap: onReplyTap,
@@ -827,6 +843,25 @@ class MessageBubble extends StatelessWidget {
 
   /// Checks whether [globalPosition] falls inside the visual message bubble/album box
   /// (as opposed to the empty horizontal space beside the bubble in the row).
+  /// MetaData tag marking interactive message widgets (stickers, GIFs,
+  /// big/animated/custom emoji-only blocks, dice/slots) where double-tap quick
+  /// reactions must be suppressed so single/repeated taps fire immediately
+  /// without a 300ms double-tap delay.
+  static const String noDoubleTapReactionMeta = 'no_double_tap_reaction';
+
+  /// Checks whether [globalPosition] falls inside a widget tagged with
+  /// [noDoubleTapReactionMeta].
+  static bool isGlobalPointInsideNoDoubleTapTarget(
+    BuildContext? rootContext,
+    Offset globalPosition,
+  ) {
+    return _hitTestMetaData(
+      rootContext,
+      globalPosition,
+      noDoubleTapReactionMeta,
+    );
+  }
+
   static bool isGlobalPointInsideBubble(
     BuildContext? rootContext,
     Offset globalPosition,
@@ -918,15 +953,30 @@ class MessageBubble extends StatelessWidget {
         clean.endsWith('.aac');
   }
 
+  bool _isGifUrl(String url) {
+    final clean = url.split('?').first.split('#').first.toLowerCase();
+    return clean.endsWith('.gif');
+  }
+
+  bool get _isExplicitDocument =>
+      _hasMedia &&
+      (message.messageType == 'file' || message.messageType == 'document');
+
   bool get _isSticker =>
       _hasMedia && message.messageType == 'sticker';
 
   bool get _isGif =>
       _hasMedia &&
-      (message.messageType == 'gif' || message.messageType == 'animation');
+      !_isExplicitDocument &&
+      !_isSticker &&
+      !_isRoundVideo &&
+      (message.messageType == 'gif' ||
+          message.messageType == 'animation' ||
+          _isGifUrl(message.fileUrl!));
 
   bool get _isImage =>
       _hasMedia &&
+      !_isExplicitDocument &&
       !_isSticker &&
       !_isGif &&
       (message.messageType == 'image' ||
@@ -935,6 +985,7 @@ class MessageBubble extends StatelessWidget {
 
   bool get _isVideo =>
       _hasMedia &&
+      !_isExplicitDocument &&
       !_isSticker &&
       !_isGif &&
       !_isRoundVideo &&
@@ -945,8 +996,10 @@ class MessageBubble extends StatelessWidget {
 
   bool get _isAudio =>
       _hasMedia &&
+      !_isExplicitDocument &&
       !_isVoice &&
       (message.messageType == 'audio' ||
+          message.messageType == 'music' ||
           _isAudioUrl(message.fileUrl!));
 
   bool get _isRoundVideo =>
@@ -1514,10 +1567,15 @@ class MessageBubble extends StatelessWidget {
         child: senderHeaderWidget!,
       );
     } else if (!isMe && senderName != null && senderName!.isNotEmpty) {
+      final Color readableSenderColor =
+          NameColorPreset.resolveReadableAccentColor(
+        bubbleColor,
+        effectivePreset.primaryColor,
+      );
       final style = TextStyle(
         fontSize: 13,
         fontWeight: FontWeight.bold,
-        color: effectivePreset.primaryColor,
+        color: readableSenderColor,
       );
       final bool canResolveSender = !message.isChannelOrPersonaAuthored &&
           !message.isMirroredChannelPost &&
@@ -1554,12 +1612,26 @@ class MessageBubble extends StatelessWidget {
     final bool isPureMedia = hasMedia &&
         !isViewOnceOrTtlMedia &&
         !hasCaption &&
-        !_isAudio &&
-        !_isVoice &&
-        ((_isSticker || _isGif) || (!hasSenderInBubble && replyWidget == null));
+        (_isSticker ||
+            _isGif ||
+            ((_isImage || _isVideo) &&
+                !hasSenderInBubble &&
+                replyWidget == null));
     final Color backgroundColor = (isBigEmoji || _isRoundVideo || isPureMedia)
         ? Colors.transparent
         : bubbleColor;
+
+    final bool hasBubbleBackground = backgroundColor != Colors.transparent;
+    final bool showTail = isLastInCluster && hasBubbleBackground;
+    final BorderRadius clusterBorderRadius = computeClusterBubbleBorderRadius(
+      isMe: isMe,
+      isFirstInCluster: isFirstInCluster,
+      isLastInCluster: isLastInCluster,
+      outerRadius: effectiveBubbleRadius,
+      innerRadius: 5.0,
+      tailCornerRadius: 4.0,
+      hasTail: showTail,
+    );
 
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -1626,15 +1698,18 @@ class MessageBubble extends StatelessWidget {
           (DateTimeUtils.parseUtcDateTime(message.createdAt)
                   ?.isAfter(DateTime.now().subtract(const Duration(seconds: 3))) ??
               false);
-      textBodyWidget = Padding(
-        padding: const EdgeInsets.only(top: 4.0, bottom: 16.0, left: 4.0, right: 4.0),
-        child: DiceMessageWidget(
-          key: ValueKey('dice_$stableKey'),
-          emoji: message.content,
-          value: diceValue,
-          isMe: isMe,
-          size: 130.0,
-          autoPlay: shouldAutoPlay,
+      textBodyWidget = MetaData(
+        metaData: noDoubleTapReactionMeta,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 4.0, bottom: 16.0, left: 4.0, right: 4.0),
+          child: DiceMessageWidget(
+            key: ValueKey('dice_$stableKey'),
+            emoji: message.content,
+            value: diceValue,
+            isMe: isMe,
+            size: 130.0,
+            autoPlay: shouldAutoPlay,
+          ),
         ),
       );
     } else if (isBigEmoji) {
@@ -1643,21 +1718,24 @@ class MessageBubble extends StatelessWidget {
       if (emojiCount == 1 && customEntities.isNotEmpty) {
         final ent = customEntities.first;
         final double singleSize = EmojiUtils.emojiTierSize(1);
-        textBodyWidget = Padding(
-          padding: const EdgeInsets.only(
-            top: 4.0,
-            bottom: 18.0,
-            left: 4.0,
-            right: 4.0,
-          ),
-          child: InlineCustomEmojiWidget(
-            customEmojiId: ent.customEmojiId ?? '',
-            directUrl: ent.documentUrl,
-            directFormat: ent.format,
-            fallbackEmoji: message.content,
-            size: singleSize,
-            isMe: isMe,
-            enableTapEffect: true,
+        textBodyWidget = MetaData(
+          metaData: noDoubleTapReactionMeta,
+          child: Padding(
+            padding: const EdgeInsets.only(
+              top: 4.0,
+              bottom: 18.0,
+              left: 4.0,
+              right: 4.0,
+            ),
+            child: InlineCustomEmojiWidget(
+              customEmojiId: ent.customEmojiId ?? '',
+              directUrl: ent.documentUrl,
+              directFormat: ent.format,
+              fallbackEmoji: message.content,
+              size: singleSize,
+              isMe: isMe,
+              enableTapEffect: true,
+            ),
           ),
         );
       } else if (emojiCount == 1) {
@@ -1667,38 +1745,44 @@ class MessageBubble extends StatelessWidget {
             (DateTimeUtils.parseUtcDateTime(message.createdAt)
                     ?.isAfter(DateTime.now().subtract(const Duration(seconds: 3))) ??
                 false);
-        textBodyWidget = Padding(
-          padding: const EdgeInsets.only(top: 4.0, bottom: 16.0, left: 4.0, right: 4.0),
-          child: LottieEmoji(
-            key: ValueKey('lottie_$stableKey'),
-            emoji: message.content,
-            width: emojiFontSize * 1.8,
-            height: emojiFontSize * 1.8,
-            style: textStyle,
-            isMe: isMe,
-            autoPlay: shouldAutoPlay,
-            autoPlayId: stableKey,
-            messageId: message.id,
-            onTap: () {
-              WebSocketService().sendEmojiInteraction(
-                message.chatId,
-                messageId: message.id,
-                emoji: message.content,
-              );
-            },
+        textBodyWidget = MetaData(
+          metaData: noDoubleTapReactionMeta,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4.0, bottom: 16.0, left: 4.0, right: 4.0),
+            child: LottieEmoji(
+              key: ValueKey('lottie_$stableKey'),
+              emoji: message.content,
+              width: emojiFontSize * 1.8,
+              height: emojiFontSize * 1.8,
+              style: textStyle,
+              isMe: isMe,
+              autoPlay: shouldAutoPlay,
+              autoPlayId: stableKey,
+              messageId: message.id,
+              onTap: () {
+                WebSocketService().sendEmojiInteraction(
+                  message.chatId,
+                  messageId: message.id,
+                  emoji: message.content,
+                );
+              },
+            ),
           ),
         );
       } else {
         final double multiEmojiFontSize = EmojiUtils.emojiTierSize(emojiCount);
-        textBodyWidget = Padding(
-          padding: const EdgeInsets.only(top: 4.0, bottom: 22.0, left: 4.0, right: 4.0),
-          child: EmojiUtils.buildEmojiOnlyMessageWidget(
-            message.content,
-            fontSize: multiEmojiFontSize,
-            entities: message.entities,
-            isMe: isMe,
-            fallbackStyle: textStyle,
-            textAlign: isMe ? TextAlign.end : TextAlign.start,
+        textBodyWidget = MetaData(
+          metaData: noDoubleTapReactionMeta,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4.0, bottom: 22.0, left: 4.0, right: 4.0),
+            child: EmojiUtils.buildEmojiOnlyMessageWidget(
+              message.content,
+              fontSize: multiEmojiFontSize,
+              entities: message.entities,
+              isMe: isMe,
+              fallbackStyle: textStyle,
+              textAlign: isMe ? TextAlign.end : TextAlign.start,
+            ),
           ),
         );
       }
@@ -1826,20 +1910,62 @@ class MessageBubble extends StatelessWidget {
       );
     }
 
+    // Framed single photo/video (with caption, sender header, or reply) uses
+    // Telegram's crisp 2dp outer frame around the image/video instead of bulky 12x8dp padding.
+    final bool isFramedVisualMedia = hasMedia &&
+        (_isImage || _isVideo) &&
+        !isViewOnceOrTtlMedia &&
+        !isPureMedia;
+
     Widget? mediaContentWidget;
     if (hasMedia) {
       final double maxMediaWidth = math.min(maxBubbleWidth, 340.0);
+      final double visualFrameInset = isFramedVisualMedia ? 2.0 : 0.0;
       final Size singleMediaSize = (_isImage || _isVideo)
-          ? _computeSingleMediaSize(maxMediaWidth)
+          ? _computeSingleMediaSize(
+              math.max(120.0, maxMediaWidth - visualFrameInset * 2),
+            )
           : Size(maxMediaWidth, 220.0);
       final double mediaWidth = (_isImage || _isVideo)
           ? singleMediaSize.width
           : maxMediaWidth;
+
+      Radius shrinkForFrame(Radius r) => visualFrameInset <= 0.0
+          ? r
+          : Radius.circular(math.max(0.0, r.x - visualFrameInset));
+
+      final bool mediaTopExposed =
+          isPureMedia || (!hasSenderInBubble && replyWidget == null && !(hasCaption && message.invertMedia));
+      final bool mediaBottomExposed =
+          isPureMedia || (!hasCaption || message.invertMedia);
+      final Radius tailVisualCorner = Radius.circular(
+        math.min(10.0, math.max(4.0, effectiveBubbleRadius - 6.0)),
+      );
+      final BorderRadius resolvedMediaRadius = BorderRadius.only(
+        topLeft: mediaTopExposed
+            ? shrinkForFrame(clusterBorderRadius.topLeft)
+            : Radius.zero,
+        topRight: mediaTopExposed
+            ? shrinkForFrame(clusterBorderRadius.topRight)
+            : Radius.zero,
+        bottomLeft: mediaBottomExposed
+            ? ((!isMe && showTail && isFramedVisualMedia)
+                ? tailVisualCorner
+                : shrinkForFrame(clusterBorderRadius.bottomLeft))
+            : Radius.zero,
+        bottomRight: mediaBottomExposed
+            ? ((isMe && showTail && isFramedVisualMedia)
+                ? tailVisualCorner
+                : shrinkForFrame(clusterBorderRadius.bottomRight))
+            : Radius.zero,
+      );
+
       final Widget mediaWidget = _buildMediaWidget(
         context,
         mediaWidth,
         resolvedFileUrl,
         mediaHeight: singleMediaSize.height,
+        mediaBorderRadius: (_isImage || _isVideo) ? resolvedMediaRadius : null,
         textColor: bubbleTextColor,
         subtextColor: bubbleSubtextColor,
         accentColor: effectivePreset.primaryColor,
@@ -1872,29 +1998,95 @@ class MessageBubble extends StatelessWidget {
         }
 
         final bool invertMedia = message.invertMedia;
-        innerContent = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: invertMedia
-              ? [
-                  captionWidget,
-                  if (translationWidget != null) translationWidget,
-                  const SizedBox(height: 6.0),
-                  mediaWidget,
+        if (isFramedVisualMedia) {
+          final Widget framedMedia = Padding(
+            padding: EdgeInsets.fromLTRB(
+              visualFrameInset,
+              (invertMedia || hasSenderInBubble || replyWidget != null)
+                  ? 0.0
+                  : visualFrameInset,
+              visualFrameInset,
+              invertMedia ? visualFrameInset : 0.0,
+            ),
+            child: mediaWidget,
+          );
+          final Widget captionBlock = Padding(
+            padding: EdgeInsets.fromLTRB(
+              10.0,
+              invertMedia ? (hasSenderInBubble || replyWidget != null ? 2.0 : 6.0) : 6.0,
+              10.0,
+              invertMedia ? 4.0 : 7.0,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                captionWidget,
+                if (translationWidget != null) translationWidget,
+                if (!invertMedia) ...[
                   const SizedBox(height: 3.0),
-                  metadataWidget,
-                ]
-              : [
-                  mediaWidget,
-                  const SizedBox(height: 6.0),
-                  captionWidget,
-                  if (translationWidget != null) translationWidget,
-                  const SizedBox(height: 3.0),
-                  metadataWidget,
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: metadataWidget,
+                  ),
                 ],
-        );
+              ],
+            ),
+          );
+          innerContent = SizedBox(
+            width: mediaWidth + visualFrameInset * 2,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: invertMedia
+                  ? [
+                      captionBlock,
+                      framedMedia,
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10.0, 3.0, 10.0, 6.0),
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: metadataWidget,
+                        ),
+                      ),
+                    ]
+                  : [
+                      framedMedia,
+                      captionBlock,
+                    ],
+            ),
+          );
+        } else {
+          innerContent = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: invertMedia
+                ? [
+                    captionWidget,
+                    if (translationWidget != null) translationWidget,
+                    const SizedBox(height: 6.0),
+                    mediaWidget,
+                    const SizedBox(height: 3.0),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: metadataWidget,
+                    ),
+                  ]
+                : [
+                    mediaWidget,
+                    const SizedBox(height: 6.0),
+                    captionWidget,
+                    if (translationWidget != null) translationWidget,
+                    const SizedBox(height: 3.0),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: metadataWidget,
+                    ),
+                  ],
+          );
+        }
       } else if ((_isImage || _isVideo) && !isViewOnceOrTtlMedia) {
-        innerContent = Stack(
+        final Widget mediaWithFloatingTime = Stack(
           alignment: Alignment.bottomRight,
           children: [
             mediaWidget,
@@ -1912,22 +2104,48 @@ class MessageBubble extends StatelessWidget {
             ),
           ],
         );
+        innerContent = isFramedVisualMedia
+            ? Padding(
+                padding: EdgeInsets.fromLTRB(
+                  visualFrameInset,
+                  (hasSenderInBubble || replyWidget != null)
+                      ? 0.0
+                      : visualFrameInset,
+                  visualFrameInset,
+                  visualFrameInset,
+                ),
+                child: mediaWithFloatingTime,
+              )
+            : mediaWithFloatingTime;
       } else {
-        innerContent = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-          children: [
-            mediaWidget,
-            const SizedBox(height: 3.0),
-            metadataWidget,
-          ],
+        innerContent = IntrinsicWidth(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              mediaWidget,
+              const SizedBox(height: 3.0),
+              Align(
+                alignment: Alignment.centerRight,
+                child: metadataWidget,
+              ),
+            ],
+          ),
         );
       }
 
       if (replyWidget != null || hasSenderInBubble) {
+        final Color floatingPillColor = bubbleColor.withValues(alpha: 0.92);
+        final double headerBoxWidth = _isVoice
+            ? 240.0
+            : (isFramedVisualMedia
+                ? mediaWidth + visualFrameInset * 2
+                : mediaWidth);
         mediaContentWidget = Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          crossAxisAlignment: (_isRoundVideo || _isSticker || _isGif)
+              ? (isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start)
+              : CrossAxisAlignment.start,
           children: [
             if (hasSenderInBubble)
               if (_isRoundVideo || _isSticker || _isGif)
@@ -1936,15 +2154,27 @@ class MessageBubble extends StatelessWidget {
                   margin: const EdgeInsets.only(bottom: 4.0),
                   padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 5.0),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.secondaryContainer.withValues(alpha: 0.9),
+                    color: floatingPillColor,
                     borderRadius: BorderRadius.circular(14.0),
                   ),
                   child: senderNameWidget,
                 )
               else
-                SizedBox(
-                  width: _isVoice ? 240.0 : mediaWidth,
-                  child: senderNameWidget,
+                Padding(
+                  padding: isFramedVisualMedia
+                      ? EdgeInsets.fromLTRB(
+                          10.0,
+                          6.0,
+                          10.0,
+                          replyWidget != null ? 2.0 : 4.0,
+                        )
+                      : EdgeInsets.zero,
+                  child: SizedBox(
+                    width: isFramedVisualMedia
+                        ? math.max(100.0, headerBoxWidth - 20.0)
+                        : headerBoxWidth,
+                    child: senderNameWidget,
+                  ),
                 ),
             if (replyWidget != null) ...[
               if (_isRoundVideo || _isSticker || _isGif)
@@ -1953,14 +2183,29 @@ class MessageBubble extends StatelessWidget {
                   margin: const EdgeInsets.only(bottom: 6.0),
                   padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
                   decoration: BoxDecoration(
-                    color: bubbleColor.withValues(alpha: 0.92),
+                    color: floatingPillColor,
                     borderRadius: BorderRadius.circular(14.0),
                   ),
                   child: replyWidget,
                 )
               else ...[
-                SizedBox(width: _isVoice ? 240.0 : mediaWidth, child: replyWidget),
-                const SizedBox(height: 4.0),
+                Padding(
+                  padding: isFramedVisualMedia
+                      ? EdgeInsets.fromLTRB(
+                          8.0,
+                          hasSenderInBubble ? 2.0 : 6.0,
+                          8.0,
+                          6.0,
+                        )
+                      : EdgeInsets.zero,
+                  child: SizedBox(
+                    width: isFramedVisualMedia
+                        ? math.max(100.0, headerBoxWidth - 16.0)
+                        : headerBoxWidth,
+                    child: replyWidget,
+                  ),
+                ),
+                if (!isFramedVisualMedia) const SizedBox(height: 4.0),
               ],
             ],
             innerContent,
@@ -1971,33 +2216,22 @@ class MessageBubble extends StatelessWidget {
       }
     }
 
-    final EdgeInsets bubblePadding = (isBigEmoji || _isRoundVideo || _isSticker)
-        ? EdgeInsets.zero
-        : _isVoice
-            ? const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0)
-            : (hasMedia &&
-                    !hasCaption &&
-                    !isViewOnceOrTtlMedia &&
-                    replyWidget == null &&
-                    !hasSenderInBubble)
-                ? const EdgeInsets.all(4.0)
-                : const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0);
+    final EdgeInsets bubblePadding =
+        (isBigEmoji || _isRoundVideo || _isSticker || isPureMedia || isFramedVisualMedia)
+            ? EdgeInsets.zero
+            : _isVoice
+                ? const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0)
+                : (_isAudio || _isExplicitDocument)
+                    ? const EdgeInsets.symmetric(horizontal: 10.0, vertical: 8.0)
+                    : const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0);
 
-    final List<Color>? activeGradientColors = useSelectedBubbleStyle
-        ? (isMe
-            ? (themeExt?.palette.chatBubbleOutgoingSelectedGradient ??
-                themeExt?.palette.chatBubbleOutgoingGradient)
-            : (themeExt?.palette.chatBubbleIncomingSelectedGradient ??
-                themeExt?.palette.chatBubbleIncomingGradient))
-        : (isMe
-            ? themeExt?.palette.chatBubbleOutgoingGradient
-            : themeExt?.palette.chatBubbleIncomingGradient);
-
-    final bool useBubbleGradient = activeGradientColors != null &&
-        activeGradientColors.length >= 2 &&
-        !isPureMedia &&
-        !isBigEmoji &&
-        !_isRoundVideo;
+    final BubbleSurfaceStyle surfaceStyle = BubbleSurfaceStyle.resolve(
+      theme: Theme.of(context),
+      themeExt: themeExt,
+      isMe: isMe,
+      isHighlighted: useSelectedBubbleStyle,
+    );
+    final bool useBubbleGradient = surfaceStyle.hasGradient && hasBubbleBackground;
 
     final Widget bubbleContent = hasMedia
         ? mediaContentWidget!
@@ -2028,75 +2262,89 @@ class MessageBubble extends StatelessWidget {
                 metadataWidth: metadataWidthEstimate,
               ));
 
+    // Reactions state + placement (Telegram-style: inside regular bubbles,
+    // frosted translucent pills outside pure media / stickers / round videos).
+    final Map<String, int> effectiveReactionsMap =
+        reactions ?? message.reactions;
+    final Set<String> effectiveMyReactions = myReactions ??
+        (myReaction != null && myReaction!.isNotEmpty
+            ? {myReaction!}
+            : message.myReactions);
+    final Map<String, List<ReactionUser>> effectiveReactionUsers =
+        reactionUsers ?? message.reactionUsers;
+    final Map<String, ReactionCustomMeta> effectiveReactionMeta =
+        reactionCustomMeta ?? message.reactionCustomMeta;
+    final bool showReactionAvatars =
+        chatType != 'channel' && !message.isMirroredChannelPost;
+    final bool reactionsInsideBubble = hasBubbleBackground;
+
+    final Widget reactionsRowWidget = MessageReactionsRow(
+      messageId: message.id,
+      chatId: message.chatId,
+      reactions: effectiveReactionsMap,
+      myReactions: effectiveMyReactions,
+      myReaction: myReaction,
+      reactionUsers: effectiveReactionUsers,
+      customMeta: effectiveReactionMeta,
+      surfaceContext: reactionsInsideBubble
+          ? (isMe
+              ? ReactionSurfaceContext.insideOutgoing
+              : ReactionSurfaceContext.insideIncoming)
+          : ReactionSurfaceContext.outsideMedia,
+      bubbleBaseColor: surfaceStyle.backgroundColor,
+      onBubbleColor: bubbleTextColor,
+      wrapEnd: !reactionsInsideBubble && isMe,
+      showAvatars: showReactionAvatars,
+      padding: reactionsInsideBubble
+          ? (isFramedVisualMedia
+              ? EdgeInsets.fromLTRB(8.0, hasCaption ? 2.0 : 5.0, 8.0, 7.0)
+              : const EdgeInsets.only(top: 6.0))
+          : EdgeInsets.only(
+              top: 4.0,
+              left: hasAvatarGutter ? 0.0 : 10.0,
+              right: 10.0,
+            ),
+      onTap: onReactionTap,
+      onUserTap: onOpenContactUser,
+    );
+
     final Widget paddedContent = Padding(
       padding: bubblePadding,
-      child: bubbleContent,
-    );
-
-    final bool hasBubbleBackground = backgroundColor != Colors.transparent;
-    final bool showTail = isLastInCluster && hasBubbleBackground;
-    final BorderRadius clusterBorderRadius = computeClusterBubbleBorderRadius(
-      isMe: isMe,
-      isFirstInCluster: isFirstInCluster,
-      isLastInCluster: isLastInCluster,
-      outerRadius: effectiveBubbleRadius,
-      innerRadius: 6.0,
-      tailCornerRadius: 4.0,
-      hasTail: showTail,
-    );
-    final Color tailColor =
-        useBubbleGradient ? activeGradientColors.last : backgroundColor;
-
-    final Widget bubbleBox = MetaData(
-      metaData: 'message_bubble_box',
-      child: useBubbleGradient
-          ? ViewportGradientBox(
-              borderRadius: clusterBorderRadius,
-              gradientColors: activeGradientColors,
-              solidColor: backgroundColor,
-              child: paddedContent,
+      child: reactionsInsideBubble
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                bubbleContent,
+                reactionsRowWidget,
+              ],
             )
-          : (!hasBubbleBackground
-              ? paddedContent
-              : DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: backgroundColor,
-                    borderRadius: clusterBorderRadius,
-                  ),
-                  child: paddedContent,
-                )),
+          : bubbleContent,
     );
 
-    final Widget decoratedBubble = showTail
-        ? Stack(
-            clipBehavior: Clip.none,
-            children: [
-              bubbleBox,
-              Positioned(
-                right: isMe ? -BubbleTailPainter.horizontalOutset : null,
-                left: isMe ? null : -BubbleTailPainter.horizontalOutset,
-                bottom: 0.0,
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    size: BubbleTailPainter.defaultSize,
-                    painter: BubbleTailPainter(
-                      color: tailColor,
-                      isMe: isMe,
-                      cornerRadius: math.min(effectiveBubbleRadius, 4.0),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          )
-        : bubbleBox;
+    final Widget decoratedBubble = MetaData(
+      metaData: 'message_bubble_box',
+      child: !hasBubbleBackground
+          ? paddedContent
+          : ViewportGradientBox(
+              borderRadius: clusterBorderRadius,
+              gradientColors: useBubbleGradient ? surfaceStyle.gradientColors : null,
+              solidColor: backgroundColor,
+              overlayTintColor: useBubbleGradient
+                  ? surfaceStyle.selectionOverlayTint
+                  : null,
+              hasTail: showTail,
+              isMe: isMe,
+              child: paddedContent,
+            ),
+    );
 
     Widget bubbleCore = Container(
       margin: EdgeInsets.only(
         top: isFirstInCluster ? 4.0 : 2.0,
         bottom: isLastInCluster ? 4.0 : 2.0,
-        left: hasAvatarGutter ? 0.0 : 8.0,
-        right: 8.0,
+        left: hasAvatarGutter ? 0.0 : 10.0,
+        right: 10.0,
       ),
       constraints: BoxConstraints(
         maxWidth: maxOuterBubbleWidth,
@@ -2109,25 +2357,35 @@ class MessageBubble extends StatelessWidget {
       child: bubbleCore,
     );
 
-    // Reactions row, Saved Tags, and/or Inline Keyboard below message bubble if present
-    final effectiveReactions = reactions ?? (message.reactions.isNotEmpty ? message.reactions : null);
-    final hasReactions = effectiveReactions != null && effectiveReactions.isNotEmpty;
-    final hasSavedTags = message.savedTags.isNotEmpty;
-    final hasInlineKeyboard = message.inlineKeyboard.isNotEmpty && message.id.isNotEmpty;
-    if (hasReactions || hasSavedTags || hasInlineKeyboard) {
-      final effectiveMyReactions = myReactions ?? (myReaction != null && myReaction!.isNotEmpty ? {myReaction!} : message.myReactions);
+    // Deduplicate Saved Messages tags already represented in reactions
+    final List<String> displaySavedTags = chatType == 'saved'
+        ? message.savedTags
+            .where((t) => !effectiveReactionsMap.containsKey(t))
+            .toList(growable: false)
+        : message.savedTags;
+    final bool hasSavedTags = displaySavedTags.isNotEmpty;
+    final bool hasInlineKeyboard =
+        message.inlineKeyboard.isNotEmpty && message.id.isNotEmpty;
+    final bool hasOutsideReactionsSlot = !reactionsInsideBubble;
+
+    if (hasOutsideReactionsSlot || hasSavedTags || hasInlineKeyboard) {
       alignedBubble = Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
           alignedBubble,
           if (hasSavedTags)
             Padding(
-              padding: const EdgeInsets.only(top: 4.0, left: 12, right: 12),
+              padding: EdgeInsets.only(
+                top: 4.0,
+                left: hasAvatarGutter ? 0.0 : 10.0,
+                right: 10.0,
+              ),
               child: Wrap(
                 spacing: 6,
                 runSpacing: 4,
                 children: [
-                  for (final tag in message.savedTags)
+                  for (final tag in displaySavedTags)
                     GestureDetector(
                       onTap: onSavedTagTap != null
                           ? () => onSavedTagTap!(tag)
@@ -2158,19 +2416,18 @@ class MessageBubble extends StatelessWidget {
                 ],
               ),
             ),
-          if (hasReactions)
-            Padding(
-              padding: const EdgeInsets.only(top: 4.0, left: 12, right: 12),
-              child: MessageReactionsRow(
-                reactions: effectiveReactions,
-                myReactions: effectiveMyReactions,
-                myReaction: myReaction,
-                onTap: onReactionTap,
-              ),
+          if (hasOutsideReactionsSlot)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxOuterBubbleWidth + 20.0),
+              child: reactionsRowWidget,
             ),
           if (hasInlineKeyboard)
             Padding(
-              padding: const EdgeInsets.only(top: 2.0, left: 8.0, right: 8.0),
+              padding: EdgeInsets.only(
+                top: 2.0,
+                left: hasAvatarGutter ? 0.0 : 10.0,
+                right: 10.0,
+              ),
               child: InlineKeyboardWidget(
                 chatId: message.chatId,
                 messageId: message.id,
@@ -2297,6 +2554,7 @@ class MessageBubble extends StatelessWidget {
     double maxWidth,
     String resolvedUrl, {
     double mediaHeight = 220.0,
+    BorderRadius? mediaBorderRadius,
     Color? textColor,
     Color? subtextColor,
     Color? accentColor,
@@ -2330,25 +2588,28 @@ class MessageBubble extends StatelessWidget {
                   ?.isAfter(DateTime.now().subtract(const Duration(seconds: 3))) ??
               false);
 
-      return StickerMessageWidget(
-        key: ValueKey('sticker_$stableKey'),
-        imageUrl: resolvedUrl,
-        thumbnailUrl: thumbUrl,
-        format: format,
-        stickerId: stickerId,
-        packId: packId,
-        effectAnimationUrl: effectUrl,
-        fallbackEmoji: message.content.trim().isNotEmpty ? message.content.trim() : null,
-        isSentByMe: isMe,
-        autoPlayEffect: shouldAutoPlay,
-        messageKeyId: stableKey,
-        floatingTimestampBadge: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.45),
-            borderRadius: BorderRadius.circular(10),
+      return MetaData(
+        metaData: noDoubleTapReactionMeta,
+        child: StickerMessageWidget(
+          key: ValueKey('sticker_$stableKey'),
+          imageUrl: resolvedUrl,
+          thumbnailUrl: thumbUrl,
+          format: format,
+          stickerId: stickerId,
+          packId: packId,
+          effectAnimationUrl: effectUrl,
+          fallbackEmoji: message.content.trim().isNotEmpty ? message.content.trim() : null,
+          isSentByMe: isMe,
+          autoPlayEffect: shouldAutoPlay,
+          messageKeyId: stableKey,
+          floatingTimestampBadge: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: _buildFloatingMetadata(context),
           ),
-          child: _buildFloatingMetadata(context),
         ),
       );
     }
@@ -2356,8 +2617,11 @@ class MessageBubble extends StatelessWidget {
     if (_isGif) {
       final meta = message.mediaPayload ?? const <String, dynamic>{};
       final previewUrl = meta['preview_url']?.toString();
-      return GifMessageWidget(
-        key: ValueKey('gif_${message.localId ?? message.id}'),
+      final String itemLocalId = message.localId ?? message.id;
+      final Widget gifWidget = MetaData(
+        metaData: noDoubleTapReactionMeta,
+        child: GifMessageWidget(
+        key: ValueKey('gif_$itemLocalId'),
         gifUrl: resolvedUrl,
         previewUrl: previewUrl,
         width: message.mediaWidth,
@@ -2366,7 +2630,7 @@ class MessageBubble extends StatelessWidget {
           messageId: message.id,
           rawOrResolvedUrl: resolvedUrl,
         ),
-        onTap: isSelectionMode
+        onTap: isSelectionMode || message.sendStatus != 1
             ? null
             : () {
                 if (onMediaTap != null) {
@@ -2391,7 +2655,28 @@ class MessageBubble extends StatelessWidget {
           ),
           child: _buildFloatingMetadata(context),
         ),
+      ),
       );
+      if (message.sendStatus != 1) {
+        return Stack(
+          alignment: Alignment.center,
+          children: [
+            gifWidget,
+            Positioned.fill(
+              child: TheavMediaUploadOverlay(
+                localId: itemLocalId,
+                chatId: message.chatId,
+                fileSize: message.mediaFileSize,
+                sendStatus: message.sendStatus,
+                onCancel: () =>
+                    MediaSendCoordinator.instance.cancelUpload(itemLocalId),
+                onRetry: onRetry != null ? () => onRetry!(message) : null,
+              ),
+            ),
+          ],
+        );
+      }
+      return gifWidget;
     }
 
     String? resolvePlaybackSenderName() {
@@ -2505,6 +2790,7 @@ class MessageBubble extends StatelessWidget {
       final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
         messageType: 'image',
         fileSize: message.mediaFileSize,
+        chatType: chatType,
       );
       final double effectiveRadius = math.max(
         4.0,
@@ -2512,13 +2798,15 @@ class MessageBubble extends StatelessWidget {
       );
 
       return MediaSpoilerOverlay(
-        messageId: message.id,
+        messageId: itemLocalId,
         hasSpoiler: message.hasMediaSpoiler,
         borderRadius: effectiveRadius,
         child: _SingleMediaBubbleWidget(
           key: ValueKey('single_img_$itemLocalId'),
           localId: itemLocalId,
           chatId: message.chatId,
+          chatType: chatType,
+          saveToGallery: !isMe,
           sendStatus: message.sendStatus,
           url: resolvedUrl,
           thumbBase64: thumbBase64,
@@ -2526,6 +2814,7 @@ class MessageBubble extends StatelessWidget {
           isVideo: false,
           maxWidth: maxWidth,
           height: mediaHeight,
+          borderRadiusOverride: mediaBorderRadius,
           autoDownload: autoDownload,
           heroTag: heroTag,
           onCancelUpload: () =>
@@ -2560,6 +2849,7 @@ class MessageBubble extends StatelessWidget {
       final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
         messageType: 'video',
         fileSize: message.mediaFileSize,
+        chatType: chatType,
       );
       final double effectiveRadius = math.max(
         4.0,
@@ -2567,13 +2857,15 @@ class MessageBubble extends StatelessWidget {
       );
 
       return MediaSpoilerOverlay(
-        messageId: message.id,
+        messageId: itemLocalId,
         hasSpoiler: message.hasMediaSpoiler,
         borderRadius: effectiveRadius,
         child: _SingleMediaBubbleWidget(
           key: ValueKey('single_vid_$itemLocalId'),
           localId: itemLocalId,
           chatId: message.chatId,
+          chatType: chatType,
+          saveToGallery: !isMe,
           sendStatus: message.sendStatus,
           url: resolvedUrl,
           thumbBase64: message.thumbBase64,
@@ -2583,6 +2875,7 @@ class MessageBubble extends StatelessWidget {
           isVideo: true,
           maxWidth: maxWidth,
           height: mediaHeight,
+          borderRadiusOverride: mediaBorderRadius,
           autoDownload: autoDownload,
           heroTag: heroTag,
           onCancelUpload: () =>
@@ -2611,22 +2904,28 @@ class MessageBubble extends StatelessWidget {
     if (_isAudio) {
       final effectiveDurSec = message.duration ?? message.mediaDuration;
       final String itemLocalId = message.localId ?? message.id;
-      Widget buildAudioWidget(String? effectiveSender) => VoiceMessageWidget(
+      Widget buildAudioWidget(String? effectiveSender) => AudioMessageWidget(
         key: ValueKey('audio_$itemLocalId'),
         messageId: message.id,
         localId: itemLocalId,
         audioUrl: resolvedUrl,
-        title: message.fileName ?? 'Audio',
+        fileName: message.fileName,
+        title: message.mediaTitle,
+        artist: message.mediaArtist,
+        albumName: message.mediaAlbum,
+        thumbUrl: message.thumbUrl,
+        thumbBase64: message.thumbBase64,
+        codec: message.mediaCodec,
+        bitrate: message.mediaBitrate,
         duration: effectiveDurSec != null && effectiveDurSec > 0
             ? Duration(seconds: effectiveDurSec)
             : null,
-        waveform: message.waveform,
         fileSize: message.mediaFileSize,
         isMe: isMe,
-        isRead: true,
-        isListened: true,
+        isRead: message.isRead,
         sendStatus: message.sendStatus,
         timeText: _hasCaption ? null : formatTime(message.createdAt),
+        senderId: message.senderId,
         senderName: isMe ? null : effectiveSender,
         onRetry: onRetry != null ? () => onRetry!(message) : null,
         onCancelUpload: () =>
@@ -2653,7 +2952,11 @@ class MessageBubble extends StatelessWidget {
           (message.content.trim().isNotEmpty ? message.content.trim() : 'file'),
       fileSize: (message.mediaFileSize ?? 0).toDouble(),
       localId: docLocalId,
+      chatType: chatType,
       sendStatus: message.sendStatus,
+      textColor: textColor,
+      isMe: isMe,
+      thumbBase64: message.thumbBase64,
       onCancelUpload: () =>
           MediaSendCoordinator.instance.cancelUpload(docLocalId),
       onRetry: onRetry != null ? () => onRetry!(message) : null,
@@ -2724,8 +3027,12 @@ class MessageBubble extends StatelessWidget {
     // Fast estimation avoiding synchronous TextPainter.layout() during build.
     // RenderBubbleLayout.performLayout also measures the actual metadata widget during layout.
     double width = 0.0;
+    final eff = message.effectId?.trim();
+    if (eff != null && eff.isNotEmpty) {
+      width += 16.0;
+    }
     if (message.isEdited) {
-      width += 40.0; // "изм." / "edited" label + padding
+      width += 28.0; // "изм." / "edited" label + padding
     }
 
     final timeStr = formatTime(message.createdAt);
@@ -2751,6 +3058,8 @@ class _SingleMediaBubbleWidget extends StatefulWidget {
   final String url;
   final String? localId;
   final String? chatId;
+  final String? chatType;
+  final bool saveToGallery;
   final int sendStatus;
   final String? thumbBase64;
   final String? thumbUrl;
@@ -2759,6 +3068,7 @@ class _SingleMediaBubbleWidget extends StatefulWidget {
   final bool isVideo;
   final double maxWidth;
   final double height;
+  final BorderRadius? borderRadiusOverride;
   final bool autoDownload;
   final String heroTag;
   final VoidCallback? onCancelUpload;
@@ -2770,6 +3080,8 @@ class _SingleMediaBubbleWidget extends StatefulWidget {
     required this.url,
     this.localId,
     this.chatId,
+    this.chatType,
+    this.saveToGallery = false,
     this.sendStatus = 1,
     this.thumbBase64,
     this.thumbUrl,
@@ -2778,6 +3090,7 @@ class _SingleMediaBubbleWidget extends StatefulWidget {
     required this.isVideo,
     required this.maxWidth,
     this.height = 220.0,
+    this.borderRadiusOverride,
     required this.autoDownload,
     required this.heroTag,
     this.onCancelUpload,
@@ -2863,23 +3176,12 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
   }
 
   Future<void> _extractLocalFirstFrame(String filePath) async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      const channel = MethodChannel('com.example.app/media_muxer');
-      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
-        'getVideoThumbnail',
-        {'videoPath': filePath},
-      );
-      final bytes = res != null ? res['thumbnail'] as Uint8List? : null;
-      if (bytes != null) {
-        MediaCacheManager.instance.cacheVideoThumbnail(filePath, bytes);
-        if (mounted) {
-          setState(() {
-            _cachedFirstFrame = bytes;
-          });
-        }
-      }
-    } catch (_) {}
+    final bytes = await MediaCacheManager.instance.extractVideoThumbnail(filePath);
+    if (bytes != null && mounted) {
+      setState(() {
+        _cachedFirstFrame = bytes;
+      });
+    }
   }
 
   String _formatDuration(int seconds) {
@@ -2899,8 +3201,6 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
     final double effectiveRadius = math.max(4.0, (themeExt?.bubbleRadius ?? 16.0) - 2.0);
 
     final bool isUploadingOrFailed = widget.sendStatus != 1;
-    final bool hasOpaqueMedia = (!widget.isVideo && _cachedFile != null) ||
-        (widget.isVideo && _cachedFirstFrame != null);
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final int targetCacheWidth = (widget.maxWidth * dpr).round().clamp(240, 1080);
 
@@ -2914,7 +3214,8 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
         widget.onTap(_cachedFile?.path);
       },
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(effectiveRadius),
+        borderRadius:
+            widget.borderRadiusOverride ?? BorderRadius.circular(effectiveRadius),
         child: Container(
           width: widget.maxWidth,
           height: widget.height,
@@ -2922,12 +3223,12 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 1. Blurred preview placeholder (only mounted until opaque media is ready)
-              if (!hasOpaqueMedia)
-                BlurredMediaPlaceholder(
-                  thumbBase64: widget.thumbBase64,
-                  fit: BoxFit.cover,
-                ),
+              // 1. Blurred preview placeholder stays mounted underneath so sharp media
+              // crossfades in seamlessly with zero black flash during async decode.
+              BlurredMediaPlaceholder(
+                thumbBase64: widget.thumbBase64,
+                fit: BoxFit.cover,
+              ),
 
               // 2. Real video thumbnail rendered immediately (cached frame or authenticated remote thumbnail)
               if (widget.isVideo)
@@ -2941,6 +3242,7 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
                           fit: BoxFit.cover,
                           filterQuality: FilterQuality.low,
                           gaplessPlayback: true,
+                          frameBuilder: theavMediaFadeInFrameBuilder,
                         )
                       : RemoteVideoThumbnailImage(
                           thumbUrl: resolvedThumbUrl,
@@ -2962,6 +3264,7 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
                     filterQuality: FilterQuality.low,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
+                    frameBuilder: theavMediaFadeInFrameBuilder,
                   ),
                 ),
 
@@ -2987,6 +3290,8 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
                   fileSize: widget.fileSize,
                   isVideo: widget.isVideo,
                   autoDownload: widget.autoDownload,
+                  chatType: widget.chatType,
+                  saveToGallery: widget.saveToGallery,
                   onDownloaded: _checkCache,
                   onPlayVideo: () => widget.onTap(_cachedFile?.path),
                 ),
@@ -3036,6 +3341,7 @@ class _SingleMediaBubbleWidgetState extends State<_SingleMediaBubbleWidget> {
 }
 
 /// Theaver circular checkbox for message multi-selection.
+/// Delegates to the animated stroke-draw [TheavCheckCircle].
 class MessageSelectionCheckbox extends StatelessWidget {
   final bool isSelected;
 
@@ -3049,41 +3355,102 @@ class MessageSelectionCheckbox extends StatelessWidget {
     final themeExt = Theme.of(context).extension<TheavThemeExtension>();
     final Color primaryColor =
         themeExt?.palette.primary ?? Theme.of(context).colorScheme.primary;
-    final Color onPrimaryColor =
-        themeExt?.palette.onPrimary ?? Theme.of(context).colorScheme.onPrimary;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
-      width: 22.0,
-      height: 22.0,
+    return DecoratedBox(
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: isSelected
-            ? primaryColor
+            ? Colors.transparent
             : (isDark
                 ? Colors.black.withValues(alpha: 0.25)
                 : Colors.white.withValues(alpha: 0.45)),
-        border: Border.all(
-          color: isSelected
-              ? Colors.white.withValues(alpha: 0.9)
-              : (isDark ? Colors.white60 : Colors.black45),
-          width: 1.6,
-        ),
       ),
-      child: AnimatedScale(
-        scale: isSelected ? 1.0 : 0.0,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutBack,
-        child: Center(
-          child: Icon(
-            Icons.check_rounded,
-            size: 15.0,
-            color: onPrimaryColor,
-          ),
-        ),
+      child: TheavCheckCircle(
+        selected: isSelected,
+        size: 22.0,
+        activeColor: primaryColor,
+        inactiveBorderColor: isDark ? Colors.white60 : Colors.black45,
       ),
+    );
+  }
+}
+
+class _ScopedDoubleTapGestureRecognizer extends DoubleTapGestureRecognizer {
+  bool Function(PointerDownEvent event)? shouldBlockPointer;
+
+  _ScopedDoubleTapGestureRecognizer({
+    this.shouldBlockPointer,
+    super.debugOwner,
+  });
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    if (shouldBlockPointer != null && shouldBlockPointer!(event)) {
+      return false;
+    }
+    return super.isPointerAllowed(event);
+  }
+}
+
+/// Scoped double-tap reaction recognizer that ignores pointer-downs landing on
+/// interactive widgets tagged with [MessageBubble.noDoubleTapReactionMeta]
+/// (stickers, GIFs, big/animated/custom emoji-only blocks, dice/slots).
+///
+/// Because pointers are rejected in [isPointerAllowed] before entering the
+/// gesture arena, single and repeated taps on those widgets fire immediately
+/// with zero 300ms double-tap delay, while double-tapping empty space beside
+/// them (or regular message bubbles) continues to trigger quick reactions.
+class ScopedDoubleTapReactionDetector extends StatelessWidget {
+  final GlobalKey? targetKey;
+  final bool enabled;
+  final GestureTapDownCallback? onDoubleTapDown;
+  final VoidCallback? onDoubleTap;
+  final Widget child;
+
+  const ScopedDoubleTapReactionDetector({
+    super.key,
+    this.targetKey,
+    this.enabled = true,
+    this.onDoubleTapDown,
+    this.onDoubleTap,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled || onDoubleTap == null) return child;
+    return Builder(
+      builder: (scopedContext) {
+        bool isBlocked(PointerDownEvent event) {
+          final ctx = targetKey?.currentContext ?? scopedContext;
+          return MessageBubble.isGlobalPointInsideNoDoubleTapTarget(
+            ctx,
+            event.position,
+          );
+        }
+
+        return RawGestureDetector(
+          behavior: HitTestBehavior.translucent,
+          gestures: <Type, GestureRecognizerFactory>{
+            _ScopedDoubleTapGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                    _ScopedDoubleTapGestureRecognizer>(
+              () => _ScopedDoubleTapGestureRecognizer(
+                debugOwner: this,
+                shouldBlockPointer: isBlocked,
+              ),
+              (_ScopedDoubleTapGestureRecognizer instance) {
+                instance
+                  ..shouldBlockPointer = isBlocked
+                  ..onDoubleTapDown = onDoubleTapDown
+                  ..onDoubleTap = onDoubleTap;
+              },
+            ),
+          },
+          child: child,
+        );
+      },
     );
   }
 }

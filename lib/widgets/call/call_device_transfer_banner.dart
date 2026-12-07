@@ -1,11 +1,18 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
+import '../../l10n/app_localizations.dart';
 import '../../services/call_state_provider.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/contacts_service.dart';
+import '../../services/liquid_glass_provider.dart';
+import 'call_banner_style.dart';
 
-/// Floating or persistent banner that indicates an active call is ongoing
-/// on another device of the same account, allowing one-tap seamless transfer.
+/// Compact banner shown when an active call is running on another device of the
+/// same account, allowing one-tap seamless transfer to this device.
+///
+/// Shares the calm Telegram + Liquid Glass call palette from [CallBannerPalette].
 class CallDeviceTransferBanner extends StatelessWidget {
   const CallDeviceTransferBanner({super.key});
 
@@ -14,11 +21,26 @@ class CallDeviceTransferBanner extends StatelessWidget {
     final callProvider = context.watch<CallStateProvider>();
     final activeCallId = callProvider.otherDeviceActiveCallId;
 
-    if (activeCallId == null || activeCallId.isEmpty || callProvider.hasActiveCall) {
+    if (activeCallId == null ||
+        activeCallId.isEmpty ||
+        callProvider.hasActiveCall) {
       return const SizedBox.shrink();
     }
 
-    final rawTitle = callProvider.otherDeviceActiveChatTitle ?? 'Звонок';
+    final isEn = (AppLocalizations.of(context)?.locale.languageCode ?? 'ru')
+        .toLowerCase()
+        .startsWith('en');
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final glassProvider = Provider.of<LiquidGlassProvider?>(context);
+    final useGlass = glassProvider?.enabled ?? false;
+    final isFullGlass = glassProvider?.isFull ?? false;
+    final tone = CallBannerPalette.resolve(
+      isDark: isDark,
+      useGlass: useGlass,
+    );
+
+    final rawTitle = callProvider.otherDeviceActiveChatTitle ??
+        (isEn ? 'Call' : 'Звонок');
     final otherChatId = callProvider.otherDeviceActiveChatId;
 
     return ValueListenableBuilder<int>(
@@ -30,7 +52,9 @@ class CallDeviceTransferBanner extends StatelessWidget {
           if (cachedChat != null &&
               cachedChat.chatType == 'private' &&
               !cachedChat.isBot &&
-              ContactsService.shouldResolveUserIdentity(cachedChat.otherUserId)) {
+              ContactsService.shouldResolveUserIdentity(
+                cachedChat.otherUserId,
+              )) {
             chatTitle = ContactsService.resolvePeerName(
               cachedChat.otherUserId,
               rawTitle,
@@ -39,87 +63,143 @@ class CallDeviceTransferBanner extends StatelessWidget {
           }
         }
 
-        return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1B2E1E).withValues(alpha: 0.95),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: const Color(0xFF00E676).withValues(alpha: 0.5),
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF00E676).withValues(alpha: 0.15),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(7),
-            decoration: BoxDecoration(
-              color: const Color(0xFF00E676).withValues(alpha: 0.2),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(
-              Icons.phone_in_talk_rounded,
-              color: Color(0xFF00E676),
-              size: 18,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+        final subtitle =
+            isEn ? 'Active on another device' : 'Звонок на другом устройстве';
+        final transferLabel = isEn ? 'Transfer' : 'Перевести';
+
+        final content = Material(
+          type: MaterialType.transparency,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
+            child: Row(
               children: [
-                const Text(
-                  'Активный звонок на другом устройстве',
-                  style: TextStyle(
-                    color: Color(0xFF00E676),
-                    fontWeight: FontWeight.w600,
-                    fontSize: 12,
+                SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: Center(
+                    child: Icon(
+                      Icons.devices_rounded,
+                      color: tone.foreground,
+                      size: 17,
+                    ),
                   ),
                 ),
-                Text(
-                  chatTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        chatTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tone.foreground,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13.0,
+                          height: 1.15,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: tone.secondaryForeground,
+                          fontWeight: FontWeight.w500,
+                          fontSize: 11.5,
+                          height: 1.15,
+                          decoration: TextDecoration.none,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Semantics(
+                  button: true,
+                  label: transferLabel,
+                  child: Material(
+                    color: tone.controlFill,
+                    borderRadius: BorderRadius.circular(999),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () async {
+                        HapticFeedback.lightImpact();
+                        await callProvider.transferActiveCallFromBanner();
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          transferLabel,
+                          style: TextStyle(
+                            color: tone.foreground,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 12.0,
+                            height: 1.1,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFF00E676),
-              foregroundColor: Colors.black,
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            onPressed: () async {
-              await callProvider.transferActiveCallFromBanner();
-            },
-            child: const Text(
-              'Перевести',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-            ),
-          ),
-        ],
-      ),
-    );
+        );
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+          child: useGlass && glassProvider != null
+              ? LiquidGlassLens(
+                  style: glassProvider.createStyle(
+                    context: context,
+                    cornerRadius: CallBannerPalette.transferRadius,
+                    color: tone.glassTint,
+                    refractionIndex: isFullGlass ? 1.09 : 1.04,
+                    refractionWidth: 18.0,
+                  ),
+                  touch: const LiquidGlassTouch.flexing(
+                    LiquidGlassFlex(
+                      stretch: 3,
+                      squeeze: 0.78,
+                      lean: 0.16,
+                      grip: 0.45,
+                    ),
+                  ),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(
+                        CallBannerPalette.transferRadius,
+                      ),
+                      border: Border.all(color: tone.border, width: 0.6),
+                    ),
+                    child: content,
+                  ),
+                )
+              : DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tone.background,
+                    borderRadius: BorderRadius.circular(
+                      CallBannerPalette.transferRadius,
+                    ),
+                    border: Border.all(color: tone.border, width: 0.5),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(
+                      CallBannerPalette.transferRadius,
+                    ),
+                    child: content,
+                  ),
+                ),
+        );
       },
     );
   }

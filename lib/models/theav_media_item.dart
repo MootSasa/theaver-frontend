@@ -51,6 +51,8 @@ class TheavMediaViewerConfig {
   final FutureOr<void> Function(BuildContext viewerContext, TheavMediaItem item)?
       onJumpToMessage;
   final FutureOr<void> Function(BuildContext viewerContext, TheavMediaItem item)?
+      onReplyItem;
+  final FutureOr<void> Function(BuildContext viewerContext, TheavMediaItem item)?
       onForwardItem;
   final FutureOr<bool> Function(
     BuildContext viewerContext,
@@ -76,6 +78,7 @@ class TheavMediaViewerConfig {
     this.onPageChanged,
     this.onBeforeCloseSyncIndex,
     this.onJumpToMessage,
+    this.onReplyItem,
     this.onForwardItem,
     this.onDeleteItem,
     this.extraActionsBuilder,

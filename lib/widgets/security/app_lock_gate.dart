@@ -7,6 +7,9 @@ import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../services/account_manager.dart';
 import '../../services/app_lock_service.dart';
+import '../design_system/theav_design_system.dart';
+import '../privacy/passcode_pin_pad.dart';
+import '../privacy/privacy_state_emblem.dart';
 
 /// Root App Lock overlay enforcing lifecycle privacy shielding and PIN/biometric unlock.
 class AppLockGate extends StatefulWidget {
@@ -19,7 +22,6 @@ class AppLockGate extends StatefulWidget {
 }
 
 class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
-  final FocusNode _keyboardFocusNode = FocusNode();
   String _enteredPin = '';
   bool _hasError = false;
   bool _biometricPromptedForCurrentLock = false;
@@ -39,7 +41,6 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     AppLockService.instance.removeListener(_onServiceChanged);
     _countdownTimer?.cancel();
-    _keyboardFocusNode.dispose();
     super.dispose();
   }
 
@@ -65,7 +66,6 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
       _biometricPromptedForCurrentLock = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _keyboardFocusNode.requestFocus();
         _maybeTriggerBiometrics();
       });
     } else if (!shouldShowLock && _wasLocked) {
@@ -111,7 +111,6 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
     if (svc.isLockedOut) return;
     if (_enteredPin.length >= svc.pinLength) return;
 
-    HapticFeedback.selectionClick();
     setState(() {
       _hasError = false;
       _enteredPin += digit;
@@ -132,29 +131,10 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   void _onBackspace() {
     if (_enteredPin.isEmpty) return;
-    HapticFeedback.selectionClick();
     setState(() {
       _hasError = false;
       _enteredPin = _enteredPin.substring(0, _enteredPin.length - 1);
     });
-  }
-
-  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.backspace || key == LogicalKeyboardKey.delete) {
-      _onBackspace();
-      return KeyEventResult.handled;
-    }
-    final char = event.character;
-    if (char != null && char.length == 1) {
-      final code = char.codeUnitAt(0);
-      if (code >= 48 && code <= 57) {
-        _onDigitPressed(char);
-        return KeyEventResult.handled;
-      }
-    }
-    return KeyEventResult.ignored;
   }
 
   String _tr(AppLocalizations l10n, String key, String fallback) {
@@ -186,15 +166,19 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.lock_outline_rounded,
-                        size: 56,
-                        color: Theme.of(context).colorScheme.primary,
+                      const PrivacyStateEmblem(
+                        kind: PrivacyEmblemKind.lock,
+                        progress: 1.0,
+                        size: 76,
                       ),
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 14),
                       Text(
                         'Theaver',
-                        style: Theme.of(context).textTheme.headlineSmall,
+                        style: TextStyle(
+                          color: context.theav.onSurface,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ],
                   ),
@@ -206,21 +190,16 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
           Positioned.fill(
             child: Material(
               color: Theme.of(context).scaffoldBackgroundColor,
-              child: Focus(
-                focusNode: _keyboardFocusNode,
-                autofocus: true,
-                onKeyEvent: _handleKeyEvent,
-                child: SafeArea(
-                  child: Center(
+              child: SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 20,
+                    ),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 360),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 20,
-                        ),
-                        child: _buildLockBody(context, svc),
-                      ),
+                      child: _buildLockBody(context, svc),
                     ),
                   ),
                 ),
@@ -233,55 +212,31 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   Widget _buildLockBody(BuildContext context, AppLockService svc) {
     final l10n = context.l10n;
-    final theme = Theme.of(context);
+    final palette = context.theav;
     final lockoutSec = svc.lockoutRemaining.inSeconds;
 
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Icon(
-          Icons.lock_rounded,
-          size: 48,
-          color: theme.colorScheme.primary,
+        PrivacyStateEmblem(
+          kind: PrivacyEmblemKind.lock,
+          progress: 1.0,
+          isError: _hasError || lockoutSec > 0,
+          size: 76,
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
         Text(
           _tr(l10n, 'app_lock_enter_passcode', 'Введите код-пароль'),
-          style: theme.textTheme.headlineSmall?.copyWith(
+          style: TextStyle(
+            color: palette.onSurface,
+            fontSize: 20,
             fontWeight: FontWeight.w600,
           ),
           textAlign: TextAlign.center,
         ),
-        const SizedBox(height: 24),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: List.generate(svc.pinLength, (i) {
-            final filled = i < _enteredPin.length;
-            return AnimatedContainer(
-              duration: const Duration(milliseconds: 140),
-              margin: const EdgeInsets.symmetric(horizontal: 10),
-              width: 16,
-              height: 16,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: _hasError
-                    ? theme.colorScheme.error
-                    : (filled
-                        ? theme.colorScheme.primary
-                        : theme.colorScheme.surfaceContainerHighest),
-                border: Border.all(
-                  color: _hasError
-                      ? theme.colorScheme.error
-                      : theme.colorScheme.outline.withValues(alpha: 0.4),
-                  width: 1.5,
-                ),
-              ),
-            );
-          }),
-        ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 8),
         SizedBox(
-          height: 24,
+          height: 22,
           child: lockoutSec > 0
               ? Text(
                   _tr(
@@ -289,110 +244,38 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
                     'app_lock_locked_out_seconds',
                     'Подождите {seconds} сек.',
                   ).replaceAll('{seconds}', '$lockoutSec'),
-                  style: TextStyle(color: theme.colorScheme.error),
+                  style: TextStyle(
+                    color: palette.error,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                  ),
                 )
               : (_hasError
                   ? Text(
                       _tr(l10n, 'app_lock_wrong_pin', 'Неверный код-пароль'),
-                      style: TextStyle(color: theme.colorScheme.error),
+                      style: TextStyle(
+                        color: palette.error,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                      ),
                     )
                   : const SizedBox.shrink()),
         ),
         const SizedBox(height: 20),
-        _buildKeypad(context, svc),
-      ],
-    );
-  }
-
-  Widget _buildKeypad(BuildContext context, AppLockService svc) {
-    final rows = [
-      ['1', '2', '3'],
-      ['4', '5', '6'],
-      ['7', '8', '9'],
-    ];
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final row in rows)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 14),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: row
-                  .map((d) => _KeypadButton(
-                        label: d,
-                        onTap: () => _onDigitPressed(d),
-                      ))
-                  .toList(),
-            ),
-          ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            SizedBox(
-              width: 72,
-              height: 72,
-              child: svc.biometricsEnabled
-                  ? IconButton(
-                      icon: const Icon(Icons.fingerprint_rounded, size: 32),
-                      onPressed: () {
-                        _biometricPromptedForCurrentLock = false;
-                        _maybeTriggerBiometrics();
-                      },
-                    )
-                  : const SizedBox.shrink(),
-            ),
-            _KeypadButton(
-              label: '0',
-              onTap: () => _onDigitPressed('0'),
-            ),
-            SizedBox(
-              width: 72,
-              height: 72,
-              child: IconButton(
-                icon: const Icon(Icons.backspace_outlined, size: 26),
-                onPressed: _enteredPin.isNotEmpty ? _onBackspace : null,
-              ),
-            ),
-          ],
+        PasscodePinPad(
+          length: svc.pinLength,
+          value: _enteredPin,
+          hasError: _hasError,
+          enabled: lockoutSec == 0,
+          showBiometricsButton: svc.biometricsEnabled,
+          onDigit: _onDigitPressed,
+          onBackspace: _onBackspace,
+          onBiometricsTap: () {
+            _biometricPromptedForCurrentLock = false;
+            _maybeTriggerBiometrics();
+          },
         ),
       ],
-    );
-  }
-}
-
-class _KeypadButton extends StatelessWidget {
-  final String label;
-  final VoidCallback onTap;
-
-  const _KeypadButton({
-    required this.label,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Material(
-      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox(
-          width: 72,
-          height: 72,
-          child: Center(
-            child: Text(
-              label,
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

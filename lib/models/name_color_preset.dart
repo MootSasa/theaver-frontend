@@ -34,60 +34,109 @@ class NameColorPreset {
   Color get effectiveSecondary => secondaryColor ?? primaryColor;
   Color get effectiveTertiary => tertiaryColor ?? secondaryColor ?? primaryColor;
 
-  /// Возвращает 100% непрозрачный яркий фон для карточек цитирования/ответов,
-  /// одинаковый как в светлой, так и в тёмной теме.
-  Color getOpaqueCardBackgroundColor([bool? isDark]) {
+  /// Возвращает мягкую Telegram-подобную полупрозрачную подложку для карточек
+  /// ответов, цитат и превью ссылок, адаптированную под тёмную или светлую тему.
+  Color getReplyCardBackgroundColor({required bool isDark}) {
     final hsl = HSLColor.fromColor(primaryColor.withValues(alpha: 1.0));
-    final double sat = (hsl.saturation * 0.85).clamp(0.50, 0.90);
-    return hsl
-        .withLightness(0.83)
-        .withSaturation(sat)
-        .toColor();
+    if (isDark) {
+      // On dark surfaces, lift overly dark accents so the tint stays visible
+      // while remaining soft and harmonious over dark/OLED/tinted bubbles.
+      final double l = hsl.lightness < 0.35
+          ? 0.52
+          : (hsl.lightness > 0.85 ? 0.78 : hsl.lightness);
+      final double s = hsl.saturation < 0.08
+          ? hsl.saturation
+          : hsl.saturation.clamp(0.45, 0.90);
+      return hsl.withLightness(l).withSaturation(s).toColor().withValues(
+            alpha: 0.18,
+          );
+    } else {
+      // On light surfaces, deepen pale accents slightly so the pastel tint
+      // reads cleanly without washing out.
+      final double l = hsl.lightness > 0.78
+          ? 0.52
+          : (hsl.lightness < 0.22 ? 0.35 : hsl.lightness);
+      final double s = hsl.saturation < 0.08
+          ? hsl.saturation
+          : hsl.saturation.clamp(0.45, 0.90);
+      return hsl.withLightness(l).withSaturation(s).toColor().withValues(
+            alpha: 0.12,
+          );
+    }
   }
 
-  static double _contrastRatio(Color a, Color b) {
-    final l1 = a.computeLuminance();
-    final l2 = b.computeLuminance();
+  /// Совместимый алиас для [getReplyCardBackgroundColor].
+  Color getOpaqueCardBackgroundColor([bool? isDark]) =>
+      getReplyCardBackgroundColor(isDark: isDark ?? false);
+
+  /// Вычисляет реальный итоговый непрозрачный цвет подложки карточки ответа/цитаты,
+  /// скомпозированный поверх [bubbleSurface], для точного расчёта WCAG-контраста.
+  Color resolveEffectiveCardSurface({
+    required bool isDark,
+    Color? bubbleSurface,
+  }) {
+    final Color tint = getReplyCardBackgroundColor(isDark: isDark);
+    final Color under = (bubbleSurface ??
+            (isDark ? const Color(0xFF1F232A) : const Color(0xFFFFFFFF)))
+        .withValues(alpha: 1.0);
+    return Color.alphaBlend(tint, under);
+  }
+
+  static double contrastRatio(Color a, Color b) {
+    final l1 = a.withValues(alpha: 1.0).computeLuminance();
+    final l2 = b.withValues(alpha: 1.0).computeLuminance();
     final bright = l1 > l2 ? l1 : l2;
     final dark = l1 > l2 ? l2 : l1;
     return (bright + 0.05) / (dark + 0.05);
   }
 
-  /// Подбирает контрастный читаемый цвет текста для подложки [bgColor].
-  /// Если [configuredColor] задан явно пользователем и имеет достаточный контраст (>= 3.2),
+  /// Подбирает контрастный читаемый цвет текста для подложки [bgColor] (WCAG >= 4.5).
+  /// Если [configuredColor] задан и имеет достаточный контраст против [bgColor],
   /// используется он; иначе выбирается тёмный или светлый цвет в зависимости от яркости [bgColor].
   static Color resolveReadableTextColor(
     Color bgColor, {
     Color? configuredColor,
     bool isExplicitCustom = false,
   }) {
-    final bool isLightBg = bgColor.computeLuminance() > 0.42;
-    if (isExplicitCustom && configuredColor != null) {
-      if (_contrastRatio(bgColor, configuredColor) >= 3.2) {
+    final opaqueBg = bgColor.withValues(alpha: 1.0);
+    final bool isLightBg = opaqueBg.computeLuminance() > 0.42;
+    if (configuredColor != null) {
+      final candidate = Color.alphaBlend(configuredColor, opaqueBg);
+      final minContrast = isExplicitCustom ? 3.5 : 4.5;
+      if (contrastRatio(opaqueBg, candidate) >= minContrast) {
         return configuredColor;
       }
     }
     return isLightBg ? const Color(0xFF1C2530) : const Color(0xFFF1F5F9);
   }
 
-  /// Подбирает контрастный акцентный цвет (имя отправителя, иконка, ссылка) на фоне [bgColor].
+  /// Подбирает контрастный акцентный цвет (имя отправителя, заголовок цитаты,
+  /// иконка, ссылка) на фоне [bgColor] в стиле Telegram (целевой контраст >= 4.2).
   static Color resolveReadableAccentColor(Color bgColor, Color accentColor) {
-    if (_contrastRatio(bgColor, accentColor) >= 2.6) {
-      return accentColor;
+    final opaqueBg = bgColor.withValues(alpha: 1.0);
+    final opaqueAccent = accentColor.withValues(alpha: 1.0);
+    if (contrastRatio(opaqueBg, opaqueAccent) >= 4.2) {
+      return opaqueAccent;
     }
-    final bool isLightBg = bgColor.computeLuminance() > 0.42;
-    final hsl = HSLColor.fromColor(accentColor.withValues(alpha: 1.0));
-    if (isLightBg) {
-      return hsl
-          .withLightness(hsl.lightness.clamp(0.18, 0.36))
-          .withSaturation(hsl.saturation.clamp(0.55, 0.95))
-          .toColor();
-    } else {
-      return hsl
-          .withLightness(hsl.lightness.clamp(0.68, 0.85))
-          .withSaturation(hsl.saturation.clamp(0.55, 0.95))
-          .toColor();
+    final bool isLightBg = opaqueBg.computeLuminance() > 0.42;
+    final hsl = HSLColor.fromColor(opaqueAccent);
+    final bool isAchromatic = hsl.saturation < 0.08;
+    final double targetSat =
+        isAchromatic ? hsl.saturation : hsl.saturation.clamp(0.55, 0.95);
+
+    // Step lightness toward the high-contrast direction until contrast >= 4.2.
+    double l = hsl.lightness;
+    for (int step = 0; step < 18; step++) {
+      l = isLightBg ? (l - 0.045).clamp(0.10, 0.95) : (l + 0.045).clamp(0.10, 0.95);
+      final candidate = hsl.withLightness(l).withSaturation(targetSat).toColor();
+      if (contrastRatio(opaqueBg, candidate) >= 4.2) {
+        return candidate;
+      }
+      if ((isLightBg && l <= 0.10) || (!isLightBg && l >= 0.95)) {
+        break;
+      }
     }
+    return isLightBg ? const Color(0xFF1C2530) : const Color(0xFFF1F5F9);
   }
 
   factory NameColorPreset.fromCustomColor(Color color) {

@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.RemoteInput
+import app.theaver.messenger.CallForegroundService
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -24,6 +25,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val appContext = context.applicationContext
+        if (intent.action == CallForegroundService.ACTION_TOGGLE_MUTE) {
+            CallForegroundService.handleToggleMuteAction()
+            return
+        }
+        if (intent.action == CallForegroundService.ACTION_HANG_UP) {
+            CallForegroundService.handleHangUpAction(appContext)
+            return
+        }
         if (intent.action == CallNotificationRenderer.ACTION_DECLINE_CALL) {
             val callId = intent.getStringExtra(CallNotificationRenderer.EXTRA_CALL_ID).orEmpty()
             val chatId = intent.getStringExtra(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()
@@ -38,7 +47,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         try {
                             val store = NotificationStore(appContext)
                             val base = store.baseUrl.trimEnd('/')
-                            val token = store.authToken
+                            val targetUserId = try {
+                                if (tapPayload.isNotEmpty()) JSONObject(tapPayload).optString("target_user_id") else ""
+                            } catch (_: Throwable) {
+                                ""
+                            }
+                            val token = store.tokenForUser(targetUserId)
                             if (base.isEmpty() || token.isEmpty()) {
                                 Log.w(TAG, "decline failed: not configured (no base URL / token)")
                                 return@Thread
@@ -66,13 +80,29 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
 
         val chatId = intent.getStringExtra(ChatNotificationRenderer.EXTRA_CHAT_ID).orEmpty()
-        if (chatId.isEmpty()) return
+        val slotKey = intent.getStringExtra(ChatNotificationRenderer.EXTRA_SLOT_KEY).orEmpty().ifEmpty { chatId }
+        if (chatId.isEmpty() && slotKey.isEmpty()) return
+        val effectiveChatId = chatId.ifEmpty { ChatNotificationRenderer.extractChatId(slotKey) }
         when (intent.action) {
+            NotificationRepeatScheduler.ACTION_REPEAT -> {
+                val attempt = intent.getIntExtra(NotificationRepeatScheduler.EXTRA_ATTEMPT, 1)
+                val pendingRepeat = goAsync()
+                Thread {
+                    try {
+                        ChatNotificationRenderer.onRepeatReminderFired(appContext, slotKey, attempt)
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "repeat reminder failed for slot $slotKey: ${e.message}")
+                    } finally {
+                        pendingRepeat.finish()
+                    }
+                }.start()
+                return
+            }
             ACTION_DISMISSED -> {
-                // User swiped the conversation away: clear history, refresh summary,
+                // User swiped the conversation away: clear slot history, refresh summary,
                 // and inform Dart so any scheduled repeat reminder for this chat is cancelled.
-                ChatNotificationRenderer.onChatDismissed(appContext, chatId)
-                NativeNotificationsChannel.notifyChatDismissed(chatId)
+                ChatNotificationRenderer.onSlotDismissed(appContext, slotKey)
+                NativeNotificationsChannel.notifyChatDismissed(effectiveChatId)
                 return
             }
             ChatNotificationRenderer.ACTION_REPLY, ChatNotificationRenderer.ACTION_MARK_READ -> Unit
@@ -91,7 +121,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
             try {
                 val store = NotificationStore(appContext)
                 val base = store.baseUrl.trimEnd('/')
-                val token = store.authToken
+                val meta = store.readChatMeta(slotKey)
+                val targetUserId = meta?.get("target_user_id").orEmpty()
+                    .ifEmpty { ChatNotificationRenderer.extractTargetUserId(slotKey) }
+                val token = store.tokenForUser(targetUserId)
                 val deviceId = store.deviceId
                 val isEn = store.locale.startsWith("en", ignoreCase = true)
                 val failMsg = if (isEn) {
@@ -100,8 +133,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     "Не удалось отправить сообщение"
                 }
                 if (base.isEmpty() || token.isEmpty()) {
-                    Log.w(TAG, "not configured (no base URL / token)")
-                    ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                    Log.w(TAG, "not configured (no base URL / token for user=$targetUserId)")
+                    ChatNotificationRenderer.appendOwnReply(appContext, slotKey, "")
                     settledUi = true
                     if (action == ChatNotificationRenderer.ACTION_REPLY && replyText.isNotEmpty()) {
                         showToast(appContext, failMsg)
@@ -109,11 +142,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     return@Thread
                 }
                 val deadlineMs = SystemClock.elapsedRealtime() + 7_500L
-                val meta = store.readChatMeta(chatId)
                 val topicId = meta?.get("topic_id")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
                 val threadRootId = meta?.get("thread_root_message_id")?.trim()?.toLongOrNull()?.takeIf { it > 0L }
                 val readUrl = buildString {
-                    append("$base/api/chats/$chatId/messages/read")
+                    append("$base/api/chats/$effectiveChatId/messages/read")
                     val params = mutableListOf<String>()
                     if (topicId != null) params.add("topic_id=$topicId")
                     if (threadRootId != null) params.add("thread_root_message_id=$threadRootId")
@@ -125,7 +157,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
                 if (action == ChatNotificationRenderer.ACTION_REPLY) {
                     if (replyText.isEmpty()) {
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                        ChatNotificationRenderer.appendOwnReply(appContext, slotKey, "")
                         settledUi = true
                         return@Thread
                     }
@@ -139,7 +171,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             put("reply_to_message_id", threadRootId.toString())
                         }
                     }
-                    val sent = post("$base/api/chats/$chatId/messages", token, deviceId, body.toString(), deadlineMs).ok
+                    val sent = post("$base/api/chats/$effectiveChatId/messages", token, deviceId, body.toString(), deadlineMs).ok
                     if (sent) {
                         var readMarked = false
                         var remainingUnread = 0
@@ -150,16 +182,16 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 remainingUnread = readResp.unreadCount ?: 0
                             }
                         }
-                        if (readMarked) {
+                        if (readMarked && (targetUserId.isEmpty() || targetUserId == store.userId)) {
                             NativeNotificationsChannel.notifyChatDismissed(
-                                chatId = chatId,
+                                chatId = effectiveChatId,
                                 markedRead = true,
                                 remainingUnread = remainingUnread,
                             )
                         }
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, replyText)
+                        ChatNotificationRenderer.appendOwnReply(appContext, slotKey, replyText)
                     } else {
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                        ChatNotificationRenderer.appendOwnReply(appContext, slotKey, "")
                         showToast(appContext, failMsg)
                     }
                     settledUi = true
@@ -167,21 +199,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     val readResp = post(readUrl, token, deviceId, null, deadlineMs)
                     if (readResp.ok) {
                         val remainingUnread = readResp.unreadCount ?: 0
-                        NativeNotificationsChannel.notifyChatDismissed(
-                            chatId = chatId,
-                            markedRead = true,
-                            remainingUnread = remainingUnread,
-                        )
-                        if (remainingUnread <= 0) {
-                            ChatNotificationRenderer.cancelChat(appContext, chatId)
-                        } else {
-                            // Multi-topic forum or thread still has unread messages elsewhere:
-                            // clear busy spinner without wiping notifications from other topics.
-                            ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                        if (targetUserId.isEmpty() || targetUserId == store.userId) {
+                            NativeNotificationsChannel.notifyChatDismissed(
+                                chatId = effectiveChatId,
+                                markedRead = true,
+                                remainingUnread = remainingUnread,
+                            )
                         }
+                        // Each topic/thread/alert now has its own notification slot, so marking
+                        // this slot read cleanly cancels it without touching other topics/threads.
+                        ChatNotificationRenderer.cancelSlot(appContext, slotKey)
                     } else {
                         // Keep unread notifications visible if network/auth failed.
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                        ChatNotificationRenderer.appendOwnReply(appContext, slotKey, "")
                     }
                     settledUi = true
                 }
@@ -189,7 +219,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 Log.e(TAG, "action failed", e)
                 if (!settledUi) {
                     try {
-                        ChatNotificationRenderer.appendOwnReply(appContext, chatId, "")
+                        ChatNotificationRenderer.appendOwnReply(appContext, slotKey, "")
                     } catch (_: Throwable) {}
                 }
             } finally {

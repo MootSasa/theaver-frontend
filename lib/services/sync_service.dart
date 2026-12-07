@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -32,6 +33,35 @@ class SyncService {
   // ignore: unused_field — будет использоваться для real-time sync через WebSocket
   final WebSocketService _ws = WebSocketService();
   final _uuid = const Uuid();
+
+  Timer? _notifSettingsSyncTimer;
+  bool _pendingNotifSettingsGlobal = false;
+  bool _pendingNotifSettingsExceptions = false;
+  Future<void>? _syncInFlight;
+  bool _syncPendingAgain = false;
+
+  void _scheduleNotificationSettingsRefresh(String scope) {
+    if (scope == 'global' || scope == 'all') {
+      _pendingNotifSettingsGlobal = true;
+    }
+    if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
+      _pendingNotifSettingsExceptions = true;
+    }
+    _notifSettingsSyncTimer?.cancel();
+    _notifSettingsSyncTimer = Timer(const Duration(milliseconds: 300), () {
+      final loadGlobal = _pendingNotifSettingsGlobal;
+      final loadExceptions = _pendingNotifSettingsExceptions;
+      _pendingNotifSettingsGlobal = false;
+      _pendingNotifSettingsExceptions = false;
+      final provider = NotificationSettingsProvider.instance;
+      if (loadGlobal) {
+        unawaited(provider.loadSettingsFromServer());
+      }
+      if (loadExceptions) {
+        unawaited(provider.loadExceptionsFromServer());
+      }
+    });
+  }
 
   static int? _parseNullableInt(dynamic raw) {
     if (raw == null) return null;
@@ -176,8 +206,32 @@ class SyncService {
     }
   }
 
-  /// Delta Sync: получить обновления с сервера и применить к локальной БД
-  Future<void> syncFromServer() async {
+  /// Delta Sync: получить обновления с сервера и применить к локальной БД.
+  /// Коалесцирует параллельные вызовы, чтобы не проигрывать пачку событий несколько раз.
+  Future<void> syncFromServer() {
+    final existing = _syncInFlight;
+    if (existing != null) {
+      _syncPendingAgain = true;
+      return existing;
+    }
+    final future = _runSyncLoop();
+    _syncInFlight = future;
+    future.whenComplete(() {
+      if (identical(_syncInFlight, future)) {
+        _syncInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _runSyncLoop() async {
+    do {
+      _syncPendingAgain = false;
+      await _doDeltaSync();
+    } while (_syncPendingAgain);
+  }
+
+  Future<void> _doDeltaSync() async {
     final userId = await AuthService.getUserId();
     if (userId == null) return;
 
@@ -256,7 +310,7 @@ class SyncService {
 
       // Если есть ещё события — продолжить синхронизацию
       if (hasMore) {
-        await syncFromServer();
+        await _doDeltaSync();
       }
     } catch (e) {
       debugPrint('SyncService: Error during delta sync: $e');
@@ -279,6 +333,21 @@ class SyncService {
     switch (eventType) {
       case 'new_message':
         await _applyNewMessage(payload);
+        break;
+      case 'new_album':
+        final rawMsgs = payload['messages'];
+        if (rawMsgs is List) {
+          for (final item in rawMsgs) {
+            if (item is Map) {
+              final m = Map<String, dynamic>.from(item);
+              if (chatId != null &&
+                  (m['chat_id'] == null || m['chat_id'].toString().isEmpty)) {
+                m['chat_id'] = chatId;
+              }
+              await _applyNewMessage(m);
+            }
+          }
+        }
         break;
       case 'edit_message':
       case 'message_edited':
@@ -453,13 +522,7 @@ class SyncService {
         break;
       case 'notification_settings_updated':
         final scope = payload['scope']?.toString() ?? 'all';
-        final provider = NotificationSettingsProvider.instance;
-        if (scope == 'global' || scope == 'all') {
-          provider.loadSettingsFromServer();
-        }
-        if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
-          provider.loadExceptionsFromServer();
-        }
+        _scheduleNotificationSettingsRefresh(scope);
         break;
       case 'draft_updated':
         final draftChatId = payload['chat_id']?.toString() ?? chatId ?? '';
@@ -530,6 +593,20 @@ class SyncService {
           WebSocketEventType.contactDeleted,
           payload,
         );
+        break;
+      case 'message_reaction_updated':
+        final msgId = payload['message_id']?.toString();
+        if (msgId != null && msgId.isNotEmpty) {
+          final currentUserId =
+              WebSocketService().currentUserId ?? await AuthService.getUserId();
+          final existingMine = await _db.getMessageMyReactions(msgId);
+          final merged = ParsedMessageReactions.mergeFromWebSocket(
+            payload,
+            currentUserId: currentUserId,
+            existingMyReactions: existingMine,
+          );
+          await _db.updateMessageReactionsJson(msgId, merged.toDriftJson());
+        }
         break;
       case 'chat_settings_updated':
       case 'message_views_updated':
@@ -1742,8 +1819,16 @@ class SyncService {
         final localFile = File(localPath);
         final fileService = FileService();
         final uploadResult = (msg.messageType == 'voice' || msg.messageType == 'audio')
-            ? await fileService.uploadFile(localFile)
-            : await fileService.uploadFileChunked(localFile);
+            ? await fileService.uploadFile(
+                localFile,
+                compressImage: false,
+                overrideFileName: msg.fileName,
+              )
+            : await fileService.uploadFileChunked(
+                localFile,
+                compressImage: msg.messageType == 'image',
+                overrideFileName: msg.fileName,
+              );
 
         uploadedLocalFile = localFile;
         remoteFileUrl = uploadResult.url;

@@ -23,6 +23,7 @@ import '../models/profile_customization.dart';
 import '../utils/emoji_utils.dart';
 import 'community_service.dart';
 import 'peer_customization_cache.dart';
+import 'presence_store.dart';
 
 String? _nonEmptyString(dynamic raw) {
   if (raw == null) return null;
@@ -657,6 +658,334 @@ class MemberRestrictions {
       );
 }
 
+/// User profile of a message reactor returned by the backend (privacy-aware).
+class ReactionUser {
+  final String userId;
+  final String displayName;
+  final String? avatarUrl;
+
+  const ReactionUser({
+    required this.userId,
+    required this.displayName,
+    this.avatarUrl,
+  });
+
+  factory ReactionUser.fromJson(Map<String, dynamic> json) {
+    final uid = (json['user_id'] ?? json['userId'] ?? json['id'] ?? '').toString().trim();
+    final rawName =
+        (json['display_name'] ?? json['displayName'] ?? json['name'] ?? json['username'] ?? '')
+            .toString()
+            .trim();
+    final rawAvatar =
+        (json['avatar_url'] ?? json['avatarUrl'])?.toString().trim();
+    return ReactionUser(
+      userId: uid,
+      displayName: rawName.isNotEmpty ? rawName : 'User',
+      avatarUrl: (rawAvatar != null && rawAvatar.isNotEmpty) ? rawAvatar : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'user_id': userId,
+        'display_name': displayName,
+        if (avatarUrl != null && avatarUrl!.isNotEmpty) 'avatar_url': avatarUrl,
+      };
+
+  ReactionUser withResolvedContact() {
+    if (userId.isEmpty) return this;
+    final resolvedName = ContactsService.resolvePeerName(userId, displayName);
+    final resolvedAvatar = ContactsService.resolvePeerAvatarUrl(userId, avatarUrl);
+    if (resolvedName == displayName && resolvedAvatar == avatarUrl) return this;
+    return ReactionUser(
+      userId: userId,
+      displayName: resolvedName,
+      avatarUrl: resolvedAvatar,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReactionUser &&
+          userId == other.userId &&
+          displayName == other.displayName &&
+          avatarUrl == other.avatarUrl;
+
+  @override
+  int get hashCode => Object.hash(userId, displayName, avatarUrl);
+}
+
+/// Optional metadata for a `custom:<id>` reaction so [InlineCustomEmojiWidget]
+/// can render immediately without an extra metadata fetch.
+class ReactionCustomMeta {
+  final String url;
+  final String format;
+
+  const ReactionCustomMeta({
+    required this.url,
+    this.format = 'webp',
+  });
+
+  factory ReactionCustomMeta.fromJson(Map<String, dynamic> json) {
+    return ReactionCustomMeta(
+      url: (json['url'] ?? json['custom_emoji_url'] ?? '').toString().trim(),
+      format: (json['format'] ?? json['custom_emoji_format'] ?? 'webp')
+          .toString()
+          .trim(),
+    );
+  }
+
+  Map<String, String> toJson() => {
+        'url': url,
+        'format': format,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReactionCustomMeta && url == other.url && format == other.format;
+
+  @override
+  int get hashCode => Object.hash(url, format);
+}
+
+/// Unified parsed reaction snapshot + optimistic FIFO toggle + WS merge helpers
+/// shared across [Message], Drift persistence, [ChatRealtimeManager], and all
+/// chat screens.
+class ParsedMessageReactions {
+  final Map<String, int> counts;
+  final Set<String> myReactions;
+  final Map<String, List<ReactionUser>> users;
+  final Map<String, ReactionCustomMeta> customMeta;
+
+  const ParsedMessageReactions({
+    this.counts = const {},
+    this.myReactions = const {},
+    this.users = const {},
+    this.customMeta = const {},
+  });
+
+  bool get isEmpty => counts.isEmpty && myReactions.isEmpty;
+
+  static ParsedMessageReactions parse(
+    dynamic rawReactions, {
+    dynamic rawMyReactions,
+    dynamic rawMyReaction,
+    dynamic rawUsers,
+    dynamic rawCustomMeta,
+  }) {
+    final Map<String, int> counts = {};
+    final Set<String> mine = {};
+    final Map<String, List<ReactionUser>> usersMap = {};
+    final Map<String, ReactionCustomMeta> metaMap = {};
+
+    if (rawReactions is List) {
+      for (final item in rawReactions) {
+        if (item is! Map) continue;
+        final emoji = item['emoji']?.toString() ?? '';
+        final count = _parseIntValue(item['count']);
+        if (emoji.isEmpty || count <= 0) continue;
+        counts[emoji] = count;
+        if (item['is_mine'] == true) {
+          mine.add(emoji);
+        }
+        final itemUsers = item['users'];
+        if (itemUsers is List && itemUsers.isNotEmpty) {
+          final parsedList = <ReactionUser>[];
+          for (final u in itemUsers) {
+            if (u is Map) {
+              final ru = ReactionUser.fromJson(Map<String, dynamic>.from(u));
+              if (ru.userId.isNotEmpty || ru.displayName.isNotEmpty) {
+                parsedList.add(ru);
+              }
+            }
+          }
+          if (parsedList.isNotEmpty) {
+            usersMap[emoji] = parsedList;
+          }
+        }
+        final customUrl = item['custom_emoji_url']?.toString().trim() ?? '';
+        if (customUrl.isNotEmpty) {
+          final customFmt =
+              item['custom_emoji_format']?.toString().trim() ?? 'webp';
+          metaMap[emoji] = ReactionCustomMeta(
+            url: customUrl,
+            format: customFmt.isNotEmpty ? customFmt : 'webp',
+          );
+        }
+      }
+    } else if (rawReactions is Map) {
+      final dynamic nestedCounts = rawReactions['reactions'];
+      final Map sourceCounts =
+          nestedCounts is Map ? nestedCounts : rawReactions;
+      sourceCounts.forEach((k, v) {
+        final emoji = k.toString();
+        final count = _parseIntValue(v);
+        if (emoji.isNotEmpty && count > 0) {
+          counts[emoji] = count;
+        }
+      });
+
+      final dynamic myList = rawMyReactions ?? rawReactions['my_reactions'];
+      if (myList is List) {
+        for (final e in myList) {
+          final s = e?.toString() ?? '';
+          if (s.isNotEmpty && counts.containsKey(s)) {
+            mine.add(s);
+          }
+        }
+      } else if (rawMyReaction != null && rawMyReaction.toString().isNotEmpty) {
+        final s = rawMyReaction.toString();
+        if (counts.containsKey(s)) mine.add(s);
+      }
+
+      final dynamic uRaw = rawUsers ?? rawReactions['users'];
+      if (uRaw is Map) {
+        uRaw.forEach((k, v) {
+          final emoji = k.toString();
+          if (emoji.isEmpty || !counts.containsKey(emoji) || v is! List) return;
+          final list = <ReactionUser>[];
+          for (final u in v) {
+            if (u is Map) {
+              list.add(ReactionUser.fromJson(Map<String, dynamic>.from(u)));
+            }
+          }
+          if (list.isNotEmpty) usersMap[emoji] = list;
+        });
+      }
+
+      final dynamic mRaw = rawCustomMeta ?? rawReactions['custom_meta'];
+      if (mRaw is Map) {
+        mRaw.forEach((k, v) {
+          final emoji = k.toString();
+          if (emoji.isEmpty || !counts.containsKey(emoji) || v is! Map) return;
+          final meta = ReactionCustomMeta.fromJson(Map<String, dynamic>.from(v));
+          if (meta.url.isNotEmpty) metaMap[emoji] = meta;
+        });
+      }
+    }
+
+    return ParsedMessageReactions(
+      counts: counts,
+      myReactions: mine,
+      users: usersMap,
+      customMeta: metaMap,
+    );
+  }
+
+  /// Merges a WebSocket `message_reaction_updated` payload accurately without
+  /// wiping `myReactions` when another participant reacted.
+  static ParsedMessageReactions mergeFromWebSocket(
+    Map<String, dynamic> data, {
+    required String? currentUserId,
+    required Set<String> existingMyReactions,
+  }) {
+    final parsed = parse(data['reactions']);
+    final actorId = data['user_id']?.toString().trim() ?? '';
+    final isOwnEvent = currentUserId != null &&
+        currentUserId.isNotEmpty &&
+        actorId == currentUserId;
+
+    final Set<String> resolvedMine;
+    if (isOwnEvent) {
+      // Backend sends callerReactions with authoritative `is_mine` (including
+      // any FIFO eviction) to the acting user's own devices.
+      resolvedMine = Set<String>.from(parsed.myReactions);
+    } else {
+      // Broadcasts to other chat members always have `is_mine: false`; keep
+      // the local user's existing selections for emojis still present.
+      resolvedMine = existingMyReactions
+          .where((e) => (parsed.counts[e] ?? 0) > 0)
+          .toSet();
+      // Also honor any explicit `is_mine: true` if present (e.g. delta sync).
+      resolvedMine.addAll(parsed.myReactions);
+    }
+
+    return ParsedMessageReactions(
+      counts: parsed.counts,
+      myReactions: resolvedMine,
+      users: parsed.users,
+      customMeta: parsed.customMeta,
+    );
+  }
+
+  /// Applies an optimistic toggle with FIFO eviction matching backend's
+  /// `max_reactions_per_post` rule, immediately updating reactor avatars too.
+  ParsedMessageReactions applyOptimisticToggle(
+    String emoji, {
+    required int maxPerUser,
+    ReactionUser? selfUser,
+    bool hideReactors = false,
+  }) {
+    final nextCounts = Map<String, int>.from(counts);
+    final nextMine = Set<String>.from(myReactions);
+    final nextUsers = <String, List<ReactionUser>>{
+      for (final e in users.entries) e.key: List<ReactionUser>.from(e.value),
+    };
+    final nextMeta = Map<String, ReactionCustomMeta>.from(customMeta);
+
+    void removeEmoji(String em) {
+      nextMine.remove(em);
+      final cur = (nextCounts[em] ?? 0) - 1;
+      if (cur <= 0) {
+        nextCounts.remove(em);
+        nextUsers.remove(em);
+        nextMeta.remove(em);
+      } else {
+        nextCounts[em] = cur;
+        if (selfUser != null && selfUser.userId.isNotEmpty) {
+          final list = nextUsers[em];
+          if (list != null) {
+            list.removeWhere((u) => u.userId == selfUser.userId);
+            if (list.isEmpty) nextUsers.remove(em);
+          }
+        }
+      }
+    }
+
+    if (nextMine.contains(emoji)) {
+      removeEmoji(emoji);
+    } else {
+      final limit = maxPerUser < 1 ? 1 : maxPerUser;
+      while (nextMine.length >= limit && nextMine.isNotEmpty) {
+        final oldest = nextMine.first;
+        removeEmoji(oldest);
+      }
+      nextMine.add(emoji);
+      nextCounts[emoji] = (nextCounts[emoji] ?? 0) + 1;
+      if (!hideReactors && selfUser != null && selfUser.userId.isNotEmpty) {
+        final list = nextUsers.putIfAbsent(emoji, () => <ReactionUser>[]);
+        if (!list.any((u) => u.userId == selfUser.userId)) {
+          list.add(selfUser);
+        }
+      }
+    }
+
+    return ParsedMessageReactions(
+      counts: nextCounts,
+      myReactions: nextMine,
+      users: nextUsers,
+      customMeta: nextMeta,
+    );
+  }
+
+  String toDriftJson() {
+    return jsonEncode({
+      'reactions': counts,
+      'my_reactions': myReactions.toList(),
+      if (users.isNotEmpty)
+        'users': {
+          for (final entry in users.entries)
+            entry.key: entry.value.map((u) => u.toJson()).toList(),
+        },
+      if (customMeta.isNotEmpty)
+        'custom_meta': {
+          for (final entry in customMeta.entries) entry.key: entry.value.toJson(),
+        },
+    });
+  }
+}
+
 /// Reaction configuration for a group or channel ('all' | 'selected' | 'none').
 class ReactionSettings {
   final String mode; // 'all' | 'selected' | 'none'
@@ -673,10 +1002,34 @@ class ReactionSettings {
   bool get isAll => mode == 'all';
   bool get isSelected => mode == 'selected';
 
+  /// Strips Unicode variation selector-16 (`\uFE0F`) to match backend
+  /// `normalizeReactionEmoji` comparison semantics.
+  static String normalizeEmoji(String emoji) =>
+      emoji.trim().replaceAll('\uFE0F', '');
+
   bool isReactionAllowed(String emoji) {
     if (mode == 'none') return false;
-    if (mode == 'selected') return allowedReactions.contains(emoji);
+    if (mode == 'selected') {
+      final norm = normalizeEmoji(emoji);
+      return allowedReactions.any((a) => normalizeEmoji(a) == norm);
+    }
     return true;
+  }
+
+  /// Resolves the double-tap quick reaction emoji respecting chat restrictions.
+  /// Returns `null` when reactions are disabled or no allowed reaction exists.
+  String? resolveQuickReactionEmoji([String preferred = '❤️']) {
+    if (mode == 'none') return null;
+    if (mode == 'selected') {
+      if (isReactionAllowed(preferred)) {
+        final norm = normalizeEmoji(preferred);
+        for (final a in allowedReactions) {
+          if (normalizeEmoji(a) == norm) return a;
+        }
+      }
+      return allowedReactions.isNotEmpty ? allowedReactions.first : null;
+    }
+    return preferred;
   }
 
   factory ReactionSettings.fromJson(Map<String, dynamic> json) {
@@ -1026,6 +1379,7 @@ class LinkedChatSummary {
 /// Result returned when fetching comments for a channel post.
 class PostCommentsResult {
   final Message? rootPost;
+  final List<Message> rootAlbum;
   final String? rootMessageId;
   final List<Message> comments;
   final String? linkedChatId;
@@ -1036,6 +1390,7 @@ class PostCommentsResult {
 
   const PostCommentsResult({
     this.rootPost,
+    this.rootAlbum = const [],
     this.rootMessageId,
     this.comments = const [],
     this.linkedChatId,
@@ -1052,6 +1407,14 @@ class PostCommentsResult {
         Map<String, dynamic>.from(json['root_post'] as Map),
       );
     }
+    final parsedRootAlbum = <Message>[];
+    if (json['root_album'] is List) {
+      for (final item in json['root_album'] as List) {
+        if (item is Map) {
+          parsedRootAlbum.add(Message.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
     final parsedComments = <Message>[];
     if (json['comments'] is List) {
       for (final item in json['comments'] as List) {
@@ -1062,6 +1425,7 @@ class PostCommentsResult {
     }
     return PostCommentsResult(
       rootPost: parsedRoot,
+      rootAlbum: parsedRootAlbum,
       rootMessageId: _nonEmptyString(json['root_message_id']),
       comments: parsedComments,
       linkedChatId: _nonEmptyString(json['linked_chat_id']),
@@ -1315,6 +1679,14 @@ class ScheduledMessage {
   }
 
   Message toMessage({String senderName = ''}) {
+    final mergedPayload = <String, dynamic>{
+      if (mediaPayload != null) ...mediaPayload!,
+      if (fileSize != null && fileSize! > 0) 'file_size': fileSize,
+      if (width != null && width! > 0) 'width': width,
+      if (height != null && height! > 0) 'height': height,
+      if (duration > 0) 'duration': duration,
+      if (fileName != null && fileName!.isNotEmpty) 'file_name': fileName,
+    };
     return Message(
       id: 'sched_$id',
       chatId: chatId,
@@ -1337,7 +1709,7 @@ class ScheduledMessage {
       invertMedia: invertMedia,
       isRound: isRound,
       duration: duration > 0 ? duration : null,
-      mediaPayload: mediaPayload,
+      mediaPayload: mergedPayload.isNotEmpty ? mergedPayload : mediaPayload,
       groupedId: groupedId,
       isSilent: isSilent,
       hasMediaSpoiler: hasMediaSpoiler,
@@ -1409,7 +1781,8 @@ class Chat {
   final String updatedAt;
   final int unreadCount;
   final bool isOnline; // Online status for private chats
-  final String? lastSeen; // Last seen time for private chats
+  final String? lastSeen; // Last seen time (UTC ISO) for private chats
+  final String? lastSeenStatus; // Approximate or bot status ('online', 'recently', 'within_week', 'within_month', 'long_time_ago', 'bot')
   final bool isPinned; // Whether chat is pinned
   final String? otherUserId;
   final String? lastMessageGroupedId;
@@ -1470,6 +1843,7 @@ class Chat {
     this.unreadCount = 0,
     this.isOnline = false,
     this.lastSeen,
+    this.lastSeenStatus,
     this.isPinned = false,
     this.otherUserId,
     this.lastMessageGroupedId,
@@ -1791,6 +2165,7 @@ class Chat {
       unreadCount: effectiveUnreadCount,
       isOnline: _parseBoolFlag(json['is_online']),
       lastSeen: json['last_seen']?.toString(),
+      lastSeenStatus: _nonEmptyString(json['last_seen_status']),
       isPinned: _parseBoolFlag(json['is_pinned']),
       otherUserId: parsedOtherUserId,
       lastMessageGroupedId: json['last_message_grouped_id']?.toString(),
@@ -1857,6 +2232,7 @@ class Chat {
     int? unreadCountOverride,
     bool? isOnlineOverride,
     String? lastSeenOverride,
+    String? lastSeenStatusOverride,
     String? activeCallId,
   }) {
     final dbCust = PeerCustomization.tryParseJsonString(
@@ -1952,6 +2328,7 @@ class Chat {
       unreadCount: unreadCountOverride ?? model.unreadCount,
       isOnline: isOnlineOverride ?? model.isOnline,
       lastSeen: lastSeenOverride ?? model.lastSeen,
+      lastSeenStatus: lastSeenStatusOverride ?? model.lastSeenStatus,
       isPinned: model.isPinned,
       lastReadInboxMessageId: model.lastReadInboxMessageId,
       lastReadOutboxMessageId: model.lastReadOutboxMessageId,
@@ -2008,6 +2385,7 @@ class Chat {
       unreadCount: drift.Value(unreadCount),
       isOnline: drift.Value(isOnline),
       lastSeen: drift.Value(lastSeen),
+      lastSeenStatus: drift.Value(lastSeenStatus),
       isPinned: drift.Value(isPinned),
       lastReadInboxMessageId: drift.Value(lastReadInboxMessageId),
       lastReadOutboxMessageId: drift.Value(lastReadOutboxMessageId),
@@ -2067,6 +2445,8 @@ class Chat {
     int? unreadCount,
     bool? isOnline,
     String? lastSeen,
+    bool clearLastSeen = false,
+    String? lastSeenStatus,
     bool? isPinned,
     String? otherUserId,
     String? lastMessageGroupedId,
@@ -2152,7 +2532,8 @@ class Chat {
       updatedAt: updatedAt ?? this.updatedAt,
       unreadCount: unreadCount ?? this.unreadCount,
       isOnline: isOnline ?? this.isOnline,
-      lastSeen: lastSeen ?? this.lastSeen,
+      lastSeen: clearLastSeen ? null : (lastSeen ?? this.lastSeen),
+      lastSeenStatus: lastSeenStatus ?? this.lastSeenStatus,
       isPinned: isPinned ?? this.isPinned,
       otherUserId: effectiveOtherUid,
       lastMessageGroupedId: lastMessageGroupedId ?? this.lastMessageGroupedId,
@@ -2558,6 +2939,8 @@ class Message {
   // Reactions
   final Map<String, int> reactions; // emoji -> count
   final Set<String> myReactions; // emojis selected by current user
+  final Map<String, List<ReactionUser>> reactionUsers; // emoji -> reactor profiles
+  final Map<String, ReactionCustomMeta> reactionCustomMeta; // custom:<id> -> url/format
 
   // Round video note flag
   final bool isRound;
@@ -2639,6 +3022,8 @@ class Message {
     this.invertMedia = false,
     this.reactions = const {},
     this.myReactions = const {},
+    this.reactionUsers = const {},
+    this.reactionCustomMeta = const {},
     this.isRound = false,
     this.waveform,
     this.duration,
@@ -2749,12 +3134,30 @@ class Message {
       }
     }
 
+    Map<String, List<ReactionUser>> nextReactionUsers = reactionUsers;
+    if (reactionUsers.isNotEmpty) {
+      bool reactorsChanged = false;
+      final resolvedMap = <String, List<ReactionUser>>{};
+      for (final entry in reactionUsers.entries) {
+        final list = entry.value.map((u) {
+          final uResolved = u.withResolvedContact();
+          if (uResolved != u) reactorsChanged = true;
+          return uResolved;
+        }).toList();
+        resolvedMap[entry.key] = list;
+      }
+      if (reactorsChanged) {
+        nextReactionUsers = resolvedMap;
+      }
+    }
+
     if (nextSenderName == senderName &&
         nextSenderAvatar == senderAvatarUrl &&
         identical(nextReply, replyInfo) &&
         nextFwdName == forwardFromName &&
         nextFwdAvatar == forwardFromAvatarUrl &&
-        identical(nextRepliers, recentRepliers)) {
+        identical(nextRepliers, recentRepliers) &&
+        identical(nextReactionUsers, reactionUsers)) {
       return this;
     }
 
@@ -2765,6 +3168,7 @@ class Message {
       forwardFromName: nextFwdName,
       forwardFromAvatarUrl: nextFwdAvatar,
       recentRepliers: nextRepliers,
+      reactionUsers: nextReactionUsers,
     );
   }
 
@@ -2841,6 +3245,17 @@ class Message {
   int? get mediaHeight => _parseNullableInt(mediaPayload?['height']);
   int? get mediaDuration => _parseNullableInt(mediaPayload?['duration']);
   int? get mediaFileSize => _parseNullableInt(mediaPayload?['file_size']);
+  String? get mediaArtist => _nonEmptyString(mediaPayload?['artist']);
+  String? get mediaTitle => _nonEmptyString(mediaPayload?['title']);
+  String? get mediaAlbum => _nonEmptyString(mediaPayload?['album']);
+  int? get mediaBitrate => _parseNullableInt(mediaPayload?['bitrate']);
+  String? get mediaCodec => _nonEmptyString(mediaPayload?['codec']);
+  String? get mediaMimeType => _nonEmptyString(mediaPayload?['mime_type']);
+  String? get mediaSha256 => _nonEmptyString(mediaPayload?['sha256']);
+  bool get isAsDocument =>
+      _parseBoolFlag(mediaPayload?['as_document']) ||
+      messageType == 'file' ||
+      messageType == 'document';
 
   Map<String, dynamic>? get replyMarkup {
     final raw = mediaPayload?['reply_markup'];
@@ -3028,39 +3443,21 @@ class Message {
       }
     }
 
-    final Map<String, int> parsedReactions = {};
-    final Set<String> parsedMyReactions = {};
-    if (json['reactions'] is List) {
-      for (final item in json['reactions']) {
-        if (item is Map) {
-          final emoji = item['emoji']?.toString() ?? '';
-          final count = _parseIntValue(item['count']);
-          if (emoji.isNotEmpty && count > 0) {
-            parsedReactions[emoji] = count;
-          }
-          if (item['is_mine'] == true && emoji.isNotEmpty) {
-            parsedMyReactions.add(emoji);
-          }
-        }
-      }
-    } else if (json['reactions'] is Map) {
-      (json['reactions'] as Map).forEach((k, v) {
-        final emoji = k.toString();
-        final count = _parseIntValue(v);
-        if (emoji.isNotEmpty && count > 0) {
-          parsedReactions[emoji] = count;
-        }
-      });
-      if (json['my_reactions'] is List) {
-        for (final e in json['my_reactions']) {
-          if (e != null && e.toString().isNotEmpty) {
-            parsedMyReactions.add(e.toString());
-          }
-        }
-      } else if (json['my_reaction'] != null) {
-        parsedMyReactions.add(json['my_reaction'].toString());
-      }
-    }
+    final parsedReacts = ParsedMessageReactions.parse(
+      json['reactions'],
+      rawMyReactions: json['my_reactions'],
+      rawMyReaction: json['my_reaction'],
+      rawUsers: json['reaction_users'],
+      rawCustomMeta: json['reaction_custom_meta'],
+    );
+    final Map<String, int> parsedReactions = parsedReacts.counts;
+    final Set<String> parsedMyReactions = parsedReacts.myReactions;
+    final Map<String, List<ReactionUser>> parsedReactionUsers = {
+      for (final entry in parsedReacts.users.entries)
+        entry.key: entry.value.map((u) => u.withResolvedContact()).toList(),
+    };
+    final Map<String, ReactionCustomMeta> parsedReactionCustomMeta =
+        parsedReacts.customMeta;
 
     List<int>? waveform;
     if (json['waveform'] is List) {
@@ -3314,6 +3711,8 @@ class Message {
           json['invert_media'] == 'true',
       reactions: parsedReactions,
       myReactions: parsedMyReactions,
+      reactionUsers: parsedReactionUsers,
+      reactionCustomMeta: parsedReactionCustomMeta,
       isRound: json['is_round'] == true || json['message_type'] == 'round',
       waveform: waveform,
       duration: duration,
@@ -3387,31 +3786,21 @@ class Message {
       } catch (_) {}
     }
 
-    final Map<String, int> dbReactions = {};
-    final Set<String> dbMyReactions = {};
+    ParsedMessageReactions dbParsedReacts = const ParsedMessageReactions();
     if (model.reactions != null && model.reactions!.isNotEmpty) {
       try {
         final decoded = jsonDecode(model.reactions!);
-        if (decoded is Map) {
-          if (decoded['reactions'] is Map) {
-            (decoded['reactions'] as Map).forEach((k, v) {
-              final emoji = k.toString();
-              final count = _parseIntValue(v);
-              if (emoji.isNotEmpty && count > 0) {
-                dbReactions[emoji] = count;
-              }
-            });
-          }
-          if (decoded['my_reactions'] is List) {
-            for (final e in decoded['my_reactions']) {
-              if (e != null && e.toString().isNotEmpty) {
-                dbMyReactions.add(e.toString());
-              }
-            }
-          }
-        }
+        dbParsedReacts = ParsedMessageReactions.parse(decoded);
       } catch (_) {}
     }
+    final Map<String, int> dbReactions = dbParsedReacts.counts;
+    final Set<String> dbMyReactions = dbParsedReacts.myReactions;
+    final Map<String, List<ReactionUser>> dbReactionUsers = {
+      for (final entry in dbParsedReacts.users.entries)
+        entry.key: entry.value.map((u) => u.withResolvedContact()).toList(),
+    };
+    final Map<String, ReactionCustomMeta> dbReactionCustomMeta =
+        dbParsedReacts.customMeta;
 
     LinkPreviewOptions? parsedLinkPreviewOptions;
     if (model.linkPreviewOptions != null &&
@@ -3551,6 +3940,8 @@ class Message {
       invertMedia: model.invertMedia,
       reactions: dbReactions,
       myReactions: dbMyReactions,
+      reactionUsers: dbReactionUsers,
+      reactionCustomMeta: dbReactionCustomMeta,
       isRound: model.isRound,
       waveform: dbWaveform,
       duration: dbDuration,
@@ -3654,12 +4045,14 @@ class Message {
       forwardFromAvatarUrl: drift.Value(forwardFromAvatarUrl),
       senderCustomizationJson: drift.Value(senderCustomization?.toJsonString()),
       invertMedia: drift.Value(invertMedia),
-      reactions: reactions.isNotEmpty || myReactions.isNotEmpty
-          ? drift.Value(jsonEncode({
-              'reactions': reactions,
-              'my_reactions': myReactions.toList(),
-            }))
-          : const drift.Value.absent(),
+      reactions: drift.Value(
+        ParsedMessageReactions(
+          counts: reactions,
+          myReactions: myReactions,
+          users: reactionUsers,
+          customMeta: reactionCustomMeta,
+        ).toDriftJson(),
+      ),
       isRound: drift.Value(isRound),
       groupedId: drift.Value(groupedId),
       entities: entities.isNotEmpty
@@ -3744,6 +4137,8 @@ class Message {
     bool? invertMedia,
     Map<String, int>? reactions,
     Set<String>? myReactions,
+    Map<String, List<ReactionUser>>? reactionUsers,
+    Map<String, ReactionCustomMeta>? reactionCustomMeta,
     bool? isRound,
     List<int>? waveform,
     int? duration,
@@ -3817,6 +4212,8 @@ class Message {
       invertMedia: invertMedia ?? this.invertMedia,
       reactions: reactions ?? this.reactions,
       myReactions: myReactions ?? this.myReactions,
+      reactionUsers: reactionUsers ?? this.reactionUsers,
+      reactionCustomMeta: reactionCustomMeta ?? this.reactionCustomMeta,
       isRound: isRound ?? this.isRound,
       waveform: waveform ?? this.waveform,
       duration: duration ?? this.duration,
@@ -4399,6 +4796,7 @@ class ChatParticipant {
     String? role,
     bool? isOnline,
     DateTime? lastSeen,
+    bool clearLastSeen = false,
     String? lastSeenStatus,
     bool? isBot,
     bool? isVerified,
@@ -4418,7 +4816,7 @@ class ChatParticipant {
       avatarUrl: avatarUrl ?? this.avatarUrl,
       role: role ?? this.role,
       isOnline: isOnline ?? this.isOnline,
-      lastSeen: lastSeen ?? this.lastSeen,
+      lastSeen: clearLastSeen ? null : (lastSeen ?? this.lastSeen),
       lastSeenStatus: lastSeenStatus ?? this.lastSeenStatus,
       isBot: isBot ?? this.isBot,
       isVerified: isVerified ?? this.isVerified,
@@ -4578,9 +4976,21 @@ class ChatService {
 
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
+        final chat = Chat.fromJson(data['chat']);
+        if (chat.chatType == 'private' &&
+            chat.otherUserId != null &&
+            chat.otherUserId!.isNotEmpty) {
+          PresenceStore.instance.ingest(
+            chat.otherUserId,
+            isOnline: chat.isOnline,
+            lastSeen: chat.lastSeen,
+            lastSeenStatus: chat.lastSeenStatus,
+            isBot: chat.isBot,
+          );
+        }
         return {
           'success': true,
-          'chat': Chat.fromJson(data['chat']),
+          'chat': chat,
           'message': data['message'] ?? 'Chat created successfully',
         };
       } else {
@@ -4633,6 +5043,26 @@ class ChatService {
             }
           }
         }
+        if (chats.isNotEmpty) {
+          PresenceStore.instance.ingestBatch(
+            chats
+                .where(
+                  (c) =>
+                      c.chatType == 'private' &&
+                      c.otherUserId != null &&
+                      c.otherUserId!.isNotEmpty,
+                )
+                .map(
+                  (c) => (
+                    userId: c.otherUserId,
+                    isOnline: c.isOnline,
+                    lastSeen: c.lastSeen,
+                    lastSeenStatus: c.lastSeenStatus,
+                    isBot: c.isBot,
+                  ),
+                ),
+          );
+        }
         return {'success': true, 'chats': chats};
       } else {
         return {
@@ -4669,9 +5099,25 @@ class ChatService {
 
       final data = jsonDecode(response.body);
       if (response.statusCode == 200 && data['success'] == true) {
+        final chatDetails = ChatDetails.fromJson(data['chat']);
+        if (chatDetails.participants.isNotEmpty) {
+          PresenceStore.instance.ingestBatch(
+            chatDetails.participants
+                .where((p) => p.id.isNotEmpty)
+                .map(
+                  (p) => (
+                    userId: p.id,
+                    isOnline: p.isOnline,
+                    lastSeen: p.lastSeen,
+                    lastSeenStatus: p.lastSeenStatus,
+                    isBot: p.isBot,
+                  ),
+                ),
+          );
+        }
         return {
           'success': true,
-          'chat': ChatDetails.fromJson(data['chat']),
+          'chat': chatDetails,
         };
       } else {
         return {
@@ -7432,6 +7878,99 @@ class ChatService {
     }
   }
 
+  /// Posts a homogeneous media/document/audio album (2–10 items) as a comment
+  /// under a channel post (`POST /api/chats/:id/messages/:messageId/comments/album`).
+  static Future<Map<String, dynamic>> sendPostCommentAlbum({
+    required String channelId,
+    required String messageId,
+    required List<Map<String, dynamic>> items,
+    String? groupedId,
+    String? caption,
+    List<MessageEntity>? entities,
+    bool invertMedia = false,
+    String? replyToMessageId,
+    bool isSilent = false,
+    bool sendAsAnonymous = false,
+    bool hasMediaSpoiler = false,
+    String? sendAsChatId,
+    String? sendAsMode,
+  }) async {
+    try {
+      final headers = await _authHeaders();
+      if (headers == null) {
+        return {'success': false, 'message': 'Not authenticated'};
+      }
+
+      final body = <String, dynamic>{
+        'items': items,
+        if (groupedId != null && groupedId.isNotEmpty) 'grouped_id': groupedId,
+        if (caption != null && caption.isNotEmpty) 'caption': caption,
+        if (entities != null && entities.isNotEmpty)
+          'entities': entities.map((e) => e.toJson()).toList(),
+        if (invertMedia) 'invert_media': true,
+        if (replyToMessageId != null && replyToMessageId.isNotEmpty)
+          'reply_to_message_id': replyToMessageId,
+        if (isSilent) 'is_silent': true,
+        if (hasMediaSpoiler) 'has_media_spoiler': true,
+      };
+      _applySendAsPayload(
+        body,
+        sendAsMode: sendAsMode,
+        sendAsChatId: sendAsChatId,
+        sendAsAnonymous: sendAsAnonymous,
+      );
+
+      final response = await http.post(
+        Uri.parse(
+          '${AppConfig.baseUrl}/api/chats/$channelId/messages/$messageId/comments/album',
+        ),
+        headers: headers,
+        body: jsonEncode(body),
+      );
+
+      final data = _tryDecodeJson(response.body);
+      if ((response.statusCode == 200 || response.statusCode == 201) &&
+          data is Map &&
+          data['success'] == true) {
+        final rawMessages =
+            (data['messages'] ?? data['comments']) as List<dynamic>? ?? [];
+        final parsedMessages = <Message>[];
+        for (final m in rawMessages) {
+          if (m is Map) {
+            try {
+              parsedMessages.add(Message.fromJson(Map<String, dynamic>.from(m)));
+            } catch (_) {}
+          }
+        }
+        try {
+          if (parsedMessages.isNotEmpty) {
+            await AppDatabase().saveMessages(
+              parsedMessages.map((m) => m.toCompanion()).toList(),
+            );
+          }
+          if (data['comments_count'] != null) {
+            await AppDatabase().updatePostCommentsMeta(
+              messageId: messageId,
+              commentsCount: _parseIntValue(data['comments_count']),
+            );
+          }
+        } catch (_) {}
+        return {
+          'success': true,
+          'grouped_id': data['grouped_id'] ?? groupedId,
+          'messages': parsedMessages,
+        };
+      }
+      return {
+        'success': false,
+        'message': _extractErrorMessage(data, 'Failed to post comment album'),
+      };
+    } catch (e) {
+      debugPrint('Send post comment album error: $e');
+      return {'success': false, 'message': 'Network error: ${e.toString()}'};
+    }
+  }
+
   /// Links, creates, or unlinks a channel discussion group (`PUT /api/chats/:id/discussion-group`).
   static Future<Map<String, dynamic>> updateChannelDiscussionGroup({
     required String channelId,
@@ -7607,10 +8146,26 @@ class ChatService {
       );
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 && data is Map && data['members'] is List) {
-        return (data['members'] as List)
+        final members = (data['members'] as List)
             .whereType<Map>()
             .map((m) => ChatParticipant.fromJson(Map<String, dynamic>.from(m)))
             .toList();
+        if (members.isNotEmpty) {
+          PresenceStore.instance.ingestBatch(
+            members
+                .where((p) => p.id.isNotEmpty)
+                .map(
+                  (p) => (
+                    userId: p.id,
+                    isOnline: p.isOnline,
+                    lastSeen: p.lastSeen,
+                    lastSeenStatus: p.lastSeenStatus,
+                    isBot: p.isBot,
+                  ),
+                ),
+          );
+        }
+        return members;
       }
       return [];
     } catch (e) {
@@ -7986,6 +8541,8 @@ class ChatService {
             : null;
         return {
           'success': true,
+          'delivered_immediately': data['delivered_immediately'] == true,
+          if (data['message'] != null) 'delivered_message': data['message'],
           if (parsed != null) 'scheduled_message': parsed,
         };
       }
@@ -7996,6 +8553,90 @@ class ChatService {
       };
     } catch (e) {
       debugPrint('Create scheduled message error: $e');
+      return {'success': false, 'message': 'Network error: ${e.toString()}'};
+    }
+  }
+
+  /// Creates a scheduled homogeneous album (2–10 items) (`POST /api/chats/:id/scheduled/album`).
+  static Future<Map<String, dynamic>> createScheduledAlbum({
+    required String chatId,
+    required List<Map<String, dynamic>> items,
+    String? groupedId,
+    String? caption,
+    List<MessageEntity>? entities,
+    bool invertMedia = false,
+    DateTime? scheduleAt,
+    bool sendWhenOnline = false,
+    String? replyToMessageId,
+    bool hasMediaSpoiler = false,
+    bool isSilent = false,
+    bool sendAsAnonymous = false,
+    String? sendAsChatId,
+    String? sendAsMode,
+    int? topicId,
+  }) async {
+    try {
+      final headers = await _authHeaders();
+      if (headers == null) {
+        return {'success': false, 'message': 'Not authenticated'};
+      }
+
+      final body = <String, dynamic>{
+        'items': items,
+        if (groupedId != null && groupedId.isNotEmpty) 'grouped_id': groupedId,
+        if (caption != null && caption.isNotEmpty) 'caption': caption,
+        if (entities != null && entities.isNotEmpty)
+          'entities': entities.map((e) => e.toJson()).toList(),
+        if (invertMedia) 'invert_media': true,
+        if (replyToMessageId != null && replyToMessageId.isNotEmpty)
+          'reply_to_message_id':
+              int.tryParse(replyToMessageId) ?? replyToMessageId,
+        if (hasMediaSpoiler) 'has_media_spoiler': true,
+        if (isSilent) 'is_silent': true,
+        if (topicId != null && topicId > 0) 'topic_id': topicId,
+        'send_when_online': sendWhenOnline,
+        if (!sendWhenOnline && scheduleAt != null)
+          'schedule_at': scheduleAt.toUtc().toIso8601String(),
+      };
+      _applySendAsPayload(
+        body,
+        sendAsMode: sendAsMode,
+        sendAsChatId: sendAsChatId,
+        sendAsAnonymous: sendAsAnonymous,
+      );
+
+      final response = await http.post(
+        Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/scheduled/album'),
+        headers: headers,
+        body: jsonEncode(body),
+      );
+      final data = _tryDecodeJson(response.body);
+      if ((response.statusCode == 200 || response.statusCode == 201) &&
+          data is Map &&
+          data['success'] == true) {
+        final rawSched = data['scheduled_messages'] as List<dynamic>? ?? [];
+        final parsed = <ScheduledMessage>[];
+        for (final item in rawSched) {
+          if (item is Map) {
+            parsed.add(
+              ScheduledMessage.fromJson(Map<String, dynamic>.from(item)),
+            );
+          }
+        }
+        return {
+          'success': true,
+          'delivered_immediately': data['delivered_immediately'] == true,
+          'grouped_id': data['grouped_id'] ?? groupedId,
+          'scheduled_messages': parsed,
+        };
+      }
+      return {
+        'success': false,
+        'status_code': response.statusCode,
+        'message': _extractErrorMessage(data, 'Не удалось запланировать альбом'),
+      };
+    } catch (e) {
+      debugPrint('Create scheduled album error: $e');
       return {'success': false, 'message': 'Network error: ${e.toString()}'};
     }
   }

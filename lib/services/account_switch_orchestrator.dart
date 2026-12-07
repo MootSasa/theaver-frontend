@@ -15,11 +15,14 @@ import 'database/app_database.dart';
 import 'deep_link_service.dart';
 import 'draft_service.dart';
 import 'liquid_glass_provider.dart';
+import 'network_usage_service.dart';
 import 'notification_service.dart';
 import 'notification_settings_provider.dart';
 import 'power_saving_provider.dart';
+import 'presence_store.dart';
 import 'privacy_settings_provider.dart';
 import 'settings_service.dart';
+import 'storage_settings_provider.dart';
 import 'tiling_layout_controller.dart';
 import 'unread_count_provider.dart';
 import '../widgets/bot/mini_app_webview_sheet.dart';
@@ -73,6 +76,7 @@ class AccountSwitchOrchestrator {
     UnreadCountProvider? unread;
     NotificationSettingsProvider? notif;
     PrivacySettingsProvider? privacy;
+    StorageSettingsProvider? storage;
     try {
       liquidGlass = context.read<LiquidGlassProvider>();
     } catch (_) {}
@@ -84,6 +88,9 @@ class AccountSwitchOrchestrator {
     } catch (_) {}
     try {
       privacy = context.read<PrivacySettingsProvider>();
+    } catch (_) {}
+    try {
+      storage = context.read<StorageSettingsProvider>();
     } catch (_) {}
 
     try {
@@ -148,6 +155,8 @@ class AccountSwitchOrchestrator {
       );
       await SettingsService().reloadForUser(account.userId);
       await PowerSavingProvider.instance.reloadForUser();
+      await NetworkUsageService.instance.reloadForUser(account.userId);
+      storage?.clearForAccountSwitch();
       await _accountManager.registerDeviceSession(account.userId);
       await BrowserCookieJarVault.instance
           .restoreForIncomingAccount(account.userId);
@@ -159,6 +168,7 @@ class AccountSwitchOrchestrator {
 
       liquidGlass?.init();
       unread?.clearForAccountSwitch();
+      PresenceStore.instance.clear();
       if (notif != null) {
         unawaited(notif.reloadForUser());
       }

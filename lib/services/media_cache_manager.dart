@@ -6,8 +6,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as path;
+import 'package:photo_manager/photo_manager.dart';
 import '../config/app_config.dart';
 import 'auth_service.dart';
+import 'network_usage_service.dart';
 import 'settings_service.dart';
 import 'cache_service.dart';
 
@@ -59,11 +61,26 @@ class MediaCacheManager {
   final Map<String, ValueNotifier<DownloadByteProgress>> _byteProgressNotifiers = {};
   final Map<String, String> _localPathCache = {};
   final Map<String, Uint8List> _videoThumbnailCache = {};
+  final Map<String, Future<Uint8List?>> _inFlightThumbnails = {};
+  final Map<String, int> _lastProgressEmitMs = {};
+  final Map<String, double> _lastProgressFraction = {};
   final Set<String> _userCancelledUrls = {};
   final Set<String> _pausedUrls = {};
   final Map<String, String> _aliasFilenames = {};
+  Future<void> _aliasWriteQueue = Future<void>.value();
   String? _cachedMediaDirPath;
   String? _aliasesLoadedForDir;
+
+  /// Pre-warms the media cache directory path, extension alias index, and
+  /// network connectivity state at app startup so synchronous [getCachedFileSync]
+  /// hits on frame 0 without flashing placeholders or triggering redundant downloads.
+  Future<void> init() async {
+    if (kIsWeb) return;
+    try {
+      await getMediaCacheDirectory();
+    } catch (_) {}
+    _refreshNetworkTypeIfNeeded();
+  }
 
   static const Set<String> _publicBuckets = {'releases', 'stickers'};
   static const Set<String> _volatilePresignQueryParams = {
@@ -279,16 +296,85 @@ class MediaCacheManager {
     } catch (_) {}
   }
 
-  Future<void> _saveAliases(String dirPath) async {
-    try {
-      final aliasFile = File(path.join(dirPath, 'local_aliases.json'));
-      if (_aliasFilenames.isEmpty) {
-        if (await aliasFile.exists()) {
-          await aliasFile.delete();
+  Future<void> _saveAliases(String dirPath) {
+    final snapshot = Map<String, String>.from(_aliasFilenames);
+    _aliasWriteQueue = _aliasWriteQueue.then((_) async {
+      try {
+        final aliasFile = File(path.join(dirPath, 'local_aliases.json'));
+        final tempFile = File(path.join(dirPath, 'local_aliases.json.tmp'));
+        if (snapshot.isEmpty) {
+          if (await aliasFile.exists()) {
+            await aliasFile.delete();
+          }
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
+          return;
         }
-        return;
+        await tempFile.writeAsString(jsonEncode(snapshot), flush: true);
+        if (await aliasFile.exists()) {
+          try {
+            await aliasFile.delete();
+          } catch (_) {}
+        }
+        await tempFile.rename(aliasFile.path);
+      } catch (_) {}
+    });
+    return _aliasWriteQueue;
+  }
+
+  /// Removes stale entries from `local_aliases.json` whose target files were
+  /// deleted externally (e.g. via selective cache cleanup).
+  Future<void> pruneStaleAliases() async {
+    if (kIsWeb) return;
+    try {
+      final mediaDir = await getMediaCacheDirectory();
+      _loadAliasesSyncIfNeeded(mediaDir.path);
+      if (_aliasFilenames.isEmpty) return;
+      final staleKeys = <String>[];
+      for (final entry in _aliasFilenames.entries) {
+        final f = File(path.join(mediaDir.path, entry.value));
+        if (!f.existsSync()) {
+          staleKeys.add(entry.key);
+        }
       }
-      await aliasFile.writeAsString(jsonEncode(_aliasFilenames), flush: false);
+      if (staleKeys.isEmpty) return;
+      for (final k in staleKeys) {
+        _aliasFilenames.remove(k);
+      }
+      await _saveAliases(mediaDir.path);
+    } catch (_) {}
+  }
+
+  /// Stores thumbnail bytes in memory AND atomically on disk under [thumbUrl]'s
+  /// canonical cache filename so remote video posters never need re-downloading
+  /// on the sender device or after an app restart.
+  Future<void> cacheThumbnailForUrl(String thumbUrl, Uint8List bytes) async {
+    if (kIsWeb || thumbUrl.isEmpty || bytes.isEmpty) return;
+    final resolved = AppConfig.resolveMediaUrl(thumbUrl) ?? thumbUrl;
+    cacheVideoThumbnail(thumbUrl, bytes);
+    if (resolved != thumbUrl) {
+      cacheVideoThumbnail(resolved, bytes);
+    }
+    try {
+      final mediaDir = await getMediaCacheDirectory();
+      final fname = getCacheFilename(thumbUrl);
+      if (fname.isEmpty) return;
+      final targetPath = path.join(mediaDir.path, fname);
+      final tmpPath = '$targetPath.seed_tmp';
+      final tmpFile = File(tmpPath);
+      await tmpFile.writeAsBytes(bytes, flush: true);
+      final targetFile = File(targetPath);
+      if (await targetFile.exists()) {
+        try {
+          await targetFile.delete();
+        } catch (_) {}
+      }
+      await tmpFile.rename(targetPath);
+      final key = canonicalCacheKey(thumbUrl);
+      if (key.isNotEmpty) _localPathCache[key] = targetPath;
+      _localPathCache[thumbUrl] = targetPath;
+      _localPathCache[resolved] = targetPath;
     } catch (_) {}
   }
 
@@ -380,6 +466,53 @@ class MediaCacheManager {
     if (exact != null) return exact;
     final key = canonicalCacheKey(filePath);
     return key.isNotEmpty ? _videoThumbnailCache[key] : null;
+  }
+
+  static const MethodChannel _muxerChannel =
+      MethodChannel('com.example.app/media_muxer');
+
+  /// Extracts and caches the first-frame JPEG thumbnail of a local video file
+  /// on Android, iOS & macOS (deduplicating concurrent requests for the same path).
+  Future<Uint8List?> extractVideoThumbnail(
+    String filePath, {
+    int maxSize = 640,
+  }) async {
+    if (kIsWeb || filePath.isEmpty) return null;
+    if (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS) return null;
+
+    final existing = getCachedVideoThumbnailSync(filePath);
+    if (existing != null && existing.isNotEmpty) return existing;
+
+    final key = canonicalCacheKey(filePath);
+    final dedupKey = key.isNotEmpty ? key : filePath;
+    final inFlight = _inFlightThumbnails[dedupKey];
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      try {
+        final f = File(filePath);
+        if (!await f.exists() || await f.length() <= 0) return null;
+        final res = await _muxerChannel.invokeMethod<Map<dynamic, dynamic>>(
+          'getVideoThumbnail',
+          {'videoPath': filePath, 'maxSize': maxSize},
+        );
+        final bytes = res != null ? res['thumbnail'] as Uint8List? : null;
+        if (bytes != null && bytes.isNotEmpty) {
+          cacheVideoThumbnail(filePath, bytes);
+          return bytes;
+        }
+      } catch (_) {}
+      return null;
+    }();
+
+    _inFlightThumbnails[dedupKey] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightThumbnails[dedupKey], future)) {
+        _inFlightThumbnails.remove(dedupKey);
+      }
+    }
   }
 
   /// Caches an extracted video first-frame thumbnail in memory.
@@ -636,8 +769,10 @@ class MediaCacheManager {
     return null;
   }
 
-  /// Clears in-memory cache, cancel tokens and progress notifiers
-  void clearMemoryCache() {
+  /// Clears in-memory cache, cancel tokens and progress notifiers.
+  /// Pass [keepMediaDir] = `true` when evicting individual files at runtime so
+  /// synchronous [getCachedFileSync] lookups remain warm for untouched media.
+  void clearMemoryCache({bool keepMediaDir = false}) {
     for (final token in _cancelTokens.values) {
       if (!token.isCancelled) {
         token.cancel('Cache cleared');
@@ -648,13 +783,20 @@ class MediaCacheManager {
     _presignedUrlCache.clear();
     _localPathCache.clear();
     _videoThumbnailCache.clear();
+    _inFlightThumbnails.clear();
+    _lastProgressEmitMs.clear();
+    _lastProgressFraction.clear();
     _progressNotifiers.clear();
     _byteProgressNotifiers.clear();
     _userCancelledUrls.clear();
     _pausedUrls.clear();
     _aliasFilenames.clear();
-    _cachedMediaDirPath = null;
     _aliasesLoadedForDir = null;
+    if (keepMediaDir && _cachedMediaDirPath != null) {
+      _loadAliasesSyncIfNeeded(_cachedMediaDirPath!);
+    } else {
+      _cachedMediaDirPath = null;
+    }
   }
 
   /// Clears all downloaded media files from the app-private cache directory
@@ -726,6 +868,7 @@ class MediaCacheManager {
                     base.startsWith('video_note_') ||
                     base.startsWith('REC') ||
                     base.startsWith('send_') ||
+                    base.startsWith('theav_cmp_') ||
                     base.startsWith('image_picker') ||
                     base.startsWith('scaled_'));
             if (isTempUpload) {
@@ -769,6 +912,8 @@ class MediaCacheManager {
       _localPathCache.remove(key);
       _progressNotifiers.remove(key);
       _byteProgressNotifiers.remove(key);
+      _lastProgressEmitMs.remove(key);
+      _lastProgressFraction.remove(key);
     }
     _localPathCache.remove(url);
     _localPathCache.remove(resolvedUrl);
@@ -811,6 +956,7 @@ class MediaCacheManager {
   Future<void> evict(String url) => deleteMedia(url);
 
   /// Computes the total size in bytes of downloaded media files in cache
+  /// (excluding internal metadata and in-flight temporary files).
   Future<int> getCacheSizeBytes() async {
     if (kIsWeb) return 0;
     int total = 0;
@@ -820,6 +966,13 @@ class MediaCacheManager {
       if (await mediaCacheDir.exists()) {
         await for (final entity in mediaCacheDir.list(recursive: true)) {
           if (entity is File) {
+            final base = path.basename(entity.path).toLowerCase();
+            if (base == 'local_aliases.json' ||
+                base == 'local_aliases.json.tmp' ||
+                base.endsWith('.tmp') ||
+                base.endsWith('.seed_tmp')) {
+              continue;
+            }
             total += await entity.length();
           }
         }
@@ -839,13 +992,30 @@ class MediaCacheManager {
     final double fraction = isFinalized
         ? 1.0
         : (total > 0 ? (received / total).clamp(0.0, 0.99) : 0.0);
+    final key = canonicalCacheKey(url);
+
+    if (!isFinalized && key.isNotEmpty) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final lastMs = _lastProgressEmitMs[key];
+      final lastFrac = _lastProgressFraction[key];
+      final shouldEmit = lastMs == null ||
+          lastFrac == null ||
+          (nowMs - lastMs) >= 32 ||
+          (fraction - lastFrac).abs() >= 0.01;
+      if (!shouldEmit) return;
+      _lastProgressEmitMs[key] = nowMs;
+      _lastProgressFraction[key] = fraction;
+    } else if (key.isNotEmpty) {
+      _lastProgressEmitMs.remove(key);
+      _lastProgressFraction.remove(key);
+    }
+
     final prog = DownloadByteProgress(
       receivedBytes: received,
       totalBytes: total,
       fraction: fraction,
     );
 
-    final key = canonicalCacheKey(url);
     _progressNotifiers[key]?.value = fraction;
     _byteProgressNotifiers[key]?.value = prog;
 
@@ -1123,6 +1293,11 @@ class MediaCacheManager {
             _cancelTokens.remove(key);
           }
           _emitProgress(url, actualLength, actualLength, onProgress, onByteProgress, isFinalized: true);
+          NetworkUsageService.instance.recordMediaTransfer(
+            networkType: currentNetworkType,
+            mediaCategory: CacheService.categorizeFile(targetPath),
+            receivedBytes: actualLength,
+          );
           _triggerDebouncedCacheCleanup();
           return finalFile;
         } else if (actualLength == 0) {
@@ -1151,6 +1326,8 @@ class MediaCacheManager {
       if (identical(_cancelTokens[key], cancelToken)) {
         _cancelTokens.remove(key);
       }
+      _lastProgressEmitMs.remove(key);
+      _lastProgressFraction.remove(key);
     }
     return null;
   }
@@ -1174,6 +1351,47 @@ class MediaCacheManager {
   DateTime? _lastNetworkCheckTime;
   bool _isCheckingNetwork = false;
 
+  /// Current detected network type ('wifi' | 'cellular' | 'roaming' | 'none').
+  String get currentNetworkType {
+    _refreshNetworkTypeIfNeeded();
+    return _cachedNetworkType;
+  }
+
+  /// Optionally saves a newly downloaded photo/video to the device gallery if
+  /// the user enabled "Save to Gallery" for [chatType] and permission is already granted.
+  Future<void> saveMediaToGalleryIfEnabled(
+    File file, {
+    required String mediaType,
+    required String chatType,
+  }) async {
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
+    final s = SettingsService().storageSettings;
+    final enabled = switch (chatType.toLowerCase()) {
+      'group' || 'supergroup' => s.saveToGalleryGroups,
+      'channel' => s.saveToGalleryChannels,
+      _ => s.saveToGalleryPrivate,
+    };
+    if (!enabled) return;
+    try {
+      final perm = await PhotoManager.getPermissionState(
+        requestOption: const PermissionRequestOption(),
+      );
+      if (!perm.isAuth) return;
+      final lower = mediaType.toLowerCase();
+      if (lower == 'image' || lower == 'photo') {
+        await PhotoManager.editor.saveImageWithPath(
+          file.path,
+          title: path.basename(file.path),
+        );
+      } else if (lower == 'video') {
+        await PhotoManager.editor.saveVideo(
+          file,
+          title: path.basename(file.path),
+        );
+      }
+    } catch (_) {}
+  }
+
   void _refreshNetworkTypeIfNeeded() {
     if (kIsWeb) return;
     final now = DateTime.now();
@@ -1186,7 +1404,7 @@ class MediaCacheManager {
     _lastNetworkCheckTime = now;
     Future.microtask(() async {
       try {
-        if (Platform.isAndroid) {
+        if (Platform.isAndroid || Platform.isIOS) {
           final result = await _networkChannel.invokeMethod<String>('getNetworkType');
           if (result != null && result.isNotEmpty) {
             _cachedNetworkType = result;
@@ -1228,10 +1446,12 @@ class MediaCacheManager {
     });
   }
 
-  /// Evaluates whether media should auto-download based on user Settings, real connectivity, and size limits
+  /// Evaluates whether media should auto-download based on user Settings,
+  /// real connectivity, chat type, and configurable MB limits.
   bool shouldAutoDownload({
     required String messageType,
     int? fileSize,
+    String? chatType,
     bool? isWifi,
   }) {
     _refreshNetworkTypeIfNeeded();
@@ -1241,61 +1461,35 @@ class MediaCacheManager {
         : _cachedNetworkType;
     if (netType == 'none') return false;
 
-    final bool wifi = netType == 'wifi';
-    final bool roaming = netType == 'roaming';
+    final profile = settings.profileForNetwork(netType);
+    if (!profile.enabled) return false;
     final int size = fileSize ?? 0;
 
+    bool checkSize(AutoDownloadRule rule, {required bool allowUnknownSize}) {
+      if (!rule.allowsChatType(chatType)) return false;
+      if (rule.maxSizeMb <= 0) return true; // 0 = unlimited
+      if (fileSize == null || size <= 0) return allowUnknownSize;
+      return size <= rule.maxSizeMb * 1024 * 1024;
+    }
+
     if (messageType == 'photo' || messageType == 'image') {
-      final allowed = wifi
-          ? settings.autoDownloadPhotosOnWifi
-          : (roaming
-              ? settings.autoDownloadPhotosOnRoaming
-              : settings.autoDownloadPhotosOnCellular);
-      if (!allowed) return false;
-      return fileSize == null || size <= 0 || size <= 10 * 1024 * 1024;
+      return checkSize(profile.photos, allowUnknownSize: true);
     }
 
     if (messageType == 'video') {
-      final allowed = wifi
-          ? settings.autoDownloadVideosOnWifi
-          : (roaming
-              ? settings.autoDownloadVideosOnRoaming
-              : settings.autoDownloadVideosOnCellular);
-      if (!allowed) return false;
-      if (fileSize == null || size <= 0) return false;
-      return wifi ? size <= 15 * 1024 * 1024 : size <= 5 * 1024 * 1024;
+      return checkSize(profile.videos, allowUnknownSize: false);
     }
 
     if (messageType == 'file' || messageType == 'document') {
-      final allowed = wifi
-          ? settings.autoDownloadFilesOnWifi
-          : (roaming
-              ? settings.autoDownloadFilesOnRoaming
-              : settings.autoDownloadFilesOnCellular);
-      if (!allowed) return false;
-      if (fileSize == null || size <= 0) return false;
-      return size <= 3 * 1024 * 1024;
+      return checkSize(profile.files, allowUnknownSize: false);
     }
 
     if (messageType == 'voice') {
-      final allowed = wifi
-          ? settings.autoDownloadAudioOnWifi
-          : (roaming
-              ? settings.autoDownloadAudioOnRoaming
-              : settings.autoDownloadAudioOnCellular);
-      if (!allowed) return false;
-      return fileSize == null || size <= 0 || size <= 10 * 1024 * 1024;
+      return checkSize(profile.audio, allowUnknownSize: true);
     }
 
     if (messageType == 'audio') {
-      final allowed = wifi
-          ? settings.autoDownloadAudioOnWifi
-          : (roaming
-              ? settings.autoDownloadAudioOnRoaming
-              : settings.autoDownloadAudioOnCellular);
-      if (!allowed) return false;
-      if (fileSize == null || size <= 0) return false;
-      return size <= 10 * 1024 * 1024;
+      return checkSize(profile.audio, allowUnknownSize: false);
     }
 
     return false;

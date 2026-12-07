@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:flutter/services.dart';
 import '../../services/glass_toast_service.dart';
+import '../../widgets/design_system/theav_status_bar_blur.dart';
 import '../../widgets/common/adaptive_switch.dart';
 import '../../widgets/theme/theme_editor_floating_app_bar.dart';
 import '../../models/theav_theme.dart';
@@ -218,9 +219,13 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
                 controller: _nameController,
                 decoration: InputDecoration(
                   labelText: l10n.translate('theme_name'),
-                  prefixIcon: const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: iconoir.Palette(width: 20, height: 20),
+                  prefixIcon: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: iconoir.Palette(
+                      width: 20,
+                      height: 20,
+                      color: _currentTheme.palette.primary,
+                    ),
                   ),
                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
                 ),
@@ -647,6 +652,12 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
           Positioned.fill(
             child: listView,
           ),
+          const Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: TheavStatusBarBlur(),
+          ),
           Positioned(
             top: 0,
             left: 0,
@@ -851,7 +862,11 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
                     newColors.add(last.withValues(alpha: (last.a * 0.85).clamp(0.2, 1.0)));
                     onGradientChanged(newColors);
                   },
-                  icon: const iconoir.Plus(width: 18, height: 18),
+                  icon: iconoir.Plus(
+                    width: 18,
+                    height: 18,
+                    color: _currentTheme.palette.primary,
+                  ),
                   label: Text(l10n.translate('theme_gradient_add_point'), style: const TextStyle(fontSize: 12.5)),
                 ),
               ),
@@ -956,7 +971,11 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
               ),
               trailing: allColors.length > 2
                   ? IconButton(
-                      icon: const iconoir.Xmark(width: 18, height: 18),
+                      icon: iconoir.Xmark(
+                        width: 18,
+                        height: 18,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                       onPressed: () {
                         final newColors = List<Color>.from(allColors);
                         newColors.removeAt(index);

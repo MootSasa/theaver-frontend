@@ -35,6 +35,8 @@ class SettingsService {
   static const String _sendByEnterKey = 'chat_send_by_enter';
   static const String _raiseToListenKey = 'chat_raise_to_listen';
   static const String _inAppBrowserKey = 'chat_in_app_browser';
+  static const String _quickReactionKey = 'chat_quick_reaction';
+  static const String defaultQuickReaction = '❤️';
 
   // Кэшированные данные
   UserProfile? _cachedProfile;
@@ -51,6 +53,8 @@ class SettingsService {
   final ValueNotifier<bool> sendByEnterNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<bool> raiseToListenNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<bool> inAppBrowserNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<String> quickReactionNotifier =
+      ValueNotifier<String>(defaultQuickReaction);
 
   /// Инициализация сервиса
   Future<void> init() async {
@@ -239,6 +243,11 @@ class SettingsService {
     sendByEnterNotifier.value = _prefs.getBool(_k(_sendByEnterKey)) ?? true;
     raiseToListenNotifier.value = _prefs.getBool(_k(_raiseToListenKey)) ?? true;
     inAppBrowserNotifier.value = _prefs.getBool(_k(_inAppBrowserKey)) ?? true;
+    final savedQuickReaction = _prefs.getString(_k(_quickReactionKey))?.trim();
+    quickReactionNotifier.value =
+        (savedQuickReaction != null && savedQuickReaction.isNotEmpty)
+            ? savedQuickReaction
+            : defaultQuickReaction;
   }
 
   // ============ Профиль ============
@@ -339,11 +348,38 @@ class SettingsService {
     await saveStorageSettings(updated);
   }
 
-  /// Обновить путь для загрузок
+  /// Обновить путь для загрузок (null сбрасывает на системную папку по умолчанию)
   Future<void> updateDownloadPath(String? downloadPath) async {
     final current = storageSettings;
-    final updated = current.copyWith(downloadPath: downloadPath);
+    final updated = downloadPath == null
+        ? current.copyWith(clearDownloadPath: true)
+        : current.copyWith(downloadPath: downloadPath);
     await saveStorageSettings(updated);
+  }
+
+  /// Сбросить настройки автозагрузки к значениям по умолчанию
+  Future<void> resetAutoDownloadSettings() async {
+    final current = storageSettings;
+    final defaults = StorageSettings.defaults();
+    await saveStorageSettings(
+      current.copyWith(
+        autoDownloadPhotosOnWifi: defaults.autoDownloadPhotosOnWifi,
+        autoDownloadVideosOnWifi: defaults.autoDownloadVideosOnWifi,
+        autoDownloadFilesOnWifi: defaults.autoDownloadFilesOnWifi,
+        autoDownloadAudioOnWifi: defaults.autoDownloadAudioOnWifi,
+        autoDownloadPhotosOnCellular: defaults.autoDownloadPhotosOnCellular,
+        autoDownloadVideosOnCellular: defaults.autoDownloadVideosOnCellular,
+        autoDownloadFilesOnCellular: defaults.autoDownloadFilesOnCellular,
+        autoDownloadAudioOnCellular: defaults.autoDownloadAudioOnCellular,
+        autoDownloadPhotosOnRoaming: defaults.autoDownloadPhotosOnRoaming,
+        autoDownloadVideosOnRoaming: defaults.autoDownloadVideosOnRoaming,
+        autoDownloadFilesOnRoaming: defaults.autoDownloadFilesOnRoaming,
+        autoDownloadAudioOnRoaming: defaults.autoDownloadAudioOnRoaming,
+        wifiProfile: defaults.wifiProfile,
+        cellularProfile: defaults.cellularProfile,
+        roamingProfile: defaults.roamingProfile,
+      ),
+    );
   }
 
   // ============ Настройки энергосбережения ============
@@ -359,8 +395,12 @@ class SettingsService {
 
   /// Обновить настройки энергосбережения
   Future<void> updatePowerSavingSettings({
+    PowerSavingMode? mode,
     bool? powerSavingEnabled,
     int? batteryThreshold,
+    bool? disableBlur,
+    bool? disableAnimations,
+    bool? disableAutoplayMedia,
     bool? reduceBackgroundActivity,
     bool? lowerScreenBrightness,
     bool? limitFrameRate,
@@ -369,8 +409,12 @@ class SettingsService {
   }) async {
     final current = powerSavingSettings;
     final updated = current.copyWith(
+      mode: mode,
       powerSavingEnabled: powerSavingEnabled,
       batteryThreshold: batteryThreshold,
+      disableBlur: disableBlur,
+      disableAnimations: disableAnimations,
+      disableAutoplayMedia: disableAutoplayMedia,
       reduceBackgroundActivity: reduceBackgroundActivity,
       lowerScreenBrightness: lowerScreenBrightness,
       limitFrameRate: limitFrameRate,
@@ -607,6 +651,19 @@ class SettingsService {
     } catch (_) {}
   }
 
+  /// Выбранная пользователем быстрая реакция по двойному тапу (эмодзи или `custom:<id>`).
+  String get quickReaction => quickReactionNotifier.value;
+
+  /// Сохранить быструю реакцию пользователя.
+  Future<void> setQuickReaction(String emoji) async {
+    final trimmed = emoji.trim();
+    final effective = trimmed.isNotEmpty ? trimmed : defaultQuickReaction;
+    quickReactionNotifier.value = effective;
+    try {
+      await _prefs.setString(_k(_quickReactionKey), effective);
+    } catch (_) {}
+  }
+
   /// Очистить все настройки (при выходе из аккаунта)
   Future<void> clearAllSettings() async {
     _cachedProfile = null;
@@ -700,25 +757,345 @@ class UserProfile {
   }
 }
 
-/// Модель настроек хранилища
+/// Гранулированное правило автозагрузки для одного типа медиа внутри сети.
+class AutoDownloadRule {
+  final bool enabled;
+  final bool privateChats;
+  final bool groups;
+  final bool channels;
+
+  /// Максимальный размер файла в мегабайтах (`0` = без лимита).
+  final int maxSizeMb;
+
+  const AutoDownloadRule({
+    this.enabled = false,
+    this.privateChats = true,
+    this.groups = true,
+    this.channels = true,
+    this.maxSizeMb = 10,
+  });
+
+  bool allowsChatType(String? chatType) {
+    if (!enabled) return false;
+    switch ((chatType ?? '').toLowerCase()) {
+      case 'private':
+      case 'saved':
+      case 'system':
+        return privateChats;
+      case 'group':
+      case 'supergroup':
+        return groups;
+      case 'channel':
+        return channels;
+      default:
+        return privateChats || groups || channels;
+    }
+  }
+
+  AutoDownloadRule copyWith({
+    bool? enabled,
+    bool? privateChats,
+    bool? groups,
+    bool? channels,
+    int? maxSizeMb,
+  }) {
+    return AutoDownloadRule(
+      enabled: enabled ?? this.enabled,
+      privateChats: privateChats ?? this.privateChats,
+      groups: groups ?? this.groups,
+      channels: channels ?? this.channels,
+      maxSizeMb: maxSizeMb ?? this.maxSizeMb,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'privateChats': privateChats,
+        'groups': groups,
+        'channels': channels,
+        'maxSizeMb': maxSizeMb,
+      };
+
+  factory AutoDownloadRule.fromJson(
+    Map<String, dynamic> json, {
+    bool fallbackEnabled = false,
+    int fallbackMaxMb = 10,
+  }) {
+    return AutoDownloadRule(
+      enabled: json['enabled'] as bool? ?? fallbackEnabled,
+      privateChats: json['privateChats'] as bool? ?? true,
+      groups: json['groups'] as bool? ?? true,
+      channels: json['channels'] as bool? ?? true,
+      maxSizeMb: (json['maxSizeMb'] as num?)?.toInt() ?? fallbackMaxMb,
+    );
+  }
+}
+
+/// Профиль автозагрузки для конкретного типа подключения (Wi-Fi / Cellular / Roaming).
+class AutoDownloadNetworkProfile {
+  final bool enabled;
+
+  /// 'low' | 'medium' | 'high' | 'custom'
+  final String preset;
+  final AutoDownloadRule photos;
+  final AutoDownloadRule videos;
+  final AutoDownloadRule files;
+  final AutoDownloadRule audio;
+
+  const AutoDownloadNetworkProfile({
+    required this.enabled,
+    required this.preset,
+    required this.photos,
+    required this.videos,
+    required this.files,
+    required this.audio,
+  });
+
+  factory AutoDownloadNetworkProfile.low() => const AutoDownloadNetworkProfile(
+        enabled: true,
+        preset: 'low',
+        photos: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: false,
+          channels: false,
+          maxSizeMb: 2,
+        ),
+        videos: AutoDownloadRule(
+          enabled: false,
+          privateChats: true,
+          groups: false,
+          channels: false,
+          maxSizeMb: 2,
+        ),
+        files: AutoDownloadRule(
+          enabled: false,
+          privateChats: true,
+          groups: false,
+          channels: false,
+          maxSizeMb: 1,
+        ),
+        audio: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: false,
+          channels: false,
+          maxSizeMb: 2,
+        ),
+      );
+
+  factory AutoDownloadNetworkProfile.medium() =>
+      const AutoDownloadNetworkProfile(
+        enabled: true,
+        preset: 'medium',
+        photos: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: true,
+          channels: true,
+          maxSizeMb: 10,
+        ),
+        videos: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: true,
+          channels: false,
+          maxSizeMb: 10,
+        ),
+        files: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: false,
+          channels: false,
+          maxSizeMb: 3,
+        ),
+        audio: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: true,
+          channels: false,
+          maxSizeMb: 10,
+        ),
+      );
+
+  factory AutoDownloadNetworkProfile.high() => const AutoDownloadNetworkProfile(
+        enabled: true,
+        preset: 'high',
+        photos: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: true,
+          channels: true,
+          maxSizeMb: 25,
+        ),
+        videos: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: true,
+          channels: true,
+          maxSizeMb: 50,
+        ),
+        files: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: true,
+          channels: true,
+          maxSizeMb: 20,
+        ),
+        audio: AutoDownloadRule(
+          enabled: true,
+          privateChats: true,
+          groups: true,
+          channels: true,
+          maxSizeMb: 25,
+        ),
+      );
+
+  factory AutoDownloadNetworkProfile.fromLegacyBooleans({
+    required bool photos,
+    required bool videos,
+    required bool files,
+    required bool audio,
+    required bool isWifi,
+  }) {
+    final anyEnabled = photos || videos || files || audio;
+    return AutoDownloadNetworkProfile(
+      enabled: anyEnabled,
+      preset: 'custom',
+      photos: AutoDownloadRule(enabled: photos, maxSizeMb: 10),
+      videos: AutoDownloadRule(enabled: videos, maxSizeMb: isWifi ? 15 : 5),
+      files: AutoDownloadRule(enabled: files, maxSizeMb: 3),
+      audio: AutoDownloadRule(enabled: audio, maxSizeMb: 10),
+    );
+  }
+
+  AutoDownloadNetworkProfile copyWith({
+    bool? enabled,
+    String? preset,
+    AutoDownloadRule? photos,
+    AutoDownloadRule? videos,
+    AutoDownloadRule? files,
+    AutoDownloadRule? audio,
+  }) {
+    return AutoDownloadNetworkProfile(
+      enabled: enabled ?? this.enabled,
+      preset: preset ?? this.preset,
+      photos: photos ?? this.photos,
+      videos: videos ?? this.videos,
+      files: files ?? this.files,
+      audio: audio ?? this.audio,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'preset': preset,
+        'photos': photos.toJson(),
+        'videos': videos.toJson(),
+        'files': files.toJson(),
+        'audio': audio.toJson(),
+      };
+
+  factory AutoDownloadNetworkProfile.fromJson(
+    Map<String, dynamic> json, {
+    required bool fallbackPhotos,
+    required bool fallbackVideos,
+    required bool fallbackFiles,
+    required bool fallbackAudio,
+    required bool isWifi,
+  }) {
+    final pMap = json['photos'];
+    final vMap = json['videos'];
+    final fMap = json['files'];
+    final aMap = json['audio'];
+    return AutoDownloadNetworkProfile(
+      enabled: json['enabled'] as bool? ??
+          (fallbackPhotos || fallbackVideos || fallbackFiles || fallbackAudio),
+      preset: (json['preset'] as String?) ?? 'custom',
+      photos: pMap is Map
+          ? AutoDownloadRule.fromJson(
+              Map<String, dynamic>.from(pMap),
+              fallbackEnabled: fallbackPhotos,
+              fallbackMaxMb: 10,
+            )
+          : AutoDownloadRule(enabled: fallbackPhotos, maxSizeMb: 10),
+      videos: vMap is Map
+          ? AutoDownloadRule.fromJson(
+              Map<String, dynamic>.from(vMap),
+              fallbackEnabled: fallbackVideos,
+              fallbackMaxMb: isWifi ? 15 : 5,
+            )
+          : AutoDownloadRule(
+              enabled: fallbackVideos,
+              maxSizeMb: isWifi ? 15 : 5,
+            ),
+      files: fMap is Map
+          ? AutoDownloadRule.fromJson(
+              Map<String, dynamic>.from(fMap),
+              fallbackEnabled: fallbackFiles,
+              fallbackMaxMb: 3,
+            )
+          : AutoDownloadRule(enabled: fallbackFiles, maxSizeMb: 3),
+      audio: aMap is Map
+          ? AutoDownloadRule.fromJson(
+              Map<String, dynamic>.from(aMap),
+              fallbackEnabled: fallbackAudio,
+              fallbackMaxMb: 10,
+            )
+          : AutoDownloadRule(enabled: fallbackAudio, maxSizeMb: 10),
+    );
+  }
+}
+
+/// Модель локальных настроек хранилища, автозагрузки и экономии данных (per-device).
 class StorageSettings {
-  // Auto-download settings for Wi-Fi
+  // Legacy boolean mirrors for full backward compatibility
   final bool autoDownloadPhotosOnWifi;
   final bool autoDownloadVideosOnWifi;
   final bool autoDownloadFilesOnWifi;
   final bool autoDownloadAudioOnWifi;
 
-  // Auto-download settings for Cellular
   final bool autoDownloadPhotosOnCellular;
   final bool autoDownloadVideosOnCellular;
   final bool autoDownloadFilesOnCellular;
   final bool autoDownloadAudioOnCellular;
 
-  // Auto-download settings for Roaming
   final bool autoDownloadPhotosOnRoaming;
   final bool autoDownloadVideosOnRoaming;
   final bool autoDownloadFilesOnRoaming;
   final bool autoDownloadAudioOnRoaming;
+
+  // Granular per-network profiles (presets, chat types, MB caps)
+  final AutoDownloadNetworkProfile wifiProfile;
+  final AutoDownloadNetworkProfile cellularProfile;
+  final AutoDownloadNetworkProfile roamingProfile;
+
+  // Download path for saving files
+  final String? downloadPath;
+
+  // Media compression, playback, gallery & call data saving (device-local)
+  final bool compressImages;
+  final int imageCompressionQuality; // 60 | 75 | 85 | 95 (default 80)
+  final bool streamVideos;
+  final bool autoplayGifs;
+  final bool autoplayVideos;
+  final bool saveToGalleryPrivate;
+  final bool saveToGalleryGroups;
+  final bool saveToGalleryChannels;
+
+  /// 'never' | 'cellular' | 'always'
+  final String callsUseLessData;
+
+  // Per-chat-type cache auto-remove TTLs ('1day' | '3days' | '1week' | '1month' | 'forever')
+  final String keepPrivateChats;
+  final String keepGroups;
+  final String keepChannels;
+
+  /// Per-chat override map: chatId -> period ('forever' protects from auto-cleanup)
+  final Map<String, String> keepExceptions;
+
+  /// Max local cache size in bytes (`0` = unlimited)
+  final int maxCacheSizeBytes;
 
   StorageSettings({
     required this.autoDownloadPhotosOnWifi,
@@ -733,11 +1110,51 @@ class StorageSettings {
     required this.autoDownloadVideosOnRoaming,
     required this.autoDownloadFilesOnRoaming,
     required this.autoDownloadAudioOnRoaming,
+    AutoDownloadNetworkProfile? wifiProfile,
+    AutoDownloadNetworkProfile? cellularProfile,
+    AutoDownloadNetworkProfile? roamingProfile,
     this.downloadPath,
-  });
-
-  // Download path for saving files
-  final String? downloadPath;
+    this.compressImages = true,
+    this.imageCompressionQuality = 80,
+    this.streamVideos = true,
+    this.autoplayGifs = true,
+    this.autoplayVideos = true,
+    this.saveToGalleryPrivate = false,
+    this.saveToGalleryGroups = false,
+    this.saveToGalleryChannels = false,
+    this.callsUseLessData = 'never',
+    this.keepPrivateChats = 'forever',
+    this.keepGroups = '1month',
+    this.keepChannels = '1week',
+    Map<String, String>? keepExceptions,
+    this.maxCacheSizeBytes = 0,
+  })  : wifiProfile = wifiProfile ??
+            AutoDownloadNetworkProfile.fromLegacyBooleans(
+              photos: autoDownloadPhotosOnWifi,
+              videos: autoDownloadVideosOnWifi,
+              files: autoDownloadFilesOnWifi,
+              audio: autoDownloadAudioOnWifi,
+              isWifi: true,
+            ),
+        cellularProfile = cellularProfile ??
+            AutoDownloadNetworkProfile.fromLegacyBooleans(
+              photos: autoDownloadPhotosOnCellular,
+              videos: autoDownloadVideosOnCellular,
+              files: autoDownloadFilesOnCellular,
+              audio: autoDownloadAudioOnCellular,
+              isWifi: false,
+            ),
+        roamingProfile = roamingProfile ??
+            AutoDownloadNetworkProfile.fromLegacyBooleans(
+              photos: autoDownloadPhotosOnRoaming,
+              videos: autoDownloadVideosOnRoaming,
+              files: autoDownloadFilesOnRoaming,
+              audio: autoDownloadAudioOnRoaming,
+              isWifi: false,
+            ),
+        keepExceptions = Map<String, String>.unmodifiable(
+          keepExceptions ?? const <String, String>{},
+        );
 
   factory StorageSettings.defaults() {
     return StorageSettings(
@@ -754,150 +1171,486 @@ class StorageSettings {
       autoDownloadFilesOnRoaming: false,
       autoDownloadAudioOnRoaming: false,
     );
-    }
-  
-    Map<String, dynamic> toJson() {
-      return {
-        'autoDownloadPhotosOnWifi': autoDownloadPhotosOnWifi,
-        'autoDownloadVideosOnWifi': autoDownloadVideosOnWifi,
-        'autoDownloadFilesOnWifi': autoDownloadFilesOnWifi,
-        'autoDownloadAudioOnWifi': autoDownloadAudioOnWifi,
-        'autoDownloadPhotosOnCellular': autoDownloadPhotosOnCellular,
-        'autoDownloadVideosOnCellular': autoDownloadVideosOnCellular,
-        'autoDownloadFilesOnCellular': autoDownloadFilesOnCellular,
-        'autoDownloadAudioOnCellular': autoDownloadAudioOnCellular,
-        'autoDownloadPhotosOnRoaming': autoDownloadPhotosOnRoaming,
-        'autoDownloadVideosOnRoaming': autoDownloadVideosOnRoaming,
-        'autoDownloadFilesOnRoaming': autoDownloadFilesOnRoaming,
-        'autoDownloadAudioOnRoaming': autoDownloadAudioOnRoaming,
-        'downloadPath': downloadPath,
-      };
-    }
-  
-    factory StorageSettings.fromJson(Map<String, dynamic> json) {
-      return StorageSettings(
-        autoDownloadPhotosOnWifi: json['autoDownloadPhotosOnWifi'] ?? false,
-        autoDownloadVideosOnWifi: json['autoDownloadVideosOnWifi'] ?? false,
-        autoDownloadFilesOnWifi: json['autoDownloadFilesOnWifi'] ?? false,
-        autoDownloadAudioOnWifi: json['autoDownloadAudioOnWifi'] ?? false,
-        autoDownloadPhotosOnCellular: json['autoDownloadPhotosOnCellular'] ?? false,
-        autoDownloadVideosOnCellular: json['autoDownloadVideosOnCellular'] ?? false,
-        autoDownloadFilesOnCellular: json['autoDownloadFilesOnCellular'] ?? false,
-        autoDownloadAudioOnCellular: json['autoDownloadAudioOnCellular'] ?? false,
-        autoDownloadPhotosOnRoaming: json['autoDownloadPhotosOnRoaming'] ?? false,
-        autoDownloadVideosOnRoaming: json['autoDownloadVideosOnRoaming'] ?? false,
-        autoDownloadFilesOnRoaming: json['autoDownloadFilesOnRoaming'] ?? false,
-        autoDownloadAudioOnRoaming: json['autoDownloadAudioOnRoaming'] ?? false,
-        downloadPath: json['downloadPath'],
-      );
-    }
-  
-    StorageSettings copyWith({
-      bool? autoDownloadPhotosOnWifi,
-      bool? autoDownloadVideosOnWifi,
-      bool? autoDownloadFilesOnWifi,
-      bool? autoDownloadAudioOnWifi,
-      bool? autoDownloadPhotosOnCellular,
-      bool? autoDownloadVideosOnCellular,
-      bool? autoDownloadFilesOnCellular,
-      bool? autoDownloadAudioOnCellular,
-      bool? autoDownloadPhotosOnRoaming,
-      bool? autoDownloadVideosOnRoaming,
-      bool? autoDownloadFilesOnRoaming,
-      bool? autoDownloadAudioOnRoaming,
-      String? downloadPath,
-    }) {
-      return StorageSettings(
-        autoDownloadPhotosOnWifi: autoDownloadPhotosOnWifi ?? this.autoDownloadPhotosOnWifi,
-        autoDownloadVideosOnWifi: autoDownloadVideosOnWifi ?? this.autoDownloadVideosOnWifi,
-        autoDownloadFilesOnWifi: autoDownloadFilesOnWifi ?? this.autoDownloadFilesOnWifi,
-        autoDownloadAudioOnWifi: autoDownloadAudioOnWifi ?? this.autoDownloadAudioOnWifi,
-        autoDownloadPhotosOnCellular: autoDownloadPhotosOnCellular ?? this.autoDownloadPhotosOnCellular,
-        autoDownloadVideosOnCellular: autoDownloadVideosOnCellular ?? this.autoDownloadVideosOnCellular,
-        autoDownloadFilesOnCellular: autoDownloadFilesOnCellular ?? this.autoDownloadFilesOnCellular,
-        autoDownloadAudioOnCellular: autoDownloadAudioOnCellular ?? this.autoDownloadAudioOnCellular,
-        autoDownloadPhotosOnRoaming: autoDownloadPhotosOnRoaming ?? this.autoDownloadPhotosOnRoaming,
-        autoDownloadVideosOnRoaming: autoDownloadVideosOnRoaming ?? this.autoDownloadVideosOnRoaming,
-        autoDownloadFilesOnRoaming: autoDownloadFilesOnRoaming ?? this.autoDownloadFilesOnRoaming,
-        autoDownloadAudioOnRoaming: autoDownloadAudioOnRoaming ?? this.autoDownloadAudioOnRoaming,
-        downloadPath: downloadPath ?? this.downloadPath,
-      );
+  }
+
+  /// Helper returning the active profile for 'wifi' / 'cellular' / 'roaming'.
+  AutoDownloadNetworkProfile profileForNetwork(String networkKey) {
+    switch (networkKey) {
+      case 'cellular':
+        return cellularProfile;
+      case 'roaming':
+        return roamingProfile;
+      case 'wifi':
+      default:
+        return wifiProfile;
     }
   }
 
+  Set<String> get protectedChatIds => {
+        for (final entry in keepExceptions.entries)
+          if (entry.value == 'forever') entry.key,
+      };
+
+  Map<String, dynamic> toJson() {
+    return {
+      'autoDownloadPhotosOnWifi': autoDownloadPhotosOnWifi,
+      'autoDownloadVideosOnWifi': autoDownloadVideosOnWifi,
+      'autoDownloadFilesOnWifi': autoDownloadFilesOnWifi,
+      'autoDownloadAudioOnWifi': autoDownloadAudioOnWifi,
+      'autoDownloadPhotosOnCellular': autoDownloadPhotosOnCellular,
+      'autoDownloadVideosOnCellular': autoDownloadVideosOnCellular,
+      'autoDownloadFilesOnCellular': autoDownloadFilesOnCellular,
+      'autoDownloadAudioOnCellular': autoDownloadAudioOnCellular,
+      'autoDownloadPhotosOnRoaming': autoDownloadPhotosOnRoaming,
+      'autoDownloadVideosOnRoaming': autoDownloadVideosOnRoaming,
+      'autoDownloadFilesOnRoaming': autoDownloadFilesOnRoaming,
+      'autoDownloadAudioOnRoaming': autoDownloadAudioOnRoaming,
+      'wifiProfile': wifiProfile.toJson(),
+      'cellularProfile': cellularProfile.toJson(),
+      'roamingProfile': roamingProfile.toJson(),
+      'downloadPath': downloadPath,
+      'compressImages': compressImages,
+      'imageCompressionQuality': imageCompressionQuality,
+      'streamVideos': streamVideos,
+      'autoplayGifs': autoplayGifs,
+      'autoplayVideos': autoplayVideos,
+      'saveToGalleryPrivate': saveToGalleryPrivate,
+      'saveToGalleryGroups': saveToGalleryGroups,
+      'saveToGalleryChannels': saveToGalleryChannels,
+      'callsUseLessData': callsUseLessData,
+      'keepPrivateChats': keepPrivateChats,
+      'keepGroups': keepGroups,
+      'keepChannels': keepChannels,
+      'keepExceptions': keepExceptions,
+      'maxCacheSizeBytes': maxCacheSizeBytes,
+    };
+  }
+
+  factory StorageSettings.fromJson(Map<String, dynamic> json) {
+    final pWifi = json['autoDownloadPhotosOnWifi'] as bool? ?? false;
+    final vWifi = json['autoDownloadVideosOnWifi'] as bool? ?? false;
+    final fWifi = json['autoDownloadFilesOnWifi'] as bool? ?? false;
+    final aWifi = json['autoDownloadAudioOnWifi'] as bool? ?? false;
+
+    final pCell = json['autoDownloadPhotosOnCellular'] as bool? ?? false;
+    final vCell = json['autoDownloadVideosOnCellular'] as bool? ?? false;
+    final fCell = json['autoDownloadFilesOnCellular'] as bool? ?? false;
+    final aCell = json['autoDownloadAudioOnCellular'] as bool? ?? false;
+
+    final pRoam = json['autoDownloadPhotosOnRoaming'] as bool? ?? false;
+    final vRoam = json['autoDownloadVideosOnRoaming'] as bool? ?? false;
+    final fRoam = json['autoDownloadFilesOnRoaming'] as bool? ?? false;
+    final aRoam = json['autoDownloadAudioOnRoaming'] as bool? ?? false;
+
+    final rawWifi = json['wifiProfile'];
+    final rawCell = json['cellularProfile'];
+    final rawRoam = json['roamingProfile'];
+
+    final rawEx = json['keepExceptions'];
+    final parsedExceptions = <String, String>{};
+    if (rawEx is Map) {
+      rawEx.forEach((k, v) {
+        final key = k.toString();
+        final val = v?.toString() ?? 'forever';
+        if (key.isNotEmpty) parsedExceptions[key] = val;
+      });
+    }
+
+    return StorageSettings(
+      autoDownloadPhotosOnWifi: pWifi,
+      autoDownloadVideosOnWifi: vWifi,
+      autoDownloadFilesOnWifi: fWifi,
+      autoDownloadAudioOnWifi: aWifi,
+      autoDownloadPhotosOnCellular: pCell,
+      autoDownloadVideosOnCellular: vCell,
+      autoDownloadFilesOnCellular: fCell,
+      autoDownloadAudioOnCellular: aCell,
+      autoDownloadPhotosOnRoaming: pRoam,
+      autoDownloadVideosOnRoaming: vRoam,
+      autoDownloadFilesOnRoaming: fRoam,
+      autoDownloadAudioOnRoaming: aRoam,
+      wifiProfile: rawWifi is Map
+          ? AutoDownloadNetworkProfile.fromJson(
+              Map<String, dynamic>.from(rawWifi),
+              fallbackPhotos: pWifi,
+              fallbackVideos: vWifi,
+              fallbackFiles: fWifi,
+              fallbackAudio: aWifi,
+              isWifi: true,
+            )
+          : null,
+      cellularProfile: rawCell is Map
+          ? AutoDownloadNetworkProfile.fromJson(
+              Map<String, dynamic>.from(rawCell),
+              fallbackPhotos: pCell,
+              fallbackVideos: vCell,
+              fallbackFiles: fCell,
+              fallbackAudio: aCell,
+              isWifi: false,
+            )
+          : null,
+      roamingProfile: rawRoam is Map
+          ? AutoDownloadNetworkProfile.fromJson(
+              Map<String, dynamic>.from(rawRoam),
+              fallbackPhotos: pRoam,
+              fallbackVideos: vRoam,
+              fallbackFiles: fRoam,
+              fallbackAudio: aRoam,
+              isWifi: false,
+            )
+          : null,
+      downloadPath: json['downloadPath'] as String?,
+      compressImages: json['compressImages'] as bool? ?? true,
+      imageCompressionQuality:
+          ((json['imageCompressionQuality'] as num?)?.toInt() ?? 80)
+              .clamp(20, 100),
+      streamVideos: json['streamVideos'] as bool? ?? true,
+      autoplayGifs: json['autoplayGifs'] as bool? ?? true,
+      autoplayVideos: json['autoplayVideos'] as bool? ?? true,
+      saveToGalleryPrivate: json['saveToGalleryPrivate'] as bool? ?? false,
+      saveToGalleryGroups: json['saveToGalleryGroups'] as bool? ?? false,
+      saveToGalleryChannels: json['saveToGalleryChannels'] as bool? ?? false,
+      callsUseLessData: (json['callsUseLessData'] as String?) ?? 'never',
+      keepPrivateChats: (json['keepPrivateChats'] as String?) ?? 'forever',
+      keepGroups: (json['keepGroups'] as String?) ?? '1month',
+      keepChannels: (json['keepChannels'] as String?) ?? '1week',
+      keepExceptions: parsedExceptions,
+      maxCacheSizeBytes: (json['maxCacheSizeBytes'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  StorageSettings copyWith({
+    bool? autoDownloadPhotosOnWifi,
+    bool? autoDownloadVideosOnWifi,
+    bool? autoDownloadFilesOnWifi,
+    bool? autoDownloadAudioOnWifi,
+    bool? autoDownloadPhotosOnCellular,
+    bool? autoDownloadVideosOnCellular,
+    bool? autoDownloadFilesOnCellular,
+    bool? autoDownloadAudioOnCellular,
+    bool? autoDownloadPhotosOnRoaming,
+    bool? autoDownloadVideosOnRoaming,
+    bool? autoDownloadFilesOnRoaming,
+    bool? autoDownloadAudioOnRoaming,
+    AutoDownloadNetworkProfile? wifiProfile,
+    AutoDownloadNetworkProfile? cellularProfile,
+    AutoDownloadNetworkProfile? roamingProfile,
+    String? downloadPath,
+    bool clearDownloadPath = false,
+    bool? compressImages,
+    int? imageCompressionQuality,
+    bool? streamVideos,
+    bool? autoplayGifs,
+    bool? autoplayVideos,
+    bool? saveToGalleryPrivate,
+    bool? saveToGalleryGroups,
+    bool? saveToGalleryChannels,
+    String? callsUseLessData,
+    String? keepPrivateChats,
+    String? keepGroups,
+    String? keepChannels,
+    Map<String, String>? keepExceptions,
+    int? maxCacheSizeBytes,
+  }) {
+    final nextWifiProfile = wifiProfile ??
+        this.wifiProfile.copyWith(
+              enabled: (autoDownloadPhotosOnWifi != null ||
+                      autoDownloadVideosOnWifi != null ||
+                      autoDownloadFilesOnWifi != null ||
+                      autoDownloadAudioOnWifi != null)
+                  ? ((autoDownloadPhotosOnWifi ?? this.autoDownloadPhotosOnWifi) ||
+                      (autoDownloadVideosOnWifi ?? this.autoDownloadVideosOnWifi) ||
+                      (autoDownloadFilesOnWifi ?? this.autoDownloadFilesOnWifi) ||
+                      (autoDownloadAudioOnWifi ?? this.autoDownloadAudioOnWifi))
+                  : null,
+              photos: autoDownloadPhotosOnWifi != null
+                  ? this.wifiProfile.photos.copyWith(enabled: autoDownloadPhotosOnWifi)
+                  : null,
+              videos: autoDownloadVideosOnWifi != null
+                  ? this.wifiProfile.videos.copyWith(enabled: autoDownloadVideosOnWifi)
+                  : null,
+              files: autoDownloadFilesOnWifi != null
+                  ? this.wifiProfile.files.copyWith(enabled: autoDownloadFilesOnWifi)
+                  : null,
+              audio: autoDownloadAudioOnWifi != null
+                  ? this.wifiProfile.audio.copyWith(enabled: autoDownloadAudioOnWifi)
+                  : null,
+            );
+    final nextCellularProfile = cellularProfile ??
+        this.cellularProfile.copyWith(
+              enabled: (autoDownloadPhotosOnCellular != null ||
+                      autoDownloadVideosOnCellular != null ||
+                      autoDownloadFilesOnCellular != null ||
+                      autoDownloadAudioOnCellular != null)
+                  ? ((autoDownloadPhotosOnCellular ?? this.autoDownloadPhotosOnCellular) ||
+                      (autoDownloadVideosOnCellular ?? this.autoDownloadVideosOnCellular) ||
+                      (autoDownloadFilesOnCellular ?? this.autoDownloadFilesOnCellular) ||
+                      (autoDownloadAudioOnCellular ?? this.autoDownloadAudioOnCellular))
+                  : null,
+              photos: autoDownloadPhotosOnCellular != null
+                  ? this.cellularProfile.photos.copyWith(enabled: autoDownloadPhotosOnCellular)
+                  : null,
+              videos: autoDownloadVideosOnCellular != null
+                  ? this.cellularProfile.videos.copyWith(enabled: autoDownloadVideosOnCellular)
+                  : null,
+              files: autoDownloadFilesOnCellular != null
+                  ? this.cellularProfile.files.copyWith(enabled: autoDownloadFilesOnCellular)
+                  : null,
+              audio: autoDownloadAudioOnCellular != null
+                  ? this.cellularProfile.audio.copyWith(enabled: autoDownloadAudioOnCellular)
+                  : null,
+            );
+    final nextRoamingProfile = roamingProfile ??
+        this.roamingProfile.copyWith(
+              enabled: (autoDownloadPhotosOnRoaming != null ||
+                      autoDownloadVideosOnRoaming != null ||
+                      autoDownloadFilesOnRoaming != null ||
+                      autoDownloadAudioOnRoaming != null)
+                  ? ((autoDownloadPhotosOnRoaming ?? this.autoDownloadPhotosOnRoaming) ||
+                      (autoDownloadVideosOnRoaming ?? this.autoDownloadVideosOnRoaming) ||
+                      (autoDownloadFilesOnRoaming ?? this.autoDownloadFilesOnRoaming) ||
+                      (autoDownloadAudioOnRoaming ?? this.autoDownloadAudioOnRoaming))
+                  : null,
+              photos: autoDownloadPhotosOnRoaming != null
+                  ? this.roamingProfile.photos.copyWith(enabled: autoDownloadPhotosOnRoaming)
+                  : null,
+              videos: autoDownloadVideosOnRoaming != null
+                  ? this.roamingProfile.videos.copyWith(enabled: autoDownloadVideosOnRoaming)
+                  : null,
+              files: autoDownloadFilesOnRoaming != null
+                  ? this.roamingProfile.files.copyWith(enabled: autoDownloadFilesOnRoaming)
+                  : null,
+              audio: autoDownloadAudioOnRoaming != null
+                  ? this.roamingProfile.audio.copyWith(enabled: autoDownloadAudioOnRoaming)
+                  : null,
+            );
+
+    return StorageSettings(
+      autoDownloadPhotosOnWifi:
+          autoDownloadPhotosOnWifi ?? (nextWifiProfile.enabled && nextWifiProfile.photos.enabled),
+      autoDownloadVideosOnWifi:
+          autoDownloadVideosOnWifi ?? (nextWifiProfile.enabled && nextWifiProfile.videos.enabled),
+      autoDownloadFilesOnWifi:
+          autoDownloadFilesOnWifi ?? (nextWifiProfile.enabled && nextWifiProfile.files.enabled),
+      autoDownloadAudioOnWifi:
+          autoDownloadAudioOnWifi ?? (nextWifiProfile.enabled && nextWifiProfile.audio.enabled),
+      autoDownloadPhotosOnCellular:
+          autoDownloadPhotosOnCellular ?? (nextCellularProfile.enabled && nextCellularProfile.photos.enabled),
+      autoDownloadVideosOnCellular:
+          autoDownloadVideosOnCellular ?? (nextCellularProfile.enabled && nextCellularProfile.videos.enabled),
+      autoDownloadFilesOnCellular:
+          autoDownloadFilesOnCellular ?? (nextCellularProfile.enabled && nextCellularProfile.files.enabled),
+      autoDownloadAudioOnCellular:
+          autoDownloadAudioOnCellular ?? (nextCellularProfile.enabled && nextCellularProfile.audio.enabled),
+      autoDownloadPhotosOnRoaming:
+          autoDownloadPhotosOnRoaming ?? (nextRoamingProfile.enabled && nextRoamingProfile.photos.enabled),
+      autoDownloadVideosOnRoaming:
+          autoDownloadVideosOnRoaming ?? (nextRoamingProfile.enabled && nextRoamingProfile.videos.enabled),
+      autoDownloadFilesOnRoaming:
+          autoDownloadFilesOnRoaming ?? (nextRoamingProfile.enabled && nextRoamingProfile.files.enabled),
+      autoDownloadAudioOnRoaming:
+          autoDownloadAudioOnRoaming ?? (nextRoamingProfile.enabled && nextRoamingProfile.audio.enabled),
+      wifiProfile: nextWifiProfile,
+      cellularProfile: nextCellularProfile,
+      roamingProfile: nextRoamingProfile,
+      downloadPath: clearDownloadPath ? null : (downloadPath ?? this.downloadPath),
+      compressImages: compressImages ?? this.compressImages,
+      imageCompressionQuality:
+          (imageCompressionQuality ?? this.imageCompressionQuality)
+              .clamp(20, 100),
+      streamVideos: streamVideos ?? this.streamVideos,
+      autoplayGifs: autoplayGifs ?? this.autoplayGifs,
+      autoplayVideos: autoplayVideos ?? this.autoplayVideos,
+      saveToGalleryPrivate: saveToGalleryPrivate ?? this.saveToGalleryPrivate,
+      saveToGalleryGroups: saveToGalleryGroups ?? this.saveToGalleryGroups,
+      saveToGalleryChannels:
+          saveToGalleryChannels ?? this.saveToGalleryChannels,
+      callsUseLessData: callsUseLessData ?? this.callsUseLessData,
+      keepPrivateChats: keepPrivateChats ?? this.keepPrivateChats,
+      keepGroups: keepGroups ?? this.keepGroups,
+      keepChannels: keepChannels ?? this.keepChannels,
+      keepExceptions: keepExceptions ?? this.keepExceptions,
+      maxCacheSizeBytes: maxCacheSizeBytes ?? this.maxCacheSizeBytes,
+    );
+  }
+}
+
+/// Режим активации энергосбережения.
+enum PowerSavingMode {
+  /// Энергосбережение полностью выключено.
+  off,
+
+  /// Включается автоматически при разряде батареи до [PowerSavingSettings.batteryThreshold]%.
+  auto,
+
+  /// Энергосбережение всегда активно.
+  always,
+}
+
 /// Модель настроек энергосбережения
 class PowerSavingSettings {
-  final bool powerSavingEnabled;
+  static const List<int> supportedThresholds = [10, 20, 30, 50];
+
+  final PowerSavingMode mode;
   final int batteryThreshold;
-  final bool reduceBackgroundActivity;
+  final bool disableBlur;
+  final bool disableAnimations;
+  final bool disableAutoplayMedia;
   final bool lowerScreenBrightness;
-  final bool limitFrameRate;
   final bool disableVibrations;
-  final bool disableLocationServices;
+
+  /// Backward-compatible getters for existing callers & legacy tests.
+  bool get powerSavingEnabled => mode != PowerSavingMode.off;
+  bool get reduceBackgroundActivity => disableAutoplayMedia;
+  bool get limitFrameRate => disableBlur && disableAnimations;
+  bool get disableLocationServices => false;
 
   PowerSavingSettings({
-    required this.powerSavingEnabled,
-    required this.batteryThreshold,
-    required this.reduceBackgroundActivity,
-    required this.lowerScreenBrightness,
-    required this.limitFrameRate,
-    required this.disableVibrations,
-    required this.disableLocationServices,
-  });
+    PowerSavingMode? mode,
+    bool? powerSavingEnabled,
+    this.batteryThreshold = 20,
+    bool? disableBlur,
+    bool? disableAnimations,
+    bool? disableAutoplayMedia,
+    bool? reduceBackgroundActivity,
+    this.lowerScreenBrightness = false,
+    bool? limitFrameRate,
+    this.disableVibrations = true,
+    bool? disableLocationServices,
+  })  : mode = mode ??
+            (powerSavingEnabled == true
+                ? PowerSavingMode.always
+                : PowerSavingMode.off),
+        disableBlur = disableBlur ?? limitFrameRate ?? true,
+        disableAnimations = disableAnimations ?? limitFrameRate ?? true,
+        disableAutoplayMedia =
+            disableAutoplayMedia ?? reduceBackgroundActivity ?? true;
 
   factory PowerSavingSettings.defaults() {
     return PowerSavingSettings(
-      powerSavingEnabled: false,
+      mode: PowerSavingMode.off,
       batteryThreshold: 20,
-      reduceBackgroundActivity: false,
+      disableBlur: true,
+      disableAnimations: true,
+      disableAutoplayMedia: true,
       lowerScreenBrightness: false,
-      limitFrameRate: false,
-      disableVibrations: false,
-      disableLocationServices: false,
+      disableVibrations: true,
     );
+  }
+
+  /// Step index on the 6-step Telegram-style slider:
+  /// `0 = off`, `1 = 10%`, `2 = 20%`, `3 = 30%`, `4 = 50%`, `5 = always`.
+  int get sliderStepIndex {
+    switch (mode) {
+      case PowerSavingMode.off:
+        return 0;
+      case PowerSavingMode.always:
+        return supportedThresholds.length + 1;
+      case PowerSavingMode.auto:
+        final idx = supportedThresholds.indexOf(batteryThreshold);
+        if (idx >= 0) return idx + 1;
+        // Snap nearest threshold
+        for (int i = 0; i < supportedThresholds.length; i++) {
+          if (batteryThreshold <= supportedThresholds[i]) return i + 1;
+        }
+        return supportedThresholds.length;
+    }
   }
 
   Map<String, dynamic> toJson() {
     return {
+      'mode': mode.name,
       'powerSavingEnabled': powerSavingEnabled,
       'batteryThreshold': batteryThreshold,
-      'reduceBackgroundActivity': reduceBackgroundActivity,
+      'disableBlur': disableBlur,
+      'disableAnimations': disableAnimations,
+      'disableAutoplayMedia': disableAutoplayMedia,
+      'reduceBackgroundActivity': disableAutoplayMedia,
       'lowerScreenBrightness': lowerScreenBrightness,
       'limitFrameRate': limitFrameRate,
       'disableVibrations': disableVibrations,
-      'disableLocationServices': disableLocationServices,
+      'disableLocationServices': false,
     };
   }
 
   factory PowerSavingSettings.fromJson(Map<String, dynamic> json) {
+    final rawMode = json['mode']?.toString().trim().toLowerCase();
+    final PowerSavingMode parsedMode;
+    if (rawMode == 'auto') {
+      parsedMode = PowerSavingMode.auto;
+    } else if (rawMode == 'always') {
+      parsedMode = PowerSavingMode.always;
+    } else if (rawMode == 'off') {
+      parsedMode = PowerSavingMode.off;
+    } else {
+      parsedMode = json['powerSavingEnabled'] == true
+          ? PowerSavingMode.always
+          : PowerSavingMode.off;
+    }
+
+    final rawThreshold = (json['batteryThreshold'] as num?)?.toInt() ?? 20;
+    final int normalizedThreshold = supportedThresholds.contains(rawThreshold)
+        ? rawThreshold
+        : (rawThreshold <= 15
+            ? 10
+            : (rawThreshold <= 25
+                ? 20
+                : (rawThreshold <= 40 ? 30 : 50)));
+
     return PowerSavingSettings(
-      powerSavingEnabled: json['powerSavingEnabled'] ?? false,
-      batteryThreshold: json['batteryThreshold'] ?? 20,
-      reduceBackgroundActivity: json['reduceBackgroundActivity'] ?? false,
-      lowerScreenBrightness: json['lowerScreenBrightness'] ?? false,
-      limitFrameRate: json['limitFrameRate'] ?? false,
-      disableVibrations: json['disableVibrations'] ?? false,
-      disableLocationServices: json['disableLocationServices'] ?? false,
+      mode: parsedMode,
+      batteryThreshold: normalizedThreshold,
+      disableBlur: json['disableBlur'] is bool
+          ? json['disableBlur'] as bool
+          : (json['limitFrameRate'] is bool
+              ? json['limitFrameRate'] as bool
+              : true),
+      disableAnimations: json['disableAnimations'] is bool
+          ? json['disableAnimations'] as bool
+          : (json['limitFrameRate'] is bool
+              ? json['limitFrameRate'] as bool
+              : true),
+      disableAutoplayMedia: json['disableAutoplayMedia'] is bool
+          ? json['disableAutoplayMedia'] as bool
+          : (json['reduceBackgroundActivity'] is bool
+              ? json['reduceBackgroundActivity'] as bool
+              : true),
+      lowerScreenBrightness: json['lowerScreenBrightness'] == true,
+      disableVibrations: json['disableVibrations'] is bool
+          ? json['disableVibrations'] as bool
+          : true,
     );
   }
 
   PowerSavingSettings copyWith({
+    PowerSavingMode? mode,
     bool? powerSavingEnabled,
     int? batteryThreshold,
+    bool? disableBlur,
+    bool? disableAnimations,
+    bool? disableAutoplayMedia,
     bool? reduceBackgroundActivity,
     bool? lowerScreenBrightness,
     bool? limitFrameRate,
     bool? disableVibrations,
     bool? disableLocationServices,
   }) {
+    final resolvedMode = mode ??
+        (powerSavingEnabled != null
+            ? (powerSavingEnabled ? PowerSavingMode.always : PowerSavingMode.off)
+            : this.mode);
     return PowerSavingSettings(
-      powerSavingEnabled: powerSavingEnabled ?? this.powerSavingEnabled,
+      mode: resolvedMode,
       batteryThreshold: batteryThreshold ?? this.batteryThreshold,
-      reduceBackgroundActivity: reduceBackgroundActivity ?? this.reduceBackgroundActivity,
-      lowerScreenBrightness: lowerScreenBrightness ?? this.lowerScreenBrightness,
-      limitFrameRate: limitFrameRate ?? this.limitFrameRate,
+      disableBlur: disableBlur ?? limitFrameRate ?? this.disableBlur,
+      disableAnimations:
+          disableAnimations ?? limitFrameRate ?? this.disableAnimations,
+      disableAutoplayMedia: disableAutoplayMedia ??
+          reduceBackgroundActivity ??
+          this.disableAutoplayMedia,
+      lowerScreenBrightness:
+          lowerScreenBrightness ?? this.lowerScreenBrightness,
       disableVibrations: disableVibrations ?? this.disableVibrations,
-      disableLocationServices: disableLocationServices ?? this.disableLocationServices,
     );
   }
 }
@@ -988,7 +1741,7 @@ class GlobalNotificationSettings {
   // Режим «Не беспокоить» (тихие часы)
   final bool dndEnabled;
   final int dndStartMinute; // минуты от 00:00 (по умолчанию 23:00 = 1380)
-  final int dndEndMinute; // минуты от 00:00 (по умолчанию 08:00 = 480)
+  final int dndEndMinute; // минуты от 00:00 (по умолчанию 07:00 = 420)
   final int dndTimezoneOffsetMinutes;
 
   GlobalNotificationSettings({
@@ -1017,7 +1770,7 @@ class GlobalNotificationSettings {
     this.reactionsNotifications = true,
     this.badgeEnabled = true,
     this.badgeMode = BadgeMode.messages,
-    this.popupEnabled = true,
+    this.popupEnabled = false,
     this.contentPreview = true,
     this.includeMutedChats = false,
     this.accountNotifications = true,
@@ -1027,7 +1780,7 @@ class GlobalNotificationSettings {
     this.globalKeywords = const [],
     this.dndEnabled = false,
     this.dndStartMinute = 1380,
-    this.dndEndMinute = 480,
+    this.dndEndMinute = 420,
     this.dndTimezoneOffsetMinutes = 0,
   });
 
@@ -1155,7 +1908,7 @@ class GlobalNotificationSettings {
       reactionsNotifications: json['reactionsNotifications'] ?? json['reactions_notifications'] ?? true,
       badgeEnabled: json['badgeEnabled'] ?? json['badge_enabled'] ?? true,
       badgeMode: _parseBadgeMode(json['badgeMode'] ?? json['badge_mode']),
-      popupEnabled: json['popupEnabled'] ?? json['popup_enabled'] ?? true,
+      popupEnabled: json['popupEnabled'] ?? json['popup_enabled'] ?? false,
       contentPreview: json['contentPreview'] ?? json['content_preview'] ?? true,
       includeMutedChats: json['includeMutedChats'] ?? json['include_muted_chats'] ?? false,
       accountNotifications: json['accountNotifications'] ?? json['account_notifications'] ?? true,
@@ -1168,7 +1921,7 @@ class GlobalNotificationSettings {
           : const [],
       dndEnabled: json['dndEnabled'] ?? json['dnd_enabled'] ?? false,
       dndStartMinute: (json['dndStartMinute'] ?? json['dnd_start_minute'] ?? 1380) as int,
-      dndEndMinute: (json['dndEndMinute'] ?? json['dnd_end_minute'] ?? 480) as int,
+      dndEndMinute: (json['dndEndMinute'] ?? json['dnd_end_minute'] ?? 420) as int,
       dndTimezoneOffsetMinutes:
           (json['dndTimezoneOffsetMinutes'] ?? json['dnd_timezone_offset_minutes'] ?? 0) as int,
     );
@@ -1501,27 +2254,47 @@ enum PrivacyVisibility {
           orElse: () => PrivacyVisibility.contacts);
 }
 
+/// Счётчик исключений для одного правила приватности
+class PrivacyExceptionCount {
+  final int always;
+  final int never;
+
+  const PrivacyExceptionCount({this.always = 0, this.never = 0});
+
+  int get total => always + never;
+
+  factory PrivacyExceptionCount.fromJson(Map<String, dynamic> json) =>
+      PrivacyExceptionCount(
+        always: (json['always'] as num?)?.toInt() ?? 0,
+        never: (json['never'] as num?)?.toInt() ?? 0,
+      );
+}
+
 /// Расширенные настройки приватности
 class PrivacySettings {
   final PrivacyVisibility lastSeenVisibility;
   final PrivacyVisibility profilePhotoVisibility;
   final PrivacyVisibility phoneNumberVisibility;
+  final PrivacyVisibility phoneDiscovery; // everybody / contacts
   final PrivacyVisibility phoneCallPrivacy;
   final PrivacyVisibility callPrivacy;
   final PrivacyVisibility groupsChannelsPrivacy;
   final PrivacyVisibility bioVisibility;
   final PrivacyVisibility birthdayVisibility;
-  final PrivacyVisibility forwardedMessages; // everybody=show sender, nobody=anonymous
+  final PrivacyVisibility forwardedMessages; // everybody / contacts / nobody
   final PrivacyVisibility voiceMessagesPrivacy;
   final PrivacyVisibility messagesPrivacy; // everybody / contacts
+  final int defaultMessageAutoDeleteTime; // seconds: 0, 86400, 604800, 2592000
   final bool showOnlineStatus;
   final bool showReadReceipts;
+  final Map<String, PrivacyExceptionCount> exceptionCounts;
 
   const PrivacySettings({
-    this.lastSeenVisibility = PrivacyVisibility.contacts,
+    this.lastSeenVisibility = PrivacyVisibility.everybody,
     this.profilePhotoVisibility = PrivacyVisibility.everybody,
     this.phoneNumberVisibility = PrivacyVisibility.contacts,
-    this.phoneCallPrivacy = PrivacyVisibility.contacts,
+    this.phoneDiscovery = PrivacyVisibility.everybody,
+    this.phoneCallPrivacy = PrivacyVisibility.everybody,
     this.callPrivacy = PrivacyVisibility.everybody,
     this.groupsChannelsPrivacy = PrivacyVisibility.everybody,
     this.bioVisibility = PrivacyVisibility.everybody,
@@ -1529,14 +2302,17 @@ class PrivacySettings {
     this.forwardedMessages = PrivacyVisibility.everybody,
     this.voiceMessagesPrivacy = PrivacyVisibility.everybody,
     this.messagesPrivacy = PrivacyVisibility.everybody,
+    this.defaultMessageAutoDeleteTime = 0,
     this.showOnlineStatus = true,
     this.showReadReceipts = true,
+    this.exceptionCounts = const {},
   });
 
   PrivacySettings copyWith({
     PrivacyVisibility? lastSeenVisibility,
     PrivacyVisibility? profilePhotoVisibility,
     PrivacyVisibility? phoneNumberVisibility,
+    PrivacyVisibility? phoneDiscovery,
     PrivacyVisibility? phoneCallPrivacy,
     PrivacyVisibility? callPrivacy,
     PrivacyVisibility? groupsChannelsPrivacy,
@@ -1545,46 +2321,89 @@ class PrivacySettings {
     PrivacyVisibility? forwardedMessages,
     PrivacyVisibility? voiceMessagesPrivacy,
     PrivacyVisibility? messagesPrivacy,
+    int? defaultMessageAutoDeleteTime,
     bool? showOnlineStatus,
     bool? showReadReceipts,
+    Map<String, PrivacyExceptionCount>? exceptionCounts,
   }) =>
       PrivacySettings(
         lastSeenVisibility: lastSeenVisibility ?? this.lastSeenVisibility,
-        profilePhotoVisibility: profilePhotoVisibility ?? this.profilePhotoVisibility,
-        phoneNumberVisibility: phoneNumberVisibility ?? this.phoneNumberVisibility,
+        profilePhotoVisibility:
+            profilePhotoVisibility ?? this.profilePhotoVisibility,
+        phoneNumberVisibility:
+            phoneNumberVisibility ?? this.phoneNumberVisibility,
+        phoneDiscovery: phoneDiscovery ?? this.phoneDiscovery,
         phoneCallPrivacy: phoneCallPrivacy ?? this.phoneCallPrivacy,
         callPrivacy: callPrivacy ?? this.callPrivacy,
-        groupsChannelsPrivacy: groupsChannelsPrivacy ?? this.groupsChannelsPrivacy,
+        groupsChannelsPrivacy:
+            groupsChannelsPrivacy ?? this.groupsChannelsPrivacy,
         bioVisibility: bioVisibility ?? this.bioVisibility,
         birthdayVisibility: birthdayVisibility ?? this.birthdayVisibility,
         forwardedMessages: forwardedMessages ?? this.forwardedMessages,
-        voiceMessagesPrivacy: voiceMessagesPrivacy ?? this.voiceMessagesPrivacy,
+        voiceMessagesPrivacy:
+            voiceMessagesPrivacy ?? this.voiceMessagesPrivacy,
         messagesPrivacy: messagesPrivacy ?? this.messagesPrivacy,
+        defaultMessageAutoDeleteTime:
+            defaultMessageAutoDeleteTime ?? this.defaultMessageAutoDeleteTime,
         showOnlineStatus: showOnlineStatus ?? this.showOnlineStatus,
         showReadReceipts: showReadReceipts ?? this.showReadReceipts,
+        exceptionCounts: exceptionCounts ?? this.exceptionCounts,
       );
 
-  factory PrivacySettings.fromJson(Map<String, dynamic> json) => PrivacySettings(
-        lastSeenVisibility: PrivacyVisibility.fromJson(json['last_seen_visibility'] ?? 'contacts'),
-        profilePhotoVisibility: PrivacyVisibility.fromJson(json['profile_photo_visibility'] ?? 'everybody'),
-        phoneNumberVisibility: PrivacyVisibility.fromJson(json['phone_number_visibility'] ?? 'contacts'),
-        phoneCallPrivacy: PrivacyVisibility.fromJson(json['phone_call_privacy'] ?? 'contacts'),
-        callPrivacy: PrivacyVisibility.fromJson(json['call_privacy'] ?? 'everybody'),
-        groupsChannelsPrivacy: PrivacyVisibility.fromJson(json['groups_channels_privacy'] ?? 'everybody'),
-        bioVisibility: PrivacyVisibility.fromJson(json['bio_visibility'] ?? 'everybody'),
-        birthdayVisibility: PrivacyVisibility.fromJson(json['birthday_visibility'] ?? 'contacts'),
-        forwardedMessages: PrivacyVisibility.fromJson(json['forwarded_messages'] ?? 'everybody'),
-        voiceMessagesPrivacy: PrivacyVisibility.fromJson(json['voice_messages_privacy'] ?? 'everybody'),
-        messagesPrivacy: PrivacyVisibility.fromJson(json['messages_privacy'] ?? 'everybody'),
-        showOnlineStatus: json['show_online_status'] ?? true,
-        showReadReceipts: json['show_read_receipts'] ?? true,
-      );
+  static Map<String, PrivacyExceptionCount> _parseExceptionCounts(dynamic raw) {
+    if (raw is! Map) return const {};
+    final out = <String, PrivacyExceptionCount>{};
+    raw.forEach((key, value) {
+      if (value is Map) {
+        out[key.toString()] =
+            PrivacyExceptionCount.fromJson(Map<String, dynamic>.from(value));
+      }
+    });
+    return out;
+  }
+
+  factory PrivacySettings.fromJson(Map<String, dynamic> json) {
+    final callVis = PrivacyVisibility.fromJson(
+      (json['call_privacy'] ?? json['phone_call_privacy'] ?? 'everybody')
+          .toString(),
+    );
+    return PrivacySettings(
+      lastSeenVisibility: PrivacyVisibility.fromJson(
+          (json['last_seen_visibility'] ?? 'everybody').toString()),
+      profilePhotoVisibility: PrivacyVisibility.fromJson(
+          (json['profile_photo_visibility'] ?? 'everybody').toString()),
+      phoneNumberVisibility: PrivacyVisibility.fromJson(
+          (json['phone_number_visibility'] ?? 'contacts').toString()),
+      phoneDiscovery: PrivacyVisibility.fromJson(
+          (json['phone_discovery'] ?? 'everybody').toString()),
+      phoneCallPrivacy: callVis,
+      callPrivacy: callVis,
+      groupsChannelsPrivacy: PrivacyVisibility.fromJson(
+          (json['groups_channels_privacy'] ?? 'everybody').toString()),
+      bioVisibility: PrivacyVisibility.fromJson(
+          (json['bio_visibility'] ?? 'everybody').toString()),
+      birthdayVisibility: PrivacyVisibility.fromJson(
+          (json['birthday_visibility'] ?? 'contacts').toString()),
+      forwardedMessages: PrivacyVisibility.fromJson(
+          (json['forwarded_messages'] ?? 'everybody').toString()),
+      voiceMessagesPrivacy: PrivacyVisibility.fromJson(
+          (json['voice_messages_privacy'] ?? 'everybody').toString()),
+      messagesPrivacy: PrivacyVisibility.fromJson(
+          (json['messages_privacy'] ?? 'everybody').toString()),
+      defaultMessageAutoDeleteTime:
+          (json['default_message_auto_delete_time'] as num?)?.toInt() ?? 0,
+      showOnlineStatus: json['show_online_status'] ?? true,
+      showReadReceipts: json['show_read_receipts'] ?? true,
+      exceptionCounts: _parseExceptionCounts(json['exception_counts']),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'last_seen_visibility': lastSeenVisibility.toJson(),
         'profile_photo_visibility': profilePhotoVisibility.toJson(),
         'phone_number_visibility': phoneNumberVisibility.toJson(),
-        'phone_call_privacy': phoneCallPrivacy.toJson(),
+        'phone_discovery': phoneDiscovery.toJson(),
+        'phone_call_privacy': callPrivacy.toJson(),
         'call_privacy': callPrivacy.toJson(),
         'groups_channels_privacy': groupsChannelsPrivacy.toJson(),
         'bio_visibility': bioVisibility.toJson(),
@@ -1592,6 +2411,7 @@ class PrivacySettings {
         'forwarded_messages': forwardedMessages.toJson(),
         'voice_messages_privacy': voiceMessagesPrivacy.toJson(),
         'messages_privacy': messagesPrivacy.toJson(),
+        'default_message_auto_delete_time': defaultMessageAutoDeleteTime,
         'show_online_status': showOnlineStatus,
         'show_read_receipts': showReadReceipts,
       };
@@ -1634,19 +2454,26 @@ class PrivacyException {
 class TwoFactorAuthSettings {
   final bool enabled;
   final bool hasPassword;
+  final String passwordHint;
   final String recoveryEmail;
+  final int recoveryCodesRemaining;
 
   const TwoFactorAuthSettings({
     this.enabled = false,
     this.hasPassword = false,
+    this.passwordHint = '',
     this.recoveryEmail = '',
+    this.recoveryCodesRemaining = 0,
   });
 
   factory TwoFactorAuthSettings.fromJson(Map<String, dynamic> json) =>
       TwoFactorAuthSettings(
         enabled: json['enabled'] ?? false,
         hasPassword: json['has_password'] ?? false,
-        recoveryEmail: json['recovery_email'] ?? '',
+        passwordHint: (json['password_hint'] ?? '').toString(),
+        recoveryEmail: (json['recovery_email'] ?? '').toString(),
+        recoveryCodesRemaining:
+            (json['recovery_codes_remaining'] as num?)?.toInt() ?? 0,
       );
 }
 

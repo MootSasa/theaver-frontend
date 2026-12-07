@@ -228,17 +228,83 @@ class WebNotificationHelper {
     } catch (_) {}
   }
 
+  static String? _originalFaviconHref;
+  static int _lastFaviconBadge = -1;
+
   static void updateBadgeCount(int count) {
+    final normalized = count < 0 ? 0 : count;
     try {
-      web.document.title = count > 0 ? '($count) Theaver' : 'Theaver';
+      web.document.title = normalized > 0 ? '($normalized) Theaver' : 'Theaver';
     } catch (_) {}
     try {
       final nav = web.window.navigator as JSObject;
-      if (count > 0 && nav.hasProperty('setAppBadge'.toJS).toDart) {
-        nav.callMethod('setAppBadge'.toJS, count.toJS);
-      } else if (count <= 0 && nav.hasProperty('clearAppBadge'.toJS).toDart) {
+      if (normalized > 0 && nav.hasProperty('setAppBadge'.toJS).toDart) {
+        nav.callMethod('setAppBadge'.toJS, normalized.toJS);
+      } else if (normalized <= 0 && nav.hasProperty('clearAppBadge'.toJS).toDart) {
         nav.callMethod('clearAppBadge'.toJS);
       }
+    } catch (_) {}
+    _updateFaviconBadge(normalized);
+  }
+
+  static void _updateFaviconBadge(int count) {
+    if (_lastFaviconBadge == count) return;
+    _lastFaviconBadge = count;
+    try {
+      var link = web.document.querySelector('link[rel~="icon"]') as web.HTMLLinkElement?;
+      if (link == null) {
+        link = web.document.createElement('link') as web.HTMLLinkElement;
+        link.rel = 'icon';
+        web.document.head?.append(link);
+      }
+      _originalFaviconHref ??= link.href.isNotEmpty ? link.href : 'favicon.png';
+
+      if (count <= 0) {
+        link.href = _originalFaviconHref!;
+        return;
+      }
+
+      final baseSrc = _originalFaviconHref!;
+      final targetLink = link;
+      final img = web.HTMLImageElement();
+      img.crossOrigin = 'anonymous';
+      img.onload = ((web.Event _) {
+        if (_lastFaviconBadge != count) return;
+        try {
+          const size = 64;
+          final canvas = web.document.createElement('canvas') as web.HTMLCanvasElement;
+          canvas.width = size;
+          canvas.height = size;
+          final ctx = canvas.getContext('2d') as web.CanvasRenderingContext2D?;
+          if (ctx == null) return;
+          ctx.drawImage(img, 0, 0, size, size);
+
+          final label = count > 99 ? '99+' : '$count';
+          const double r = 19.0;
+          const double cx = size - r - 2.0;
+          const double cy = size - r - 2.0;
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, r + 2.0, 0, 6.2831853);
+          ctx.fillStyle = '#FFFFFF'.toJS;
+          ctx.fill();
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, 6.2831853);
+          ctx.fillStyle = '#EF4444'.toJS;
+          ctx.fill();
+
+          ctx.fillStyle = '#FFFFFF'.toJS;
+          final fontSize = label.length >= 3 ? 17 : (label.length == 2 ? 21 : 25);
+          ctx.font = '700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, cx, cy + 1.0);
+
+          targetLink.href = canvas.toDataURL('image/png');
+        } catch (_) {}
+      }).toJS;
+      img.src = baseSrc;
     } catch (_) {}
   }
 

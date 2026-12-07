@@ -216,9 +216,7 @@ class LiquidGlassAnimatedBottomNavBarShell extends StatelessWidget {
     final pillW = highlightWidth!;
     final pillH = highlightHeight!;
     // Centre of the pill at the fractional index, in local space.
-    final cellCenterX = layout.padding +
-        layout.pillOffset(highlightFrac!) +
-        layout.pillWidth / 2;
+    final cellCenterX = layout.padding + layout.pillCenterAt(highlightFrac!);
     // Bar's vertical center inside the local box.
     final cellCenterY = layout.height / 2;
     return Rect.fromCenter(

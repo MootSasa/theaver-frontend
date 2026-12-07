@@ -118,7 +118,7 @@ class PushServiceDetector {
 
     if (_isHuaweiDevice) {
       debugPrint(
-        'PushServiceDetector: Huawei/Honor device detected '
+        'PushServiceDetector: Huawei device detected '
         '($_deviceManufacturer $_deviceModel) → prioritizing HMS Core',
       );
 
@@ -184,7 +184,9 @@ class PushServiceDetector {
       _deviceModel = androidInfo.model;
       final m = (_deviceManufacturer ?? '').toLowerCase();
       final b = (androidInfo.brand).toLowerCase();
-      _isHuaweiDevice = m.contains('huawei') || b.contains('huawei') || b.contains('honor');
+      // Global Honor (MagicOS) devices ship full GMS as primary push; only strict
+      // Huawei devices prioritize HMS Core first (matches PushDetectorHandler.kt).
+      _isHuaweiDevice = m.contains('huawei') || b.contains('huawei');
     } catch (e) {
       debugPrint('PushServiceDetector: DeviceInfoPlugin error: $e');
       // Fallback через нативный MethodChannel

@@ -1,7 +1,9 @@
 import Flutter
 import UIKit
+import AudioToolbox
 import AVFoundation
 import MediaPlayer
+import Network
 import ObjectiveC
 import UserNotifications
 import WebKit
@@ -63,6 +65,9 @@ private final class WebViewPullToRefreshHandler: NSObject {
   private var remoteCommandsConfigured = false
   private var blockAllCookiesRuleList: WKContentRuleList?
   private var blockThirdPartyCookiesRuleList: WKContentRuleList?
+  private var cachedNetworkType: String = "wifi"
+  private var networkMonitorStarted = false
+  private var networkPathMonitor: AnyObject?
 
   override func application(
     _ application: UIApplication,
@@ -83,6 +88,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       setupWebViewSnapshotChannel(messenger: messenger)
       setupDisplayCutoutChannel(messenger: messenger)
       setupAppIconChannel(messenger: messenger)
+      setupDeviceSystemChannels(messenger: messenger)
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -97,6 +103,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     setupWebViewSnapshotChannel(messenger: messenger)
     setupDisplayCutoutChannel(messenger: messenger)
     setupAppIconChannel(messenger: messenger)
+    setupDeviceSystemChannels(messenger: messenger)
   }
 
   private func setupProximityAndMediaSession(messenger: FlutterBinaryMessenger) {
@@ -249,6 +256,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     static let baseUrlKey = "notif_base_url"
     static let storageUrlKey = "notif_storage_url"
     static let authTokenKey = "notif_auth_token"
+    static let accountTokensKey = "notif_account_tokens"
     static let userIdKey = "notif_user_id"
     static let deviceIdKey = "notif_device_id"
     static let localeKey = "notif_locale"
@@ -309,6 +317,17 @@ private final class WebViewPullToRefreshHandler: NSObject {
         return nil
       }
       return token
+    }
+
+    static func authToken(for targetUserId: String?) -> String? {
+      if let uid = targetUserId?.trimmingCharacters(in: .whitespacesAndNewlines),
+         !uid.isEmpty,
+         let map = defaults?.dictionary(forKey: accountTokensKey) as? [String: String],
+         let scoped = map[uid],
+         !scoped.isEmpty {
+        return scoped
+      }
+      return authToken()
     }
 
     static func deviceId() -> String? {
@@ -383,6 +402,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       case "configure":
         var localeChanged = false
         if let defaults = NativeNotifications.defaults, let args = args {
+          let clearSession = (args["clear_session"] as? Bool) ?? false
           let prevLocale = defaults.string(forKey: NativeNotifications.localeKey)
           let mapping: [(String, String)] = [
             ("base_url", NativeNotifications.baseUrlKey),
@@ -396,10 +416,23 @@ private final class WebViewPullToRefreshHandler: NSObject {
             guard args.keys.contains(argKey) else { continue }
             if let value = NativeNotifications.string(args[argKey]) {
               defaults.set(value, forKey: defaultsKey)
-            } else {
-              // Empty / null value (e.g. token on logout) => remove.
+            } else if clearSession || (argKey != "token" && argKey != "user_id") {
+              // Empty / null value: only wipe credentials on explicit logout (clear_session)
+              // so transient startup nulls never cause the NSE to redact incoming pushes.
               defaults.removeObject(forKey: defaultsKey)
             }
+          }
+          if clearSession {
+            defaults.removeObject(forKey: NativeNotifications.accountTokensKey)
+          } else if let rawTokens = args["account_tokens"] as? [String: Any] {
+            var cleanTokens: [String: String] = [:]
+            for (k, v) in rawTokens {
+              let uid = k.trimmingCharacters(in: .whitespacesAndNewlines)
+              if !uid.isEmpty, let tok = NativeNotifications.string(v) {
+                cleanTokens[uid] = tok
+              }
+            }
+            defaults.set(cleanTokens, forKey: NativeNotifications.accountTokensKey)
           }
           let newLocale = defaults.string(forKey: NativeNotifications.localeKey)
           localeChanged = newLocale != prevLocale
@@ -411,6 +444,15 @@ private final class WebViewPullToRefreshHandler: NSObject {
       case "setBadgeCount":
         let count = (args?["count"] as? NSNumber)?.intValue ?? 0
         AppDelegate.setAppBadgeCount(max(0, count))
+        result(nil)
+      case "playInAppSound":
+        let soundId = NativeNotifications.string(args?["sound"]) ?? ""
+        AppDelegate.playInAppNotificationSound(soundId)
+        result(nil)
+      case "setState":
+        if let repeatMins = (args?["repeat_notifications"] as? NSNumber)?.intValue, repeatMins <= 0 {
+          AppDelegate.cancelAllPendingRepeatNotifications()
+        }
         result(nil)
       case "onMessageDeleted":
         if let chatId = NativeNotifications.string(args?["chat_id"]) {
@@ -447,12 +489,66 @@ private final class WebViewPullToRefreshHandler: NSObject {
         result(nil)
       case "cancelAll":
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        AppDelegate.cancelAllPendingRepeatNotifications()
         AppDelegate.setAppBadgeCount(0)
         result(nil)
       default:
         // setState, showChatNotification, getInitialTap, ...: no-op on iOS
         // (pushes are rendered by the NotificationService extension).
         result(nil)
+      }
+    }
+  }
+
+  private static var cachedSystemSounds: [String: SystemSoundID] = [:]
+
+  /// Plays a bundled notification sound via AudioServicesPlaySystemSound so in-app
+  /// banners respect the iPhone hardware Silent/Ringer switch and never interrupt music.
+  private static func playInAppNotificationSound(_ rawSound: String) {
+    let key = rawSound.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if key == "none" { return }
+    let allowed: Set<String> = ["aurora", "bamboo", "chime", "crystal", "pulse", "ringtone_classic"]
+    let resource = allowed.contains(key) ? key : "crystal"
+    DispatchQueue.main.async {
+      if let existing = cachedSystemSounds[resource] {
+        AudioServicesPlaySystemSound(existing)
+        return
+      }
+      if let url = Bundle.main.url(forResource: resource, withExtension: "wav") {
+        var soundId: SystemSoundID = 0
+        let status = AudioServicesCreateSystemSoundID(url as CFURL, &soundId)
+        if status == kAudioServicesNoError, soundId != 0 {
+          cachedSystemSounds[resource] = soundId
+          AudioServicesPlaySystemSound(soundId)
+          return
+        }
+      }
+      AudioServicesPlaySystemSound(1007)
+    }
+  }
+
+  private static func cancelPendingRepeatNotifications(chatId: String) {
+    guard !chatId.isEmpty else { return }
+    let prefix = "theaver_repeat_\(chatId)_"
+    let center = UNUserNotificationCenter.current()
+    center.getPendingNotificationRequests { requests in
+      let ids = requests
+        .map { $0.identifier }
+        .filter { $0.hasPrefix(prefix) }
+      if !ids.isEmpty {
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+      }
+    }
+  }
+
+  private static func cancelAllPendingRepeatNotifications() {
+    let center = UNUserNotificationCenter.current()
+    center.getPendingNotificationRequests { requests in
+      let repeatIds = requests
+        .map { $0.identifier }
+        .filter { $0.hasPrefix("theaver_repeat_") }
+      if !repeatIds.isEmpty {
+        center.removePendingNotificationRequests(withIdentifiers: repeatIds)
       }
     }
   }
@@ -506,7 +602,9 @@ private final class WebViewPullToRefreshHandler: NSObject {
     center.getDeliveredNotifications { notifications in
       guard let match = notifications.first(where: { n in
         let c = n.request.content
-        let sameChat = c.threadIdentifier == threadId || NativeNotifications.string(c.userInfo["chat_id"]) == chatId
+        let sameChat = c.threadIdentifier == threadId ||
+          c.threadIdentifier.hasPrefix("\(threadId)_") ||
+          NativeNotifications.string(c.userInfo["chat_id"]) == chatId
         let msgId = NativeNotifications.string(c.userInfo["id"]) ?? NativeNotifications.string(c.userInfo["message_id"])
         return sameChat && msgId == messageId
       }), let updated = match.request.content.mutableCopy() as? UNMutableNotificationContent else {
@@ -534,6 +632,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       let ids = notifications.filter { notification in
         let content = notification.request.content
         let matchesChat = content.threadIdentifier == threadId ||
+          content.threadIdentifier.hasPrefix("\(threadId)_") ||
           NativeNotifications.string(content.userInfo["chat_id"]) == chatId
         guard matchesChat else { return false }
         let msgId = NativeNotifications.string(content.userInfo["id"]) ??
@@ -547,14 +646,15 @@ private final class WebViewPullToRefreshHandler: NSObject {
     }
   }
 
-  /// Removes delivered notifications of a chat (thread "chat_<id>" or userInfo chat_id).
+  /// Removes delivered and pending repeat notifications of a chat (thread "chat_<id>" or userInfo chat_id).
   private static func removeDeliveredChatNotifications(chatId: String, completion: (() -> Void)?) {
+    cancelPendingRepeatNotifications(chatId: chatId)
     let threadId = "chat_\(chatId)"
     let center = UNUserNotificationCenter.current()
     center.getDeliveredNotifications { notifications in
       let ids = notifications.filter { notification in
         let content = notification.request.content
-        if content.threadIdentifier == threadId {
+        if content.threadIdentifier == threadId || content.threadIdentifier.hasPrefix("\(threadId)_") {
           return true
         }
         return NativeNotifications.string(content.userInfo["chat_id"]) == chatId
@@ -578,7 +678,13 @@ private final class WebViewPullToRefreshHandler: NSObject {
        request.trigger is UNPushNotificationTrigger {
       let callId = NativeNotifications.string(userInfo["call_id"]) ?? ""
       let chatId = NativeNotifications.string(userInfo["chat_id"]) ?? ""
-      handleNativeDeclineCall(callId: callId, chatId: chatId, completionHandler: completionHandler)
+      let targetUserId = NativeNotifications.string(userInfo["target_user_id"])
+      handleNativeDeclineCall(
+        callId: callId,
+        chatId: chatId,
+        targetUserId: targetUserId,
+        completionHandler: completionHandler
+      )
       return
     }
     if action == NativeNotifications.replyAction || action == NativeNotifications.markReadAction,
@@ -586,10 +692,14 @@ private final class WebViewPullToRefreshHandler: NSObject {
        let chatId = NativeNotifications.string(userInfo["chat_id"]) {
       let text = (response as? UNTextInputNotificationResponse)?.userText
       let topicId = NativeNotifications.string(userInfo["topic_id"])
+      let threadRootId = NativeNotifications.string(userInfo["thread_root_message_id"])
+      let targetUserId = NativeNotifications.string(userInfo["target_user_id"])
       handleNativeChatAction(
         action: action,
         chatId: chatId,
         topicId: topicId,
+        threadRootId: threadRootId,
+        targetUserId: targetUserId,
         text: text,
         completionHandler: completionHandler
       )
@@ -698,6 +808,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
   private func handleNativeDeclineCall(
     callId: String,
     chatId: String,
+    targetUserId: String?,
     completionHandler: @escaping () -> Void
   ) {
     let lock = NSLock()
@@ -728,7 +839,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     AppDelegate.removeDeliveredCallNotifications(callId: callId, chatId: chatId) {
       guard !callId.isEmpty,
             let base = NativeNotifications.apiBase(),
-            let token = NativeNotifications.authToken(),
+            let token = NativeNotifications.authToken(for: targetUserId),
             let encodedCallId = callId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
             let declineUrl = URL(string: "\(base)/api/calls/\(encodedCallId)/decline") else {
         finish()
@@ -746,6 +857,8 @@ private final class WebViewPullToRefreshHandler: NSObject {
     action: String,
     chatId: String,
     topicId: String?,
+    threadRootId: String?,
+    targetUserId: String?,
     text: String?,
     completionHandler: @escaping () -> Void
   ) {
@@ -775,10 +888,14 @@ private final class WebViewPullToRefreshHandler: NSObject {
     }
 
     let topicInt = topicId.flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
-    let readQuery = topicInt != nil ? "?topic_id=\(topicInt!)" : ""
+    let threadRootInt = threadRootId.flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
+    var queryParts: [String] = []
+    if let tid = topicInt { queryParts.append("topic_id=\(tid)") }
+    if let thid = threadRootInt { queryParts.append("thread_root_message_id=\(thid)") }
+    let readQuery = queryParts.isEmpty ? "" : "?" + queryParts.joined(separator: "&")
 
     guard let base = NativeNotifications.apiBase(),
-          let token = NativeNotifications.authToken(),
+          let token = NativeNotifications.authToken(for: targetUserId),
           let encodedChatId = chatId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
           let messagesUrl = URL(string: "\(base)/api/chats/\(encodedChatId)/messages"),
           let readUrl = URL(string: "\(base)/api/chats/\(encodedChatId)/messages/read\(readQuery)") else {
@@ -815,6 +932,9 @@ private final class WebViewPullToRefreshHandler: NSObject {
     ]
     if let tid = topicInt {
       body["topic_id"] = tid
+    }
+    if let thid = threadRootInt {
+      body["thread_root_message_id"] = thid
     }
     AppDelegate.postJSON(url: messagesUrl, token: token, body: body) { success in
       if success {
@@ -884,8 +1004,61 @@ private final class WebViewPullToRefreshHandler: NSObject {
             result(FlutterError(code: "MUX_ERROR", message: error?.localizedDescription ?? "Muxing failed", details: nil))
           }
         }
+      } else if call.method == "getVideoThumbnail" {
+        guard let args = call.arguments as? [String: Any],
+              let videoPath = args["videoPath"] as? String,
+              !videoPath.isEmpty else {
+          result(nil)
+          return
+        }
+        let maxSize = CGFloat((args["maxSize"] as? Int) ?? 640)
+        self.extractVideoThumbnail(videoPath: videoPath, maxSize: maxSize) { payload in
+          result(payload)
+        }
       } else {
         result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func extractVideoThumbnail(videoPath: String, maxSize: CGFloat, completion: @escaping ([String: Any]?) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let url = URL(fileURLWithPath: videoPath)
+      let asset = AVURLAsset(url: url)
+      let durationSec = CMTimeGetSeconds(asset.duration)
+      let durationMs = durationSec.isFinite && durationSec > 0 ? Int((durationSec * 1000.0).rounded()) : 0
+
+      var effWidth = 0
+      var effHeight = 0
+      if let track = asset.tracks(withMediaType: .video).first {
+        let natural = track.naturalSize.applying(track.preferredTransform)
+        effWidth = Int(abs(natural.width).rounded())
+        effHeight = Int(abs(natural.height).rounded())
+      }
+
+      let generator = AVAssetImageGenerator(asset: asset)
+      generator.appliesPreferredTrackTransform = true
+      generator.maximumSize = CGSize(width: maxSize, height: maxSize)
+
+      var response: [String: Any] = [:]
+      if let cgImage = (try? generator.copyCGImage(at: .zero, actualTime: nil))
+          ?? (try? generator.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil)) {
+        let uiImage = UIImage(cgImage: cgImage)
+        if let jpeg = uiImage.jpegData(compressionQuality: 0.82) {
+          response["thumbnail"] = FlutterStandardTypedData(bytes: jpeg)
+        }
+        if effWidth <= 0 { effWidth = cgImage.width }
+        if effHeight <= 0 { effHeight = cgImage.height }
+      }
+      if effWidth > 0 { response["width"] = effWidth }
+      if effHeight > 0 { response["height"] = effHeight }
+      if durationMs > 0 {
+        response["duration_ms"] = durationMs
+        response["duration"] = max(1, Int((Double(durationMs) / 1000.0).rounded()))
+      }
+
+      DispatchQueue.main.async {
+        completion(response.isEmpty ? nil : response)
       }
     }
   }
@@ -1587,6 +1760,78 @@ private final class WebViewPullToRefreshHandler: NSObject {
       case "getCurrentAppIcon":
         DispatchQueue.main.async {
           result(UIApplication.shared.alternateIconName)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func setupDeviceSystemChannels(messenger: FlutterBinaryMessenger) {
+    if !networkMonitorStarted {
+      networkMonitorStarted = true
+      if #available(iOS 12.0, *) {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+          let nextType: String
+          if path.status != .satisfied {
+            nextType = "none"
+          } else if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) {
+            nextType = "wifi"
+          } else if path.usesInterfaceType(.cellular) {
+            nextType = "cellular"
+          } else {
+            nextType = "wifi"
+          }
+          self?.cachedNetworkType = nextType
+        }
+        monitor.start(queue: DispatchQueue.global(qos: .utility))
+        networkPathMonitor = monitor
+      }
+    }
+
+    let networkChannel = FlutterMethodChannel(
+      name: "app.theaver.messenger/network",
+      binaryMessenger: messenger
+    )
+    networkChannel.setMethodCallHandler { [weak self] (call, result) in
+      switch call.method {
+      case "getNetworkType":
+        result(self?.cachedNetworkType ?? "wifi")
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
+    let storageChannel = FlutterMethodChannel(
+      name: "app.theaver.messenger/storage",
+      binaryMessenger: messenger
+    )
+    storageChannel.setMethodCallHandler { (call, result) in
+      switch call.method {
+      case "getDiskSpace":
+        do {
+          let homeUrl = URL(fileURLWithPath: NSHomeDirectory())
+          let values = try homeUrl.resourceValues(forKeys: [
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+          ])
+          let totalBytes = Int64(values.volumeTotalCapacity ?? 0)
+          let availableBytes = values.volumeAvailableCapacityForImportantUsage
+            ?? Int64(values.volumeAvailableCapacity ?? 0)
+          let freeBytes = Int64(values.volumeAvailableCapacity ?? 0)
+          result([
+            "totalBytes": totalBytes,
+            "availableBytes": availableBytes,
+            "freeBytes": freeBytes
+          ])
+        } catch {
+          result(FlutterError(
+            code: "DISK_SPACE_ERROR",
+            message: error.localizedDescription,
+            details: nil
+          ))
         }
       default:
         result(FlutterMethodNotImplemented)

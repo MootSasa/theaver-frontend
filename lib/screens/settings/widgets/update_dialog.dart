@@ -292,7 +292,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     _MetaPill(
                       background: cardSurface,
                       borderColor: hairline,
-                      icon: iconoir.ControlSlider(
+                      icon: iconoir.Settings(
                         width: 14,
                         height: 14,
                         color: textSecondary,

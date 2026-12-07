@@ -18,16 +18,19 @@ import 'video_note_playback_service.dart';
 import 'video_pip_service.dart';
 import 'voice_playback_service.dart';
 
-/// Single unified track item for voice messages and video notes («кружочки»).
+/// Single unified track item for voice messages, music/audio tracks, and video notes («кружочки»).
 class PlaybackTrack {
   final String messageId;
   final String chatId;
   final String chatType; // 'private', 'group', 'channel'
-  final String mediaType; // 'voice', 'video_note'
+  final String mediaType; // 'voice', 'audio', 'video_note'
   final String mediaUrl;
   final String? senderId;
   final String? senderName;
   final String? chatTitle;
+  final String? title;
+  final String? artist;
+  final String? coverUrl;
   final Duration? duration;
   final List<int>? waveform;
   final bool isMe;
@@ -41,12 +44,16 @@ class PlaybackTrack {
     this.senderId,
     this.senderName,
     this.chatTitle,
+    this.title,
+    this.artist,
+    this.coverUrl,
     this.duration,
     this.waveform,
     this.isMe = false,
   });
 
   bool get isVoice => mediaType == 'voice';
+  bool get isAudio => mediaType == 'audio';
   bool get isVideoNote => mediaType == 'video_note';
 }
 
@@ -149,6 +156,7 @@ class MediaPlaybackCoordinator with ChangeNotifier {
   double get playbackSpeed => _playbackSpeed;
   bool get hasActiveMedia => _activeTrack != null;
   bool get isVoice => _activeTrack?.isVoice ?? false;
+  bool get isAudio => _activeTrack?.isAudio ?? false;
   bool get isVideoNote => _activeTrack?.isVideoNote ?? false;
 
   Future<void> _loadSavedSpeed() async {
@@ -213,7 +221,8 @@ class MediaPlaybackCoordinator with ChangeNotifier {
     }
     notifyListeners();
 
-    if ((!track.isMe || isIncomingUnplayed) &&
+    if (!track.isAudio &&
+        (!track.isMe || isIncomingUnplayed) &&
         track.chatId.isNotEmpty &&
         track.messageId.isNotEmpty &&
         !track.messageId.startsWith('local_') &&
@@ -237,18 +246,22 @@ class MediaPlaybackCoordinator with ChangeNotifier {
 
     final resolvedUrl = AppConfig.resolveMediaUrl(track.mediaUrl) ?? track.mediaUrl;
 
-    if (track.isVoice) {
-      // 1. Voice playback
+    if (track.isVoice || track.isAudio) {
+      // 1. Voice or music/audio playback
       VideoNotePlaybackService().stopActivePlayback();
       await VoicePlaybackService().playVoice(
         messageId: track.messageId,
         audioUrl: resolvedUrl,
         senderId: track.senderId,
-        senderName: track.senderName,
+        senderName: track.isAudio
+            ? (track.title?.isNotEmpty == true ? track.title : track.senderName)
+            : track.senderName,
         initialDuration: track.duration,
         chatId: track.chatId,
         chatType: track.chatType,
-        chatTitle: track.chatTitle,
+        chatTitle: track.isAudio
+            ? (track.artist?.isNotEmpty == true ? track.artist : track.chatTitle)
+            : track.chatTitle,
       );
     } else {
       // 2. Video note playback
@@ -363,7 +376,7 @@ class MediaPlaybackCoordinator with ChangeNotifier {
   /// Toggles play / pause on the active media note.
   Future<void> togglePlayPause() async {
     if (_activeTrack == null) return;
-    if (_activeTrack!.isVoice) {
+    if (_activeTrack!.isVoice || _activeTrack!.isAudio) {
       await VoicePlaybackService().togglePlayPause();
     } else {
       await VideoNotePlaybackService().togglePlayPause();

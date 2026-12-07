@@ -236,18 +236,41 @@ class _TheavMediaHudState extends State<TheavMediaHud>
     }
 
     final String datePart = _formatTimestamp(context, item.timestamp);
+    // Album boundary indicator (e.g. "2/5") when viewing an item that belongs
+    // to a multi-item grouped album inside a larger chat media timeline.
+    String albumPart = '';
+    final gid = item.groupedId?.trim() ?? '';
+    if (gid.isNotEmpty) {
+      int posInAlbum = 0;
+      int albumTotal = 0;
+      for (int i = 0; i < widget.items.length; i++) {
+        if (widget.items[i].groupedId == gid) {
+          albumTotal++;
+          if (i == widget.currentIndex) {
+            posInAlbum = albumTotal;
+          }
+        }
+      }
+      if (albumTotal > 1 && posInAlbum > 0 && albumTotal < widget.items.length) {
+        albumPart = 'Альбом $posInAlbum/$albumTotal';
+      }
+    }
     // Avoid duplicating author name if single avatar already shows displayName as title.
     final bool titleAlreadyAuthor = widget.items.length <= 1 &&
         item.kind == TheavMediaKind.avatar &&
         resolvedAuthor == _resolvePrimaryTitle(context);
 
-    if (resolvedAuthor.isNotEmpty && !titleAlreadyAuthor && datePart.isNotEmpty) {
-      return '$resolvedAuthor · $datePart';
-    }
+    final parts = <String>[];
     if (resolvedAuthor.isNotEmpty && !titleAlreadyAuthor) {
-      return resolvedAuthor;
+      parts.add(resolvedAuthor);
     }
-    return datePart;
+    if (datePart.isNotEmpty) {
+      parts.add(datePart);
+    }
+    if (albumPart.isNotEmpty) {
+      parts.add(albumPart);
+    }
+    return parts.join(' · ');
   }
 
   double _nextPlaybackSpeed(double current) {

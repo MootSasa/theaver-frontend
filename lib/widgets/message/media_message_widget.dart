@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../config/app_config.dart';
@@ -16,6 +17,8 @@ class MediaMessageWidget extends StatefulWidget {
   final String url; // URL to the media file
   final String? localId;
   final String? chatId;
+  final String? chatType;
+  final bool saveToGallery;
   final int sendStatus;
   final String? thumbnailUrl; // Optional thumbnail URL for videos
   final String? thumbBase64;
@@ -33,6 +36,8 @@ class MediaMessageWidget extends StatefulWidget {
     required this.url,
     this.localId,
     this.chatId,
+    this.chatType,
+    this.saveToGallery = false,
     this.sendStatus = 1,
     this.thumbnailUrl,
     this.thumbBase64,
@@ -53,10 +58,12 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
   final GlobalKey<MediaDownloadButtonState> _downloadButtonKey =
       GlobalKey<MediaDownloadButtonState>();
   File? _cachedFile;
+  Uint8List? _cachedFirstFrame;
 
   @override
   void initState() {
     super.initState();
+    _syncCacheImmediate();
     _checkCache();
   }
 
@@ -65,16 +72,48 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) {
       _cachedFile = null;
+      _cachedFirstFrame = null;
+      _syncCacheImmediate();
       _checkCache();
     }
   }
 
-  Future<void> _checkCache() async {
+  void _syncCacheImmediate() {
     final resolvedUrl = AppConfig.resolveMediaUrl(widget.url) ?? widget.url;
+    if (resolvedUrl.isEmpty) return;
+    final syncFile = MediaCacheManager.instance.getCachedFileSync(resolvedUrl);
+    if (syncFile != null) {
+      _cachedFile = syncFile;
+      if (widget.mediaType == 'video') {
+        _cachedFirstFrame = MediaCacheManager.instance
+            .getCachedVideoThumbnailSync(syncFile.path);
+      }
+    }
+  }
+
+  Future<void> _checkCache() async {
+    final checkedUrl = widget.url;
+    final resolvedUrl = AppConfig.resolveMediaUrl(checkedUrl) ?? checkedUrl;
     if (resolvedUrl.isNotEmpty) {
       final f = await MediaCacheManager.instance.getCachedFile(resolvedUrl);
-      if (mounted && f != null) {
-        setState(() => _cachedFile = f);
+      if (!mounted || widget.url != checkedUrl) return;
+      if (f != null) {
+        if (_cachedFile?.path != f.path) {
+          setState(() => _cachedFile = f);
+        }
+        if (widget.mediaType == 'video' && _cachedFirstFrame == null) {
+          final syncThumb =
+              MediaCacheManager.instance.getCachedVideoThumbnailSync(f.path);
+          if (syncThumb != null) {
+            setState(() => _cachedFirstFrame = syncThumb);
+          } else {
+            final bytes = await MediaCacheManager.instance
+                .extractVideoThumbnail(f.path);
+            if (mounted && widget.url == checkedUrl && bytes != null) {
+              setState(() => _cachedFirstFrame = bytes);
+            }
+          }
+        }
       }
     }
   }
@@ -146,6 +185,7 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
     final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
       messageType: 'image',
       fileSize: widget.fileSize,
+      chatType: widget.chatType,
     );
 
     return ClipRRect(
@@ -161,7 +201,7 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
               aspectRatio: ratio,
             ),
 
-            // 2. Full local image
+            // 2. Full local image with blur-to-sharp crossfade
             if (_cachedFile != null)
               if (widget.heroTag != null && widget.heroTag!.isNotEmpty)
                 Hero(
@@ -170,6 +210,7 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
                     _cachedFile!,
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
+                    frameBuilder: theavMediaFadeInFrameBuilder,
                   ),
                 )
               else
@@ -177,6 +218,7 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
                   _cachedFile!,
                   fit: BoxFit.cover,
                   gaplessPlayback: true,
+                  frameBuilder: theavMediaFadeInFrameBuilder,
                 ),
 
             if (isUploadingOrFailed &&
@@ -198,6 +240,8 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
                 fileSize: widget.fileSize,
                 isVideo: false,
                 autoDownload: autoDownload,
+                chatType: widget.chatType,
+                saveToGallery: widget.saveToGallery,
                 onDownloaded: _checkCache,
               ),
           ],
@@ -216,6 +260,7 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
     final autoDownload = MediaCacheManager.instance.shouldAutoDownload(
       messageType: 'video',
       fileSize: widget.fileSize,
+      chatType: widget.chatType,
     );
 
     return ClipRRect(
@@ -231,11 +276,19 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
               aspectRatio: ratio,
             ),
 
-            // 2. Video thumbnail rendered immediately (including authenticated fallback)
-            RemoteVideoThumbnailImage(
-              thumbUrl: resolvedThumbUrl,
-              cacheWidth: 800,
-            ),
+            // 2. Video thumbnail rendered immediately (cached frame or authenticated remote thumbnail)
+            if (_cachedFirstFrame != null)
+              Image.memory(
+                _cachedFirstFrame!,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                frameBuilder: theavMediaFadeInFrameBuilder,
+              )
+            else
+              RemoteVideoThumbnailImage(
+                thumbUrl: resolvedThumbUrl,
+                cacheWidth: 800,
+              ),
 
             if (isUploadingOrFailed &&
                 widget.localId != null &&
@@ -255,6 +308,8 @@ class _MediaMessageWidgetState extends State<MediaMessageWidget> {
                 fileSize: widget.fileSize,
                 isVideo: true,
                 autoDownload: autoDownload,
+                chatType: widget.chatType,
+                saveToGallery: widget.saveToGallery,
                 onDownloaded: _checkCache,
                 onPlayVideo: () => _handleMediaTap(context),
               ),

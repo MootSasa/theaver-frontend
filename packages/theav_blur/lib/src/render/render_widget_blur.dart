@@ -522,6 +522,16 @@ class RenderTheavWidgetBlur extends RenderProxyBox {
   }
 
   @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    final TheavSkiaWidgetBlurLayer? layer = _skiaLayerHandle.layer;
+    if (layer != null) {
+      layer.renderObject = this;
+    }
+    markNeedsPaint();
+  }
+
+  @override
   void detach() {
     _skiaLayerHandle.layer?.renderObject = null;
     super.detach();

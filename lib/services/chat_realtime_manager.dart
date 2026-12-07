@@ -6,7 +6,6 @@ import 'package:uuid/uuid.dart';
 
 import '../models/community_models.dart';
 import '../models/profile_customization.dart';
-import '../utils/date_time_utils.dart';
 import 'auth_service.dart';
 import 'chat_instant_cache.dart';
 import 'chat_service.dart';
@@ -15,6 +14,7 @@ import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'notification_service.dart';
 import 'peer_customization_cache.dart';
+import 'presence_store.dart';
 import 'profile_instant_cache.dart';
 import 'sync_service.dart';
 import 'unread_count_provider.dart';
@@ -24,6 +24,7 @@ import 'websocket_service.dart';
 class ChatSubscription {
   final String chatId;
   final void Function(WebSocketEvent event)? onNewMessage;
+  final void Function(WebSocketEvent event)? onNewAlbum;
   final void Function(WebSocketEvent event)? onMessageEdited;
   final void Function(WebSocketEvent event)? onMessageDeleted;
   final void Function(WebSocketEvent event)? onReactionUpdated;
@@ -57,6 +58,7 @@ class ChatSubscription {
   ChatSubscription({
     required this.chatId,
     this.onNewMessage,
+    this.onNewAlbum,
     this.onMessageEdited,
     this.onMessageDeleted,
     this.onReactionUpdated,
@@ -126,6 +128,7 @@ class ChatRealtimeManager {
   ChatSubscription bindChat({
     required String chatId,
     void Function(WebSocketEvent event)? onNewMessage,
+    void Function(WebSocketEvent event)? onNewAlbum,
     void Function(WebSocketEvent event)? onMessageEdited,
     void Function(WebSocketEvent event)? onMessageDeleted,
     void Function(WebSocketEvent event)? onReactionUpdated,
@@ -163,6 +166,7 @@ class ChatRealtimeManager {
     final sub = ChatSubscription(
       chatId: chatId,
       onNewMessage: onNewMessage,
+      onNewAlbum: onNewAlbum,
       onMessageEdited: onMessageEdited,
       onMessageDeleted: onMessageDeleted,
       onReactionUpdated: onReactionUpdated,
@@ -218,6 +222,10 @@ class ChatRealtimeManager {
 
       case WebSocketEventType.newMessage:
         await _handleNewMessage(event);
+        break;
+
+      case WebSocketEventType.newAlbum:
+        await _handleNewAlbum(event);
         break;
 
       case WebSocketEventType.messageEdited:
@@ -426,18 +434,21 @@ class ChatRealtimeManager {
         break;
 
       case WebSocketEventType.userStatus:
-        final statusUserId = event.data['user_id']?.toString();
-        final statusIsOnline = event.data['is_online'] == true;
-        final statusLastSeen = event.data['last_seen'] != null
-            ? DateTimeUtils.parseUtcDateTime(event.data['last_seen'])
-                ?.toIso8601String()
-            : (statusIsOnline ? null : DateTime.now().toIso8601String());
-        if (statusUserId != null) {
+        final updated = PresenceStore.instance.applyWebSocketStatus(event.data);
+        if (updated != null) {
+          ProfileInstantCache.instance.updateUserPresence(
+            updated.userId,
+            isOnline: updated.isOnline,
+            lastSeenUtc: updated.lastSeenUtc,
+            lastSeenStatus: updated.lastSeenStatus,
+          );
           try {
             await AppDatabase().updateUserStatus(
-              statusUserId,
-              isOnline: statusIsOnline,
-              lastSeen: statusLastSeen,
+              updated.userId,
+              isOnline: updated.isOnline,
+              lastSeen: updated.lastSeenIsoUtc,
+              clearLastSeen: updated.lastSeenUtc == null,
+              lastSeenStatus: updated.lastSeenStatus,
             );
           } catch (_) {}
         }
@@ -998,6 +1009,126 @@ class ChatRealtimeManager {
     _dispatchForChat(chatId, (s) => s.onNewMessage?.call(resolvedEvent));
   }
 
+  Future<void> _handleNewAlbum(WebSocketEvent event) async {
+    final chatId = event.data['chat_id']?.toString();
+    final rawList = event.data['messages'];
+    if (chatId == null || rawList is! List || rawList.isEmpty) return;
+
+    final resolvedMessages = <Map<String, dynamic>>[];
+    for (final rawItem in rawList) {
+      if (rawItem is! Map) continue;
+      final msgData = _resolveIncomingMessageData(
+        Map<String, dynamic>.from(rawItem),
+      );
+      resolvedMessages.add(msgData);
+      try {
+        await _persistMessageToDrift(chatId, msgData);
+      } catch (e) {
+        debugPrint('ChatRealtimeManager: Error saving album item to Drift: $e');
+      }
+    }
+    if (resolvedMessages.isEmpty) return;
+
+    try {
+      final lastMsg = resolvedMessages.last;
+      final captionMsg = resolvedMessages.firstWhere(
+        (m) => (m['content']?.toString().trim() ?? '').isNotEmpty,
+        orElse: () => lastMsg,
+      );
+      final content = captionMsg['content']?.toString() ?? '';
+      final createdAt = lastMsg['created_at']?.toString() ??
+          DateTime.now().toIso8601String();
+      final messageType = lastMsg['message_type']?.toString() ?? 'image';
+      final isRound = lastMsg['is_round'] == true || messageType == 'round';
+      final fileUrl = lastMsg['file_url']?.toString();
+      final groupedId =
+          event.data['grouped_id']?.toString() ?? lastMsg['grouped_id']?.toString();
+
+      final isCommunityChannel =
+          event.data['community_id'] != null ||
+          lastMsg['community_id'] != null ||
+          CommunityService.isCommunityChannelId(chatId);
+      final threadRootId =
+          lastMsg['thread_root_message_id']?.toString().trim();
+      final isThreadComment = threadRootId != null && threadRootId.isNotEmpty;
+
+      final existing = await AppDatabase().getChat(chatId);
+      if (isCommunityChannel) {
+        if (existing != null) {
+          await AppDatabase().deleteChat(chatId);
+        }
+        // Note: backend also emits individual new_message frames right after
+        // new_album; channel unread is updated when those arrive or via
+        // unread_count_updated so we avoid double-counting here.
+      } else if (existing == null && !isThreadComment) {
+        final chatType = event.data['chat_type']?.toString() ?? 'private';
+        await AppDatabase().saveChat(ChatsCompanion(
+          chatId: drift.Value(chatId),
+          chatType: drift.Value(chatType),
+          name: drift.Value(lastMsg['sender_name']?.toString() ?? ''),
+          avatarUrl: drift.Value(lastMsg['sender_avatar_url']?.toString()),
+          lastMessage: drift.Value(content),
+          lastMessageTime: drift.Value(createdAt),
+          lastMessageType: drift.Value(messageType),
+          lastMessageIsRound: drift.Value(isRound),
+          lastMessageFileUrl: drift.Value(fileUrl),
+          lastMessageGroupedId: drift.Value(groupedId),
+          lastMessageSenderId: drift.Value(lastMsg['sender_id']?.toString()),
+          lastMessageSenderName: drift.Value(lastMsg['sender_name']?.toString()),
+          otherUserId: drift.Value(lastMsg['sender_id']?.toString()),
+          updatedAt: drift.Value(createdAt),
+          unreadCount: const drift.Value(0),
+          isOnline: const drift.Value(false),
+          isPinned: const drift.Value(false),
+          showAuthorProfiles: drift.Value(chatType != 'channel'),
+        ));
+      } else if (existing != null && !isThreadComment) {
+        await AppDatabase().updateChatLastMessage(
+          chatId: chatId,
+          content: content,
+          createdAt: createdAt,
+          messageType: messageType,
+          isRound: isRound,
+          fileUrl: fileUrl,
+          groupedId: groupedId,
+          senderId: lastMsg['sender_id']?.toString(),
+          senderName: lastMsg['sender_name']?.toString(),
+          incrementUnread: false,
+        );
+      }
+    } catch (e) {
+      debugPrint('ChatRealtimeManager: Error updating chat for new_album: $e');
+    }
+
+    final resolvedAlbumEvent = WebSocketEvent(
+      type: event.type,
+      rawType: event.rawType,
+      data: <String, dynamic>{
+        ...event.data,
+        'messages': resolvedMessages,
+      },
+      timestamp: event.timestamp,
+    );
+
+    _dispatchForChat(chatId, (s) {
+      if (s.onNewAlbum != null) {
+        s.onNewAlbum!(resolvedAlbumEvent);
+      } else if (s.onNewMessage != null) {
+        for (final msgMap in resolvedMessages) {
+          s.onNewMessage!(WebSocketEvent(
+            type: WebSocketEventType.newMessage,
+            rawType: 'new_message',
+            data: <String, dynamic>{
+              'chat_id': chatId,
+              'message': msgMap,
+            },
+            timestamp: event.timestamp,
+          ));
+        }
+      }
+    });
+  }
+
   List<int> _extractPinnedIds(dynamic raw) {
     if (raw is! List) return const [];
     final ids = <int>[];
@@ -1185,6 +1316,7 @@ class ChatRealtimeManager {
           ? ContactsService.resolvePeerName(lastSenderId, rawLastSenderName)
           : rawLastSenderName;
 
+      final existing = await AppDatabase().getChat(chatId);
       final parsedUnread = chatData['unread_count'] is num
           ? (chatData['unread_count'] as num).toInt()
           : (int.tryParse(chatData['unread_count']?.toString() ?? '') ?? 0);
@@ -1195,20 +1327,43 @@ class ChatRealtimeManager {
       final isArchived =
           chatData['is_archived'] == true || chatData['is_archived'] == 1;
 
+      final incomingLastMsg = chatData['last_message']?.toString();
+      final incomingLastMsgType = chatData['last_message_type']?.toString();
+      final hasIncomingLastMsg =
+          (incomingLastMsg != null && incomingLastMsg.isNotEmpty) ||
+          (incomingLastMsgType != null && incomingLastMsgType.isNotEmpty);
+      final preservedUnread = existing != null &&
+              effectiveNewChatUnread == 0 &&
+              existing.unreadCount != 0
+          ? existing.unreadCount
+          : effectiveNewChatUnread;
+
       await AppDatabase().saveChat(ChatsCompanion(
         chatId: drift.Value(chatId),
         chatType: drift.Value(chatType),
         name: drift.Value(resolvedName),
         avatarUrl: drift.Value(resolvedAvatar),
-        lastMessage: drift.Value(chatData['last_message']?.toString()),
-        lastMessageTime: drift.Value(chatData['last_message_time']?.toString()),
-        lastMessageType: drift.Value(chatData['last_message_type']?.toString()),
-        lastMessageIsRound: drift.Value(chatData['last_message_is_round'] == true),
-        lastMessageFileUrl: drift.Value(chatData['last_message_file_url']?.toString()),
-        lastMessageGroupedId: drift.Value(chatData['last_message_grouped_id']?.toString()),
+        lastMessage: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessage)
+            : drift.Value(incomingLastMsg),
+        lastMessageTime: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageTime)
+            : drift.Value(chatData['last_message_time']?.toString()),
+        lastMessageType: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageType)
+            : drift.Value(chatData['last_message_type']?.toString()),
+        lastMessageIsRound: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageIsRound)
+            : drift.Value(chatData['last_message_is_round'] == true),
+        lastMessageFileUrl: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageFileUrl)
+            : drift.Value(chatData['last_message_file_url']?.toString()),
+        lastMessageGroupedId: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageGroupedId)
+            : drift.Value(chatData['last_message_grouped_id']?.toString()),
         otherUserId: drift.Value(otherUid),
         updatedAt: drift.Value(chatData['updated_at']?.toString() ?? DateTime.now().toIso8601String()),
-        unreadCount: drift.Value(effectiveNewChatUnread),
+        unreadCount: drift.Value(preservedUnread),
         isOnline: drift.Value(chatData['is_online'] == true),
         lastSeen: drift.Value(chatData['last_seen']?.toString()),
         isPinned: drift.Value(
@@ -1225,8 +1380,12 @@ class ChatRealtimeManager {
               : null,
         ),
         myRole: drift.Value(chatData['my_role']?.toString()),
-        lastMessageSenderId: drift.Value(lastSenderId),
-        lastMessageSenderName: drift.Value(resolvedLastSenderName),
+        lastMessageSenderId: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageSenderId)
+            : drift.Value(lastSenderId),
+        lastMessageSenderName: existing != null && !hasIncomingLastMsg
+            ? drift.Value(existing.lastMessageSenderName)
+            : drift.Value(resolvedLastSenderName),
         hasActiveCall: drift.Value(
           chatData['has_active_call'] == true ||
               chatData['has_active_call'] == 1,
@@ -1251,11 +1410,15 @@ class ChatRealtimeManager {
       ));
       if (chatType != 'community') {
         UnreadCountProvider.activeInstance?.setArchived(chatId, isArchived);
-        UnreadCountProvider.activeInstance?.setCount(
-          chatId,
-          effectiveNewChatUnread,
-          chatType: chatType,
-        );
+        // Never zero-out an existing chat or cancel active notifications on a
+        // new_chat frame; authoritative zeroing comes from unread_count_updated.
+        if (effectiveNewChatUnread != 0) {
+          UnreadCountProvider.activeInstance?.setCount(
+            chatId,
+            effectiveNewChatUnread,
+            chatType: chatType,
+          );
+        }
       }
     } catch (e) {
       debugPrint('ChatRealtimeManager: Error saving new chat to Drift: $e');
@@ -1433,29 +1596,18 @@ class ChatRealtimeManager {
     final chatId = event.data['chat_id']?.toString();
     final messageId = event.data['message_id']?.toString();
 
-    if (messageId != null) {
-      final Map<String, int> reactionsMap = {};
-      if (event.data['reactions'] is List) {
-        for (final r in event.data['reactions']) {
-          if (r is Map && r['emoji'] != null && r['count'] != null) {
-            final cnt = (r['count'] as num).toInt();
-            if (cnt > 0) {
-              reactionsMap[r['emoji'].toString()] = cnt;
-            }
-          }
-        }
-      }
-
-      final Set<String> myReactions = {};
-      if (event.data['my_reactions'] is List) {
-        for (final e in event.data['my_reactions']) {
-          myReactions.add(e.toString());
-        }
-      }
-
+    if (messageId != null && messageId.isNotEmpty) {
       try {
-        await AppDatabase()
-            .updateMessageReactions(messageId, reactionsMap, myReactions);
+        final db = AppDatabase();
+        final currentUserId =
+            WebSocketService().currentUserId ?? await AuthService.getUserId();
+        final existingMine = await db.getMessageMyReactions(messageId);
+        final merged = ParsedMessageReactions.mergeFromWebSocket(
+          event.data,
+          currentUserId: currentUserId,
+          existingMyReactions: existingMine,
+        );
+        await db.updateMessageReactionsJson(messageId, merged.toDriftJson());
       } catch (e) {
         debugPrint(
             'ChatRealtimeManager: Error updating reactions in Drift: $e');
@@ -1491,11 +1643,6 @@ class ChatRealtimeManager {
       linkPreviewOptionsStr = msgData['link_preview_options'] is String
           ? msgData['link_preview_options'] as String
           : jsonEncode(msgData['link_preview_options']);
-    }
-    if (linkPreviewOptionsStr == null && msgData['media_payload'] != null) {
-      linkPreviewOptionsStr = msgData['media_payload'] is String
-          ? msgData['media_payload'] as String
-          : jsonEncode(msgData['media_payload']);
     }
 
     final bool invertMedia = msgData['invert_media'] == true ||
@@ -1568,9 +1715,16 @@ class ChatRealtimeManager {
         (msgData['forward_from_name'] ?? msgData['forwarded_from_name'])
             ?.toString();
 
+    final String? echoedLocalId =
+        (msgData['local_id'] ?? msgData['client_message_id'])?.toString().trim();
+    final String resolvedLocalId =
+        (echoedLocalId != null && echoedLocalId.isNotEmpty)
+            ? echoedLocalId
+            : _uuid.v4();
+
     await AppDatabase().saveMessage(MessagesCompanion(
       serverId: drift.Value(serverId),
-      localId: drift.Value(_uuid.v4()),
+      localId: drift.Value(resolvedLocalId),
       chatId: drift.Value(chatId),
       senderId: drift.Value(msgData['sender_id']?.toString() ?? ''),
       content: drift.Value(msgData['content']?.toString() ?? ''),

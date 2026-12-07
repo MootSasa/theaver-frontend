@@ -27,6 +27,7 @@ class Chats extends Table {
   IntColumn get unreadCount => integer().withDefault(const Constant(0))();
   BoolColumn get isOnline => boolean().withDefault(const Constant(false))();
   TextColumn get lastSeen => text().nullable()();
+  TextColumn get lastSeenStatus => text().nullable()();
   BoolColumn get isPinned => boolean().withDefault(const Constant(false))();
   TextColumn get lastMessageType => text().nullable()();
   BoolColumn get lastMessageIsRound => boolean().withDefault(const Constant(false))();
@@ -274,6 +275,33 @@ class AppDatabase extends _$AppDatabase {
     } catch (_) {}
   }
 
+  /// Returns total on-disk bytes occupied by this user's SQLite database
+  /// including WAL and SHM sidecar files (0 on Web / in-memory testing DBs).
+  Future<int> getDatabaseSizeBytes() async {
+    final dbName =
+        (userId.isNotEmpty && userId != 'default') ? 'theaver_$userId' : 'theaver';
+    try {
+      return await impl.getDatabaseFileSizeBytes(dbName);
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Safely checkpoints WAL and compacts empty SQLite pages via `VACUUM`
+  /// without deleting any messages or chats.
+  Future<({int beforeBytes, int afterBytes})> optimizeDatabase() async {
+    await ensureInitialized();
+    final before = await getDatabaseSizeBytes();
+    try {
+      await customStatement('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch (_) {}
+    try {
+      await customStatement('VACUUM;');
+    } catch (_) {}
+    final after = await getDatabaseSizeBytes();
+    return (beforeBytes: before, afterBytes: after);
+  }
+
   Future<void> _addColumnIfMissing(
     String tableName,
     String columnName,
@@ -289,7 +317,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 16;
+  int get schemaVersion => 17;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -588,6 +616,9 @@ class AppDatabase extends _$AppDatabase {
             await customStatement(
               'CREATE INDEX IF NOT EXISTS idx_messages_chat_topic ON messages(chat_id, topic_id, created_at) WHERE topic_id IS NOT NULL',
             );
+          }
+          if (from < 17) {
+            await _addColumnIfMissing('chats', 'last_seen_status', 'TEXT');
           }
         },
       );
@@ -1130,33 +1161,41 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  /// Обновить статус онлайн и время последнего визита собеседника во всех личных чатах с этим пользователем
+  /// Обновить статус онлайн, время последнего визита (строго UTC) и приблизительный статус во всех личных чатах с пользователем
   Future<void> updateUserStatus(
     String userId, {
     required bool isOnline,
     String? lastSeen,
+    bool clearLastSeen = false,
+    String? lastSeenStatus,
   }) async {
     if (userId.isEmpty) return;
     await ensureInitialized();
+    final Value<String?> lastSeenVal = clearLastSeen
+        ? const Value(null)
+        : (lastSeen != null ? Value(lastSeen) : const Value.absent());
+    final Value<String?> statusVal = lastSeenStatus != null
+        ? Value(lastSeenStatus)
+        : (isOnline ? const Value('online') : const Value.absent());
     await (update(chats)
           ..where((t) =>
               t.chatType.equals('private') & t.otherUserId.equals(userId)))
         .write(
       ChatsCompanion(
         isOnline: Value(isOnline),
-        lastSeen: lastSeen != null
-            ? Value(lastSeen)
-            : (isOnline ? const Value.absent() : Value(DateTime.now().toIso8601String())),
+        lastSeen: lastSeenVal,
+        lastSeenStatus: statusVal,
       ),
     );
   }
 
-  /// Обновить статус онлайн, время последнего визита и otherUserId для конкретного личного чата
+  /// Обновить статус онлайн, время последнего визита (строго UTC), приблизительный статус и otherUserId для конкретного личного чата
   Future<void> updateChatPresence(
     String chatId, {
     String? otherUserId,
     required bool isOnline,
     String? lastSeen,
+    String? lastSeenStatus,
   }) async {
     if (chatId.isEmpty) return;
     await ensureInitialized();
@@ -1167,6 +1206,9 @@ class AppDatabase extends _$AppDatabase {
             : const Value.absent(),
         isOnline: Value(isOnline),
         lastSeen: Value(lastSeen),
+        lastSeenStatus: lastSeenStatus != null
+            ? Value(lastSeenStatus)
+            : (isOnline ? const Value('online') : const Value.absent()),
       ),
     );
   }
@@ -1777,21 +1819,60 @@ class AppDatabase extends _$AppDatabase {
         .write(MessagesCompanion(savedTagsJson: Value(encoded)));
   }
 
-  /// Обновить реакции на сообщении по serverId или localId
+  /// Прочитать сохранённый набор `my_reactions` для сообщения из локальной БД
+  /// (нужно при слиянии WS-событий от других участников, где `is_mine` всегда `false`).
+  Future<Set<String>> getMessageMyReactions(String messageId) async {
+    if (messageId.isEmpty) return const <String>{};
+    await ensureInitialized();
+    final row = await (select(messages)
+          ..where((t) =>
+              t.serverId.equals(messageId) | t.localId.equals(messageId))
+          ..limit(1))
+        .getSingleOrNull();
+    final raw = row?.reactions;
+    if (raw == null || raw.isEmpty) return const <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map && decoded['my_reactions'] is List) {
+        return (decoded['my_reactions'] as List)
+            .map((e) => e?.toString() ?? '')
+            .where((s) => s.isNotEmpty)
+            .toSet();
+      }
+    } catch (_) {}
+    return const <String>{};
+  }
+
+  /// Обновить реакции на сообщении по serverId или localId (с опциональными профилями и метаданными)
   Future<void> updateMessageReactions(
     String messageId,
     Map<String, int> reactions,
-    Set<String> myReactions,
-  ) async {
+    Set<String> myReactions, {
+    Map<String, List<Map<String, dynamic>>>? users,
+    Map<String, Map<String, String>>? customMeta,
+  }) async {
     await ensureInitialized();
     final jsonStr = jsonEncode({
       'reactions': reactions,
       'my_reactions': myReactions.toList(),
+      if (users != null && users.isNotEmpty) 'users': users,
+      if (customMeta != null && customMeta.isNotEmpty) 'custom_meta': customMeta,
     });
+    await updateMessageReactionsJson(messageId, jsonStr);
+  }
+
+  /// Записать готовый JSON-снимок реакций в столбец `messages.reactions`.
+  Future<void> updateMessageReactionsJson(
+    String messageId,
+    String reactionsJson,
+  ) async {
+    if (messageId.isEmpty) return;
+    await ensureInitialized();
     await (update(messages)
-          ..where((t) => t.serverId.equals(messageId) | t.localId.equals(messageId)))
+          ..where((t) =>
+              t.serverId.equals(messageId) | t.localId.equals(messageId)))
         .write(MessagesCompanion(
-      reactions: Value(jsonStr),
+      reactions: Value(reactionsJson),
     ));
   }
 
@@ -2498,7 +2579,8 @@ class AppDatabase extends _$AppDatabase {
           return t.chatId.equals(chatId) & hasFile;
         }
         return hasFile;
-      });
+      })
+      ..orderBy([(t) => OrderingTerm.desc(t.createdAt)]);
     return stmt.get();
   }
 

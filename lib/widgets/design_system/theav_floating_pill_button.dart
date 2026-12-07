@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:theav_blur/theav_blur.dart';
 
@@ -169,11 +170,14 @@ class TheavHeaderIconButton extends StatelessWidget {
                   }
                 : null,
             child: Center(
-              child: IconTheme(
-                data: IconThemeData(color: effectiveFg, size: 20),
-                child: DefaultTextStyle.merge(
-                  style: TextStyle(color: effectiveFg),
-                  child: icon,
+              child: DefaultSvgTheme(
+                theme: SvgTheme(currentColor: effectiveFg),
+                child: IconTheme(
+                  data: IconThemeData(color: effectiveFg, size: 20),
+                  child: DefaultTextStyle.merge(
+                    style: TextStyle(color: effectiveFg),
+                    child: icon,
+                  ),
                 ),
               ),
             ),
@@ -265,9 +269,12 @@ class TheavFloatingPillButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (icon != null) ...[
-                IconTheme(
-                  data: IconThemeData(color: effectiveFg, size: 18),
-                  child: icon!,
+                DefaultSvgTheme(
+                  theme: SvgTheme(currentColor: effectiveFg),
+                  child: IconTheme(
+                    data: IconThemeData(color: effectiveFg, size: 18),
+                    child: icon!,
+                  ),
                 ),
                 const SizedBox(width: 8),
               ],

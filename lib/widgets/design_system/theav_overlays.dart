@@ -5,6 +5,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:theav_blur/theav_blur.dart';
@@ -1061,9 +1062,12 @@ class TheavDialog<T> extends StatelessWidget {
           children: [
             if (icon != null) ...[
               Center(
-                child: IconTheme(
-                  data: IconThemeData(color: palette.primary, size: 28),
-                  child: icon!,
+                child: DefaultSvgTheme(
+                  theme: SvgTheme(currentColor: palette.primary),
+                  child: IconTheme(
+                    data: IconThemeData(color: palette.primary, size: 28),
+                    child: icon!,
+                  ),
                 ),
               ),
               const SizedBox(height: 12),

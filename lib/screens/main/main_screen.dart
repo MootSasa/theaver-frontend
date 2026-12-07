@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import '../../utils/haptic_utils.dart';
+import '../../widgets/design_system/theav_status_bar_blur.dart';
 import '../../screens/chat/create_private_chat_screen.dart';
 import '../../screens/chat/create_group_screen.dart';
 import '../../screens/chat/create_channel_screen.dart';
@@ -31,6 +32,7 @@ import '../../services/account_manager.dart';
 import '../../services/deep_link_service.dart';
 import '../../services/cache_service.dart';
 import '../../services/peer_customization_cache.dart';
+import '../../services/presence_store.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/profile_theme_provider.dart';
@@ -62,6 +64,7 @@ import '../chat/archived_chats_screen.dart';
 import '../../models/chat_folder.dart';
 import '../../services/chat_folder_service.dart';
 import '../../services/chat_swipe_service.dart';
+import '../../widgets/folders/folder_icon_catalog.dart';
 import '../../services/voice_playback_service.dart';
 import '../../services/video_note_playback_service.dart';
 import '../../services/tiling_layout_controller.dart';
@@ -247,7 +250,7 @@ class _MainScreenState extends State<MainScreen>
   String? _currentUserId;
   UnreadCountProvider? _boundUnreadProvider;
   NotificationSettingsProvider? _boundNotifProvider;
-  final Map<String, ({bool isOnline, String? lastSeen})> _liveUserPresence = {};
+  DateTime? _appPausedAt;
   final Map<
       String,
       ({
@@ -903,8 +906,24 @@ class _MainScreenState extends State<MainScreen>
             // Add new chat at the beginning of the list
             _chats.insert(0, newChat);
           } else {
-            // Update existing chat
-            _chats[existingIndex] = newChat;
+            // Merge metadata without wiping an existing chat's lastMessage or unreadCount.
+            final existing = _chats[existingIndex];
+            final hasIncomingPreview = (newChat.lastMessage != null &&
+                    newChat.lastMessage!.isNotEmpty) ||
+                (newChat.lastMessageType != null &&
+                    newChat.lastMessageType!.isNotEmpty);
+            _chats[existingIndex] = existing.copyWith(
+              name: newChat.name.isNotEmpty ? newChat.name : existing.name,
+              avatarUrl: newChat.avatarUrl ?? existing.avatarUrl,
+              unreadCount:
+                  newChat.unreadCount != 0 ? newChat.unreadCount : existing.unreadCount,
+              lastMessage: hasIncomingPreview ? newChat.lastMessage : existing.lastMessage,
+              lastMessageTime:
+                  hasIncomingPreview ? newChat.lastMessageTime : existing.lastMessageTime,
+              lastMessageType:
+                  hasIncomingPreview ? newChat.lastMessageType : existing.lastMessageType,
+              updatedAt: hasIncomingPreview ? newChat.updatedAt : existing.updatedAt,
+            );
           }
           _sortChats();
         });
@@ -1248,42 +1267,35 @@ class _MainScreenState extends State<MainScreen>
 
   /// Handle real-time presence changes for mutual contacts in chat list
   void _onUserStatus(WebSocketEvent event) {
-    final userId = event.data['user_id']?.toString();
-    final isOnline = event.data['is_online'] == true;
-    final lastSeen = event.data['last_seen'] != null
-        ? DateTimeUtils.parseUtcDateTime(event.data['last_seen'])
-            ?.toIso8601String()
-        : null;
-    final effectiveLastSeen =
-        lastSeen ?? (isOnline ? null : DateTime.now().toIso8601String());
+    final updated = PresenceStore.instance.applyWebSocketStatus(event.data);
+    if (updated == null) return;
+    final userId = updated.userId;
 
-    if (userId != null) {
-      _liveUserPresence[userId] = (
-        isOnline: isOnline,
-        lastSeen: effectiveLastSeen,
-      );
-      try {
-        AppDatabase(_currentUserId).updateUserStatus(
-          userId,
-          isOnline: isOnline,
-          lastSeen: effectiveLastSeen,
-        );
-      } catch (_) {}
-    }
-
-    if (userId != null && mounted) {
-      setState(() {
-        for (int i = 0; i < _chats.length; i++) {
-          if (_chats[i].chatType == 'private' &&
-              _chats[i].otherUserId == userId) {
-            _chats[i] = _chats[i].copyWith(
-              isOnline: isOnline,
-              lastSeen: effectiveLastSeen,
-            );
-          }
+    if (mounted) {
+      bool anyMatched = false;
+      for (int i = 0; i < _chats.length; i++) {
+        if (_chats[i].chatType == 'private' &&
+            _chats[i].otherUserId == userId) {
+          anyMatched = true;
+          break;
         }
-      });
-      _localStorage.saveChats(_chats);
+      }
+      if (anyMatched) {
+        setState(() {
+          for (int i = 0; i < _chats.length; i++) {
+            if (_chats[i].chatType == 'private' &&
+                _chats[i].otherUserId == userId) {
+              _chats[i] = _chats[i].copyWith(
+                isOnline: updated.isOnline,
+                lastSeen: updated.lastSeenIsoUtc,
+                clearLastSeen: updated.lastSeenUtc == null,
+                lastSeenStatus: updated.lastSeenStatus,
+              );
+            }
+          }
+        });
+        _localStorage.saveChats(_chats);
+      }
     }
   }
 
@@ -1398,13 +1410,13 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onNotifSettingsChanged() {
-    _syncOsUnreadBadge();
+    _syncOsUnreadBadge(force: true);
   }
 
   /// Sync OS / Tray / Taskbar / Dock / Web unread badge directly from providers
   /// without relying on build() / addPostFrameCallback (which pause when hidden
   /// to tray or in a background browser tab).
-  void _syncOsUnreadBadge() {
+  void _syncOsUnreadBadge({bool force = false}) {
     if (!mounted) return;
     try {
       final unreadProvider =
@@ -1420,9 +1432,15 @@ class _MainScreenState extends State<MainScreen>
         isMutedResolver: (chatId, chatType) =>
             notifProvider.isChatMuted(chatId, chatType: chatType),
       );
-      if (_lastReportedBadgeCount != totalUnread) {
+      if (!force &&
+          notifGlobal.badgeEnabled &&
+          totalUnread == 0 &&
+          !unreadProvider.hasLoadedInitialChats) {
+        return;
+      }
+      if (force || _lastReportedBadgeCount != totalUnread) {
         _lastReportedBadgeCount = totalUnread;
-        NotificationService().updateUnreadCount(totalUnread);
+        NotificationService().updateUnreadCount(totalUnread, force: force);
       }
     } catch (_) {}
   }
@@ -1509,13 +1527,25 @@ class _MainScreenState extends State<MainScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _appPausedAt ??= DateTime.now();
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
+      final pausedDuration = _appPausedAt != null
+          ? DateTime.now().difference(_appPausedAt!)
+          : Duration.zero;
+      _appPausedAt = null;
       // При возврате из фона: переподключить WS если не подключён, затем обновить чаты.
-      // Состояние foreground/background отслеживает сам NotificationService.
+      // Если пауза длилась > 15s, тихо синхронизируем чаты для актуализации статусов presence.
       if (!_isWsConnected) {
         _wsService.tryReconnect();
         _loadChats();
         _loadCommunities();
+      } else if (pausedDuration > const Duration(seconds: 15)) {
+        _loadChats(silent: true);
       }
       if (_lastUpdateCheckAt == null ||
           DateTime.now().difference(_lastUpdateCheckAt!) > const Duration(hours: 1)) {
@@ -1559,14 +1589,6 @@ class _MainScreenState extends State<MainScreen>
               _chatLastMessageIsRead[chat.id] = chat.lastMessageIsRead!;
             } else if (chat.chatType == 'saved') {
               _chatLastMessageIsRead[chat.id] = true;
-            }
-            if (chat.chatType == 'private' &&
-                chat.otherUserId != null &&
-                chat.otherUserId!.isNotEmpty) {
-              _liveUserPresence[chat.otherUserId!] = (
-                isOnline: chat.isOnline,
-                lastSeen: chat.lastSeen,
-              );
             }
           }
 
@@ -1716,12 +1738,16 @@ class _MainScreenState extends State<MainScreen>
 
     bool effectiveIsOnline = model.isOnline;
     String? effectiveLastSeen = model.lastSeen;
-    if (model.chatType == 'private' &&
-        model.otherUserId != null &&
-        _liveUserPresence.containsKey(model.otherUserId)) {
-      final live = _liveUserPresence[model.otherUserId]!;
-      effectiveIsOnline = live.isOnline;
-      effectiveLastSeen = live.lastSeen ?? model.lastSeen;
+    String? effectiveLastSeenStatus = model.lastSeenStatus;
+    bool clearEffectiveLastSeen = false;
+    if (model.chatType == 'private' && model.otherUserId != null) {
+      final live = PresenceStore.instance.get(model.otherUserId);
+      if (live != null) {
+        effectiveIsOnline = live.isOnline;
+        effectiveLastSeen = live.lastSeenIsoUtc;
+        effectiveLastSeenStatus = live.lastSeenStatus;
+        clearEffectiveLastSeen = live.lastSeenUtc == null;
+      }
     }
 
     if (model.chatType == 'private' &&
@@ -1737,9 +1763,11 @@ class _MainScreenState extends State<MainScreen>
       unreadCountOverride: effectiveUnreadCount,
       isOnlineOverride: effectiveIsOnline,
       lastSeenOverride: effectiveLastSeen,
+      lastSeenStatusOverride: effectiveLastSeenStatus,
     ).copyWith(
       name: name,
       avatarUrl: avatarUrl,
+      clearLastSeen: clearEffectiveLastSeen,
     );
   }
 
@@ -1847,7 +1875,7 @@ class _MainScreenState extends State<MainScreen>
     if (_isSelectMode) {
       _exitSelectMode();
     }
-    _liveUserPresence.clear();
+    PresenceStore.instance.clear();
     _saveChatsDebounceTimer?.cancel();
     for (final state in _chatTypingStates.values) {
       state.timer.cancel();
@@ -2547,15 +2575,20 @@ class _MainScreenState extends State<MainScreen>
     );
   }
 
+  List<Chat> _chatsForFolder(ChatFolder folder) {
+    final pool = folder.id == 'all'
+        ? _chatsWithCommunities
+        : <Chat>[..._chatsWithCommunities, ..._archivedChats];
+    return pool.where((chat) => folder.matchesChat(chat)).toList();
+  }
+
   Widget _buildAdaptiveTopBar(BuildContext context) {
     final notifProvider = context.watch<NotificationSettingsProvider>();
     final folders = _folderService.folders;
     final activeFolder = (_activeFilter >= 0 && _activeFilter < folders.length)
         ? folders[_activeFilter]
         : (folders.isNotEmpty ? folders.first : ChatFolder.defaults.first);
-    final folderChats = _chatsWithCommunities
-        .where((chat) => activeFolder.matchesChat(chat))
-        .toList();
+    final folderChats = _chatsForFolder(activeFolder);
     final selectedChats = folderChats
         .where((c) => _selectedChatIds.contains(c.id))
         .toList();
@@ -2734,8 +2767,7 @@ class _MainScreenState extends State<MainScreen>
     }
     final gs = notifProvider.globalSettings;
     int total = 0;
-    for (final chat in _chatsWithCommunities) {
-      if (!folder.matchesChat(chat)) continue;
+    for (final chat in _chatsForFolder(folder)) {
       if (chat.unreadCount <= 0 && chat.unreadCount != -1) continue;
       if (!gs.includeMutedChats &&
           notifProvider.isChatMuted(chat.id, chatType: chat.chatType)) {
@@ -2908,9 +2940,7 @@ class _MainScreenState extends State<MainScreen>
         ? folders[_activeFilter]
         : (folders.isNotEmpty ? folders.first : ChatFolder.defaults.first);
 
-    final allItems = _chatsWithCommunities;
-    final List<Chat> filteredChats =
-        allItems.where((chat) => activeFolder.matchesChat(chat)).toList();
+    final List<Chat> filteredChats = _chatsForFolder(activeFolder);
 
     final bool hasArchivedInAll =
         activeFolder.id == 'all' && _archivedChats.isNotEmpty;
@@ -4361,6 +4391,7 @@ class _MainScreenState extends State<MainScreen>
               otherUserOnline: chat.isOnline,
               otherUserLastSeen:
                   DateTimeUtils.parseUtcDateTime(chat.lastSeen),
+              otherUserLastSeenStatus: chat.lastSeenStatus,
               otherUserId: chat.otherUserId,
             ),
           ),
@@ -4390,6 +4421,7 @@ class _MainScreenState extends State<MainScreen>
               otherUserOnline: chat.isOnline,
               otherUserLastSeen:
                   DateTimeUtils.parseUtcDateTime(chat.lastSeen),
+              otherUserLastSeenStatus: chat.lastSeenStatus,
               otherUserId: chat.otherUserId,
               initialChatType: 'system',
             ),
@@ -4524,7 +4556,10 @@ class _MainScreenState extends State<MainScreen>
               isMutedResolver: (chatId, chatType) =>
                   notifProvider.isChatMuted(chatId, chatType: chatType),
             );
-            if (_lastReportedBadgeCount != totalUnread) {
+            if ((!notifGlobal.badgeEnabled ||
+                    totalUnread > 0 ||
+                    unreadProvider.hasLoadedInitialChats) &&
+                _lastReportedBadgeCount != totalUnread) {
               _lastReportedBadgeCount = totalUnread;
               NotificationService().updateUnreadCount(totalUnread);
             }
@@ -4663,7 +4698,13 @@ class _MainScreenState extends State<MainScreen>
                                             ),
                                           ),
                                           suffixIcon: IconButton(
-                                            icon: const iconoir.Xmark(width: 20, height: 20),
+                                            icon: iconoir.Xmark(
+                                              width: 20,
+                                              height: 20,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
                                             onPressed: () {
                                               _searchController.clear();
                                               setState(() {
@@ -4803,6 +4844,12 @@ class _MainScreenState extends State<MainScreen>
                     appBar: _buildAdaptiveTopBar(context),
                     appBarTopMargin: 8.0,
                     lenses: [
+                      const Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: TheavStatusBarBlur(),
+                      ),
                       if (_isTopMenuOpen ||
                           _isFolderMenuOpen ||
                           _isCreateMenuOpen ||
@@ -4991,6 +5038,12 @@ class _MainScreenState extends State<MainScreen>
                 Positioned.fill(
                   key: const ValueKey<String>('main_classic_page_view'),
                   child: pageView,
+                ),
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
                 ),
                 if (_isTopMenuOpen ||
                     _isFolderMenuOpen ||
@@ -5584,7 +5637,11 @@ class _MainScreenState extends State<MainScreen>
         : '';
 
     return ListTile(
-      leading: const iconoir.Message(width: 24, height: 24),
+      leading: iconoir.Message(
+        width: 24,
+        height: 24,
+        color: Theme.of(context).colorScheme.primary,
+      ),
       title: Row(
         children: [
           Expanded(
@@ -5877,22 +5934,13 @@ class _FolderMorphMenu extends StatelessWidget {
     required this.onSelectFolder,
   });
 
-  Widget _buildFolderIcon(String iconName, Color color, double size) {
-    switch (iconName) {
-      case 'chat':
-        return iconoir.ChatBubble(color: color, width: size, height: size);
-      case 'user':
-        return iconoir.User(color: color, width: size, height: size);
-      case 'group':
-        return iconoir.Group(color: color, width: size, height: size);
-      case 'megaphone':
-        return iconoir.Megaphone(color: color, width: size, height: size);
-      case 'community':
-        return Icon(Icons.hub_outlined, color: color, size: size);
-      case 'folder':
-      default:
-        return iconoir.Folder(color: color, width: size, height: size);
-    }
+  Widget _buildFolderIcon(ChatFolder folder, Color color, double size) {
+    return FolderIconCatalog.buildIcon(
+      folder.iconName,
+      folderId: folder.id,
+      color: color,
+      size: size,
+    );
   }
 
   @override
@@ -5919,7 +5967,7 @@ class _FolderMorphMenu extends StatelessWidget {
         _FolderMenuItemData(
           index: i,
           label: label,
-          iconBuilder: (color, size) => _buildFolderIcon(f.iconName, color, size),
+          iconBuilder: (color, size) => _buildFolderIcon(f, color, size),
         ),
       );
     }

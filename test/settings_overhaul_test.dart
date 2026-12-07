@@ -19,7 +19,7 @@ import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/unread_count_provider.dart';
 import 'package:theaver/theme/app_theme.dart';
 import 'package:theaver/theme/theme_provider.dart';
-import 'package:theaver/widgets/settings/settings_group.dart';
+import 'package:theaver/widgets/design_system/theav_design_system.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -666,20 +666,17 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
 
-        final groupFinder = find.byType(SettingsGroup);
+        final groupFinder = find.byType(TheavInsetGroup);
         expect(groupFinder, findsNWidgets(4));
 
-        for (final groupElem in groupFinder.evaluate()) {
-          final containerFinder = find.descendant(
-            of: find.byWidget(groupElem.widget),
-            matching: find.byType(Container),
-          );
-          final outerCard = tester.widget<Container>(containerFinder.first);
-          final deco = outerCard.decoration as BoxDecoration?;
-          expect(deco?.border, isNull);
-          expect(deco?.borderRadius, BorderRadius.circular(16));
-        }
-
+        expect(find.byKey(const ValueKey('about_link_news')), findsOneWidget);
+        expect(find.byKey(const ValueKey('about_link_beta')), findsOneWidget);
+        expect(find.byKey(const ValueKey('about_link_chat')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('about_link_discussion')),
+          findsOneWidget,
+        );
+        expect(find.text('@theaver_news'), findsNothing);
         expect(find.text('Debug // W.I.P'), findsNothing);
 
         final versionFinder = find.textContaining('Theaver ');

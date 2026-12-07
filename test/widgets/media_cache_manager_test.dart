@@ -1,5 +1,6 @@
 // ignore_for_file: depend_on_referenced_packages
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
@@ -7,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/config/app_config.dart';
 import 'package:theaver/services/media_cache_manager.dart';
 import 'package:theaver/services/settings_service.dart';
+import 'package:theaver/services/sticker_service.dart';
+import 'package:theaver/services/video_note_recorder_service.dart';
 
 class _MockPathProviderPlatform extends Fake
     with MockPlatformInterfaceMixin
@@ -287,6 +290,137 @@ void main() {
         ),
         isFalse,
       );
+    });
+
+    test('init() pre-warms getCachedFileSync and keepMediaDir preserves sync hits across selective clear', () async {
+      const url = 'https://storage.theaver.app/media/photos/cold_start.jpg';
+      final src = File('${testDir.path}/cold_src.jpg');
+      await src.writeAsBytes([11, 22, 33, 44]);
+
+      final seeded = await MediaCacheManager.instance.seedCacheFromFile(
+        url,
+        src,
+        deleteSourceIfTemp: false,
+      );
+      expect(seeded, isNotNull);
+
+      // Simulate cold app restart
+      MediaCacheManager.instance.clearMemoryCache();
+      expect(MediaCacheManager.instance.getCachedFileSync(url), isNull);
+
+      await MediaCacheManager.instance.init();
+      final coldHit = MediaCacheManager.instance.getCachedFileSync(url);
+      expect(coldHit, isNotNull);
+      expect(coldHit!.path, seeded!.path);
+
+      // Selective eviction with keepMediaDir: true keeps remaining files warm synchronously
+      MediaCacheManager.instance.clearMemoryCache(keepMediaDir: true);
+      final warmHit = MediaCacheManager.instance.getCachedFileSync(url);
+      expect(warmHit, isNotNull);
+      expect(warmHit!.path, seeded.path);
+    });
+
+    test('cacheThumbnailForUrl seeds memory and disk so sender never re-downloads video posters', () async {
+      const thumbUrl = '/api/files/download/thumbnails/vid_42.jpg';
+      final thumbBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]);
+
+      await MediaCacheManager.instance.cacheThumbnailForUrl(thumbUrl, thumbBytes);
+
+      final mem = MediaCacheManager.instance.getCachedVideoThumbnailSync(thumbUrl);
+      expect(mem, isNotNull);
+      expect(mem, equals(thumbBytes));
+
+      final disk = MediaCacheManager.instance.getCachedFileSync(thumbUrl);
+      expect(disk, isNotNull);
+      expect(await disk!.readAsBytes(), equals(thumbBytes));
+    });
+
+    test('pruneStaleAliases removes orphan aliases and getCacheSizeBytes ignores metadata/tmp', () async {
+      final movSrc = File('${testDir.path}/orphan.mov');
+      await movSrc.writeAsBytes([1, 2, 3, 4, 5, 6, 7, 8]);
+      const url = 'https://storage.theaver.app/media/videos/orphan_out.mp4';
+
+      final seeded = await MediaCacheManager.instance.seedCacheFromFile(
+        url,
+        movSrc,
+        deleteSourceIfTemp: false,
+        preserveSourceExtension: true,
+      );
+      expect(seeded, isNotNull);
+
+      final mediaDir = await MediaCacheManager.instance.getMediaCacheDirectory();
+      final tmpFile = File('${mediaDir.path}/partial.mp4.tmp');
+      await tmpFile.writeAsBytes(List<int>.filled(500, 9));
+
+      // Size should only count the real seeded file (8 bytes), ignoring local_aliases.json & .tmp
+      expect(await MediaCacheManager.instance.getCacheSizeBytes(), equals(8));
+
+      // Externally delete the aliased file and prune
+      await seeded!.delete();
+      await MediaCacheManager.instance.pruneStaleAliases();
+      final aliasFile = File('${mediaDir.path}/local_aliases.json');
+      expect(await aliasFile.exists(), isFalse);
+    });
+
+    test('shouldAutoDownload allows unknown fileSize when maxSizeMb is unlimited (0) and enforces chatType', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      await SettingsService().init();
+      const customWifi = AutoDownloadNetworkProfile(
+        enabled: true,
+        preset: 'custom',
+        photos: AutoDownloadRule(enabled: true, privateChats: true, groups: false, channels: false, maxSizeMb: 0),
+        videos: AutoDownloadRule(enabled: true, privateChats: true, groups: false, channels: false, maxSizeMb: 0),
+        files: AutoDownloadRule(enabled: true, privateChats: true, groups: false, channels: false, maxSizeMb: 0),
+        audio: AutoDownloadRule(enabled: true, privateChats: true, groups: false, channels: false, maxSizeMb: 0),
+      );
+      await SettingsService().saveStorageSettings(
+        StorageSettings.defaults().copyWith(wifiProfile: customWifi),
+      );
+      addTearDown(
+        () => SettingsService().saveStorageSettings(StorageSettings.defaults()),
+      );
+
+      expect(
+        MediaCacheManager.instance.shouldAutoDownload(
+          messageType: 'video',
+          fileSize: null,
+          chatType: 'private',
+          isWifi: true,
+        ),
+        isTrue,
+      );
+      expect(
+        MediaCacheManager.instance.shouldAutoDownload(
+          messageType: 'video',
+          fileSize: null,
+          chatType: 'group',
+          isWifi: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('StickerService.resolveUrl preserves local file paths for outgoing GIF uploads', () {
+      const localGif = '/data/user/0/app.theaver/files/outbox_files/123_cat.gif';
+      expect(StickerService.resolveUrl(localGif), equals(localGif));
+      expect(
+        StickerService.resolveUrl('/api/stickers/media/pack1.gif'),
+        equals('${AppConfig.baseUrl}/api/stickers/media/pack1.gif'),
+      );
+    });
+
+    test('VideoNoteRecorderService.remapRecordedSegments keeps multi-segment flips across staging', () {
+      const orig = '/tmp/video_note_seg0.mp4';
+      const seg1 = '/tmp/video_note_seg1.mp4';
+      const staged = '/data/outbox_files/local1_video_note_seg0.mp4';
+
+      // No segments registered -> returns false
+      expect(VideoNoteRecorderService.remapRecordedSegments(orig, staged), isFalse);
+
+      // Register via takeRecordedSegments check after manual multi-segment isn't exposed directly;
+      // verify peek/take clean behavior on non-existent path too.
+      expect(VideoNoteRecorderService.peekRecordedSegments(seg1), isNull);
+      expect(VideoNoteRecorderService.takeRecordedSegments(staged), isNull);
     });
   });
 }

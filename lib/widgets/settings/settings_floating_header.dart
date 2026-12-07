@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../models/theav_theme.dart';
 import '../../services/liquid_glass_provider.dart';
@@ -342,17 +343,21 @@ class SettingsFloatingHeader extends StatelessWidget {
           ),
         );
       }
+      final Color singleFg = action.foregroundColor ?? foregroundColor;
       return SettingsFloatingCircleButton(
         tooltip: action.tooltip,
         enabled: action.enabled,
         onTap: action.onTap,
         icon: action.child ??
-            IconTheme(
-              data: IconThemeData(
-                color: action.foregroundColor ?? foregroundColor,
-                size: 22.0,
+            DefaultSvgTheme(
+              theme: SvgTheme(currentColor: singleFg),
+              child: IconTheme(
+                data: IconThemeData(
+                  color: singleFg,
+                  size: 22.0,
+                ),
+                child: action.icon!,
               ),
-              child: action.icon!,
             ),
       );
     }
@@ -399,15 +404,19 @@ class SettingsFloatingHeader extends StatelessWidget {
       right: isLast ? const Radius.circular(buttonSize / 2) : Radius.zero,
     );
 
+    final Color slotFg = action.enabled
+        ? (action.foregroundColor ?? foregroundColor)
+        : foregroundColor.withValues(alpha: 0.38);
     final inner = action.child ??
-        IconTheme(
-          data: IconThemeData(
-            color: action.enabled
-                ? (action.foregroundColor ?? foregroundColor)
-                : foregroundColor.withValues(alpha: 0.38),
-            size: 21.0,
+        DefaultSvgTheme(
+          theme: SvgTheme(currentColor: slotFg),
+          child: IconTheme(
+            data: IconThemeData(
+              color: slotFg,
+              size: 21.0,
+            ),
+            child: action.icon!,
           ),
-          child: action.icon!,
         );
 
     final widget = Material(
@@ -451,6 +460,7 @@ class SettingsFloatingScaffold extends StatelessWidget {
   final Widget? bottomNavigationBar;
   final Color? backgroundColor;
   final bool padBodyTop;
+  final bool? enableStatusBarBlur;
   final bool? resizeToAvoidBottomInset;
 
   /// Creates a settings scaffold with a floating pill-and-circle header.
@@ -466,6 +476,7 @@ class SettingsFloatingScaffold extends StatelessWidget {
     this.bottomNavigationBar,
     this.backgroundColor,
     this.padBodyTop = false,
+    this.enableStatusBarBlur,
     this.resizeToAvoidBottomInset,
   });
 
@@ -473,6 +484,7 @@ class SettingsFloatingScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     final topClearance = SettingsFloatingHeader.topClearanceOf(context);
     final effectiveBg = backgroundColor ?? Theme.of(context).scaffoldBackgroundColor;
+    final bool shouldBlurStatusBar = enableStatusBarBlur ?? !padBodyTop;
 
     return Scaffold(
       backgroundColor: effectiveBg,
@@ -498,7 +510,19 @@ class SettingsFloatingScaffold extends StatelessWidget {
 
           final Widget stackBody = Stack(
             children: [
-              Positioned.fill(child: resolvedBody),
+              Positioned.fill(
+                child: ScrollConfiguration(
+                  behavior: const TheavScrollBehavior(),
+                  child: resolvedBody,
+                ),
+              ),
+              if (shouldBlurStatusBar)
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
+                ),
               Positioned(
                 top: 0,
                 left: 0,

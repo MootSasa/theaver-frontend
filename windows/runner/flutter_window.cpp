@@ -360,6 +360,8 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  taskbar_button_created_msg_ =
+      ::RegisterWindowMessageW(L"TaskbarButtonCreated");
   SetupAppIconChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -511,9 +513,11 @@ void FlutterWindow::SetupAppIconChannel() {
               }
             }
           }
+          last_badge_count_ = count > 0 ? count : 0;
           HWND hwnd = GetHandle();
           const bool ok =
-              hwnd ? SetWindowTaskbarBadge(hwnd, count, &taskbar_badge_icon_)
+              hwnd ? SetWindowTaskbarBadge(hwnd, last_badge_count_,
+                                           &taskbar_badge_icon_)
                    : false;
           result->Success(flutter::EncodableValue(ok));
           return;
@@ -570,7 +574,19 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (taskbar_button_created_msg_ != 0 &&
+      message == taskbar_button_created_msg_) {
+    if (last_badge_count_ > 0) {
+      SetWindowTaskbarBadge(hwnd, last_badge_count_, &taskbar_badge_icon_);
+    }
+  }
+
   switch (message) {
+    case WM_SHOWWINDOW:
+      if (wparam == TRUE && last_badge_count_ > 0) {
+        SetWindowTaskbarBadge(hwnd, last_badge_count_, &taskbar_badge_icon_);
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

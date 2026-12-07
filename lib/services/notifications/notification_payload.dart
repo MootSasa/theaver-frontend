@@ -373,7 +373,7 @@ class ChatMessageNotification {
       isSilent: isSilent,
       soundDisabled: soundDisabled,
       isOwn: isOwn,
-      messageType: payloadString(data, const ['message_type']),
+      messageType: payloadString(data, const ['msg_type', 'message_type']),
       chatType: chatType,
       notificationType: pushType,
       topicId: _nullIfEmpty(payloadString(data, const ['topic_id'])),

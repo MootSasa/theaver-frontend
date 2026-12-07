@@ -11,8 +11,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../services/media_cache_manager.dart';
+import '../../services/network_usage_service.dart';
 import '../../services/settings_service.dart';
 import '../../utils/haptic_utils.dart';
+import '../../utils/local_media_inspector.dart';
 import '../../widgets/chat/send_options_popup.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/message/media_spoiler_overlay.dart';
@@ -93,6 +96,7 @@ class MediaSendResult {
   final List<File> files;
   final String? caption;
   final bool asDocument;
+  final bool groupItems;
   final MediaQuality quality;
   final bool hasMediaSpoiler;
   final bool isSilent;
@@ -106,6 +110,7 @@ class MediaSendResult {
     required this.files,
     this.caption,
     this.asDocument = false,
+    this.groupItems = true,
     this.quality = MediaQuality.hd,
     this.hasMediaSpoiler = false,
     this.isSilent = false,
@@ -120,16 +125,22 @@ class MediaSendResult {
 class MediaSendScreen extends StatefulWidget {
   final List<File> initialFiles;
   final String? initialCaption;
+  final bool initialAsDocument;
+  final bool initialGroupItems;
   final bool isPrivateChat;
   final bool isPeerOnline;
+  final bool canSendWhenOnline;
   final bool showSilentOption;
 
   const MediaSendScreen({
     super.key,
     required this.initialFiles,
     this.initialCaption,
+    this.initialAsDocument = false,
+    this.initialGroupItems = true,
     this.isPrivateChat = false,
     this.isPeerOnline = true,
+    this.canSendWhenOnline = true,
     this.showSilentOption = true,
   });
 
@@ -141,9 +152,12 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
   late List<File> _files;
   late PageController _pageController;
   final FocusNode _captionFocusNode = FocusNode();
+  final TextEditingController _sharedCaptionController =
+      TextEditingController();
   int _currentIndex = 0;
   MediaQuality _selectedQuality = MediaQuality.hd;
   bool _asDocument = false;
+  bool _groupItems = true;
   bool _hasMediaSpoiler = false;
   bool _isCompressing = false;
   bool _isViewOnce = false;
@@ -157,6 +171,11 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
     return !Platform.isAndroid && !Platform.isIOS;
   }
 
+  bool get _isListPreviewMode =>
+      _asDocument || _files.any((f) => !_isVisual(f));
+
+  bool get _useSharedCaption => _groupItems && _files.length > 1;
+
   TextEditingController _captionControllerFor(File file) {
     return _captionControllers.putIfAbsent(
       file.path,
@@ -165,7 +184,9 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
   }
 
   TextEditingController? get _activeCaptionController {
-    if (_files.isEmpty || _currentIndex < 0 || _currentIndex >= _files.length) {
+    if (_files.isEmpty) return null;
+    if (_useSharedCaption) return _sharedCaptionController;
+    if (_currentIndex < 0 || _currentIndex >= _files.length) {
       return null;
     }
     return _captionControllerFor(_files[_currentIndex]);
@@ -174,12 +195,22 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedQuality = SettingsService().storageSettings.compressImages
+        ? MediaQuality.hd
+        : MediaQuality.original;
+    _asDocument = widget.initialAsDocument;
+    _groupItems = widget.initialGroupItems;
     _files = List<File>.from(widget.initialFiles);
     _pageController = PageController(initialPage: 0);
+    if (widget.initialCaption != null && widget.initialCaption!.isNotEmpty) {
+      _sharedCaptionController.text = widget.initialCaption!;
+    }
     if (_files.isNotEmpty) {
       final firstCtrl = TextEditingController(text: widget.initialCaption);
       _captionControllers[_files.first.path] = firstCtrl;
-      _initVideoForFile(_files.first);
+      if (!_asDocument && _isVideo(_files.first)) {
+        _initVideoForFile(_files.first);
+      }
     }
     if (_isDesktop) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -202,6 +233,7 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
       controller.dispose();
     }
     _captionControllers.clear();
+    _sharedCaptionController.dispose();
     _pageController.dispose();
     _captionFocusNode.dispose();
     super.dispose();
@@ -262,7 +294,85 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
         ext == '.mov' ||
         ext == '.avi' ||
         ext == '.mkv' ||
-        ext == '.webm';
+        ext == '.webm' ||
+        ext == '.3gp' ||
+        ext == '.m4v';
+  }
+
+  bool _isAudio(File file) => LocalMediaInspector.isAudioExtension(file.path);
+
+  bool _isVisual(File file) => LocalMediaInspector.isVisualExtension(file.path);
+
+  void _toggleGroupItems() {
+    HapticUtils.selection();
+    final currentFile =
+        (_files.isNotEmpty && _currentIndex < _files.length)
+            ? _files[_currentIndex]
+            : null;
+    setState(() {
+      final nextGrouped = !_groupItems;
+      if (nextGrouped) {
+        if (_sharedCaptionController.text.trim().isEmpty && currentFile != null) {
+          final existing = _captionControllers[currentFile.path]?.text ?? '';
+          if (existing.isNotEmpty) {
+            _sharedCaptionController.text = existing;
+          }
+        }
+      } else if (currentFile != null) {
+        final itemCtrl = _captionControllerFor(currentFile);
+        if (itemCtrl.text.trim().isEmpty &&
+            _sharedCaptionController.text.trim().isNotEmpty) {
+          itemCtrl.text = _sharedCaptionController.text;
+        }
+      }
+      _groupItems = nextGrouped;
+    });
+  }
+
+  void _reorderFiles(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _files.length) return;
+    HapticUtils.selection();
+    setState(() {
+      final currentPath =
+          (_currentIndex >= 0 && _currentIndex < _files.length)
+              ? _files[_currentIndex].path
+              : null;
+      final moved = _files.removeAt(oldIndex);
+      _files.insert(newIndex.clamp(0, _files.length), moved);
+      if (currentPath != null) {
+        final nextIdx = _files.indexWhere((f) => f.path == currentPath);
+        if (nextIdx >= 0) {
+          _currentIndex = nextIdx;
+          if (_pageController.hasClients) {
+            _pageController.jumpToPage(_currentIndex);
+          }
+        }
+      }
+    });
+  }
+
+  void _removeFileAt(int index) {
+    if (index < 0 || index >= _files.length) return;
+    if (_files.length <= 1) {
+      Navigator.pop(context);
+      return;
+    }
+    final removedFile = _files[index];
+    _videoControllers.remove(removedFile.path)?.dispose();
+    _captionControllers.remove(removedFile.path)?.dispose();
+
+    setState(() {
+      _files.removeAt(index);
+      if (_currentIndex >= _files.length) {
+        _currentIndex = _files.length - 1;
+      }
+    });
+    if (_pageController.hasClients) {
+      _pageController.jumpToPage(_currentIndex);
+    }
+    if (_files.isNotEmpty && !_asDocument && _isVideo(_files[_currentIndex])) {
+      _initVideoForFile(_files[_currentIndex]);
+    }
   }
 
   Future<void> _initVideoForFile(File file) async {
@@ -564,6 +674,7 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
       context: context,
       isPrivateChat: widget.isPrivateChat,
       isPeerOnline: widget.isPeerOnline,
+      canSendWhenOnline: widget.canSendWhenOnline,
       showSilentOption: widget.showSilentOption,
     );
     if (!mounted || choice == null) return;
@@ -590,9 +701,11 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
     setState(() => _isCompressing = true);
 
     final Map<String, String> captionsByPath = {};
-    final String activeCaption =
-        _activeCaptionController?.text.trim() ?? '';
-    String? resolvedCaption = activeCaption.isNotEmpty ? activeCaption : null;
+    final String sharedCaption = _sharedCaptionController.text.trim();
+    final String activeCaption = _activeCaptionController?.text.trim() ?? '';
+    String? resolvedCaption = _useSharedCaption
+        ? (sharedCaption.isNotEmpty ? sharedCaption : null)
+        : (activeCaption.isNotEmpty ? activeCaption : null);
 
     try {
       final List<File> readyFiles = [];
@@ -600,24 +713,39 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
       if (_asDocument || _selectedQuality == MediaQuality.original) {
         for (final file in _files) {
           readyFiles.add(file);
-          final cap = _captionControllers[file.path]?.text.trim() ?? '';
-          if (cap.isNotEmpty) {
-            captionsByPath[file.path] = cap;
-            resolvedCaption ??= cap;
+          if (!_useSharedCaption) {
+            final cap = _captionControllers[file.path]?.text.trim() ?? '';
+            if (cap.isNotEmpty) {
+              captionsByPath[file.path] = cap;
+              resolvedCaption ??= cap;
+            }
           }
         }
       } else {
         final tempDir = await getTemporaryDirectory();
+        final stamp = DateTime.now().microsecondsSinceEpoch;
         for (int i = 0; i < _files.length; i++) {
           final file = _files[i];
-          final cap = _captionControllers[file.path]?.text.trim() ?? '';
+          final cap = _useSharedCaption
+              ? ''
+              : (_captionControllers[file.path]?.text.trim() ?? '');
           File outFile = file;
-          if (!_isVideo(file)) {
-            final targetPath = p.join(
-              tempDir.path,
-              'send_${DateTime.now().millisecondsSinceEpoch}_$i.jpg',
+          if (_isVisual(file) && !_isVideo(file) && !_isAudio(file)) {
+            final origStem = p.basenameWithoutExtension(file.path);
+            final safeStem = origStem.replaceAll(
+              RegExp(r'[^a-zA-Z0-9._\-\u0400-\u04FF]'),
+              '_',
             );
+            final outName = safeStem.isNotEmpty
+                ? '$safeStem.jpg'
+                : 'photo_${stamp}_$i.jpg';
+            final subDir = Directory(p.join(tempDir.path, 'send_${stamp}_$i'));
+            if (!await subDir.exists()) {
+              await subDir.create(recursive: true);
+            }
+            final targetPath = p.join(subDir.path, outName);
 
+            final origLen = await file.length();
             final compressed = await FlutterImageCompress.compressAndGetFile(
               file.path,
               targetPath,
@@ -627,7 +755,23 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
               format: CompressFormat.jpeg,
             );
             if (compressed != null) {
-              outFile = File(compressed.path);
+              final cmpFile = File(compressed.path);
+              if (await cmpFile.exists()) {
+                final cmpLen = await cmpFile.length();
+                if (cmpLen > 0 && (origLen <= 0 || cmpLen < origLen)) {
+                  if (origLen > cmpLen) {
+                    NetworkUsageService.instance.recordCompressionSavings(
+                      originalBytes: origLen,
+                      compressedBytes: cmpLen,
+                    );
+                  }
+                  outFile = cmpFile;
+                } else {
+                  try {
+                    await cmpFile.delete();
+                  } catch (_) {}
+                }
+              }
             }
           }
           readyFiles.add(outFile);
@@ -646,6 +790,7 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
             files: readyFiles,
             caption: resolvedCaption,
             asDocument: _asDocument,
+            groupItems: _groupItems,
             quality: _selectedQuality,
             hasMediaSpoiler: _hasMediaSpoiler && !_asDocument,
             isSilent: isSilent,
@@ -659,11 +804,13 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
       }
     } catch (e) {
       debugPrint('[MediaSendScreen] Error processing media: $e');
-      for (final file in _files) {
-        final cap = _captionControllers[file.path]?.text.trim() ?? '';
-        if (cap.isNotEmpty) {
-          captionsByPath[file.path] = cap;
-          resolvedCaption ??= cap;
+      if (!_useSharedCaption) {
+        for (final file in _files) {
+          final cap = _captionControllers[file.path]?.text.trim() ?? '';
+          if (cap.isNotEmpty) {
+            captionsByPath[file.path] = cap;
+            resolvedCaption ??= cap;
+          }
         }
       }
       if (mounted) {
@@ -673,6 +820,7 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
             files: _files,
             caption: resolvedCaption,
             asDocument: _asDocument,
+            groupItems: _groupItems,
             quality: _selectedQuality,
             hasMediaSpoiler: _hasMediaSpoiler && !_asDocument,
             isSilent: isSilent,
@@ -691,6 +839,153 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
     }
   }
 
+  Widget _buildDocumentOrAudioListView(TheavPalette palette) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 68, 12, 132),
+      child: ReorderableListView.builder(
+        buildDefaultDragHandles: false,
+        itemCount: _files.length,
+        onReorderItem: _reorderFiles,
+        proxyDecorator: (child, index, animation) => Material(
+          color: Colors.transparent,
+          elevation: 6,
+          child: child,
+        ),
+        itemBuilder: (context, index) {
+          final file = _files[index];
+          final fileName = p.basename(file.path);
+          final ext =
+              p.extension(fileName).replaceFirst('.', '').toUpperCase();
+          final isAudio = _isAudio(file);
+          final isVisual = _isVisual(file);
+          final isSelected = index == _currentIndex;
+          int sizeBytes = 0;
+          try {
+            if (file.existsSync()) sizeBytes = file.lengthSync();
+          } catch (_) {}
+
+          return GestureDetector(
+            key: ValueKey('send_list_${file.path}_$index'),
+            onTap: () => setState(() => _currentIndex = index),
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? Colors.white.withValues(alpha: 0.14)
+                    : Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isSelected
+                      ? palette.primary.withValues(alpha: 0.7)
+                      : Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: isVisual && !_isVideo(file)
+                          ? Image.file(file, fit: BoxFit.cover)
+                          : Container(
+                              color: isAudio
+                                  ? palette.primary.withValues(alpha: 0.28)
+                                  : Colors.white.withValues(alpha: 0.12),
+                              alignment: Alignment.center,
+                              child: isAudio
+                                  ? iconoir.MusicDoubleNote(
+                                      width: 22,
+                                      height: 22,
+                                      color: palette.primary,
+                                    )
+                                  : Text(
+                                      ext.isNotEmpty
+                                          ? (ext.length > 4
+                                              ? ext.substring(0, 4)
+                                              : ext)
+                                          : 'FILE',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          fileName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          [
+                            if (sizeBytes > 0)
+                              MediaCacheManager.formatBytes(sizeBytes),
+                            if (isAudio && !_asDocument)
+                              'Аудио'
+                            else if (_asDocument)
+                              'Файл (оригинал)'
+                            else if (ext.isNotEmpty)
+                              ext,
+                          ].join(' • '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white60,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_files.length > 1) ...[
+                    ReorderableDragStartListener(
+                      index: index,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 6),
+                        child: Icon(
+                          Icons.drag_handle_rounded,
+                          color: Colors.white54,
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Удалить',
+                      icon: const iconoir.Trash(
+                        width: 18,
+                        height: 18,
+                        color: Colors.white70,
+                      ),
+                      onPressed: () => _removeFileAt(index),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.theav;
@@ -698,9 +993,9 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
         ? _files[_currentIndex]
         : null;
     final isVideo = currentFile != null && _isVideo(currentFile);
-    final activeController = currentFile != null
-        ? _captionControllerFor(currentFile)
-        : null;
+    final isVisualCurrent = currentFile != null && _isVisual(currentFile);
+    final listPreviewMode = _isListPreviewMode;
+    final activeController = _activeCaptionController;
     final Color hudDarkFill = Colors.black.withValues(alpha: 0.48);
 
     return Scaffold(
@@ -708,90 +1003,95 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
       body: SafeArea(
         child: Stack(
           children: [
-            // 1. PageView for Fullscreen Media Preview
+            // 1. Visual PageView OR Document/Audio Reorderable List Preview
             Positioned.fill(
-              child: PageView.builder(
-                controller: _pageController,
-                itemCount: _files.length,
-                onPageChanged: _onPageChanged,
-                itemBuilder: (context, index) {
-                  final file = _files[index];
-                  final isVid = _isVideo(file);
+              child: listPreviewMode
+                  ? _buildDocumentOrAudioListView(palette)
+                  : PageView.builder(
+                      controller: _pageController,
+                      itemCount: _files.length,
+                      onPageChanged: _onPageChanged,
+                      itemBuilder: (context, index) {
+                        final file = _files[index];
+                        final isVid = _isVideo(file);
 
-                  Widget preview;
-                  if (isVid) {
-                    final ctrl = _videoControllers[file.path];
-                    if (ctrl != null && ctrl.value.isInitialized) {
-                      preview = Center(
-                        child: AspectRatio(
-                          aspectRatio: ctrl.value.aspectRatio,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              VideoPlayer(ctrl),
-                              GestureDetector(
-                                onTap: () {
-                                  setState(() {
-                                    ctrl.value.isPlaying
-                                        ? ctrl.pause()
-                                        : ctrl.play();
-                                  });
-                                },
-                                child: Container(
-                                  width: 56,
-                                  height: 56,
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.5),
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    ctrl.value.isPlaying
-                                        ? Icons.pause_rounded
-                                        : Icons.play_arrow_rounded,
-                                    color: Colors.white,
-                                    size: 36,
-                                  ),
+                        Widget preview;
+                        if (isVid) {
+                          final ctrl = _videoControllers[file.path];
+                          if (ctrl != null && ctrl.value.isInitialized) {
+                            preview = Center(
+                              child: AspectRatio(
+                                aspectRatio: ctrl.value.aspectRatio,
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    VideoPlayer(ctrl),
+                                    GestureDetector(
+                                      onTap: () {
+                                        setState(() {
+                                          ctrl.value.isPlaying
+                                              ? ctrl.pause()
+                                              : ctrl.play();
+                                        });
+                                      },
+                                      child: Container(
+                                        width: 56,
+                                        height: 56,
+                                        decoration: BoxDecoration(
+                                          color: Colors.black
+                                              .withValues(alpha: 0.5),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(
+                                          ctrl.value.isPlaying
+                                              ? Icons.pause_rounded
+                                              : Icons.play_arrow_rounded,
+                                          color: Colors.white,
+                                          size: 36,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
-                      );
-                    } else {
-                      preview = const Center(
-                        child: CircularProgressIndicator(color: Colors.white70),
-                      );
-                    }
-                  } else {
-                    preview = GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: () {
-                        if (!_isDesktop) {
-                          _captionFocusNode.unfocus();
+                            );
+                          } else {
+                            preview = const Center(
+                              child: CircularProgressIndicator(
+                                color: Colors.white70,
+                              ),
+                            );
+                          }
+                        } else {
+                          preview = GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: () {
+                              if (!_isDesktop) {
+                                _captionFocusNode.unfocus();
+                              }
+                            },
+                            child: InteractiveViewer(
+                              minScale: 0.8,
+                              maxScale: 3.5,
+                              child: Center(
+                                child: Image.file(
+                                  file,
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                            ),
+                          );
                         }
-                      },
-                      child: InteractiveViewer(
-                        minScale: 0.8,
-                        maxScale: 3.5,
-                        child: Center(
-                          child: Image.file(
-                            file,
-                            fit: BoxFit.contain,
-                          ),
-                        ),
-                      ),
-                    );
-                  }
 
-                  return MediaSpoilerOverlay(
-                    messageId: 'preview_${file.path}',
-                    hasSpoiler: _hasMediaSpoiler && !_asDocument,
-                    borderRadius: 0,
-                    label: 'Скрыто спойлером',
-                    child: preview,
-                  );
-                },
-              ),
+                        return MediaSpoilerOverlay(
+                          messageId: 'preview_${file.path}',
+                          hasSpoiler: _hasMediaSpoiler && !_asDocument,
+                          borderRadius: 0,
+                          label: 'Скрыто спойлером',
+                          child: preview,
+                        );
+                      },
+                    ),
             ),
 
             // 2. 3-Part Floating Top HUD ([X] | [1 из N] | [Spoiler | File | Quality | Crop | Delete])
@@ -971,7 +1271,10 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
                                       ),
                                     ),
                                   ),
-                                  if (!isVideo && !kIsWeb)
+                                  if (!isVideo &&
+                                      isVisualCurrent &&
+                                      !_asDocument &&
+                                      !kIsWeb)
                                     _HudActionButton(
                                       tooltip: 'Обрезать',
                                       onTap: _cropCurrentImage,
@@ -1029,50 +1332,134 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (_files.length > 1) ...[
-                      SizedBox(
-                        height: 52,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _files.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 8),
-                          itemBuilder: (context, idx) {
-                            final file = _files[idx];
-                            final isSel = idx == _currentIndex;
-                            return GestureDetector(
-                              onTap: () => _pageController.jumpToPage(idx),
+                      // Group / Separate toggle chip (Telegram parity)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          children: [
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _toggleGroupItems,
                               child: Container(
-                                width: 52,
-                                height: 52,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
                                 decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(10),
+                                  color: _groupItems
+                                      ? palette.primary.withValues(alpha: 0.24)
+                                      : Colors.white.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(18),
                                   border: Border.all(
-                                    color: isSel
-                                        ? palette.primary
+                                    color: _groupItems
+                                        ? palette.primary.withValues(alpha: 0.7)
                                         : Colors.white24,
-                                    width: isSel ? 2.5 : 1.0,
                                   ),
                                 ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: _isVideo(file)
-                                      ? Container(
-                                          color: Colors.black54,
-                                          child: const Center(
-                                            child: iconoir.VideoCamera(
-                                              width: 22,
-                                              height: 22,
-                                              color: Colors.white70,
-                                            ),
-                                          ),
-                                        )
-                                      : Image.file(file, fit: BoxFit.cover),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _groupItems
+                                          ? Icons.grid_view_rounded
+                                          : Icons.view_agenda_outlined,
+                                      size: 15,
+                                      color: _groupItems
+                                          ? palette.primary
+                                          : Colors.white70,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      _groupItems
+                                          ? 'Сгруппировать (${_files.length})'
+                                          : 'По отдельности',
+                                      style: TextStyle(
+                                        color: _groupItems
+                                            ? Colors.white
+                                            : Colors.white70,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            );
-                          },
+                            ),
+                            if (!listPreviewMode) ...[
+                              const SizedBox(width: 8),
+                              const Text(
+                                'Удерживайте для сортировки',
+                                style: TextStyle(
+                                  color: Colors.white54,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 10),
+                      if (!listPreviewMode) ...[
+                        SizedBox(
+                          height: 54,
+                          child: ReorderableListView.builder(
+                            scrollDirection: Axis.horizontal,
+                            buildDefaultDragHandles: false,
+                            itemCount: _files.length,
+                            onReorderItem: _reorderFiles,
+                            proxyDecorator: (child, idx, anim) => Material(
+                              color: Colors.transparent,
+                              child: child,
+                            ),
+                            itemBuilder: (context, idx) {
+                              final file = _files[idx];
+                              final isSel = idx == _currentIndex;
+                              return ReorderableDelayedDragStartListener(
+                                key: ValueKey('thumb_${file.path}_$idx'),
+                                index: idx,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: GestureDetector(
+                                    onTap: () =>
+                                        _pageController.jumpToPage(idx),
+                                    child: Container(
+                                      width: 52,
+                                      height: 52,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: isSel
+                                              ? palette.primary
+                                              : Colors.white24,
+                                          width: isSel ? 2.5 : 1.0,
+                                        ),
+                                      ),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: _isVideo(file)
+                                            ? Container(
+                                                color: Colors.black54,
+                                                child: const Center(
+                                                  child: iconoir.VideoCamera(
+                                                    width: 22,
+                                                    height: 22,
+                                                    color: Colors.white70,
+                                                  ),
+                                                ),
+                                              )
+                                            : Image.file(
+                                                file,
+                                                fit: BoxFit.cover,
+                                              ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                     ],
 
                     Row(
@@ -1101,9 +1488,11 @@ class _MediaSendScreenState extends State<MediaSendScreen> {
                                   ),
                                   cursorColor: palette.primary,
                                   decoration: InputDecoration(
-                                    hintText: AppLocalizations.of(context)
-                                            ?.translate('chat_add_caption') ??
-                                        'Добавить подпись...',
+                                    hintText: _useSharedCaption
+                                        ? 'Общая подпись к группе...'
+                                        : (AppLocalizations.of(context)
+                                                ?.translate('chat_add_caption') ??
+                                            'Добавить подпись...'),
                                     hintStyle: const TextStyle(
                                       color: Colors.white54,
                                       fontSize: 14,

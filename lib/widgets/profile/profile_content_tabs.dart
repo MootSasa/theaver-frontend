@@ -17,10 +17,13 @@ import '../../services/file_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_playback_coordinator.dart';
+import '../../services/presence_store.dart';
 import '../../services/voice_playback_service.dart';
+import '../../utils/date_time_utils.dart';
 import '../../utils/entity_parser.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/link_opener.dart';
+import '../../utils/presence_formatter.dart';
 import '../chat/sticker_item_widget.dart';
 import '../design_system/theav_design_system.dart';
 import '../media_viewer/theav_media_viewer.dart';
@@ -460,6 +463,7 @@ class ProfileSectionPageContent extends StatelessWidget {
               name: memberName,
               radius: 22,
               isOnline: member.isOnline,
+              watchPresence: !member.isBot,
               resolveContactOverride: !member.isBot,
               backgroundColor: accentColor.withValues(alpha: 0.2),
             ),
@@ -479,14 +483,24 @@ class ProfileSectionPageContent extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    _formatMemberPresence(context, member),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: member.isOnline ? accentColor : subColor,
-                    ),
+                  AnimatedBuilder(
+                    animation: PresenceStore.instance,
+                    builder: (context, _) {
+                      final effectiveOnline =
+                          PresenceStore.instance.isEffectivelyOnline(
+                        member.userId,
+                        fallback: member.isOnline,
+                      );
+                      return Text(
+                        _formatMemberPresence(context, member),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: effectiveOnline ? accentColor : subColor,
+                        ),
+                      );
+                    },
                   ),
                 ],
               ),
@@ -532,21 +546,20 @@ class ProfileSectionPageContent extends StatelessWidget {
   }
 
   String _formatMemberPresence(BuildContext context, ProfileMemberItem member) {
-    if (member.isOnline) {
-      return _tr(context, 'profile_online', 'в сети');
-    }
-    switch (member.lastSeenStatus) {
-      case 'recently':
-        return 'был(а) недавно';
-      case 'within_week':
-        return 'на этой неделе';
-      case 'within_month':
-        return 'в этом месяце';
-      case 'long_time_ago':
-        return 'давно';
-      default:
-        return _tr(context, 'status_offline', 'был(а) недавно');
-    }
+    final live = PresenceStore.instance.get(member.userId);
+    final effectiveOnline = PresenceStore.instance.isEffectivelyOnline(
+      member.userId,
+      fallback: member.isOnline,
+    );
+    final parsedLastSeen =
+        live?.lastSeenUtc ?? DateTimeUtils.parseUtcDateTime(member.lastSeen);
+    return PresenceFormatter.format(
+      context,
+      isOnline: effectiveOnline,
+      lastSeen: parsedLastSeen,
+      lastSeenStatus: live?.lastSeenStatus ?? member.lastSeenStatus,
+      isBot: member.isBot || (live?.isBot ?? false),
+    );
   }
 
   void _showMemberActionsSheet(BuildContext context, ProfileMemberItem member) {

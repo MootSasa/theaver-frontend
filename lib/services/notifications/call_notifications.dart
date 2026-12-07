@@ -81,6 +81,7 @@ class CallNotifications {
     bool isVideo = false,
     bool isGroup = false,
     bool soundEnabled = true,
+    String? soundFile,
   }) async {
     if (_isAndroid) {
       try {
@@ -104,6 +105,7 @@ class CallNotifications {
       presentList: true,
       presentBadge: false,
       presentSound: soundEnabled,
+      sound: soundEnabled ? (soundFile ?? 'ringtone_classic.wav') : null,
       interruptionLevel: InterruptionLevel.timeSensitive,
       categoryIdentifier: MessageNotificationPresenter.darwinCallCategory,
     );

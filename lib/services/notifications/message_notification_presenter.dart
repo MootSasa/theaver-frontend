@@ -16,12 +16,14 @@ class MessagePresentationOptions {
   const MessagePresentationOptions({
     this.showPreview = true,
     this.soundEnabled = true,
+    this.darwinSound,
     this.vibrationPattern,
     this.vibrationEnabled = true,
   });
 
   final bool showPreview;
   final bool soundEnabled;
+  final String? darwinSound;
   final Int64List? vibrationPattern;
   final bool vibrationEnabled;
 }
@@ -41,6 +43,7 @@ class MessageNotificationPresenter {
   MessageNotificationPresenter(this.plugin);
 
   final FlutterLocalNotificationsPlugin plugin;
+  final Map<String, Set<int>> _darwinIdsByChat = <String, Set<int>>{};
 
   static const String groupKey = 'app.theaver.messenger.MESSAGES';
   static const String actionReply = 'reply';
@@ -64,10 +67,37 @@ class MessageNotificationPresenter {
   static String tagFor(String chatId) => 'chat_$chatId';
 
   /// Notification ID of a chat. Android uses 0 + tag (matches FCM/HMS); Darwin
-  /// has no tags, so a stable per-chat ID is used.
+  /// has no tags, so a stable per-chat ID is used as fallback.
   static int idFor(String chatId) {
     if (_isAndroid) return 0;
     return _stableId('chat_$chatId');
+  }
+
+  /// Per-message notification ID on Darwin so foreground local notifications
+  /// stack under the chat's `threadIdentifier` instead of overwriting each other.
+  static int idForMessage(ChatMessageNotification m) {
+    if (_isAndroid) return 0;
+    final msgId = m.messageId?.trim() ?? '';
+    if (msgId.isNotEmpty) {
+      return _stableId('chat_${m.chatId}_m_$msgId');
+    }
+    return _stableId('chat_${m.chatId}_${DateTime.now().microsecondsSinceEpoch}');
+  }
+
+  /// Scoped Darwin `threadIdentifier` separating topics, comment threads, and reactions.
+  static String threadIdFor(ChatMessageNotification m) {
+    if (m.isReaction || m.notificationType == 'reaction') {
+      return 'chat_${m.chatId}_react';
+    }
+    final topic = m.topicId?.trim() ?? '';
+    if (topic.isNotEmpty && topic != '0') {
+      return 'chat_${m.chatId}_t_$topic';
+    }
+    final thread = m.threadRootMessageId?.trim() ?? '';
+    if (thread.isNotEmpty && thread != '0') {
+      return 'chat_${m.chatId}_th_$thread';
+    }
+    return tagFor(m.chatId);
   }
 
   static int _stableId(String key) {
@@ -207,7 +237,9 @@ class MessageNotificationPresenter {
     DarwinNotificationDetails? darwin;
     if (_isDarwin) {
       final isReadOnly = m.isChannel ||
+          m.isReaction ||
           m.chatType == 'system' ||
+          m.notificationType == 'reaction' ||
           m.notificationType == 'security_alert' ||
           m.notificationType == 'join_request' ||
           m.notificationType == 'scheduled_reminder' ||
@@ -219,15 +251,22 @@ class MessageNotificationPresenter {
         presentList: true,
         presentBadge: true,
         presentSound: options.soundEnabled && !silentUpdate,
-        threadIdentifier: tagFor(m.chatId),
+        sound: (options.soundEnabled && !silentUpdate)
+            ? options.darwinSound
+            : null,
+        threadIdentifier: threadIdFor(m),
         categoryIdentifier:
             isReadOnly ? darwinChannelMessageCategory : darwinMessageCategory,
         subtitle: null,
       );
     }
 
+    final notifId = (_isDarwin && !silentUpdate) ? idForMessage(m) : idFor(m.chatId);
+    if (_isDarwin) {
+      (_darwinIdsByChat[m.chatId] ??= <int>{}).add(notifId);
+    }
     await plugin.show(
-      idFor(m.chatId),
+      notifId,
       title,
       body,
       NotificationDetails(android: android, iOS: darwin, macOS: darwin),
@@ -360,8 +399,13 @@ class MessageNotificationPresenter {
       soundEnabled: options.soundEnabled,
     );
     final body = m.isGroup && m.senderName.isNotEmpty ? '${m.senderName}: $text' : text;
+    final notifId = _isDarwin ? idForMessage(m) : idFor(m.chatId);
+    if (_isDarwin) {
+      (_darwinIdsByChat[m.chatId] ??= <int>{}).add(notifId);
+    }
+    final darwinThread = threadIdFor(m);
     await plugin.show(
-      idFor(m.chatId),
+      notifId,
       m.chatName.isNotEmpty ? m.chatName : 'Theaver',
       body,
       NotificationDetails(
@@ -378,8 +422,20 @@ class MessageNotificationPresenter {
                 groupKey: groupKey,
               )
             : null,
-        iOS: _isDarwin ? DarwinNotificationDetails(threadIdentifier: tagFor(m.chatId)) : null,
-        macOS: _isDarwin ? DarwinNotificationDetails(threadIdentifier: tagFor(m.chatId)) : null,
+        iOS: _isDarwin
+            ? DarwinNotificationDetails(
+                presentSound: options.soundEnabled,
+                sound: options.soundEnabled ? options.darwinSound : null,
+                threadIdentifier: darwinThread,
+              )
+            : null,
+        macOS: _isDarwin
+            ? DarwinNotificationDetails(
+                presentSound: options.soundEnabled,
+                sound: options.soundEnabled ? options.darwinSound : null,
+                threadIdentifier: darwinThread,
+              )
+            : null,
       ),
       payload: jsonEncode(m.toTapPayload()),
     );
@@ -428,13 +484,28 @@ class MessageNotificationPresenter {
 
   /// Removes the chat notification (any source: local, FCM-rendered) and its history.
   Future<void> cancelChat(String chatId) async {
+    final darwinIds = <int>{
+      idFor(chatId),
+      ...?_darwinIdsByChat.remove(chatId),
+    };
+    if (_isDarwin) {
+      final stored = await NotificationHistoryStore.read(chatId);
+      for (final entry in stored) {
+        final mid = entry.messageId?.trim() ?? '';
+        if (mid.isNotEmpty) {
+          darwinIds.add(_stableId('chat_${chatId}_m_$mid'));
+        }
+      }
+    }
     await NotificationHistoryStore.clear(chatId);
     try {
       if (_isAndroid) {
         await plugin.cancel(0, tag: tagFor(chatId));
         await _updateAndroidSummary();
       } else {
-        await plugin.cancel(idFor(chatId));
+        for (final nid in darwinIds) {
+          await plugin.cancel(nid);
+        }
       }
     } catch (e) {
       debugPrint('MessageNotificationPresenter: cancel failed: $e');
@@ -442,6 +513,7 @@ class MessageNotificationPresenter {
   }
 
   Future<void> cancelAll() async {
+    _darwinIdsByChat.clear();
     await NotificationHistoryStore.clearAll();
     try {
       await plugin.cancelAll();

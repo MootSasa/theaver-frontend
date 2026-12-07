@@ -169,6 +169,7 @@ class _ContactPickerSheetBodyState extends State<_ContactPickerSheetBody> {
                       )
                     : ListView.separated(
                         shrinkWrap: true,
+                        padding: EdgeInsets.zero,
                         itemCount: _filteredContacts.length,
                         separatorBuilder: (_, __) => Divider(
                           height: 0.5,

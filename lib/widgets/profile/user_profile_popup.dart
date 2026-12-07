@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import '../../models/profile_customization.dart';
 import '../../services/contacts_service.dart';
 import '../../services/peer_customization_cache.dart';
+import '../../services/presence_store.dart';
+import '../../utils/presence_formatter.dart';
 import '../common/peer_badges_widget.dart';
 import '../user/avatar_with_status.dart';
 import '../user/emoji_status_badge.dart';
@@ -182,6 +184,7 @@ class _UserProfilePopupState extends State<UserProfilePopup> {
                       avatarUrl: resolvedAvatar,
                       name: resolvedName,
                       radius: 40,
+                      watchPresence: widget.userId.isNotEmpty,
                       backgroundColor:
                           isDark ? const Color(0xFF3C3C43) : const Color(0xFFE0E0E0),
                       decorationOverride: customization?.avatarDecoration,
@@ -236,6 +239,32 @@ class _UserProfilePopupState extends State<UserProfilePopup> {
                     fontSize: 15,
                     color: brandColor,
                   ),
+                ),
+                AnimatedBuilder(
+                  animation: PresenceStore.instance,
+                  builder: (context, _) {
+                    final presence = PresenceStore.instance.get(widget.userId);
+                    if (presence == null) return const SizedBox.shrink();
+                    final effectiveOnline =
+                        PresenceStore.instance.isEffectivelyOnline(
+                      widget.userId,
+                      fallback: presence.isOnline,
+                    );
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: AutoRefreshingPresenceText(
+                        isOnline: effectiveOnline,
+                        lastSeen: presence.lastSeenUtc,
+                        lastSeenStatus: presence.lastSeenStatus,
+                        isBot: presence.isBot,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    );
+                  },
                 ),
                 const SizedBox(height: 24),
 

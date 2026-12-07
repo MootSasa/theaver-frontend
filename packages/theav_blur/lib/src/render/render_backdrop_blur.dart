@@ -22,6 +22,11 @@ class TheavBackdropBlurLayer extends ContainerLayer
   @override
   bool get alwaysNeedsAddToScene => true;
 
+  /// Clears any previously retained engine layer (e.g. after detach/reattach).
+  void resetEngineLayer() {
+    engineLayer = null;
+  }
+
   @override
   void addToScene(ui.SceneBuilder builder) {
     final RenderTheavBackdropBlur? ro = renderObject;
@@ -214,6 +219,12 @@ class RenderTheavBackdropBlur extends RenderProxyBox
   /// Exposed for widget tests to assert zero backdrop layers when inactive.
   bool get debugHasActiveBackdropLayer => _backdropLayerHandle.layer != null;
 
+  /// Exposed for tests to verify the retained layer remains bound to `this`
+  /// across detach/reattach cycles.
+  @visibleForTesting
+  bool get debugHasBoundBackdropLayer =>
+      identical(_backdropLayerHandle.layer?.renderObject, this);
+
   /// Exposed for unit/widget tests to verify uniform surfaces use the native
   /// hardware-downsampled blur fast path instead of full-res GLSL passes.
   bool get debugUsesNativeUniformBlur => _isUniformNativeBlur;
@@ -233,19 +244,22 @@ class RenderTheavBackdropBlur extends RenderProxyBox
   }
 
   void _invalidateFilter() {
-    _paintRevision++;
-    _uniformsDirty = true;
-    _cachedFilter = null;
     _lastNativeSigma = null;
     markNeedsCompositingBitsUpdate();
     markNeedsPaint();
   }
 
   @override
-  void onSubpassChanged() {
+  void markNeedsPaint() {
     _paintRevision++;
     _uniformsDirty = true;
     _cachedFilter = null;
+    super.markNeedsPaint();
+  }
+
+  @override
+  void onSubpassChanged() {
+    _lastNativeSigma = null;
     markNeedsCompositingBitsUpdate();
     markNeedsPaint();
   }
@@ -448,6 +462,19 @@ class RenderTheavBackdropBlur extends RenderProxyBox
     _lastSurfaceSize = surfaceSize;
     _lastClipInSurface = clipInSurface;
     return _cachedFilter = filter;
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    final TheavBackdropBlurLayer? layer = _backdropLayerHandle.layer;
+    if (layer != null) {
+      layer
+        ..renderObject = this
+        ..resetEngineLayer();
+    }
+    _lastNativeSigma = null;
+    markNeedsPaint();
   }
 
   @override

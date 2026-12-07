@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/name_color_preset.dart';
 import '../../models/profile_customization.dart';
+import '../../models/theav_theme.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../utils/emoji_utils.dart';
 import '../../utils/haptic_utils.dart';
@@ -161,12 +162,27 @@ class _CollapsibleBlockquoteWidgetState
     final effectiveReplyEmoji = widget.replyEmoji ??
         (widget.isMe ? profileTheme.currentReplyEmoji : null);
 
-    final cardBgColor = effectivePreset.getOpaqueCardBackgroundColor(widget.isDark);
+    final palette = Theme.of(context).extension<TheavThemeExtension>()?.palette;
+    final Color bubbleSurface = widget.isMe
+        ? (palette?.chatBubbleOutgoing ??
+            (widget.isDark ? const Color(0xFF2B5278) : const Color(0xFFE3F2FD)))
+        : (palette?.chatBubbleIncoming ??
+            (widget.isDark ? const Color(0xFF1F232A) : Colors.white));
+    final bool effectiveDarkSurface = bubbleSurface.computeLuminance() < 0.42;
+    final cardBgColor = effectivePreset.getReplyCardBackgroundColor(
+      isDark: effectiveDarkSurface,
+    );
+    final effectiveSurface = effectivePreset.resolveEffectiveCardSurface(
+      isDark: effectiveDarkSurface,
+      bubbleSurface: bubbleSurface,
+    );
     final primaryColor = NameColorPreset.resolveReadableAccentColor(
-      cardBgColor,
+      effectiveSurface,
       effectivePreset.primaryColor,
     );
-    final readableTextColor = NameColorPreset.resolveReadableTextColor(cardBgColor);
+    final readableTextColor = NameColorPreset.resolveReadableTextColor(
+      effectiveSurface,
+    );
 
     final quoteTextStyle = TextStyle(
       fontSize: 14,

@@ -25,6 +25,7 @@ import '../../utils/date_time_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import '../design_system/theav_design_system.dart';
+import '../folders/folder_icon_catalog.dart';
 
 String _tr(
   BuildContext context,
@@ -245,9 +246,8 @@ class ChatBatchDialogs {
   ) async {
     if (chats.isEmpty) return false;
     final folderService = ChatFolderService();
-    final customFolders = folderService.folders
-        .where((f) => f.id != 'all' && f.id != 'communities')
-        .toList();
+    final customFolders =
+        folderService.folders.where((f) => f.id != 'all').toList();
 
     final Set<String> selectedFolderIds = {
       for (final folder in customFolders)
@@ -291,10 +291,11 @@ class ChatBatchDialogs {
                     children: customFolders.map((folder) {
                       final checked = selectedFolderIds.contains(folder.id);
                       return TheavListRow(
-                        leading: iconoir.Folder(
-                          width: 20,
-                          height: 20,
+                        leading: FolderIconCatalog.buildIcon(
+                          folder.iconName,
+                          folderId: folder.id,
                           color: innerCtx.theav.primary,
+                          size: 20,
                         ),
                         title: folder.name,
                         trailing: TheavCheckCircle(selected: checked),

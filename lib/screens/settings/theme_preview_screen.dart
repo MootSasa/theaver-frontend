@@ -361,9 +361,10 @@ class _ThemePreviewScreenState extends State<ThemePreviewScreen> {
                       ),
                       isMe: false,
                       currentUserId: 'me',
+                      isFirstInCluster: true,
+                      isLastInCluster: false,
                       formatTime: (ts) => ts,
                     ),
-                    const SizedBox(height: 8),
 
                     // 2. Incoming Voice Message Bubble
                     MessageBubble(
@@ -388,9 +389,11 @@ class _ThemePreviewScreenState extends State<ThemePreviewScreen> {
                       ),
                       isMe: false,
                       currentUserId: 'me',
+                      isFirstInCluster: false,
+                      isLastInCluster: true,
                       formatTime: (ts) => ts,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
 
                     // 3. Outgoing Reply Quote Message Bubble
                     MessageBubble(
@@ -417,9 +420,10 @@ class _ThemePreviewScreenState extends State<ThemePreviewScreen> {
                       ),
                       isMe: true,
                       currentUserId: 'me',
+                      isFirstInCluster: true,
+                      isLastInCluster: false,
                       formatTime: (ts) => ts,
                     ),
-                    const SizedBox(height: 8),
 
                     // 4. Outgoing Text Message Bubble
                     MessageBubble(
@@ -436,6 +440,8 @@ class _ThemePreviewScreenState extends State<ThemePreviewScreen> {
                       ),
                       isMe: true,
                       currentUserId: 'me',
+                      isFirstInCluster: false,
+                      isLastInCluster: true,
                       formatTime: (ts) => ts,
                     ),
                   ],
@@ -817,6 +823,14 @@ class _ThemePreviewScreenState extends State<ThemePreviewScreen> {
               ),
             ],
           ),
+        ),
+
+        // Smooth top status bar blur beneath floating bar
+        const Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: TheavStatusBarBlur(),
         ),
 
         // Floating Top App Bar (matching real main_screen)

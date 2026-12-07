@@ -1,7 +1,49 @@
 import '../services/chat_service.dart';
 import '../services/peer_customization_cache.dart';
 
-/// Single item within a media album
+/// Homogeneous album kind matching Telegram-style message grouping rules.
+enum MediaAlbumKind {
+  /// Photos and videos (2–10 items) rendered in an aspect-ratio mosaic.
+  visual,
+
+  /// Documents / generic files (2–10 items) stacked inside one shared bubble.
+  documents,
+
+  /// Music / audio tracks (2–10 items) stacked inside one shared playlist bubble.
+  audio,
+}
+
+/// Returns the homogeneous [MediaAlbumKind] for a message type, or `null` if
+/// that message type cannot participate in grouped albums (e.g. voice, text,
+/// round video note, sticker, poll).
+MediaAlbumKind? albumKindForMessageType(
+  String messageType, {
+  bool isRound = false,
+}) {
+  if (isRound) return null;
+  switch (messageType.trim().toLowerCase()) {
+    case 'image':
+    case 'photo':
+    case 'video':
+    case 'gif':
+    case 'animation':
+      return MediaAlbumKind.visual;
+    case 'file':
+    case 'document':
+      return MediaAlbumKind.documents;
+    case 'audio':
+    case 'music':
+      return MediaAlbumKind.audio;
+    default:
+      return null;
+  }
+}
+
+/// Returns the homogeneous [MediaAlbumKind] for [message], or `null` if not groupable.
+MediaAlbumKind? albumKindForMessage(Message message) =>
+    albumKindForMessageType(message.messageType, isRound: message.isRound);
+
+/// Single item within a grouped album (visual, documents, or audio).
 class MediaAlbumItem {
   final Message message;
   final int index;
@@ -15,23 +57,45 @@ class MediaAlbumItem {
 
   String get id => message.id;
   String? get fileUrl => message.fileUrl;
+  String? get fileName => message.fileName ?? mediaPayload['file_name']?.toString();
   String get messageType => message.messageType;
-  bool get isVideo =>
-      messageType == 'video' ||
-      (message.fileUrl != null &&
-          (message.fileUrl!.endsWith('.mp4') ||
-              message.fileUrl!.endsWith('.mov') ||
-              message.fileUrl!.endsWith('.webm') ||
-              message.fileUrl!.endsWith('.mkv')));
+
+  bool get isDocument =>
+      messageType == 'file' || messageType == 'document';
+
+  bool get isAudio =>
+      messageType == 'audio' || messageType == 'music';
+
+  bool get isVideo {
+    if (isDocument || isAudio) return false;
+    if (messageType == 'video') return true;
+    final url = (message.fileUrl ?? '').toLowerCase().split('?').first;
+    return url.endsWith('.mp4') ||
+        url.endsWith('.mov') ||
+        url.endsWith('.webm') ||
+        url.endsWith('.mkv');
+  }
+
+  bool get isImage => !isDocument && !isAudio && !isVideo;
 
   Map<String, dynamic> get mediaPayload => message.mediaPayload ?? {};
 
   String? get thumbBase64 => mediaPayload['thumb_base64'] as String?;
-  String? get thumbUrl => mediaPayload['thumb_url'] as String? ?? mediaPayload['thumbnail_url'] as String?;
+  String? get thumbUrl =>
+      mediaPayload['thumb_url'] as String? ??
+      mediaPayload['thumbnail_url'] as String?;
   int? get width => (mediaPayload['width'] as num?)?.toInt();
   int? get height => (mediaPayload['height'] as num?)?.toInt();
-  int? get duration => (mediaPayload['duration'] as num?)?.toInt();
+  int? get duration =>
+      (mediaPayload['duration'] as num?)?.toInt() ?? message.duration;
   int? get fileSize => (mediaPayload['file_size'] as num?)?.toInt();
+  String? get mimeType => message.mediaMimeType;
+  String? get artist => message.mediaArtist;
+  String? get title => message.mediaTitle;
+  String? get albumName => message.mediaAlbum;
+  int? get bitrate => message.mediaBitrate;
+  String? get codec => message.mediaCodec;
+  String? get sha256 => message.mediaSha256;
 
   double get aspectRatio {
     final w = width ?? 0;
@@ -43,11 +107,13 @@ class MediaAlbumItem {
   }
 }
 
-/// A collection of 2–10 photos/videos grouped together under a common grouped_id
+/// A collection of 2–10 homogeneous media, document, or audio messages grouped
+/// together under a common `grouped_id`.
 class MediaAlbum {
   final String groupedId;
   final List<MediaAlbumItem> items;
   final Message primaryMessage;
+  final MediaAlbumKind kind;
   final String? caption;
   final List<MessageEntity> entities;
 
@@ -55,9 +121,18 @@ class MediaAlbum {
     required this.groupedId,
     required this.items,
     required this.primaryMessage,
+    MediaAlbumKind? kind,
     this.caption,
     this.entities = const [],
-  });
+  }) : kind = kind ??
+            (items.isNotEmpty
+                ? (albumKindForMessage(items.first.message) ??
+                    MediaAlbumKind.visual)
+                : MediaAlbumKind.visual);
+
+  bool get isVisual => kind == MediaAlbumKind.visual;
+  bool get isDocuments => kind == MediaAlbumKind.documents;
+  bool get isAudio => kind == MediaAlbumKind.audio;
 
   String get id => primaryMessage.id;
   String get senderId => primaryMessage.senderId;
@@ -170,17 +245,21 @@ List<FeedItem> groupMessagesIntoFeedItems(
   while (i < dedupedMessages.length) {
     final current = dedupedMessages[i];
     final gid = current.groupedId;
+    final currentKind = albumKindForMessage(current);
 
-    if (gid == null || gid.isEmpty) {
+    if (gid == null || gid.isEmpty || currentKind == null) {
       result.add(FeedSingleItem(current));
       i++;
       continue;
     }
 
-    // Collect all consecutive messages with the same groupedId
+    // Collect consecutive messages sharing the same groupedId AND homogeneous MediaAlbumKind
+    // (splitting legacy mixed-type groups safely without corrupting tiles).
     final List<Message> group = [current];
     int j = i + 1;
-    while (j < dedupedMessages.length && dedupedMessages[j].groupedId == gid) {
+    while (j < dedupedMessages.length &&
+        dedupedMessages[j].groupedId == gid &&
+        albumKindForMessage(dedupedMessages[j]) == currentKind) {
       group.add(dedupedMessages[j]);
       j++;
     }
@@ -199,7 +278,7 @@ List<FeedItem> groupMessagesIntoFeedItems(
     // Find caption and entities: the item that has non-empty text
     String? caption;
     List<MessageEntity> entities = const [];
-    Message primary = group.first;
+    Message primary = orderedGroup.first;
 
     for (final m in orderedGroup) {
       final content = m.content.trim();
@@ -225,6 +304,7 @@ List<FeedItem> groupMessagesIntoFeedItems(
       groupedId: gid,
       items: albumItems,
       primaryMessage: primary,
+      kind: currentKind,
       caption: caption,
       entities: entities,
     );

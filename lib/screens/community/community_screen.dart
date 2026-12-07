@@ -1,21 +1,26 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
 
+import '../../l10n/app_localizations.dart';
 import '../../models/call_models.dart';
 import '../../models/community_models.dart';
 import '../../services/call_state_provider.dart';
 import '../../services/community_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/glass_toast_service.dart';
+import '../../services/liquid_glass_provider.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../services/websocket_service.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/image_utils.dart';
+import '../../widgets/call/call_banner_style.dart';
 import '../../widgets/community/community_channel_icon.dart';
 import '../../widgets/community/community_members_panel.dart';
 import '../../widgets/design_system/theav_design_system.dart';
@@ -755,6 +760,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
           builder: (_) => GroupCallScreen(
             callId: channel.id,
             chatId: channel.id,
+            communityId: _community.id,
             userId: 'local',
             title: '${_community.name} • ${channel.name}',
             isStage: channel.isStage,
@@ -832,8 +838,9 @@ class _CommunityScreenState extends State<CommunityScreen> {
                               key: ValueKey('voice_${selected.id}'),
                               callId: selected.id,
                               chatId: selected.id,
+                              communityId: _community.id,
                               userId: 'local',
-                              title: selected.name,
+                              title: '${_community.name} • ${selected.name}',
                               isStage: selected.isStage,
                               embedded: true,
                               onLeave: () => _onLocalVoiceLeft(selected.id),
@@ -957,6 +964,12 @@ class _CommunityScreenState extends State<CommunityScreen> {
                   else if (callProvider != null && callProvider.hasActiveCall)
                     _buildVoiceConnectedDock(context, callProvider, palette),
                 ],
+              ),
+              const Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: TheavStatusBarBlur(),
               ),
               Positioned(
                 top: MediaQuery.paddingOf(context).top + 8,
@@ -1713,84 +1726,198 @@ class _CommunityScreenState extends State<CommunityScreen> {
     TheavPalette palette,
   ) {
     final call = callProvider.activeCall;
+    final isEn = (AppLocalizations.of(context)?.locale.languageCode ?? 'ru')
+        .toLowerCase()
+        .startsWith('en');
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final useGlass = Provider.of<LiquidGlassProvider?>(context)?.enabled ?? false;
+    final isScreenSharing = callProvider.isScreenSharing;
+    final isMuted = callProvider.isMuted;
+    final anyoneSpeaking =
+        call?.participants.any((p) => p.isSpeaking) ?? false;
+    final tone = CallBannerPalette.resolve(
+      isDark: isDark,
+      useGlass: useGlass,
+      isScreenSharing: isScreenSharing,
+      isMuted: isMuted,
+    );
+
+    final statusPrefix = isScreenSharing
+        ? (isEn ? 'Screen sharing' : 'Демонстрация')
+        : (isMuted
+            ? (isEn ? 'Muted' : 'Микрофон выкл.')
+            : (isEn ? 'Voice connected' : 'Голос'));
+    final durationText = call?.status == 'ringing'
+        ? (isEn ? 'Calling…' : 'Вызов…')
+        : callProvider.formattedDuration;
+
+    void handleOpenVoice() {
+      HapticUtils.tap();
+      final activeChatId = call?.chatId;
+      final isDesktop = MediaQuery.sizeOf(context).width >= 680;
+      if (isDesktop && activeChatId != null && activeChatId.isNotEmpty) {
+        final match = _community.channels
+            .where((c) => c.id == activeChatId && c.isAudioRoom)
+            .firstOrNull;
+        if (match != null) {
+          setState(() => _selectedChannel = match);
+          return;
+        }
+      }
+      callProvider.openActiveCallScreen();
+    }
+
+    final innerRow = Row(
+      children: [
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: handleOpenVoice,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 13),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: Center(
+                      child: isScreenSharing
+                          ? Icon(
+                              Icons.present_to_all_rounded,
+                              size: 15,
+                              color: tone.foreground,
+                            )
+                          : CallVoiceWaveIndicator(
+                              color: tone.foreground,
+                              isSpeaking: anyoneSpeaking,
+                              isMuted: isMuted && !anyoneSpeaking,
+                              size: 14.0,
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          call?.title ?? _community.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.15,
+                            color: tone.foreground,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          '$statusPrefix · $durationText',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.0,
+                            fontWeight: FontWeight.w500,
+                            height: 1.15,
+                            fontFeatures: const [
+                              ui.FontFeature.tabularFigures(),
+                            ],
+                            color: tone.secondaryForeground,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (isScreenSharing)
+          _DockIconBtn(
+            icon: Icon(
+              Icons.stop_screen_share_rounded,
+              size: 16.5,
+              color: tone.foreground,
+            ),
+            fillColor: tone.controlFill,
+            tooltip: isEn ? 'Stop screen sharing' : 'Остановить трансляцию',
+            onTap: () => callProvider.stopScreenShare(),
+          ),
+        _DockIconBtn(
+          icon: Icon(
+            isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+            size: 17.0,
+            color: tone.foreground,
+          ),
+          fillColor: isMuted ? tone.controlFill : Colors.transparent,
+          tooltip: isMuted
+              ? (isEn ? 'Unmute microphone' : 'Включить микрофон')
+              : (isEn ? 'Mute microphone' : 'Выключить микрофон'),
+          onTap: () => callProvider.toggleMute(),
+        ),
+        _DockIconBtn(
+          icon: Icon(
+            Icons.call_end_rounded,
+            size: 16.5,
+            color: tone.dangerForeground,
+          ),
+          fillColor: tone.dangerFill,
+          tooltip: isEn ? 'Leave voice' : 'Выйти из созвона',
+          onTap: () async {
+            final leftChatId = call?.chatId;
+            await callProvider.leaveCall();
+            _onLocalVoiceLeft(leftChatId);
+          },
+        ),
+        const SizedBox(width: 5),
+      ],
+    );
+
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
         child: SizedBox(
-          height: 54,
+          height: 46,
           width: double.infinity,
-          child: TheavFloatingSurface(
-            borderRadius: 18,
-            colorOverride: const Color(0xFF10B981).withValues(alpha: 0.14),
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
-                const iconoir.SoundHigh(
-                  width: 19,
-                  height: 19,
-                  color: Color(0xFF10B981),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Голос подключён',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF10B981),
-                        ),
+          child: useGlass
+              ? TheavFloatingSurface(
+                  borderRadius: CallBannerPalette.dockRadius,
+                  colorOverride: tone.glassTint,
+                  padding: EdgeInsets.zero,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(
+                        CallBannerPalette.dockRadius,
                       ),
-                      Text(
-                        call?.title ?? _community.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: palette.subtext,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (callProvider.isScreenSharing)
-                  _DockIconBtn(
-                    icon: iconoir.XmarkCircle(
-                      width: 18,
-                      height: 18,
-                      color: palette.error,
+                      border: Border.all(color: tone.border, width: 0.6),
                     ),
-                    onTap: () => callProvider.stopScreenShare(),
+                    child: innerRow,
                   ),
-                _DockIconBtn(
-                  icon: iconoir.Microphone(
-                    width: 18,
-                    height: 18,
-                    color: callProvider.isMuted
-                        ? palette.error
-                        : palette.onSurface,
+                )
+              : AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  decoration: BoxDecoration(
+                    color: tone.background,
+                    borderRadius: BorderRadius.circular(
+                      CallBannerPalette.dockRadius,
+                    ),
+                    border: Border.all(color: tone.border, width: 0.5),
                   ),
-                  onTap: () => callProvider.toggleMute(),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(
+                      CallBannerPalette.dockRadius,
+                    ),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: innerRow,
+                    ),
+                  ),
                 ),
-                _DockIconBtn(
-                  icon: iconoir.Phone(
-                    width: 18,
-                    height: 18,
-                    color: palette.error,
-                  ),
-                  onTap: () async {
-                    final leftChatId = call?.chatId;
-                    await callProvider.leaveCall();
-                    _onLocalVoiceLeft(leftChatId);
-                  },
-                ),
-              ],
-            ),
-          ),
         ),
       ),
     );
@@ -1825,9 +1952,12 @@ class _SidebarActionChip extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              IconTheme(
-                data: IconThemeData(color: palette.primary, size: 14),
-                child: icon,
+              DefaultSvgTheme(
+                theme: SvgTheme(currentColor: palette.primary),
+                child: IconTheme(
+                  data: IconThemeData(color: palette.primary, size: 14),
+                  child: icon,
+                ),
               ),
               const SizedBox(width: 6),
               Text(
@@ -1873,9 +2003,12 @@ class _SidebarIconChip extends StatelessWidget {
           },
           child: Padding(
             padding: const EdgeInsets.all(7.5),
-            child: IconTheme(
-              data: IconThemeData(color: palette.onSurface, size: 15),
-              child: icon,
+            child: DefaultSvgTheme(
+              theme: SvgTheme(currentColor: palette.onSurface),
+              child: IconTheme(
+                data: IconThemeData(color: palette.onSurface, size: 15),
+                child: icon,
+              ),
             ),
           ),
         ),
@@ -1887,20 +2020,49 @@ class _SidebarIconChip extends StatelessWidget {
 class _DockIconBtn extends StatelessWidget {
   final Widget icon;
   final VoidCallback onTap;
+  final Color fillColor;
+  final String? tooltip;
 
-  const _DockIconBtn({required this.icon, required this.onTap});
+  const _DockIconBtn({
+    required this.icon,
+    required this.onTap,
+    this.fillColor = Colors.transparent,
+    this.tooltip,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
+    final button = GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
         HapticUtils.tap();
         onTap();
       },
-      child: Padding(
-        padding: const EdgeInsets.all(7),
-        child: icon,
+      child: SizedBox(
+        width: 32,
+        height: 44,
+        child: Center(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: fillColor,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Center(child: icon),
+          ),
+        ),
+      ),
+    );
+    if (tooltip == null || tooltip!.isEmpty) return button;
+    return Tooltip(
+      message: tooltip!,
+      child: Semantics(
+        button: true,
+        label: tooltip!,
+        child: button,
       ),
     );
   }
@@ -2039,6 +2201,7 @@ class _MobileCommunityChatWrapperState
                 builder: (_) => GroupCallScreen(
                   callId: ch.id,
                   chatId: ch.id,
+                  communityId: _community.id,
                   userId: 'local',
                   title: '${_community.name} • ${ch.name}',
                   isStage: ch.isStage,
