@@ -9,6 +9,7 @@ import 'package:theaver/models/name_color_preset.dart';
 import 'package:theaver/models/profile_customization.dart';
 import 'package:theaver/models/theav_theme.dart';
 import 'package:theaver/screens/settings/accounts_screen.dart';
+import 'package:theaver/screens/settings/profile_banner_editor_screen.dart';
 import 'package:theaver/screens/settings/profile_customization_screen.dart';
 import 'package:theaver/services/account_manager.dart';
 import 'package:theaver/services/liquid_glass_provider.dart';
@@ -19,6 +20,7 @@ import 'package:theaver/widgets/design_system/theav_design_system.dart';
 import 'package:theaver/widgets/profile/reply_message_preview_card.dart';
 import 'package:theaver/widgets/settings/settings_floating_header.dart';
 import 'package:theaver/widgets/theme/baked_chat_wallpaper.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 class _SyncAppL10nDelegate extends LocalizationsDelegate<AppLocalizations> {
   final AppLocalizations l10n;
@@ -494,6 +496,79 @@ void main() {
           findsNothing,
         );
         expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('ProfileBannerEditorScreen scroll edge blur and fade', () {
+    testWidgets(
+      'smoothly activates top/bottom ProgressiveEdgeBlur and dstIn alpha feathering on scroll without hard clipping',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final themeProvider = ProfileThemeProvider()
+          ..seedOwnCustomizationForTest(
+            const PeerCustomization(),
+            userId: 'u_banner_scroll_fade',
+          );
+        final glassProvider = LiquidGlassProvider();
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<ProfileThemeProvider>.value(
+                value: themeProvider,
+              ),
+              ChangeNotifierProvider<LiquidGlassProvider>.value(
+                value: glassProvider,
+              ),
+            ],
+            child: MaterialApp(
+              theme: _darkMaroonTheavTheme().toThemeData(),
+              home: const ProfileBannerEditorScreen(
+                displayName: 'Саша',
+                initialLayout: ProfileBannerLayout(
+                  heightMode: ProfileBannerHeightMode.tall,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final fadeMask = tester.widget<ShaderMask>(
+          find.byKey(const ValueKey<String>('banner_controls_fade_mask')),
+        );
+        expect(fadeMask.blendMode, BlendMode.dstIn);
+
+        final initialTopBlur = tester.widget<ProgressiveEdgeBlur>(
+          find.byKey(const ValueKey<String>('banner_controls_top_edge_blur')),
+        );
+        final initialBottomBlur = tester.widget<ProgressiveEdgeBlur>(
+          find.byKey(
+            const ValueKey<String>('banner_controls_bottom_edge_blur'),
+          ),
+        );
+        expect(initialTopBlur.progress, equals(0.0));
+        expect(initialBottomBlur.progress, greaterThan(0.5));
+
+        // Scroll controls list upward so the card enters the top dissolve zone
+        await tester.drag(
+          find.byKey(const ValueKey<String>('banner_controls_list_view')),
+          const Offset(0, -64),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        final scrolledTopBlur = tester.widget<ProgressiveEdgeBlur>(
+          find.byKey(const ValueKey<String>('banner_controls_top_edge_blur')),
+        );
+        expect(scrolledTopBlur.progress, greaterThanOrEqualTo(0.95));
+        expect(tester.takeException(), isNull);
+
+        await tester.pump(const Duration(milliseconds: 600));
       },
     );
   });
