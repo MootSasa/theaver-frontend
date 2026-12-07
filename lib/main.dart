@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:provider/provider.dart';
@@ -281,35 +282,40 @@ class TheaverApp extends StatelessWidget {
             navigatorObservers: [TilingBackGuardNavigatorObserver()],
             home: const SplashScreen(),
             builder: (context, child) {
-              return TheavSkeletonThemeAdapter(
-                child: _DesktopIdlePresenceWrapper(
-                  child: Stack(
-                    children: [
-                      AppLockGate(
-                        child: Stack(
-                          children: [
-                            ActiveCallTopBanner(
-                              onRestoreCall: () => _restoreActiveCall(context),
-                              child: MinimizedMiniAppHost(
-                                navigatorKey: DeepLinkService().navigatorKey,
-                                child: child ?? const SizedBox.shrink(),
+              return DefaultSvgTheme(
+                theme: SvgTheme(
+                  currentColor: Theme.of(context).colorScheme.onSurface,
+                ),
+                child: TheavSkeletonThemeAdapter(
+                  child: _DesktopIdlePresenceWrapper(
+                    child: Stack(
+                      children: [
+                        AppLockGate(
+                          child: Stack(
+                            children: [
+                              ActiveCallTopBanner(
+                                onRestoreCall: () => _restoreActiveCall(context),
+                                child: MinimizedMiniAppHost(
+                                  navigatorKey: DeepLinkService().navigatorKey,
+                                  child: child ?? const SizedBox.shrink(),
+                                ),
                               ),
-                            ),
-                            CallPipOverlay(
-                              onRestoreCall: () => _restoreActiveCall(context),
-                            ),
-                            const FloatingVideoNoteOverlay(),
-                            const FloatingVideoPipOverlay(),
-                          ],
+                              CallPipOverlay(
+                                onRestoreCall: () => _restoreActiveCall(context),
+                              ),
+                              const FloatingVideoNoteOverlay(),
+                              const FloatingVideoPipOverlay(),
+                            ],
+                          ),
                         ),
-                      ),
-                      // Mounted above AppLockGate so tapping the OS incoming-call
-                      // notification body (or lock-screen full-screen intent) opens
-                      // the full-screen IncomingCallScreen even over PIN/biometric lock.
-                      IncomingCallScreenHost(
-                        onCallAccepted: () => _restoreActiveCall(context),
-                      ),
-                    ],
+                        // Mounted above AppLockGate so tapping the OS incoming-call
+                        // notification body (or lock-screen full-screen intent) opens
+                        // the full-screen IncomingCallScreen even over PIN/biometric lock.
+                        IncomingCallScreenHost(
+                          onCallAccepted: () => _restoreActiveCall(context),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               );

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
 import '../../utils/haptic_utils.dart';
@@ -215,14 +216,19 @@ class TheavListRow extends StatelessWidget {
         child: Row(
           children: [
             if (leading != null) ...[
-              IconTheme(
-                data: IconThemeData(
-                  color: isDestructive ? palette.error : palette.primary,
-                  size: 22,
+              DefaultSvgTheme(
+                theme: SvgTheme(
+                  currentColor: isDestructive ? palette.error : palette.primary,
                 ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 26),
-                  child: Center(widthFactor: 1.0, child: leading!),
+                child: IconTheme(
+                  data: IconThemeData(
+                    color: isDestructive ? palette.error : palette.primary,
+                    size: 22,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 26),
+                    child: Center(widthFactor: 1.0, child: leading!),
+                  ),
                 ),
               ),
               const SizedBox(width: 14),

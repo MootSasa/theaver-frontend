@@ -6,6 +6,7 @@ import '../../utils/swipe_back_route.dart';
 import '../auth/login_screen.dart';
 import 'about_theaver_screen.dart';
 import 'accounts_screen.dart';
+import 'advanced_theme_colors_screen.dart';
 import 'badge_settings_screen.dart';
 import 'blocked_users_screen.dart';
 import 'app_icon_screen.dart';
@@ -383,6 +384,7 @@ class SettingsSearchIndex {
         keywords: const [
           'advanced',
           'colors',
+          'palette',
           'import',
           'export',
           'theavtheme',
@@ -392,6 +394,7 @@ class SettingsSearchIndex {
           'shader',
           'расширенные',
           'цвета',
+          'палитра',
           'импорт',
           'экспорт',
           'создать тему',
@@ -401,6 +404,28 @@ class SettingsSearchIndex {
         ],
         icon: Icons.tune_outlined,
         onSelect: (c) => _push(c, const AppearanceAdvancedScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'color_palette',
+        titleKey: 'theme_advanced_settings',
+        fallbackTitle: 'Палитра цветов',
+        sectionKey: 'settings_appearance',
+        fallbackSection: 'Оформление',
+        keywords: const [
+          'palette',
+          'color palette',
+          'colors',
+          'hex',
+          'bubbles',
+          'accent',
+          'палитра',
+          'палитра цветов',
+          'цвета',
+          'пузыри',
+          'акцент',
+        ],
+        icon: Icons.palette_outlined,
+        onSelect: (c) => _push(c, const AdvancedThemeColorsScreen()),
       ),
       SettingsSearchEntry(
         id: 'app_icon',

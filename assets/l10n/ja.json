@@ -2530,7 +2530,7 @@
   "system_notifications_title": "システム通知",
   "system_read_only_banner": "これは読み取り専用のシステムチャットです",
   "system_terminate_session_confirm": "このセッションを直ちに終了してもよろしいですか？",
-  "theme_advanced_settings": "高度な設定",
+  "theme_advanced_settings": "カラーパレット",
   "theme_advanced_settings_desc": "アプリ内のすべての色を細かくカスタマイズ",
   "theme_applied_toast": "テーマを適用しました",
   "theme_apply": "適用",
@@ -2734,5 +2734,17 @@
   "chat_settings_advanced_feedback_section": "フィードバックと効果",
   "chat_settings_browser_data_section": "ブラウザーデータ",
   "chat_settings_browser_status_on": "オン",
-  "chat_settings_browser_status_off": "オフ"
+  "chat_settings_browser_status_off": "オフ",
+  "theme_palette_tab_messages": "メッセージ",
+  "theme_palette_tab_chat": "チャット",
+  "theme_palette_tab_list": "一覧",
+  "theme_palette_tab_interface": "UI",
+  "theme_palette_preview_selection": "選択モード",
+  "theme_palette_reset_title": "色をリセットしますか？",
+  "theme_palette_reset_confirm": "変更したすべてのパレットカラーがテーマの初期値に戻ります。",
+  "theme_palette_reset_action": "リセット",
+  "theme_palette_reset_done": "カラーパレットをリセットしました",
+  "palette_preview_incoming_msg": "配色がくっきり見えます：https://theaver.app",
+  "palette_preview_outgoing_msg": "実際のアプリと同じ見た目です！ https://theaver.app/docs",
+  "theme_color_reaction_active_text": "アクティブ反応テキスト"
 }

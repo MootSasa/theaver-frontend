@@ -786,7 +786,11 @@ class _SearchScreenState extends State<SearchScreen> {
         : '';
 
     return ListTile(
-      leading: const iconoir.Message(width: 22, height: 22),
+      leading: iconoir.Message(
+        width: 22,
+        height: 22,
+        color: Theme.of(context).colorScheme.primary,
+      ),
       title: Row(
         children: [
           Expanded(

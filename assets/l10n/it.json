@@ -2530,7 +2530,7 @@
   "system_notifications_title": "Notifiche di sistema",
   "system_read_only_banner": "Questa è una chat di sistema di sola lettura",
   "system_terminate_session_confirm": "Sei sicuro di voler terminare immediatamente questa sessione?",
-  "theme_advanced_settings": "Impostazioni avanzate",
+  "theme_advanced_settings": "Tavolozza colori",
   "theme_advanced_settings_desc": "Personalizza ogni colore dell'app",
   "theme_applied_toast": "Tema applicato",
   "theme_apply": "Applica",
@@ -2734,5 +2734,17 @@
   "chat_settings_advanced_feedback_section": "Feedback ed effetti",
   "chat_settings_browser_data_section": "Dati del browser",
   "chat_settings_browser_status_on": "Attivo",
-  "chat_settings_browser_status_off": "Disattivo"
+  "chat_settings_browser_status_off": "Disattivo",
+  "theme_palette_tab_messages": "Messaggi",
+  "theme_palette_tab_chat": "Chat",
+  "theme_palette_tab_list": "Elenco",
+  "theme_palette_tab_interface": "Interfaccia",
+  "theme_palette_preview_selection": "Modalità selezione",
+  "theme_palette_reset_title": "Ripristinare i colori?",
+  "theme_palette_reset_confirm": "Tutti i colori personalizzati torneranno ai valori predefiniti del tema.",
+  "theme_palette_reset_action": "Ripristina",
+  "theme_palette_reset_done": "Tavolozza ripristinata",
+  "palette_preview_incoming_msg": "Guarda come sono nitidi i colori: https://theaver.app",
+  "palette_preview_outgoing_msg": "Identico all’app! Docs: https://theaver.app/docs",
+  "theme_color_reaction_active_text": "Testo reazione attiva"
 }

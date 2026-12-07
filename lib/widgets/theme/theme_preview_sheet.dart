@@ -149,13 +149,20 @@ class ThemePreviewSheet extends StatelessWidget {
                       height: 44,
                       child: OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFF0088CC),
-                          side: const BorderSide(color: Color(0xFF0088CC), width: 1.2),
+                          foregroundColor: theme.palette.primary,
+                          side: BorderSide(
+                            color: theme.palette.primary,
+                            width: 1.2,
+                          ),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14),
                           ),
                         ),
-                        icon: const iconoir.CloudUpload(width: 18, height: 18),
+                        icon: iconoir.CloudUpload(
+                          width: 18,
+                          height: 18,
+                          color: theme.palette.primary,
+                        ),
                         label: Text(
                           l10n.translate('theme_save_to_cloud'),
                           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),

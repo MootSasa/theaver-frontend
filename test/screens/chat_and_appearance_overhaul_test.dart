@@ -2,10 +2,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/models/theav_theme.dart';
+import 'package:theaver/screens/settings/advanced_theme_colors_screen.dart';
 import 'package:theaver/screens/settings/appearance_advanced_screen.dart';
 import 'package:theaver/screens/settings/appearance_screen.dart';
 import 'package:theaver/screens/settings/chat_advanced_settings_screen.dart';
@@ -19,7 +21,12 @@ import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/wallpaper_provider.dart';
 import 'package:theaver/theme/theme_provider.dart';
 import 'package:theaver/utils/swipe_back_route.dart';
+import 'package:theaver/widgets/chat/chat_list_tile_item.dart';
+import 'package:theaver/widgets/chat/chat_selection_header.dart';
+import 'package:theaver/widgets/chat/floating_glass_app_bar.dart';
+import 'package:theaver/widgets/chat/liquid_glass_input_field.dart';
 import 'package:theaver/widgets/common/adaptive_switch.dart';
+import 'package:theaver/widgets/design_system/theav_design_system.dart';
 import 'package:theaver/widgets/message/message_bubble.dart';
 import 'package:theaver/widgets/settings/chat_swipe_setting_card.dart';
 import 'package:theaver/widgets/theme/real_app_appearance_preview.dart';
@@ -595,6 +602,14 @@ void main() {
         contains('appearance_advanced'),
       );
       expect(
+        SettingsSearchIndex.filter(entries, 'палитра цветов').map((e) => e.id),
+        contains('color_palette'),
+      );
+      expect(
+        SettingsSearchIndex.filter(entries, 'color palette').map((e) => e.id),
+        contains('color_palette'),
+      );
+      expect(
         SettingsSearchIndex.filter(entries, 'вибрация').map((e) => e.id),
         contains('chat_advanced'),
       );
@@ -603,5 +618,192 @@ void main() {
         contains('chat_advanced'),
       );
     });
+  });
+
+  group('Color Palette Screen & Dark Theme Icon Tinting', () {
+    testWidgets(
+      'TheavSegmentedControl tints untinted iconoir icons via ColorFiltered in both Matte and Liquid Glass dark modes',
+      (WidgetTester tester) async {
+        final l10n = AppLocalizations(const Locale('ru'));
+        await tester.runAsync(() => l10n.load());
+        final tp = ThemeProvider();
+        await tp.setToDark();
+        final gp = _SupportedLiquidGlassProvider(GlassMode.disabled);
+        addTearDown(tp.dispose);
+        addTearDown(gp.dispose);
+
+        Widget buildSegmented(bool useGlass) => Scaffold(
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: TheavSegmentedControl<GlassMode>(
+                    selected: GlassMode.full,
+                    expand: true,
+                    useGlass: useGlass,
+                    onChanged: (_) {},
+                    options: const [
+                      TheavSegmentOption<GlassMode>(
+                        value: GlassMode.disabled,
+                        label: 'Выкл',
+                        icon: iconoir.Xmark(width: 15, height: 15),
+                      ),
+                      TheavSegmentOption<GlassMode>(
+                        value: GlassMode.lite,
+                        label: 'Облегчённый',
+                        icon: iconoir.Spark(width: 15, height: 15),
+                      ),
+                      TheavSegmentOption<GlassMode>(
+                        value: GlassMode.full,
+                        label: 'Полный',
+                        icon: iconoir.Sparks(width: 15, height: 15),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+
+        // 1. Material Matte dark mode
+        await tester.pumpWidget(
+          _wrapApp(
+            l10n: l10n,
+            themeProvider: tp,
+            glassProvider: gp,
+            home: buildSegmented(false),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.ancestor(
+            of: find.byType(iconoir.Xmark),
+            matching: find.byType(ColorFiltered),
+          ),
+          findsWidgets,
+        );
+        expect(
+          find.ancestor(
+            of: find.byType(iconoir.Sparks),
+            matching: find.byType(ColorFiltered),
+          ),
+          findsWidgets,
+        );
+
+        // 2. Liquid Glass dark mode
+        await gp.setMode(GlassMode.full);
+        await tester.pumpWidget(
+          _wrapApp(
+            l10n: l10n,
+            themeProvider: tp,
+            glassProvider: gp,
+            home: buildSegmented(true),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(
+          find.ancestor(
+            of: find.byType(iconoir.Xmark),
+            matching: find.byType(ColorFiltered),
+          ),
+          findsWidgets,
+        );
+        expect(
+          find.ancestor(
+            of: find.byType(iconoir.Spark),
+            matching: find.byType(ColorFiltered),
+          ),
+          findsWidgets,
+        );
+        expect(
+          find.ancestor(
+            of: find.byType(iconoir.Sparks),
+            matching: find.byType(ColorFiltered),
+          ),
+          findsWidgets,
+        );
+
+        await gp.setMode(GlassMode.disabled);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'AdvancedThemeColorsScreen uses Color Palette title and real 1-to-1 app previews across all 4 tabs',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1080, 2400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final l10n = AppLocalizations(const Locale('ru'));
+        await tester.runAsync(() => l10n.load());
+        final tp = ThemeProvider();
+        final gp = _SupportedLiquidGlassProvider(GlassMode.disabled);
+        addTearDown(tp.dispose);
+        addTearDown(gp.dispose);
+
+        await tester.pumpWidget(
+          _wrapApp(
+            l10n: l10n,
+            themeProvider: tp,
+            glassProvider: gp,
+            home: const AdvancedThemeColorsScreen(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Title is "Палитра цветов" (no tautology with "Расширенные настройки").
+        expect(find.text('Палитра цветов'), findsOneWidget);
+        expect(find.text('Расширенные настройки'), findsNothing);
+
+        // Zero nested TrackpadBackGestureWrapper inside palette preview scope
+        // (only the host route's own single wrapper exists).
+        expect(
+          find.descendant(
+            of: find.byType(TileViewportScope),
+            matching: find.byType(TrackpadBackGestureWrapper),
+          ),
+          findsNothing,
+        );
+        expect(find.byType(TrackpadBackGestureWrapper), findsOneWidget);
+
+        // Default tab: Messages -> real MessageBubble widgets + HEX codes + selection toggle.
+        expect(find.byType(MessageBubble), findsNWidgets(3));
+        expect(find.textContaining('#'), findsWidgets);
+
+        final selToggle = find.byKey(
+          const ValueKey<String>('palette_preview_selection_toggle'),
+        );
+        expect(selToggle, findsOneWidget);
+        await tester.tap(selToggle);
+        await tester.pumpAndSettle();
+        final firstBubble = tester.widget<MessageBubble>(
+          find.byType(MessageBubble).first,
+        );
+        expect(firstBubble.isSelected, isTrue);
+
+        // Switch to Chat tab -> real FloatingGlassAppBar + LiquidGlassInputField.
+        await tester.tap(find.text('Чат'));
+        await tester.pumpAndSettle();
+        expect(find.byType(FloatingGlassAppBar), findsOneWidget);
+        expect(find.byType(LiquidGlassInputField), findsOneWidget);
+
+        // Switch to List tab -> real ChatListAdaptiveTopBar + ChatListTileItem.
+        await tester.tap(find.text('Список'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ChatListAdaptiveTopBar), findsOneWidget);
+        expect(find.byType(ChatListTileItem), findsNWidgets(2));
+
+        // Switch to Interface tab -> real TheavSwitch inside preview TheavInsetGroup.
+        await tester.tap(find.text('Интерфейс'));
+        await tester.pumpAndSettle();
+        expect(find.byType(TheavSwitch), findsOneWidget);
+      },
+    );
   });
 }

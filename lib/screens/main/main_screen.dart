@@ -4697,7 +4697,13 @@ class _MainScreenState extends State<MainScreen>
                                             ),
                                           ),
                                           suffixIcon: IconButton(
-                                            icon: const iconoir.Xmark(width: 20, height: 20),
+                                            icon: iconoir.Xmark(
+                                              width: 20,
+                                              height: 20,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
                                             onPressed: () {
                                               _searchController.clear();
                                               setState(() {
@@ -5618,7 +5624,11 @@ class _MainScreenState extends State<MainScreen>
         : '';
 
     return ListTile(
-      leading: const iconoir.Message(width: 24, height: 24),
+      leading: iconoir.Message(
+        width: 24,
+        height: 24,
+        color: Theme.of(context).colorScheme.primary,
+      ),
       title: Row(
         children: [
           Expanded(

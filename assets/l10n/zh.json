@@ -2530,7 +2530,7 @@
   "system_notifications_title": "系统通知",
   "system_read_only_banner": "这是只读系统通知聊天",
   "system_terminate_session_confirm": "您确定要立即终止该会话吗？",
-  "theme_advanced_settings": "高级设置",
+  "theme_advanced_settings": "调色板",
   "theme_advanced_settings_desc": "精细自定义应用中的每个颜色",
   "theme_applied_toast": "主题已应用",
   "theme_apply": "应用",
@@ -2734,5 +2734,17 @@
   "chat_settings_advanced_feedback_section": "反馈与效果",
   "chat_settings_browser_data_section": "浏览器数据",
   "chat_settings_browser_status_on": "开",
-  "chat_settings_browser_status_off": "关"
+  "chat_settings_browser_status_off": "关",
+  "theme_palette_tab_messages": "消息",
+  "theme_palette_tab_chat": "聊天",
+  "theme_palette_tab_list": "列表",
+  "theme_palette_tab_interface": "界面",
+  "theme_palette_preview_selection": "选择模式",
+  "theme_palette_reset_title": "重置颜色？",
+  "theme_palette_reset_confirm": "所有自定义调色板颜色将恢复为主题默认值。",
+  "theme_palette_reset_action": "重置",
+  "theme_palette_reset_done": "已重置调色板颜色",
+  "palette_preview_incoming_msg": "看看配色效果有多清晰：https://theaver.app",
+  "palette_preview_outgoing_msg": "与应用实际界面完全一致！文档：https://theaver.app/docs",
+  "theme_color_reaction_active_text": "已选回应文字"
 }

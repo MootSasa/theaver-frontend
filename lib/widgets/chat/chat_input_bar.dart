@@ -660,20 +660,29 @@ class _ChatInputBarState extends State<ChatInputBar> {
                                         fit: BoxFit.cover,
                                       )
                                     : Container(
-                                        color: Colors.grey[300],
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .surfaceContainerHighest,
                                         child: Column(
                                           mainAxisAlignment:
                                               MainAxisAlignment.center,
                                           children: [
-                                            const iconoir.Page(
+                                            iconoir.Page(
                                               width: 28,
                                               height: 28,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .primary,
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
                                               fileName,
-                                              style:
-                                                  const TextStyle(fontSize: 10),
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurface,
+                                              ),
                                               overflow: TextOverflow.ellipsis,
                                               textAlign: TextAlign.center,
                                             ),

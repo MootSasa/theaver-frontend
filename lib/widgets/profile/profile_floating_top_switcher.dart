@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 
@@ -583,9 +584,11 @@ class ProfileGlassSection extends StatelessWidget {
       displayColor: primaryText,
     );
 
-    final rowsColumn = IconTheme(
-      data: IconThemeData(color: primaryText),
-      child: ListTileTheme(
+    final rowsColumn = DefaultSvgTheme(
+      theme: SvgTheme(currentColor: primaryText),
+      child: IconTheme(
+        data: IconThemeData(color: primaryText),
+        child: ListTileTheme(
         data: ListTileThemeData(
           iconColor: primaryText,
           textColor: primaryText,
@@ -626,6 +629,7 @@ class ProfileGlassSection extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
 
     final card = DecoratedBox(

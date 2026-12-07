@@ -202,8 +202,19 @@ class TheavSegmentedControl<T> extends StatelessWidget {
     );
   }
 
+  static Color _resolveSelectedIconColor(
+    TheavPalette palette, {
+    required bool isDark,
+    required Color fallbackColor,
+  }) {
+    final double bgLum = isDark ? 0.12 : 0.88;
+    final double contrastDelta = (palette.primary.computeLuminance() - bgLum).abs();
+    return contrastDelta > 0.14 ? palette.primary : fallbackColor;
+  }
+
   Widget _buildSegmentRow(
     TheavPalette palette, {
+    required bool isDark,
     required double pad,
     required double cellH,
     required List<double> slotWidths,
@@ -237,14 +248,29 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         if (options[i].icon != null) ...[
-                          IconTheme(
-                            data: IconThemeData(
-                              size: 16,
-                              color: i == selectedIdx
-                                  ? palette.primary
-                                  : palette.subtext,
-                            ),
-                            child: options[i].icon!,
+                          Builder(
+                            builder: (_) {
+                              final Color iconColor = i == selectedIdx
+                                  ? _resolveSelectedIconColor(
+                                      palette,
+                                      isDark: isDark,
+                                      fallbackColor: palette.onSurface,
+                                    )
+                                  : palette.subtext;
+                              return ColorFiltered(
+                                colorFilter: ColorFilter.mode(
+                                  iconColor,
+                                  BlendMode.srcIn,
+                                ),
+                                child: IconTheme(
+                                  data: IconThemeData(
+                                    size: 16,
+                                    color: iconColor,
+                                  ),
+                                  child: options[i].icon!,
+                                ),
+                              );
+                            },
                           ),
                           const SizedBox(width: 5),
                         ],
@@ -352,14 +378,29 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               if (opt.icon != null) ...[
-                                IconTheme(
-                                  data: IconThemeData(
-                                    size: meta.underGlass ? 16.5 : 15.5,
-                                    color: meta.selected
-                                        ? palette.primary
-                                        : meta.color,
-                                  ),
-                                  child: opt.icon!,
+                                Builder(
+                                  builder: (_) {
+                                    final Color iconColor = meta.selected
+                                        ? _resolveSelectedIconColor(
+                                            palette,
+                                            isDark: style.isDark,
+                                            fallbackColor: meta.color,
+                                          )
+                                        : meta.color;
+                                    return ColorFiltered(
+                                      colorFilter: ColorFilter.mode(
+                                        iconColor,
+                                        BlendMode.srcIn,
+                                      ),
+                                      child: IconTheme(
+                                        data: IconThemeData(
+                                          size: meta.underGlass ? 16.5 : 15.5,
+                                          color: iconColor,
+                                        ),
+                                        child: opt.icon!,
+                                      ),
+                                    );
+                                  },
                                 ),
                                 const SizedBox(width: 5),
                               ],
@@ -532,6 +573,7 @@ class TheavSegmentedControl<T> extends StatelessWidget {
                         ),
                         _buildSegmentRow(
                           palette,
+                          isDark: style.isDark,
                           pad: mattePad,
                           cellH: cellH,
                           slotWidths: slotWidths,

@@ -2539,7 +2539,7 @@
   "system_notifications_title": "Системные уведомления",
   "system_read_only_banner": "Это системный чат только для чтения",
   "system_terminate_session_confirm": "Вы уверены, что хотите немедленно завершить эту сессию?",
-  "theme_advanced_settings": "Расширенные настройки",
+  "theme_advanced_settings": "Палитра цветов",
   "theme_advanced_settings_desc": "Настроить каждый цвет приложения",
   "theme_applied_toast": "Тема применена",
   "theme_apply": "Применить",
@@ -2743,5 +2743,17 @@
   "chat_settings_advanced_feedback_section": "Отклик и эффекты",
   "chat_settings_browser_data_section": "Данные браузера",
   "chat_settings_browser_status_on": "Вкл",
-  "chat_settings_browser_status_off": "Выкл"
+  "chat_settings_browser_status_off": "Выкл",
+  "theme_palette_tab_messages": "Сообщения",
+  "theme_palette_tab_chat": "Чат",
+  "theme_palette_tab_list": "Список",
+  "theme_palette_tab_interface": "Интерфейс",
+  "theme_palette_preview_selection": "Режим выделения",
+  "theme_palette_reset_title": "Сбросить цвета?",
+  "theme_palette_reset_confirm": "Все изменённые цвета палитры вернутся к исходным значениям темы.",
+  "theme_palette_reset_action": "Сбросить",
+  "theme_palette_reset_done": "Цвета палитры сброшены",
+  "palette_preview_incoming_msg": "Посмотри, как чисто выглядят цвета: https://theaver.app",
+  "palette_preview_outgoing_msg": "Один в один как в приложении! Доки: https://theaver.app/docs",
+  "theme_color_reaction_active_text": "Текст активной реакции"
 }

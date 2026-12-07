@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
 
@@ -1945,9 +1946,12 @@ class _SidebarActionChip extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              IconTheme(
-                data: IconThemeData(color: palette.primary, size: 14),
-                child: icon,
+              DefaultSvgTheme(
+                theme: SvgTheme(currentColor: palette.primary),
+                child: IconTheme(
+                  data: IconThemeData(color: palette.primary, size: 14),
+                  child: icon,
+                ),
               ),
               const SizedBox(width: 6),
               Text(
@@ -1993,9 +1997,12 @@ class _SidebarIconChip extends StatelessWidget {
           },
           child: Padding(
             padding: const EdgeInsets.all(7.5),
-            child: IconTheme(
-              data: IconThemeData(color: palette.onSurface, size: 15),
-              child: icon,
+            child: DefaultSvgTheme(
+              theme: SvgTheme(currentColor: palette.onSurface),
+              child: IconTheme(
+                data: IconThemeData(color: palette.onSurface, size: 15),
+                child: icon,
+              ),
             ),
           ),
         ),
