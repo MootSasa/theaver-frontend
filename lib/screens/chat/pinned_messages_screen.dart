@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../models/media_album.dart';
 import '../../services/chat_service.dart';
@@ -263,8 +264,9 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
 
     return Scaffold(
       backgroundColor: palette.background,
-      body: Stack(
-        children: [
+      body: BlurBatch(
+        child: Stack(
+          children: [
           if (_loading && _pinned.isEmpty)
             const Center(child: CircularProgressIndicator())
           else if (_pinned.isEmpty)
@@ -361,6 +363,12 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
                 ),
               ],
             ),
+          const Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: TheavStatusBarBlur(),
+          ),
           Positioned(
             top: 0,
             left: 0,
@@ -384,6 +392,7 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

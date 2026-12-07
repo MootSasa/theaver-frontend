@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:theav_blur/theav_blur.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
 import '../../utils/haptic_utils.dart';
+import '../../widgets/design_system/theav_status_bar_blur.dart';
 import '../../screens/chat/create_private_chat_screen.dart';
 import '../../screens/chat/create_group_screen.dart';
 import '../../screens/chat/create_channel_screen.dart';
@@ -4862,22 +4864,30 @@ class _MainScreenState extends State<MainScreen>
                     body: Scaffold(
                       backgroundColor: Colors.transparent,
                       resizeToAvoidBottomInset: true,
-                      body: Stack(
-                        children: [
-                          Positioned.fill(child: pageView),
-                          Positioned(
-                            top: topBarHeight + 4.0,
-                            left: 0,
-                            right: 0,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: const [
-                                CallDeviceTransferBanner(),
-                                MediaNotePlayerHeader(),
-                              ],
+                      body: BlurBatch(
+                        child: Stack(
+                          children: [
+                            Positioned.fill(child: pageView),
+                            const Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              child: TheavStatusBarBlur(),
                             ),
-                          ),
-                        ],
+                            Positioned(
+                              top: topBarHeight + 4.0,
+                              left: 0,
+                              right: 0,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: const [
+                                  CallDeviceTransferBanner(),
+                                  MediaNotePlayerHeader(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     bottomNavigationBarActionMargin: actionMargin,
@@ -5026,12 +5036,19 @@ class _MainScreenState extends State<MainScreen>
             }
 
             // Классический режим — матовый single-pass blur HUD поверх контента
-            final Widget classicStack = Stack(
-              children: [
-                Positioned.fill(
-                  key: const ValueKey<String>('main_classic_page_view'),
-                  child: pageView,
-                ),
+            final Widget classicStack = BlurBatch(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    key: const ValueKey<String>('main_classic_page_view'),
+                    child: pageView,
+                  ),
+                  const Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: TheavStatusBarBlur(),
+                  ),
                 if (_isTopMenuOpen ||
                     _isFolderMenuOpen ||
                     _isCreateMenuOpen ||
@@ -5120,6 +5137,7 @@ class _MainScreenState extends State<MainScreen>
                   child: _buildClassicCreateMenuOverlay(context),
                 ),
               ],
+            ),
             );
 
             return Scaffold(

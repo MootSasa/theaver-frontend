@@ -18,6 +18,7 @@ export 'theav_morph_menu.dart';
 export 'theav_overlays.dart';
 export 'theav_scroll_behavior.dart';
 export 'theav_skeleton_adapter.dart';
+export 'theav_status_bar_blur.dart';
 
 /// Forces a subtree (and modals opened from it when propagated) to render with
 /// clean matte surfaces without [LiquidGlassLens] or [BackdropFilter] shaders.

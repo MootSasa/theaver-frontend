@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import 'package:theav_blur/theav_blur.dart';
 import '../../models/theav_theme.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../utils/haptic_utils.dart';
@@ -460,6 +461,7 @@ class SettingsFloatingScaffold extends StatelessWidget {
   final Widget? bottomNavigationBar;
   final Color? backgroundColor;
   final bool padBodyTop;
+  final bool? enableStatusBarBlur;
   final bool? resizeToAvoidBottomInset;
 
   /// Creates a settings scaffold with a floating pill-and-circle header.
@@ -475,6 +477,7 @@ class SettingsFloatingScaffold extends StatelessWidget {
     this.bottomNavigationBar,
     this.backgroundColor,
     this.padBodyTop = false,
+    this.enableStatusBarBlur,
     this.resizeToAvoidBottomInset,
   });
 
@@ -482,6 +485,7 @@ class SettingsFloatingScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     final topClearance = SettingsFloatingHeader.topClearanceOf(context);
     final effectiveBg = backgroundColor ?? Theme.of(context).scaffoldBackgroundColor;
+    final bool shouldBlurStatusBar = enableStatusBarBlur ?? !padBodyTop;
 
     return Scaffold(
       backgroundColor: effectiveBg,
@@ -513,6 +517,13 @@ class SettingsFloatingScaffold extends StatelessWidget {
                   child: resolvedBody,
                 ),
               ),
+              if (shouldBlurStatusBar)
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
+                ),
               Positioned(
                 top: 0,
                 left: 0,
@@ -528,9 +539,10 @@ class SettingsFloatingScaffold extends StatelessWidget {
             ],
           );
 
+          final Widget batchedBody = BlurBatch(child: stackBody);
           return BackdropGroup.of(scaffoldBodyContext) == null
-              ? BackdropGroup(child: stackBody)
-              : stackBody;
+              ? BackdropGroup(child: batchedBody)
+              : batchedBody;
         },
       ),
     );

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/call_models.dart';
@@ -946,32 +947,40 @@ class _CommunityScreenState extends State<CommunityScreen> {
         // Compact mobile layout with floating Theaver 3-part header
         return Scaffold(
           backgroundColor: palette.background,
-          body: Stack(
-            children: [
-              Column(
-                children: [
-                  Expanded(
-                    child: _buildChannelTreeList(
-                      context,
-                      isDesktop: false,
-                      topPadding:
-                          MediaQuery.paddingOf(context).top + 68.0,
-                      callProvider: callProvider,
+          body: BlurBatch(
+            child: Stack(
+              children: [
+                Column(
+                  children: [
+                    Expanded(
+                      child: _buildChannelTreeList(
+                        context,
+                        isDesktop: false,
+                        topPadding:
+                            MediaQuery.paddingOf(context).top + 68.0,
+                        callProvider: callProvider,
+                      ),
                     ),
-                  ),
-                  if (!_community.isMember)
-                    _buildCompactJoinBar(context, palette)
-                  else if (callProvider != null && callProvider.hasActiveCall)
-                    _buildVoiceConnectedDock(context, callProvider, palette),
-                ],
-              ),
-              Positioned(
-                top: MediaQuery.paddingOf(context).top + 8,
-                left: 10,
-                right: 10,
-                child: _buildCompactFloatingHeader(context, style),
-              ),
-            ],
+                    if (!_community.isMember)
+                      _buildCompactJoinBar(context, palette)
+                    else if (callProvider != null && callProvider.hasActiveCall)
+                      _buildVoiceConnectedDock(context, callProvider, palette),
+                  ],
+                ),
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
+                ),
+                Positioned(
+                  top: MediaQuery.paddingOf(context).top + 8,
+                  left: 10,
+                  right: 10,
+                  child: _buildCompactFloatingHeader(context, style),
+                ),
+              ],
+            ),
           ),
         );
       },

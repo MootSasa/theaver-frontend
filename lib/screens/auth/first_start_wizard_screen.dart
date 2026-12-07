@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/theav_theme.dart';
@@ -523,6 +524,12 @@ class _FirstStartWizardScreenState extends State<FirstStartWizardScreen> {
                   ),
                 ),
               ),
+              const Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: TheavStatusBarBlur(),
+              ),
               Positioned(
                 top: 0,
                 left: 0,
@@ -534,59 +541,67 @@ class _FirstStartWizardScreenState extends State<FirstStartWizardScreen> {
         }
 
         final previewHeight = (screenHeight * 0.41).clamp(288.0, 384.0);
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned.fill(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
-                padding: EdgeInsets.fromLTRB(
-                  0,
-                  topClearance + 8,
-                  0,
-                  108 + safeBottom,
-                ),
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 640),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          child: RealAppAppearancePreview(height: previewHeight),
-                        ),
-                        const SizedBox(height: 14),
-                        ..._buildAppearanceControlCards(
-                          l10n: l10n,
-                          palette: palette,
-                          themeProvider: themeProvider,
-                          glassProvider: glassProvider,
-                          glassMode: glassMode,
-                          glassSupported: glassSupported,
-                          carouselThemes: carouselThemes,
-                          activeTheme: activeTheme,
-                        ),
-                      ],
+        return BlurBatch(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                child: SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  padding: EdgeInsets.fromLTRB(
+                    0,
+                    topClearance + 8,
+                    0,
+                    108 + safeBottom,
+                  ),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 640),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: RealAppAppearancePreview(height: previewHeight),
+                          ),
+                          const SizedBox(height: 14),
+                          ..._buildAppearanceControlCards(
+                            l10n: l10n,
+                            palette: palette,
+                            themeProvider: themeProvider,
+                            glassProvider: glassProvider,
+                            glassMode: glassMode,
+                            glassSupported: glassSupported,
+                            carouselThemes: carouselThemes,
+                            activeTheme: activeTheme,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: header,
-            ),
-            TheavFloatingBottomBar(
-              maxWidth: 640,
-              child: continueButton,
-            ),
-          ],
+              const Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: TheavStatusBarBlur(),
+              ),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: header,
+              ),
+              TheavFloatingBottomBar(
+                maxWidth: 640,
+                child: continueButton,
+              ),
+            ],
+          ),
         );
       },
     );

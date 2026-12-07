@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import '../design_system/theav_controls.dart';
+import '../design_system/theav_status_bar_blur.dart';
 import '../settings/settings_floating_header.dart';
 
 /// Компактная высота верхней плавающей шапки и переключателя вкладок (`38px`).
@@ -472,7 +474,20 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
           );
 
           return tabBar.buildGlassPillBar(
-            body: body,
+            body: BlurBatch(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  body,
+                  const Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: TheavStatusBarBlur(),
+                  ),
+                ],
+              ),
+            ),
             chromeChild: Stack(
               fit: StackFit.expand,
               children: [
@@ -499,38 +514,46 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
             ? (panelW - barWidth) / 2.0
             : leftOccupied;
 
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            body,
-            Positioned(
-              left: horizontalMargin,
-              top: topMargin,
-              child: ProfileFloatingBackButton(
-                onTap: onBack,
-                glassEnabled: false,
-                isLite: isLite,
-                isDarkBackdrop: isDarkBackdrop,
+        return BlurBatch(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              body,
+              const Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: TheavStatusBarBlur(),
               ),
-            ),
-            if (barWidth > 0)
               Positioned(
-                left: classicLeft,
+                left: horizontalMargin,
                 top: topMargin,
-                width: barWidth,
-                height: barHeight,
-                child: ProfileClassicTopSwitcher(
-                  key: const ValueKey<String>('profile_classic_top_switcher'),
-                  segments: segments,
-                  selectedIndex: selectedIndex,
-                  pageController: pageController,
-                  onTabSelected: onTabSelected,
+                child: ProfileFloatingBackButton(
+                  onTap: onBack,
+                  glassEnabled: false,
+                  isLite: isLite,
                   isDarkBackdrop: isDarkBackdrop,
-                  width: barWidth,
-                  height: barHeight,
                 ),
               ),
-          ],
+              if (barWidth > 0)
+                Positioned(
+                  left: classicLeft,
+                  top: topMargin,
+                  width: barWidth,
+                  height: barHeight,
+                  child: ProfileClassicTopSwitcher(
+                    key: const ValueKey<String>('profile_classic_top_switcher'),
+                    segments: segments,
+                    selectedIndex: selectedIndex,
+                    pageController: pageController,
+                    onTabSelected: onTabSelected,
+                    isDarkBackdrop: isDarkBackdrop,
+                    width: barWidth,
+                    height: barHeight,
+                  ),
+                ),
+            ],
+          ),
         );
       },
     );

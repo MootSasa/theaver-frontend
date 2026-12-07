@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../models/media_album.dart';
 import '../../services/chat_service.dart';
@@ -344,8 +345,9 @@ class _ScheduledMessagesScreenState extends State<ScheduledMessagesScreen> {
 
     return Scaffold(
       backgroundColor: palette.background,
-      body: Stack(
-        children: [
+      body: BlurBatch(
+        child: Stack(
+          children: [
           if (_loading)
             const Center(child: CircularProgressIndicator())
           else if (_items.isEmpty)
@@ -397,11 +399,18 @@ class _ScheduledMessagesScreenState extends State<ScheduledMessagesScreen> {
             top: 0,
             left: 0,
             right: 0,
+            child: TheavStatusBarBlur(),
+          ),
+          const Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
             child: SettingsFloatingHeader(
               title: 'Отложенные',
             ),
           ),
         ],
+      ),
       ),
     );
   }

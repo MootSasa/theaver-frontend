@@ -10,6 +10,9 @@ import 'package:theaver/widgets/chat/chat_scaffold.dart';
 import 'package:theaver/widgets/design_system/theav_design_system.dart';
 import 'package:theaver/widgets/message/media_spoiler_overlay.dart';
 import 'package:theaver/widgets/profile/expandable_avatar.dart';
+import 'package:theaver/widgets/profile/profile_floating_top_switcher.dart';
+import 'package:theaver/widgets/settings/settings_floating_header.dart';
+import 'package:theaver/widgets/tiling/tile_viewport_scope.dart';
 
 class _FakeGlassProvider extends LiquidGlassProvider {
   _FakeGlassProvider({
@@ -215,6 +218,204 @@ void main() {
         await tester.pump();
         expect(find.byType(FrostedBlurSurface), findsOneWidget);
         expect(find.byType(BackdropFilter), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'SettingsFloatingScaffold renders top ProgressiveEdgeBlur matching status bar height in both Glass and Classic modes, and hides on desktop/power-saving/tiling/padBodyTop',
+      (WidgetTester tester) async {
+        for (final mode in <GlassMode>[GlassMode.full, GlassMode.disabled]) {
+          final glass = _FakeGlassProvider(testMode: mode, testBlur: 10.0);
+
+          await tester.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+                ChangeNotifierProvider<PowerSavingProvider>.value(
+                  value: PowerSavingProvider.instance,
+                ),
+              ],
+              child: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(400, 800),
+                  padding: EdgeInsets.only(top: 48, bottom: 24),
+                ),
+                child: MaterialApp(
+                  home: SettingsFloatingScaffold(
+                    title: 'Settings',
+                    body: ListView(
+                      children: const [SizedBox(height: 1200)],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          expect(find.byType(TheavStatusBarBlur), findsOneWidget);
+          expect(find.byType(ProgressiveEdgeBlur), findsOneWidget);
+          final edge = tester.widget<ProgressiveEdgeBlur>(
+            find.byType(ProgressiveEdgeBlur),
+          );
+          expect(edge.edge, BlurEdge.top);
+          final rect = tester.getRect(find.byType(ProgressiveEdgeBlur));
+          expect(rect.top, closeTo(0.0, 0.1));
+          expect(rect.height, closeTo(48.0, 0.1));
+        }
+
+        // Desktop / Web (statusBarHeight == 0) renders no blur.
+        final glass = _FakeGlassProvider(testMode: GlassMode.full, testBlur: 8.0);
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<PowerSavingProvider>.value(
+                value: PowerSavingProvider.instance,
+              ),
+            ],
+            child: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(1280, 800),
+                padding: EdgeInsets.zero,
+              ),
+              child: MaterialApp(
+                home: SettingsFloatingScaffold(
+                  title: 'Settings',
+                  body: ListView(children: const [SizedBox(height: 1200)]),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(ProgressiveEdgeBlur), findsNothing);
+
+        // TileViewportScope with a top neighbor suppresses status bar blur.
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<PowerSavingProvider>.value(
+                value: PowerSavingProvider.instance,
+              ),
+            ],
+            child: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(400, 800),
+                padding: EdgeInsets.only(top: 44),
+              ),
+              child: TileViewportScope(
+                tileId: 'bottom_settings_tile',
+                isChatTile: false,
+                hasTopNeighbor: true,
+                enableTileGestures: false,
+                child: MaterialApp(
+                  home: SettingsFloatingScaffold(
+                    title: 'Settings',
+                    body: ListView(children: const [SizedBox(height: 1200)]),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(ProgressiveEdgeBlur), findsNothing);
+
+        // padBodyTop: true disables status bar blur by default.
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<PowerSavingProvider>.value(
+                value: PowerSavingProvider.instance,
+              ),
+            ],
+            child: const MediaQuery(
+              data: MediaQueryData(
+                size: Size(400, 800),
+                padding: EdgeInsets.only(top: 44),
+              ),
+              child: MaterialApp(
+                home: SettingsFloatingScaffold(
+                  title: 'Static',
+                  padBodyTop: true,
+                  body: SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(ProgressiveEdgeBlur), findsNothing);
+
+        // PowerSaving disables blur cleanly on edge-to-edge scrollable screens.
+        PowerSavingProvider.instance.setSettingsForTest(_powerSavingBlurOff());
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<PowerSavingProvider>.value(
+                value: PowerSavingProvider.instance,
+              ),
+            ],
+            child: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(400, 800),
+                padding: EdgeInsets.only(top: 44),
+              ),
+              child: MaterialApp(
+                home: SettingsFloatingScaffold(
+                  title: 'Settings',
+                  body: ListView(children: const [SizedBox(height: 1200)]),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(ProgressiveEdgeBlur), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'ProfileFloatingSwitcherScaffold renders top ProgressiveEdgeBlur beneath status bar when top inset > 0',
+      (WidgetTester tester) async {
+        final glass = _FakeGlassProvider(testMode: GlassMode.disabled);
+        final pageController = PageController();
+        addTearDown(pageController.dispose);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<PowerSavingProvider>.value(
+                value: PowerSavingProvider.instance,
+              ),
+            ],
+            child: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(390, 844),
+                padding: EdgeInsets.only(top: 47),
+              ),
+              child: MaterialApp(
+                home: Scaffold(
+                  body: ProfileFloatingSwitcherScaffold(
+                    segments: const ['Profile', 'Chat Name'],
+                    selectedIndex: 0,
+                    pageController: pageController,
+                    onTabSelected: (_) {},
+                    onBack: () {},
+                    glassEnabled: false,
+                    topMargin: 55,
+                    body: ListView(children: const [SizedBox(height: 1200)]),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(find.byType(TheavStatusBarBlur), findsOneWidget);
+        expect(find.byType(ProgressiveEdgeBlur), findsOneWidget);
+        final rect = tester.getRect(find.byType(ProgressiveEdgeBlur));
+        expect(rect.height, closeTo(47.0, 0.1));
       },
     );
   });
