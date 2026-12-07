@@ -9,6 +9,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/name_color_preset.dart';
+import '../../models/theav_theme.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/profile_theme_provider.dart';
 import '../profile/reply_strip_painter.dart';
@@ -45,8 +46,24 @@ class CodeBlockWidget extends StatelessWidget {
     final effectivePreset = preset ?? profileTheme.currentNameColorPreset;
     final effectiveStripStyle = stripStyle ?? profileTheme.currentStripStyle;
 
-    final accentColor = effectivePreset.primaryColor;
-    final cardBgColor = effectivePreset.getOpaqueCardBackgroundColor(isDark);
+    final palette = Theme.of(context).extension<TheavThemeExtension>()?.palette;
+    final Color bubbleSurface = isMe
+        ? (palette?.chatBubbleOutgoing ??
+            (isDark ? const Color(0xFF2B5278) : const Color(0xFFE3F2FD)))
+        : (palette?.chatBubbleIncoming ??
+            (isDark ? const Color(0xFF1F232A) : Colors.white));
+    final bool effectiveDarkSurface = bubbleSurface.computeLuminance() < 0.42;
+    final cardBgColor = effectivePreset.getReplyCardBackgroundColor(
+      isDark: effectiveDarkSurface,
+    );
+    final effectiveSurface = effectivePreset.resolveEffectiveCardSurface(
+      isDark: effectiveDarkSurface,
+      bubbleSurface: bubbleSurface,
+    );
+    final accentColor = NameColorPreset.resolveReadableAccentColor(
+      effectiveSurface,
+      effectivePreset.primaryColor,
+    );
 
     final codeBgColor = isDark ? const Color(0xFF191F26) : const Color(0xFFF0F4F8);
     final borderColor = isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06);

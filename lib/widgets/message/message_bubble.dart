@@ -1567,10 +1567,15 @@ class MessageBubble extends StatelessWidget {
         child: senderHeaderWidget!,
       );
     } else if (!isMe && senderName != null && senderName!.isNotEmpty) {
+      final Color readableSenderColor =
+          NameColorPreset.resolveReadableAccentColor(
+        bubbleColor,
+        effectivePreset.primaryColor,
+      );
       final style = TextStyle(
         fontSize: 13,
         fontWeight: FontWeight.bold,
-        color: effectivePreset.primaryColor,
+        color: readableSenderColor,
       );
       final bool canResolveSender = !message.isChannelOrPersonaAuthored &&
           !message.isMirroredChannelPost &&

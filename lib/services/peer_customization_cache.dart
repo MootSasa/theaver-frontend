@@ -207,6 +207,20 @@ class PeerCustomizationCache extends ChangeNotifier {
   }
 
   @visibleForTesting
+  void setCatalogsForTesting({
+    List<AvatarDecorationPreset>? decorations,
+    List<UserBadge>? badges,
+  }) {
+    if (decorations != null) {
+      _decorations = List<AvatarDecorationPreset>.from(decorations);
+    }
+    if (badges != null) {
+      _badgesCatalog = List<UserBadge>.from(badges);
+    }
+    notifyListeners();
+  }
+
+  @visibleForTesting
   void clearForTesting() {
     _persistDebounce?.cancel();
     _peers.clear();

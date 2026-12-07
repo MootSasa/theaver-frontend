@@ -5,13 +5,16 @@ import '../../models/profile_customization.dart';
 import '../../models/theav_theme.dart';
 import '../common/glass_modal_sheet.dart';
 import '../common/peer_badges_widget.dart';
+import '../theme/baked_chat_wallpaper.dart';
 import '../user/avatar_with_status.dart';
 import '../user/emoji_status_badge.dart';
 import 'reply_background_emoji_layer.dart';
 import 'reply_strip_painter.dart';
 
 /// Реалистичная карточка предпросмотра сообщения в групповом чате Theaver
-/// (аватар с рамкой слева, цветное имя, эмодзи-статус, бейдж и цитата ответа).
+/// поверх реальных обоев активной темы чата ([BakedChatWallpaper]):
+/// аватар с рамкой, адаптивно контрастное имя, эмодзи-статус, бейдж,
+/// Telegram-подобная цитата ответа и полноценное превью ссылки Theaver.
 class ReplyMessagePreviewCard extends StatelessWidget {
   final NameColorPreset preset;
   final ReplyStripStyle stripStyle;
@@ -25,9 +28,10 @@ class ReplyMessagePreviewCard extends StatelessWidget {
   final EdgeInsetsGeometry margin;
   final bool? isDarkBackdropOverride;
   final bool showCanvasFrame;
+  final bool useChatWallpaper;
 
   const ReplyMessagePreviewCard({
-    Key? key,
+    super.key,
     required this.preset,
     required this.stripStyle,
     this.replyEmoji,
@@ -40,7 +44,8 @@ class ReplyMessagePreviewCard extends StatelessWidget {
     this.margin = const EdgeInsets.symmetric(horizontal: 16),
     this.isDarkBackdropOverride,
     this.showCanvasFrame = true,
-  }) : super(key: key);
+    this.useChatWallpaper = true,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -50,25 +55,52 @@ class ReplyMessagePreviewCard extends StatelessWidget {
     final isDarkCanvas = isDarkBackdropOverride ?? isDark;
     final activeStatus = emojiStatus?.activeOrNull;
 
-    final double effectiveBubbleRadius =
-        themeExt?.bubbleRadius ?? 16.0;
+    final double effectiveBubbleRadius = themeExt?.bubbleRadius ?? 16.0;
 
     final Color bubbleColor = themeExt?.palette.chatBubbleIncoming ??
-        (isDarkCanvas ? const Color(0xFF21242C) : Colors.white);
+        (isDark ? const Color(0xFF21242C) : Colors.white);
 
     final List<Color>? incomingGradient =
         themeExt?.palette.chatBubbleIncomingGradient;
     final bool useBubbleGradient =
         incomingGradient != null && incomingGradient.length >= 2;
+    final Color effectiveBubbleBase =
+        useBubbleGradient ? incomingGradient.first : bubbleColor;
+    final bool isDarkBubble = effectiveBubbleBase.computeLuminance() < 0.42;
 
     final Color bubbleTextColor = themeExt?.palette.chatBubbleIncomingText ??
-        (isDarkCanvas ? Colors.white : const Color(0xFF1C1C1E));
+        (isDarkBubble ? Colors.white : const Color(0xFF1C1C1E));
 
     final Color bubbleSubtextColor =
         themeExt?.palette.chatBubbleIncomingSubtext ??
-            (isDarkCanvas
+            (isDarkBubble
                 ? Colors.white.withValues(alpha: 0.6)
                 : Colors.black.withValues(alpha: 0.5));
+
+    // Telegram-style translucent tinted reply/link cards + WCAG adaptive text
+    // and accent colors computed against the real composited surface.
+    final Color replyCardBg = preset.getReplyCardBackgroundColor(
+      isDark: isDarkBubble,
+    );
+    final Color effectiveCardSurface = preset.resolveEffectiveCardSurface(
+      isDark: isDarkBubble,
+      bubbleSurface: effectiveBubbleBase,
+    );
+    final Color readableSenderNameColor =
+        NameColorPreset.resolveReadableAccentColor(
+      effectiveBubbleBase,
+      preset.primaryColor,
+    );
+    final Color readableCardAccentColor =
+        NameColorPreset.resolveReadableAccentColor(
+      effectiveCardSurface,
+      preset.primaryColor,
+    );
+    final Color readableQuoteBodyColor =
+        NameColorPreset.resolveReadableTextColor(
+      effectiveCardSurface,
+      configuredColor: bubbleTextColor,
+    );
 
     final chatCanvasColor = isDarkBackdropOverride != null
         ? (isDarkCanvas
@@ -77,11 +109,6 @@ class ReplyMessagePreviewCard extends StatelessWidget {
         : (isDark
             ? Colors.white.withValues(alpha: 0.04)
             : Colors.black.withValues(alpha: 0.035));
-    final quoteBodyColor =
-        themeExt?.palette.chatBubbleIncomingText.withValues(alpha: 0.8) ??
-            (isDarkCanvas
-                ? Colors.white.withValues(alpha: 0.78)
-                : const Color(0xFF1C2530).withValues(alpha: 0.82));
 
     final rowContent = Row(
       crossAxisAlignment: CrossAxisAlignment.end,
@@ -116,8 +143,8 @@ class ReplyMessagePreviewCard extends StatelessWidget {
               boxShadow: [
                 BoxShadow(
                   color: Colors.black
-                      .withValues(alpha: isDarkCanvas ? 0.16 : 0.05),
-                  blurRadius: 6,
+                      .withValues(alpha: isDarkBubble ? 0.22 : 0.08),
+                  blurRadius: 8,
                   offset: const Offset(0, 2),
                 ),
               ],
@@ -134,7 +161,7 @@ class ReplyMessagePreviewCard extends StatelessWidget {
                       child: AnimatedDefaultTextStyle(
                         duration: const Duration(milliseconds: 220),
                         style: TextStyle(
-                          color: preset.primaryColor,
+                          color: readableSenderNameColor,
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
                         ),
@@ -152,7 +179,7 @@ class ReplyMessagePreviewCard extends StatelessWidget {
                         size: 16,
                         animate: true,
                         interactive: false,
-                        fallbackColor: preset.primaryColor,
+                        fallbackColor: readableSenderNameColor,
                       ),
                     ],
                     if (badge != null)
@@ -161,7 +188,7 @@ class ReplyMessagePreviewCard extends StatelessWidget {
                         isVerified: false,
                         badge: badge,
                         interactiveBadge: false,
-                        accentColor: preset.primaryColor,
+                        accentColor: readableSenderNameColor,
                       ),
                   ],
                 ),
@@ -169,9 +196,10 @@ class ReplyMessagePreviewCard extends StatelessWidget {
 
                 // Блок цитаты ответа (Reply Quote)
                 Container(
+                  key: const ValueKey<String>('preview_reply_quote_card'),
                   clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(
-                    color: preset.getOpaqueCardBackgroundColor(isDarkCanvas),
+                    color: replyCardBg,
                     borderRadius: BorderRadius.circular(7),
                   ),
                   child: Stack(
@@ -208,7 +236,7 @@ class ReplyMessagePreviewCard extends StatelessWidget {
                                       style: TextStyle(
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w600,
-                                        color: preset.primaryColor,
+                                        color: readableCardAccentColor,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -220,9 +248,12 @@ class ReplyMessagePreviewCard extends StatelessWidget {
                                         'customizationChatPreviewQuote',
                                         'Ваше исходное сообщение',
                                       ),
+                                      key: const ValueKey<String>(
+                                        'preview_reply_quote_body',
+                                      ),
                                       style: TextStyle(
                                         fontSize: 12,
-                                        color: quoteBodyColor,
+                                        color: readableQuoteBodyColor,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -254,11 +285,12 @@ class ReplyMessagePreviewCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 7),
 
-                // Ссылка / цитата Theaver (с полоской и фоновым эмодзи)
+                // Полноценное превью ссылки Theaver (заголовок + описание/URL)
                 Container(
+                  key: const ValueKey<String>('preview_link_card'),
                   clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(
-                    color: preset.getOpaqueCardBackgroundColor(isDarkCanvas),
+                    color: replyCardBg,
                     borderRadius: BorderRadius.circular(7),
                   ),
                   child: Stack(
@@ -286,15 +318,36 @@ class ReplyMessagePreviewCard extends StatelessWidget {
                               ),
                               const SizedBox(width: 8),
                               Expanded(
-                                child: Text(
-                                  'Theaver',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: preset.primaryColor,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      'Theaver',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: readableCardAccentColor,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 1.5),
+                                    Text(
+                                      translateOrFallback(
+                                        context,
+                                        'customizationChatPreviewLinkDesc',
+                                        'theaver.app — быстрый и безопасный мессенджер',
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: readableQuoteBodyColor
+                                            .withValues(alpha: 0.88),
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
@@ -331,21 +384,64 @@ class ReplyMessagePreviewCard extends StatelessWidget {
       );
     }
 
-    return Container(
-      width: double.infinity,
-      margin: margin,
-      padding: const EdgeInsets.fromLTRB(14, 16, 14, 16),
-      decoration: BoxDecoration(
-        color: chatCanvasColor,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: isDarkCanvas
-              ? Colors.white.withValues(alpha: 0.10)
-              : Colors.black.withValues(alpha: 0.06),
-          width: 0.5,
+    final TheavWallpaper? wallpaper =
+        useChatWallpaper ? themeExt?.wallpaper : null;
+
+    if (wallpaper != null) {
+      return RepaintBoundary(
+        child: Container(
+          width: double.infinity,
+          margin: margin,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: (isDark ? Colors.white : Colors.black)
+                  .withValues(alpha: isDark ? 0.12 : 0.08),
+              width: 0.6,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.24 : 0.08),
+                blurRadius: 14,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: RepaintBoundary(
+                  child: BakedChatWallpaper(wallpaper: wallpaper),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 16, 14, 16),
+                child: rowContent,
+              ),
+            ],
+          ),
         ),
+      );
+    }
+
+    return RepaintBoundary(
+      child: Container(
+        width: double.infinity,
+        margin: margin,
+        padding: const EdgeInsets.fromLTRB(14, 16, 14, 16),
+        decoration: BoxDecoration(
+          color: chatCanvasColor,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isDarkCanvas
+                ? Colors.white.withValues(alpha: 0.10)
+                : Colors.black.withValues(alpha: 0.06),
+            width: 0.5,
+          ),
+        ),
+        child: rowContent,
       ),
-      child: rowContent,
     );
   }
 }

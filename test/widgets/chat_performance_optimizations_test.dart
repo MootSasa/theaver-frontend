@@ -114,19 +114,50 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    test('NameColorPreset.resolveReadableTextColor ensures dark readable text on light reply card backgrounds even in dark mode', () {
-      for (final preset in NameColorPresets.defaults) {
-        final lightCardBg = preset.getOpaqueCardBackgroundColor(true);
-        // Card background has lightness 0.83 (light pastel)
-        expect(lightCardBg.computeLuminance(), greaterThan(0.42));
+    test('NameColorPreset adaptive reply card surface keeps WCAG readable text and accent colors in both dark and light modes', () {
+      const darkBubble = Color(0xFF281214);
+      const lightBubble = Color(0xFFFFFFFF);
 
-        // Even if dark theme default onSurface is white, resolved text color must be dark & readable
-        final textColor = NameColorPreset.resolveReadableTextColor(
-          lightCardBg,
-          configuredColor: Colors.white,
-          isExplicitCustom: false,
+      for (final preset in NameColorPresets.defaults) {
+        final darkTint = preset.getReplyCardBackgroundColor(isDark: true);
+        expect(darkTint.a, lessThan(0.35));
+
+        final effectiveDark = preset.resolveEffectiveCardSurface(
+          isDark: true,
+          bubbleSurface: darkBubble,
         );
-        expect(textColor.computeLuminance(), lessThan(0.15));
+        expect(effectiveDark.computeLuminance(), lessThan(0.25));
+
+        final darkTextColor = NameColorPreset.resolveReadableTextColor(
+          effectiveDark,
+          configuredColor: Colors.white,
+        );
+        expect(
+          NameColorPreset.contrastRatio(effectiveDark, darkTextColor),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        final darkAccentColor = NameColorPreset.resolveReadableAccentColor(
+          effectiveDark,
+          preset.primaryColor,
+        );
+        expect(
+          NameColorPreset.contrastRatio(effectiveDark, darkAccentColor),
+          greaterThanOrEqualTo(4.2),
+        );
+
+        final effectiveLight = preset.resolveEffectiveCardSurface(
+          isDark: false,
+          bubbleSurface: lightBubble,
+        );
+        final lightTextColor = NameColorPreset.resolveReadableTextColor(
+          effectiveLight,
+          configuredColor: const Color(0xFF1C1C1E),
+        );
+        expect(
+          NameColorPreset.contrastRatio(effectiveLight, lightTextColor),
+          greaterThanOrEqualTo(4.5),
+        );
       }
     });
 
