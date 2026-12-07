@@ -501,6 +501,31 @@ void main() {
   });
 
   group('ProfileBannerEditorScreen scroll edge blur and fade', () {
+    test(
+      'buildControlsFeatherShader never throws across all strength, height, and safe-padding combinations',
+      () {
+        for (final h in <double>[0.0, 1.0, 40.0, 180.0, 471.2, 2000.0]) {
+          for (final top in <double>[0.0, 0.001, 0.5, 1.0]) {
+            for (final bottom in <double>[0.0, 0.001, 0.5, 1.0]) {
+              for (final pad in <double>[0.0, 24.0, 64.0]) {
+                expect(
+                  () => ProfileBannerEditorScreen.buildControlsFeatherShader(
+                    Rect.fromLTWH(0, 0, 353.7, h),
+                    topStrength: top,
+                    bottomStrength: bottom,
+                    bottomSafePadding: pad,
+                  ),
+                  returnsNormally,
+                  reason:
+                      'Failed for h=$h, top=$top, bottom=$bottom, pad=$pad',
+                );
+              }
+            }
+          }
+        }
+      },
+    );
+
     testWidgets(
       'smoothly activates top/bottom ProgressiveEdgeBlur and dstIn alpha feathering on scroll without hard clipping',
       (tester) async {
@@ -566,6 +591,16 @@ void main() {
           find.byKey(const ValueKey<String>('banner_controls_top_edge_blur')),
         );
         expect(scrolledTopBlur.progress, greaterThanOrEqualTo(0.95));
+        expect(tester.takeException(), isNull);
+
+        // Scroll all the way to the bottom (topStrength == 1.0, bottomStrength == 0.0)
+        // — regression check for clamp(1.0, 0.998) ArgumentError on RenderShaderMask.
+        await tester.drag(
+          find.byKey(const ValueKey<String>('banner_controls_list_view')),
+          const Offset(0, -600),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
 
         await tester.pump(const Duration(milliseconds: 600));

@@ -61,6 +61,20 @@ class ProfileBannerEditorScreen extends StatefulWidget {
     this.onSaveOverride,
   }) : _initialLayout = initialLayout;
 
+  @visibleForTesting
+  static Shader buildControlsFeatherShader(
+    Rect bounds, {
+    required double topStrength,
+    required double bottomStrength,
+    required double bottomSafePadding,
+  }) =>
+      _ProfileBannerEditorScreenState._buildControlsFeatherShader(
+        bounds,
+        topStrength: topStrength,
+        bottomStrength: bottomStrength,
+        bottomSafePadding: bottomSafePadding,
+      );
+
   @override
   State<ProfileBannerEditorScreen> createState() =>
       _ProfileBannerEditorScreenState();
@@ -156,27 +170,8 @@ class _ProfileBannerEditorScreenState extends State<ProfileBannerEditorScreen> {
     final double h = math.max(1.0, bounds.height);
     final double topClamped = topStrength.clamp(0.0, 1.0);
     final double bottomClamped = bottomStrength.clamp(0.0, 1.0);
-
-    final double maxTopFrac = bottomClamped > 0.005 ? 0.34 : 0.45;
-    final double topZeroFrac =
-        topClamped > 0.005 ? (4.0 / h).clamp(0.005, maxTopFrac * 0.2) : 0.0;
-    final double topFadeEndFrac = topClamped > 0.005
-        ? (_topFadeExtent / h).clamp(topZeroFrac + 0.02, maxTopFrac)
-        : 0.0;
-
-    final double maxBottomSpan =
-        math.max(0.04, 1.0 - topFadeEndFrac - 0.08);
-    final double bottomSpan = bottomClamped > 0.005
-        ? ((_bottomEdgeExtent + 4.0 + bottomSafePadding) / h)
-            .clamp(0.04, maxBottomSpan)
-        : 0.0;
-    final double bottomFadeStartFrac =
-        (1.0 - bottomSpan).clamp(topFadeEndFrac + 0.04, 0.99);
-    final double bottomZeroSpan = bottomClamped > 0.005
-        ? (14.0 / h).clamp(0.005, bottomSpan * 0.35)
-        : 0.0;
-    final double bottomZeroStartFrac =
-        (1.0 - bottomZeroSpan).clamp(bottomFadeStartFrac + 0.01, 0.998);
+    final bool hasTop = topClamped > 0.005;
+    final bool hasBottom = bottomClamped > 0.005;
 
     final stops = <double>[];
     final colors = <Color>[];
@@ -189,7 +184,14 @@ class _ProfileBannerEditorScreenState extends State<ProfileBannerEditorScreen> {
       colors.add(Colors.white.withValues(alpha: alpha.clamp(0.0, 1.0)));
     }
 
-    if (topClamped > 0.005) {
+    double topFadeEndFrac = 0.0;
+    if (hasTop) {
+      final double maxTopFrac = hasBottom ? 0.34 : 0.45;
+      final double topZeroFrac =
+          (4.0 / h).clamp(0.005, maxTopFrac * 0.2).toDouble();
+      topFadeEndFrac =
+          (_topFadeExtent / h).clamp(topZeroFrac + 0.02, maxTopFrac).toDouble();
+
       final double edgeAlpha = 1.0 - topClamped;
       addStop(0.0, edgeAlpha);
       addStop(topZeroFrac, edgeAlpha);
@@ -204,7 +206,22 @@ class _ProfileBannerEditorScreenState extends State<ProfileBannerEditorScreen> {
       addStop(0.0, 1.0);
     }
 
-    if (bottomClamped > 0.005) {
+    if (hasBottom) {
+      final double maxBottomSpan =
+          math.max(0.06, 1.0 - topFadeEndFrac - 0.08);
+      final double bottomSpan =
+          ((_bottomEdgeExtent + 4.0 + math.max(0.0, bottomSafePadding)) / h)
+              .clamp(0.04, maxBottomSpan)
+              .toDouble();
+      final double minStart = math.min(topFadeEndFrac + 0.04, 0.94);
+      final double bottomFadeStartFrac =
+          (1.0 - bottomSpan).clamp(minStart, 0.96).toDouble();
+      final double bottomZeroSpan =
+          (14.0 / h).clamp(0.005, math.max(0.005, bottomSpan * 0.35)).toDouble();
+      final double minZeroStart = math.min(bottomFadeStartFrac + 0.01, 0.995);
+      final double bottomZeroStartFrac =
+          (1.0 - bottomZeroSpan).clamp(minZeroStart, 0.998).toDouble();
+
       addStop(bottomFadeStartFrac, 1.0);
       for (int i = 1; i <= steps; i++) {
         final double u = i / steps;
