@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
+import 'package:theav_blur/theav_blur.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../models/theav_theme.dart';
@@ -459,9 +460,13 @@ class _RealAppAppearancePreviewState extends State<RealAppAppearancePreview> {
                 viewPadding: const EdgeInsets.only(top: 6, bottom: 6),
                 viewInsets: EdgeInsets.zero,
               ),
-              child: BackdropGroup.of(context) == null
-                  ? BackdropGroup(child: previewContent)
-                  : previewContent,
+              child: LiquidGlassBatch.exclude(
+                child: BlurBatch.exclude(
+                  child: BackdropGroup(
+                    child: previewContent,
+                  ),
+                ),
+              ),
             ),
           ),
         ),

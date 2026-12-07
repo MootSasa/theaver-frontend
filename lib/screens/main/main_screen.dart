@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:theav_blur/theav_blur.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -4845,6 +4844,12 @@ class _MainScreenState extends State<MainScreen>
                     appBar: _buildAdaptiveTopBar(context),
                     appBarTopMargin: 8.0,
                     lenses: [
+                      const Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: TheavStatusBarBlur(),
+                      ),
                       if (_isTopMenuOpen ||
                           _isFolderMenuOpen ||
                           _isCreateMenuOpen ||
@@ -4864,30 +4869,22 @@ class _MainScreenState extends State<MainScreen>
                     body: Scaffold(
                       backgroundColor: Colors.transparent,
                       resizeToAvoidBottomInset: true,
-                      body: BlurBatch(
-                        child: Stack(
-                          children: [
-                            Positioned.fill(child: pageView),
-                            const Positioned(
-                              top: 0,
-                              left: 0,
-                              right: 0,
-                              child: TheavStatusBarBlur(),
+                      body: Stack(
+                        children: [
+                          Positioned.fill(child: pageView),
+                          Positioned(
+                            top: topBarHeight + 4.0,
+                            left: 0,
+                            right: 0,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: const [
+                                CallDeviceTransferBanner(),
+                                MediaNotePlayerHeader(),
+                              ],
                             ),
-                            Positioned(
-                              top: topBarHeight + 4.0,
-                              left: 0,
-                              right: 0,
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: const [
-                                  CallDeviceTransferBanner(),
-                                  MediaNotePlayerHeader(),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                     bottomNavigationBarActionMargin: actionMargin,
@@ -5036,19 +5033,18 @@ class _MainScreenState extends State<MainScreen>
             }
 
             // Классический режим — матовый single-pass blur HUD поверх контента
-            final Widget classicStack = BlurBatch(
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    key: const ValueKey<String>('main_classic_page_view'),
-                    child: pageView,
-                  ),
-                  const Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: TheavStatusBarBlur(),
-                  ),
+            final Widget classicStack = Stack(
+              children: [
+                Positioned.fill(
+                  key: const ValueKey<String>('main_classic_page_view'),
+                  child: pageView,
+                ),
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
+                ),
                 if (_isTopMenuOpen ||
                     _isFolderMenuOpen ||
                     _isCreateMenuOpen ||
@@ -5137,7 +5133,6 @@ class _MainScreenState extends State<MainScreen>
                   child: _buildClassicCreateMenuOverlay(context),
                 ),
               ],
-            ),
             );
 
             return Scaffold(

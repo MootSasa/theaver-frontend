@@ -1,18 +1,37 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
 import 'package:theav_blur/theav_blur.dart';
+import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/services/liquid_glass_provider.dart';
 import 'package:theaver/services/power_saving_provider.dart';
 import 'package:theaver/services/settings_service.dart';
+import 'package:theaver/theme/theme_provider.dart';
 import 'package:theaver/widgets/chat/chat_scaffold.dart';
 import 'package:theaver/widgets/design_system/theav_design_system.dart';
 import 'package:theaver/widgets/message/media_spoiler_overlay.dart';
 import 'package:theaver/widgets/profile/expandable_avatar.dart';
 import 'package:theaver/widgets/profile/profile_floating_top_switcher.dart';
 import 'package:theaver/widgets/settings/settings_floating_header.dart';
+import 'package:theaver/widgets/theme/real_app_appearance_preview.dart';
 import 'package:theaver/widgets/tiling/tile_viewport_scope.dart';
+
+class _TestL10nDelegate extends LocalizationsDelegate<AppLocalizations> {
+  final AppLocalizations l10n;
+  const _TestL10nDelegate(this.l10n);
+
+  @override
+  bool isSupported(Locale locale) => true;
+
+  @override
+  Future<AppLocalizations> load(Locale locale) async => l10n;
+
+  @override
+  bool shouldReload(covariant LocalizationsDelegate<AppLocalizations> old) =>
+      false;
+}
 
 class _FakeGlassProvider extends LiquidGlassProvider {
   _FakeGlassProvider({
@@ -416,6 +435,199 @@ void main() {
         expect(find.byType(ProgressiveEdgeBlur), findsOneWidget);
         final rect = tester.getRect(find.byType(ProgressiveEdgeBlur));
         expect(rect.height, closeTo(47.0, 0.1));
+      },
+    );
+
+    testWidgets(
+      'TheavStatusBarBlur isolates its Impeller backdrop readback from outer BlurBatch, LiquidGlassBatch, and descendant ChatBottomScrollEdge in SettingsFloatingScaffold',
+      (WidgetTester tester) async {
+        BlurShaders.debugBackdropShaderSupportOverride = true;
+        final glass = _FakeGlassProvider(testMode: GlassMode.full, testBlur: 8.0);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<PowerSavingProvider>.value(
+                value: PowerSavingProvider.instance,
+              ),
+            ],
+            child: const MediaQuery(
+              data: MediaQueryData(
+                size: Size(400, 800),
+                padding: EdgeInsets.only(top: 44, bottom: 24),
+              ),
+              child: MaterialApp(
+                home: LiquidGlassBatch(
+                  child: BlurBatch(
+                    child: SettingsFloatingScaffold(
+                      title: 'Settings',
+                      body: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ColoredBox(color: Colors.black),
+                          ChatBottomScrollEdge(),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final Finder statusBarEdgeFinder = find.descendant(
+          of: find.byType(TheavStatusBarBlur),
+          matching: find.byType(ProgressiveEdgeBlur),
+        );
+        expect(statusBarEdgeFinder, findsOneWidget);
+        final ProgressiveEdgeBlur statusBarEdge =
+            tester.widget<ProgressiveEdgeBlur>(statusBarEdgeFinder);
+        expect(statusBarEdge.joinLiquidGlassBatch, isFalse);
+
+        final Element statusBarEdgeElement =
+            statusBarEdgeFinder.evaluate().single;
+        expect(
+          BlurBatch.resolveBackdropId(
+            statusBarEdgeElement,
+            joinLiquidGlassBatch: statusBarEdge.joinLiquidGlassBatch,
+          ),
+          isNull,
+        );
+
+        // Without an artificial outer BlurBatch, SettingsFloatingScaffold does
+        // not put its body and TheavStatusBarBlur into a shared BlurBatch.
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<PowerSavingProvider>.value(
+                value: PowerSavingProvider.instance,
+              ),
+            ],
+            child: const MediaQuery(
+              data: MediaQueryData(
+                size: Size(400, 800),
+                padding: EdgeInsets.only(top: 44, bottom: 24),
+              ),
+              child: MaterialApp(
+                home: SettingsFloatingScaffold(
+                  title: 'Settings',
+                  body: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(color: Colors.black),
+                      ChatBottomScrollEdge(),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final List<Element> allEdges =
+            find.byType(ProgressiveEdgeBlur).evaluate().toList();
+        expect(allEdges.length, 2);
+        for (final Element el in allEdges) {
+          expect(BlurBatch.resolveBackdropId(el), isNull);
+        }
+      },
+    );
+
+    testWidgets(
+      'RealAppAppearancePreview isolates its internal chat preview from outer BlurBatch, LiquidGlassBatch, and BackdropGroup',
+      (WidgetTester tester) async {
+        BlurShaders.debugBackdropShaderSupportOverride = true;
+        final l10n = AppLocalizations(const Locale('ru'));
+        await tester.runAsync(() => l10n.load());
+        final glass = _FakeGlassProvider(testMode: GlassMode.full, testBlur: 8.0);
+        final themeProvider = ThemeProvider();
+        addTearDown(themeProvider.dispose);
+
+        BackdropGroup? outerBackdropGroup;
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<LiquidGlassProvider>.value(value: glass),
+              ChangeNotifierProvider<PowerSavingProvider>.value(
+                value: PowerSavingProvider.instance,
+              ),
+              ChangeNotifierProvider<ThemeProvider>.value(value: themeProvider),
+            ],
+            child: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(400, 800),
+                padding: EdgeInsets.only(top: 44, bottom: 24),
+              ),
+              child: MaterialApp(
+                locale: const Locale('ru'),
+                supportedLocales: const [Locale('ru'), Locale('en')],
+                localizationsDelegates: [
+                  _TestL10nDelegate(l10n),
+                  GlobalMaterialLocalizations.delegate,
+                  GlobalWidgetsLocalizations.delegate,
+                  GlobalCupertinoLocalizations.delegate,
+                ],
+                home: BackdropGroup(
+                  child: LiquidGlassBatch(
+                    child: BlurBatch(
+                      child: Builder(
+                        builder: (BuildContext outerCtx) {
+                          outerBackdropGroup = BackdropGroup.of(outerCtx);
+                          return SettingsFloatingScaffold(
+                            title: 'Оформление',
+                            body: ListView(
+                              children: const [
+                                Padding(
+                                  padding: EdgeInsets.all(16),
+                                  child: RealAppAppearancePreview(height: 312),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(outerBackdropGroup, isNotNull);
+
+        // Preview's internal ChatBottomScrollEdge must not inherit the outer
+        // BlurBatch or LiquidGlassBatch or share the host BackdropGroup.
+        final Finder previewEdgeFinder = find.descendant(
+          of: find.byType(RealAppAppearancePreview),
+          matching: find.byType(ProgressiveEdgeBlur),
+        );
+        expect(previewEdgeFinder, findsOneWidget);
+        final Element previewEdgeEl = previewEdgeFinder.evaluate().single;
+        expect(BlurBatch.resolveBackdropId(previewEdgeEl), isNull);
+        expect(LiquidGlassBatch.backdropIdOf(previewEdgeEl), isNull);
+        expect(
+          BackdropGroup.of(previewEdgeEl),
+          isNot(same(outerBackdropGroup)),
+        );
+
+        // Host status bar blur must also remain isolated (backdropId == null).
+        final Finder statusEdgeFinder = find.descendant(
+          of: find.byType(TheavStatusBarBlur),
+          matching: find.byType(ProgressiveEdgeBlur),
+        );
+        expect(statusEdgeFinder, findsOneWidget);
+        expect(
+          BlurBatch.resolveBackdropId(
+            statusEdgeFinder.evaluate().single,
+            joinLiquidGlassBatch: false,
+          ),
+          isNull,
+        );
       },
     );
   });

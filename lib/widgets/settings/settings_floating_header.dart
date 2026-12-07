@@ -2,7 +2,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
-import 'package:theav_blur/theav_blur.dart';
 import '../../models/theav_theme.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../utils/haptic_utils.dart';
@@ -539,10 +538,9 @@ class SettingsFloatingScaffold extends StatelessWidget {
             ],
           );
 
-          final Widget batchedBody = BlurBatch(child: stackBody);
           return BackdropGroup.of(scaffoldBodyContext) == null
-              ? BackdropGroup(child: batchedBody)
-              : batchedBody;
+              ? BackdropGroup(child: stackBody)
+              : stackBody;
         },
       ),
     );

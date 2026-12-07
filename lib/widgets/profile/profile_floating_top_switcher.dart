@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
-import 'package:theav_blur/theav_blur.dart';
 
 import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
@@ -474,23 +473,16 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
           );
 
           return tabBar.buildGlassPillBar(
-            body: BlurBatch(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  body,
-                  const Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: TheavStatusBarBlur(),
-                  ),
-                ],
-              ),
-            ),
+            body: body,
             chromeChild: Stack(
               fit: StackFit.expand,
               children: [
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
+                ),
                 Positioned(
                   left: horizontalMargin,
                   top: topMargin,
@@ -514,46 +506,44 @@ class ProfileFloatingSwitcherScaffold extends StatelessWidget {
             ? (panelW - barWidth) / 2.0
             : leftOccupied;
 
-        return BlurBatch(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              body,
-              const Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: TheavStatusBarBlur(),
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            body,
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: TheavStatusBarBlur(),
+            ),
+            Positioned(
+              left: horizontalMargin,
+              top: topMargin,
+              child: ProfileFloatingBackButton(
+                onTap: onBack,
+                glassEnabled: false,
+                isLite: isLite,
+                isDarkBackdrop: isDarkBackdrop,
               ),
+            ),
+            if (barWidth > 0)
               Positioned(
-                left: horizontalMargin,
+                left: classicLeft,
                 top: topMargin,
-                child: ProfileFloatingBackButton(
-                  onTap: onBack,
-                  glassEnabled: false,
-                  isLite: isLite,
+                width: barWidth,
+                height: barHeight,
+                child: ProfileClassicTopSwitcher(
+                  key: const ValueKey<String>('profile_classic_top_switcher'),
+                  segments: segments,
+                  selectedIndex: selectedIndex,
+                  pageController: pageController,
+                  onTabSelected: onTabSelected,
                   isDarkBackdrop: isDarkBackdrop,
-                ),
-              ),
-              if (barWidth > 0)
-                Positioned(
-                  left: classicLeft,
-                  top: topMargin,
                   width: barWidth,
                   height: barHeight,
-                  child: ProfileClassicTopSwitcher(
-                    key: const ValueKey<String>('profile_classic_top_switcher'),
-                    segments: segments,
-                    selectedIndex: selectedIndex,
-                    pageController: pageController,
-                    onTabSelected: onTabSelected,
-                    isDarkBackdrop: isDarkBackdrop,
-                    width: barWidth,
-                    height: barHeight,
-                  ),
                 ),
-            ],
-          ),
+              ),
+          ],
         );
       },
     );

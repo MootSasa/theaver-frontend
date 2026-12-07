@@ -504,4 +504,73 @@ void main() {
       expect(boxes[0].backdropId, equals(boxes[1].backdropId));
     });
   });
+
+  group('RenderTheavBackdropBlur attach/detach lifecycle', () {
+    testWidgets(
+      'restores layer renderObject binding across detach and reattach (GlobalKey reparenting)',
+      (WidgetTester tester) async {
+        await BlurShaders.ensureLoaded();
+        BlurShaders.debugBackdropShaderSupportOverride = true;
+
+        final GlobalKey blurKey = GlobalKey();
+        Widget buildHost({required bool useSecondSlot}) {
+          // Wrapping inside RepaintBoundary keeps the retained layer tree alive
+          // across GlobalKey reparenting; without attach() restoring
+          // layer.renderObject and scheduling repaint, the blur vanished.
+          final Widget blur = RepaintBoundary(
+            key: blurKey,
+            child: const SizedBox(
+              width: 300,
+              height: 44,
+              child: ProgressiveEdgeBlur(
+                edge: BlurEdge.top,
+                sigma: 8.0,
+                joinLiquidGlassBatch: false,
+              ),
+            ),
+          );
+          return MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: <Widget>[
+                  SizedBox(
+                    height: 60,
+                    child: useSecondSlot ? const SizedBox.shrink() : blur,
+                  ),
+                  SizedBox(
+                    height: 60,
+                    child: useSecondSlot ? blur : const SizedBox.shrink(),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildHost(useSecondSlot: false));
+        final RenderTheavBackdropBlur roBefore = tester
+            .renderObject<RenderTheavBackdropBlur>(
+              find.byType(TheavBackdropBlurBox),
+            );
+        expect(roBefore.debugHasActiveBackdropLayer, isTrue);
+        expect(roBefore.debugHasBoundBackdropLayer, isTrue);
+
+        // Reparenting via GlobalKey invokes detach() -> attach() on the same
+        // RenderTheavBackdropBlur instance inside its retained RepaintBoundary.
+        await tester.pumpWidget(buildHost(useSecondSlot: true));
+        final RenderTheavBackdropBlur roAfter = tester
+            .renderObject<RenderTheavBackdropBlur>(
+              find.byType(TheavBackdropBlurBox),
+            );
+        expect(identical(roBefore, roAfter), isTrue);
+        expect(roAfter.debugHasActiveBackdropLayer, isTrue);
+        expect(roAfter.debugHasBoundBackdropLayer, isTrue);
+
+        // Reparent back to verify repeated detach -> attach cycles stay bound.
+        await tester.pumpWidget(buildHost(useSecondSlot: false));
+        expect(roAfter.debugHasActiveBackdropLayer, isTrue);
+        expect(roAfter.debugHasBoundBackdropLayer, isTrue);
+      },
+    );
+  });
 }

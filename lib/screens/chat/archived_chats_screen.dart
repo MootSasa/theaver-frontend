@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
-import 'package:theav_blur/theav_blur.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../widgets/design_system/theav_status_bar_blur.dart';
@@ -1164,6 +1163,12 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
               appBar: headerWidget,
               appBarTopMargin: 8.0,
               lenses: [
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
+                ),
                 if (_isNormalMenuOpen || _isSelectionMenuOpen)
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
@@ -1177,68 +1182,54 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
               ],
               body: Scaffold(
                 backgroundColor: Colors.transparent,
-                body: BlurBatch(
-                  child: Stack(
-                    children: [
-                      Positioned.fill(child: bodyList),
-                      const Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: TheavStatusBarBlur(),
-                      ),
-                    ],
-                  ),
-                ),
+                body: bodyList,
               ),
             );
           }
 
           return Scaffold(
             backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-            body: BlurBatch(
-              child: Stack(
-                children: [
+            body: Stack(
+              children: [
+                Positioned.fill(
+                  key: const ValueKey<String>('archive_classic_body'),
+                  child: bodyList,
+                ),
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: TheavStatusBarBlur(),
+                ),
+                if (_isNormalMenuOpen || _isSelectionMenuOpen)
                   Positioned.fill(
-                    key: const ValueKey<String>('archive_classic_body'),
-                    child: bodyList,
-                  ),
-                  const Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: TheavStatusBarBlur(),
-                  ),
-                  if (_isNormalMenuOpen || _isSelectionMenuOpen)
-                    Positioned.fill(
-                      key: const ValueKey<String>(
-                        'archive_classic_dismiss_backdrop',
-                      ),
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () {
-                          setState(() {
-                            _isNormalMenuOpen = false;
-                            _isSelectionMenuOpen = false;
-                          });
-                        },
-                      ),
+                    key: const ValueKey<String>(
+                      'archive_classic_dismiss_backdrop',
                     ),
-                  Positioned(
-                    key: const ValueKey<String>('archive_classic_top_bar'),
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: SafeArea(
-                      bottom: false,
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 8.0),
-                        child: headerWidget,
-                      ),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        setState(() {
+                          _isNormalMenuOpen = false;
+                          _isSelectionMenuOpen = false;
+                        });
+                      },
                     ),
                   ),
-                ],
-              ),
+                Positioned(
+                  key: const ValueKey<String>('archive_classic_top_bar'),
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8.0),
+                      child: headerWidget,
+                    ),
+                  ),
+                ),
+              ],
             ),
           );
         },

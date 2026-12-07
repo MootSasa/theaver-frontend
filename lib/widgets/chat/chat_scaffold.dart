@@ -89,6 +89,7 @@ class ChatScaffold extends StatelessWidget {
           child: TheavStatusBarBlur(
             enabled: enableStatusBarBlur,
             requireGlass: true,
+            useSharedBatch: true,
           ),
         ),
 

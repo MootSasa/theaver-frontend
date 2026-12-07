@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
-import 'package:theav_blur/theav_blur.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/theav_theme.dart';
 import '../../services/chat_service.dart';
@@ -745,13 +744,12 @@ class _ThemePreviewScreenState extends State<ThemePreviewScreen> {
 
     final double bottomActionHeight = 54.0 + safeBottom;
 
-    return BlurBatch(
-      child: Stack(
-        children: [
-          // Main Background
-          Positioned.fill(
-            child: Container(color: p.background),
-          ),
+    return Stack(
+      children: [
+        // Main Background
+        Positioned.fill(
+          child: Container(color: p.background),
+        ),
 
         // Real Chat List Items (Scrolling under the top and bottom bars)
         Positioned.fill(
@@ -883,7 +881,6 @@ class _ThemePreviewScreenState extends State<ThemePreviewScreen> {
           ),
         ),
       ],
-    ),
     );
   }
 

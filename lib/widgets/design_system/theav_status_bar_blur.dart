@@ -22,14 +22,27 @@ import 'theav_design_system.dart';
 ///   Liquid Glass blur strength is `0`.
 ///
 /// Place as a `Positioned(top: 0, left: 0, right: 0, child: TheavStatusBarBlur())`
-/// inside a `Stack` (ideally wrapped in [BlurBatch]) **above** the scrollable
-/// body and **below** any floating header pills.
+/// inside a `Stack` **above** the scrollable body and **below** any floating
+/// header pills.
+///
+/// By default ([useSharedBatch] = `false`), this widget opts out of enclosing
+/// [BlurBatch] / `LiquidGlassBatch` scopes via [BlurBatch.exclude] and
+/// `joinLiquidGlassBatch: false` so nested blur surfaces inside scrollable
+/// bodies (e.g. embedded chat previews or floating HUD pills at different paint
+/// depths) can never steal or corrupt its Impeller backdrop readback. Set
+/// [useSharedBatch] = `true` only when pairing with sibling edge blurs at the
+/// exact same paint depth (such as [ChatScaffold]'s top/bottom edges).
 class TheavStatusBarBlur extends StatelessWidget {
   final bool enabled;
 
   /// When `true`, only blurs while Liquid Glass is active (used by scaffolds
   /// whose non-glass mode already paints an opaque/frosted full-width AppBar).
   final bool requireGlass;
+
+  /// Whether to join an enclosing [BlurBatch] / `LiquidGlassBatch`. Defaults
+  /// to `false` to keep the status bar readback strictly isolated from
+  /// scrollable descendants and floating header capsules.
+  final bool useSharedBatch;
 
   /// Minimum peak Gaussian blur sigma in logical pixels at the top edge.
   final double minSigma;
@@ -47,6 +60,7 @@ class TheavStatusBarBlur extends StatelessWidget {
     super.key,
     this.enabled = true,
     this.requireGlass = false,
+    this.useSharedBatch = false,
     this.minSigma = 8.0,
     this.extraHeight = 0.0,
     this.tintColor = Colors.transparent,
@@ -87,16 +101,22 @@ class TheavStatusBarBlur extends StatelessWidget {
       effectiveSigma = minSigma;
     }
 
+    Widget blurBand = ProgressiveEdgeBlur(
+      edge: BlurEdge.top,
+      sigma: effectiveSigma,
+      blurCurve: blurCurve,
+      tintColor: tintColor,
+      joinLiquidGlassBatch: useSharedBatch,
+    );
+    if (!useSharedBatch) {
+      blurBand = BlurBatch.exclude(child: blurBand);
+    }
+
     return IgnorePointer(
       child: SizedBox(
         width: double.infinity,
         height: statusBarHeight + extraHeight,
-        child: ProgressiveEdgeBlur(
-          edge: BlurEdge.top,
-          sigma: effectiveSigma,
-          blurCurve: blurCurve,
-          tintColor: tintColor,
-        ),
+        child: blurBand,
       ),
     );
   }

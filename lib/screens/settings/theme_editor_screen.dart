@@ -7,7 +7,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:flutter/services.dart';
-import 'package:theav_blur/theav_blur.dart';
 import '../../services/glass_toast_service.dart';
 import '../../widgets/design_system/theav_status_bar_blur.dart';
 import '../../widgets/common/adaptive_switch.dart';
@@ -648,34 +647,32 @@ class _ThemeEditorScreenState extends State<ThemeEditorScreen> {
         );
 
     return Scaffold(
-      body: BlurBatch(
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: listView,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: listView,
+          ),
+          const Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: TheavStatusBarBlur(),
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: ThemeEditorFloatingAppBar(
+              title: isEditing
+                  ? l10n.translate('theme_edit')
+                  : l10n.translate('theme_create_new'),
+              onBack: () => Navigator.of(context).pop(),
+              onShare: _shareThemeLink,
+              onApply: _saveTheme,
+              isSaving: _isSaving,
             ),
-            const Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: TheavStatusBarBlur(),
-            ),
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: ThemeEditorFloatingAppBar(
-                title: isEditing
-                    ? l10n.translate('theme_edit')
-                    : l10n.translate('theme_create_new'),
-                onBack: () => Navigator.of(context).pop(),
-                onShare: _shareThemeLink,
-                onApply: _saveTheme,
-                isSaving: _isSaving,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
