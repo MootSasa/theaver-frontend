@@ -2026,6 +2026,12 @@ class _MainScreenState extends State<MainScreen>
   void _onSearchChanged() {
     final newQuery = _searchController.text;
     if (newQuery != _searchQuery) {
+      if (newQuery.isNotEmpty) {
+        _mainSnowShelfController.notifyWarmth(
+          'main_search_input_pill',
+          amount: 0.24,
+        );
+      }
       setState(() {
         _searchQuery = newQuery;
       });
@@ -4721,37 +4727,9 @@ class _MainScreenState extends State<MainScreen>
                               duration: const Duration(milliseconds: 250),
                               curve: Curves.easeOutCubic,
                               builder: (context, animatedTopPadding, _) {
-                                return Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    const Positioned.fill(
-                                      child: ChatEffectLayer(
-                                        surface: 'chat_list',
-                                        layer: 'background',
-                                        registerHost: true,
-                                      ),
-                                    ),
-                                    _buildChatList(
-                                      context,
-                                      topPadding: animatedTopPadding,
-                                    ),
-                                    Positioned(
-                                      top: 0,
-                                      left: 0,
-                                      right: 0,
-                                      height: animatedTopPadding + 48.0,
-                                      child: const ChatEffectLayer(
-                                        surface: 'chat_list',
-                                        layer: 'header',
-                                      ),
-                                    ),
-                                    const Positioned.fill(
-                                      child: ChatEffectLayer(
-                                        surface: 'chat_list',
-                                        layer: 'foreground',
-                                      ),
-                                    ),
-                                  ],
+                                return _buildChatList(
+                                  context,
+                                  topPadding: animatedTopPadding,
                                 );
                               },
                             );
@@ -4773,42 +4751,53 @@ class _MainScreenState extends State<MainScreen>
                                     Padding(
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 12, vertical: 8),
-                                      child: TextField(
-                                        controller: _searchController,
-                                        autofocus: false,
-                                        focusNode: _searchFocusNode,
-                                        decoration: InputDecoration(
-                                          hintText: l10n.translate('common_search'),
-                                          prefixIcon: Padding(
-                                            padding: const EdgeInsets.all(12),
-                                            child: iconoir.Search(
-                                              width: 20,
-                                              height: 20,
-                                              color: Theme.of(context).iconTheme.color ?? Colors.grey,
+                                      child: ChatSnowShelf(
+                                        shelfId: 'main_search_input_pill',
+                                        cornerRadius: 12.0,
+                                        zIndex: 1,
+                                        enabled: _currentIndex == 2,
+                                        shakeOnPointerDown: false,
+                                        child: TextField(
+                                          controller: _searchController,
+                                          autofocus: false,
+                                          focusNode: _searchFocusNode,
+                                          decoration: InputDecoration(
+                                            hintText: l10n.translate('common_search'),
+                                            prefixIcon: Padding(
+                                              padding: const EdgeInsets.all(12),
+                                              child: iconoir.Search(
+                                                width: 20,
+                                                height: 20,
+                                                color: Theme.of(context).iconTheme.color ?? Colors.grey,
+                                              ),
                                             ),
-                                          ),
-                                          suffixIcon: IconButton(
-                                            icon: iconoir.Xmark(
-                                              width: 20,
-                                              height: 20,
-                                              color: Theme.of(context)
-                                                  .colorScheme
-                                                  .onSurfaceVariant,
+                                            suffixIcon: IconButton(
+                                              icon: iconoir.Xmark(
+                                                width: 20,
+                                                height: 20,
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                              onPressed: () {
+                                                _mainSnowShelfController.triggerImpulse(
+                                                  'main_search_input_pill',
+                                                  intensity: 0.55,
+                                                );
+                                                _searchController.clear();
+                                                setState(() {
+                                                  _searchQuery = '';
+                                                  _unifiedSearchResult =
+                                                      UnifiedSearchResult.empty;
+                                                });
+                                              },
                                             ),
-                                            onPressed: () {
-                                              _searchController.clear();
-                                              setState(() {
-                                                _searchQuery = '';
-                                                _unifiedSearchResult =
-                                                    UnifiedSearchResult.empty;
-                                              });
-                                            },
+                                            border: OutlineInputBorder(
+                                              borderRadius: BorderRadius.circular(12),
+                                              borderSide: BorderSide.none,
+                                            ),
+                                            filled: true,
                                           ),
-                                          border: OutlineInputBorder(
-                                            borderRadius: BorderRadius.circular(12),
-                                            borderSide: BorderSide.none,
-                                          ),
-                                          filled: true,
                                         ),
                                       ),
                                     ),
@@ -4864,6 +4853,37 @@ class _MainScreenState extends State<MainScreen>
             final statusBarHeight = MediaQuery.of(context).padding.top;
             final topBarHeight = statusBarHeight + 52.0;
 
+            final Widget pageViewWithEffects = Stack(
+              fit: StackFit.expand,
+              children: [
+                const Positioned.fill(
+                  child: ChatEffectLayer(
+                    surface: 'chat_list',
+                    layer: 'background',
+                    registerHost: true,
+                  ),
+                ),
+                Positioned.fill(child: pageView),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: topBarHeight + 56.0,
+                  child: const ChatEffectLayer(
+                    surface: 'chat_list',
+                    layer: 'header',
+                  ),
+                ),
+                const Positioned.fill(
+                  child: ChatEffectLayer(
+                    surface: 'chat_list',
+                    layer: 'foreground',
+                  ),
+                ),
+              ],
+            );
+
+            final Widget activeModeRoot;
             if (glassProvider.enabled) {
               final double screen = TileViewportScope.widthOf(context);
               final double keyboardHeight = MediaQuery.viewInsetsOf(context).bottom;
@@ -4913,7 +4933,7 @@ class _MainScreenState extends State<MainScreen>
                   ? (bottomMargin + keyboardHeight - safeBottom)
                   : bottomMargin;
 
-              return AnimatedBuilder(
+              activeModeRoot = AnimatedBuilder(
                 animation: _selectModeAnimation,
                 builder: (context, _) {
                   final double hideProgress =
@@ -4930,11 +4950,7 @@ class _MainScreenState extends State<MainScreen>
                   final TextDirection textDirection =
                       Directionality.of(context);
 
-                  return ChatSnowShelfScope(
-                    surface: 'chat_list',
-                    enabled: _currentIndex == 1,
-                    controller: _mainSnowShelfController,
-                    child: Stack(
+                  return Stack(
                       fit: StackFit.expand,
                       children: [
                         LiquidGlassScaffold(
@@ -4972,7 +4988,7 @@ class _MainScreenState extends State<MainScreen>
                       resizeToAvoidBottomInset: true,
                       body: Stack(
                         children: [
-                          Positioned.fill(child: pageView),
+                          Positioned.fill(child: pageViewWithEffects),
                           Positioned(
                             top: topBarHeight + 4.0,
                             left: 0,
@@ -5186,19 +5202,17 @@ class _MainScreenState extends State<MainScreen>
                         ),
                         const ChatSnowShelfOverlay(),
                       ],
-                    ),
                   );
                 },
               );
-            }
-
-            // Классический режим — матовый single-pass blur HUD поверх контента
-            final Widget classicStack = Stack(
-              children: [
-                Positioned.fill(
-                  key: const ValueKey<String>('main_classic_page_view'),
-                  child: pageView,
-                ),
+            } else {
+              // Классический режим — матовый single-pass blur HUD поверх контента
+              final Widget classicStack = Stack(
+                children: [
+                  Positioned.fill(
+                    key: const ValueKey<String>('main_classic_page_view'),
+                    child: pageViewWithEffects,
+                  ),
                 const Positioned(
                   top: 0,
                   left: 0,
@@ -5295,11 +5309,7 @@ class _MainScreenState extends State<MainScreen>
               ],
             );
 
-            return ChatSnowShelfScope(
-              surface: 'chat_list',
-              enabled: _currentIndex == 1,
-              controller: _mainSnowShelfController,
-              child: Stack(
+              activeModeRoot = Stack(
                 fit: StackFit.expand,
                 children: [
                   Scaffold(
@@ -5311,7 +5321,14 @@ class _MainScreenState extends State<MainScreen>
                   ),
                   const ChatSnowShelfOverlay(),
                 ],
-              ),
+              );
+            }
+
+            return ChatSnowShelfScope(
+              surface: 'chat_list',
+              enabled: true,
+              controller: _mainSnowShelfController,
+              child: activeModeRoot,
             );
           },
         ),

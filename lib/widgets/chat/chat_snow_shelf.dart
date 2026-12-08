@@ -205,11 +205,26 @@ class _DislodgedFlake {
   Color color = const Color(0xFFFFFFFF);
 }
 
+class _SnowEffectOwnerConfig {
+  final double maxHeight;
+  final bool shakeEnabled;
+  final bool isDark;
+  final List<Color> colors;
+
+  const _SnowEffectOwnerConfig({
+    required this.maxHeight,
+    required this.shakeEnabled,
+    required this.isDark,
+    required this.colors,
+  });
+}
+
 /// Manages static UI capsule shelves, 1D frost heightfields, melting, diffusion,
 /// and dislodged micro-crystals within a single viewport scope.
 class ChatSnowShelfController {
   static const int _maxShelves = 14;
   static const int _dislodgedPoolSize = 36;
+  static final Object _legacyOwnerToken = Object();
 
   final ValueNotifier<bool> activeListenable = ValueNotifier<bool>(false);
   final _ShelfRepaintNotifier _repaintNotifier = _ShelfRepaintNotifier();
@@ -219,6 +234,8 @@ class ChatSnowShelfController {
   final Map<String, SnowShelfState> _shelves = <String, SnowShelfState>{};
   final Map<String, SnowOccluderState> _occluders =
       <String, SnowOccluderState>{};
+  final Map<Object, _SnowEffectOwnerConfig> _effectOwners =
+      <Object, _SnowEffectOwnerConfig>{};
   final List<SnowShelfState> _sortedShelves = <SnowShelfState>[];
   final List<_DislodgedFlake> _dislodgedPool = List<_DislodgedFlake>.generate(
     _dislodgedPoolSize,
@@ -228,9 +245,9 @@ class ChatSnowShelfController {
 
   RenderBox? scopeRenderBox;
   bool _scopeEnabled = true;
-  bool _effectActive = false;
   bool _orderDirty = false;
   bool _repaintScheduled = false;
+  bool _activeSyncScheduled = false;
   bool _disposed = false;
   double _smoothAccSec = 0.0;
 
@@ -261,12 +278,42 @@ class ChatSnowShelfController {
   set scopeEnabled(bool value) {
     if (_scopeEnabled == value) return;
     _scopeEnabled = value;
-    _updateActiveFlag();
+    _syncActiveFlagOrDefer();
   }
 
-  void _updateActiveFlag() {
-    final next = _scopeEnabled && _effectActive;
-    if (activeListenable.value == next) return;
+  void _applyLatestOwnerConfig() {
+    if (_effectOwners.isEmpty) return;
+    final cfg = _effectOwners.values.last;
+    maxHeight = cfg.maxHeight;
+    shakeEnabled = cfg.shakeEnabled;
+    isDark = cfg.isDark;
+    colors = cfg.colors;
+  }
+
+  void _syncActiveFlagOrDefer() {
+    if (_disposed) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (_activeSyncScheduled) return;
+      _activeSyncScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _activeSyncScheduled = false;
+        if (!_disposed) {
+          _commitActiveFlag();
+        }
+      });
+    } else {
+      _commitActiveFlag();
+    }
+  }
+
+  void _commitActiveFlag() {
+    if (_disposed) return;
+    final next = _scopeEnabled && _effectOwners.isNotEmpty;
+    if (activeListenable.value == next) {
+      if (next) _repaintNotifier.notify();
+      return;
+    }
     if (!next) {
       for (final sh in _shelves.values) {
         sh.clear();
@@ -279,9 +326,47 @@ class ChatSnowShelfController {
       _orderDirty = true;
     }
     activeListenable.value = next;
+    _repaintNotifier.notify();
   }
 
-  /// Updates effect-driven accumulation settings from [ChatEffectParticlesView].
+  /// Registers or updates an owning [ChatEffectParticlesView] instance.
+  ///
+  /// Keying by [owner] guarantees that disposing an old view (for example during a
+  /// Classic <-> Liquid Glass mode switch in the same frame) never cancels an active
+  /// sibling or replacement view on the same controller.
+  void attachEffectOwner(
+    Object owner, {
+    required double maxHeight,
+    required bool shakeEnabled,
+    required bool isDark,
+    required List<Color> colors,
+  }) {
+    if (_disposed) return;
+    final resolvedColors = colors.isEmpty
+        ? (isDark
+            ? const [Color(0xFFFFFFFF), Color(0xFFE2EFFA)]
+            : const [Color(0xFF5B7898), Color(0xFF7592B2)])
+        : colors;
+    _effectOwners[owner] = _SnowEffectOwnerConfig(
+      maxHeight: maxHeight.clamp(1.2, 6.5),
+      shakeEnabled: shakeEnabled,
+      isDark: isDark,
+      colors: resolvedColors,
+    );
+    _applyLatestOwnerConfig();
+    _syncActiveFlagOrDefer();
+  }
+
+  /// Unregisters an owning [ChatEffectParticlesView] instance without disturbing other active owners.
+  void detachEffectOwner(Object owner) {
+    if (_disposed) return;
+    final removed = _effectOwners.remove(owner);
+    if (removed == null) return;
+    _applyLatestOwnerConfig();
+    _syncActiveFlagOrDefer();
+  }
+
+  /// Updates effect-driven accumulation settings (primarily for unit tests).
   void configureFromEffect({
     required bool active,
     required double maxHeight,
@@ -289,17 +374,17 @@ class ChatSnowShelfController {
     required bool isDark,
     required List<Color> colors,
   }) {
-    _effectActive = active;
-    this.maxHeight = maxHeight.clamp(1.2, 6.5);
-    this.shakeEnabled = shakeEnabled;
-    this.isDark = isDark;
-    this.colors = colors.isEmpty
-        ? (isDark
-            ? const [Color(0xFFFFFFFF), Color(0xFFE2EFFA)]
-            : const [Color(0xFF5B7898), Color(0xFF7592B2)])
-        : colors;
-    _updateActiveFlag();
-    _repaintNotifier.notify();
+    if (active) {
+      attachEffectOwner(
+        _legacyOwnerToken,
+        maxHeight: maxHeight,
+        shakeEnabled: shakeEnabled,
+        isDark: isDark,
+        colors: colors,
+      );
+    } else {
+      detachEffectOwner(_legacyOwnerToken);
+    }
   }
 
   void _ensureSorted() {
@@ -508,6 +593,7 @@ class ChatSnowShelfController {
     shelf.clear();
     shelf.active = false;
     _orderDirty = true;
+    _notifyOrDeferRepaint();
   }
 
   /// Checks whether a falling snowflake crosses the top arch of any active shelf.
@@ -1608,6 +1694,8 @@ class _ChatSnowMorphOccluderState extends State<ChatSnowMorphOccluder>
               widget.expandedRadius;
           return Align(
             alignment: widget.alignment,
+            widthFactor: 1.0,
+            heightFactor: 1.0,
             child: ChatSnowShelfOccluder(
               occluderId: widget.occluderId,
               cornerRadius: r,

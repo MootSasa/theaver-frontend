@@ -103,7 +103,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
   bool _appPaused = false;
   bool _completed = false;
   ChatSnowShelfController? _shelfController;
-  bool _ownsShelfActivation = false;
+  final Object _shelfOwnerToken = Object();
 
   bool get _shouldAccumulate =>
       !widget.isBurst &&
@@ -124,62 +124,26 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
     super.didChangeDependencies();
     final nextShelf = ChatSnowShelfScope.maybeOf(context);
     if (!identical(nextShelf, _shelfController)) {
-      if (_ownsShelfActivation) {
-        final oldCtrl = _shelfController;
-        _ownsShelfActivation = false;
-        _deferDisableShelf(oldCtrl);
-      }
+      _shelfController?.detachEffectOwner(_shelfOwnerToken);
       _shelfController = nextShelf;
-      _scheduleShelfConfigSync();
     }
+    _syncShelfRegistration();
   }
 
-  void _deferDisableShelf(ChatSnowShelfController? ctrl) {
-    if (ctrl == null) return;
-    void apply() {
-      ctrl.configureFromEffect(
-        active: false,
-        maxHeight: 3.2,
-        shakeEnabled: true,
-        isDark: widget.isDark,
-        colors: const [],
-      );
-    }
-
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => apply());
-    } else {
-      apply();
-    }
-  }
-
-  void _scheduleShelfConfigSync() {
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _applyShelfConfig();
-      });
-    } else {
-      _applyShelfConfig();
-    }
-  }
-
-  void _applyShelfConfig() {
+  void _syncShelfRegistration() {
     final ctrl = _shelfController;
-    if (ctrl == null) {
-      _ownsShelfActivation = false;
-      return;
+    if (ctrl == null) return;
+    if (_shouldAccumulate) {
+      ctrl.attachEffectOwner(
+        _shelfOwnerToken,
+        maxHeight: widget.config.accumulationMaxHeight,
+        shakeEnabled: widget.config.accumulationShake,
+        isDark: widget.isDark,
+        colors: widget.config.resolvedColors(isDark: widget.isDark),
+      );
+    } else {
+      ctrl.detachEffectOwner(_shelfOwnerToken);
     }
-    final active = _shouldAccumulate;
-    _ownsShelfActivation = active;
-    ctrl.configureFromEffect(
-      active: active,
-      maxHeight: widget.config.accumulationMaxHeight,
-      shakeEnabled: widget.config.accumulationShake,
-      isDark: widget.isDark,
-      colors: widget.config.resolvedColors(isDark: widget.isDark),
-    );
   }
 
   @override
@@ -209,7 +173,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
         oldWidget.config.emitter != widget.config.emitter ||
         oldWidget.isDark != widget.isDark ||
         oldWidget.isBurst != widget.isBurst) {
-      _scheduleShelfConfigSync();
+      _syncShelfRegistration();
     }
   }
 
@@ -737,10 +701,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
 
   @override
   void dispose() {
-    if (_ownsShelfActivation) {
-      _ownsShelfActivation = false;
-      _deferDisableShelf(_shelfController);
-    }
+    _shelfController?.detachEffectOwner(_shelfOwnerToken);
     WidgetsBinding.instance.removeObserver(this);
     _ticker.dispose();
     _tickNotifier.dispose();

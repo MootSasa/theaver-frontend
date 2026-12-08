@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
 import 'package:theaver/models/chat_effect_models.dart';
 import 'package:theaver/models/theav_theme.dart';
@@ -1161,6 +1162,199 @@ void main() {
       }
       expect(controller.totalAccumulatedMass, lessThan(massAfterIdle * 0.40));
     });
+
+    testWidgets(
+      'switching widget tree modes (Classic -> Liquid Glass) preserves active snow shelf controller without post-frame dispose race',
+      (tester) async {
+        final prov = ChatEffectsProvider();
+        addTearDown(prov.dispose);
+        prov.debugSetEffects(const [
+          ChatEffectModel(
+            id: 1,
+            slug: 'snow',
+            mode: 'ambient',
+            renderer: 'particles',
+            surfaces: ['chat', 'chat_list'],
+            layer: 'behind_messages',
+            config: ChatEffectConfig(
+              particles: ChatEffectParticleConfig(
+                emitter: 'fall',
+                shape: 'snowflake',
+                count: 48,
+                speedMin: 34,
+                speedMax: 78,
+                surfaceAccumulation: true,
+                accumulationMaxHeight: 3.6,
+                accumulationShake: true,
+              ),
+            ),
+          ),
+        ]);
+
+        final controller = ChatSnowShelfController();
+        addTearDown(controller.dispose);
+        final tabAnim = AnimationController(
+          vsync: const TestVSync(),
+          duration: const Duration(milliseconds: 250),
+        );
+        addTearDown(tabAnim.dispose);
+
+        bool glassEnabled = false;
+        late StateSetter hostSetState;
+
+        Widget buildModeTree() {
+          return MaterialApp(
+            home: ChangeNotifierProvider<ChatEffectsProvider>.value(
+              value: prov,
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  hostSetState = setState;
+                  const effectsBody = Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Positioned.fill(
+                        child: ChatEffectLayer(
+                          surface: 'chat_list',
+                          layer: 'background',
+                          registerHost: true,
+                        ),
+                      ),
+                      Center(child: Text('Body')),
+                    ],
+                  );
+
+                  final Widget activeRoot = glassEnabled
+                      ? AnimatedBuilder(
+                          animation: tabAnim,
+                          builder: (context, _) => Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              LiquidGlassScaffold(
+                                pixelRatio: 1.0,
+                                useSync: true,
+                                batch: false,
+                                backgroundColor: Colors.black,
+                                body: const Scaffold(
+                                  backgroundColor: Colors.transparent,
+                                  body: effectsBody,
+                                ),
+                                bottomNavigationBar: LiquidGlassTabBar(
+                                  items: const [
+                                    LiquidGlassTabBarItem(
+                                      iconBuilder: _buildDummyGlassIcon,
+                                    ),
+                                    LiquidGlassTabBarItem(
+                                      iconBuilder: _buildDummyGlassIcon,
+                                    ),
+                                    LiquidGlassTabBarItem(
+                                      iconBuilder: _buildDummyGlassIcon,
+                                    ),
+                                  ],
+                                  selectedIndex: 1,
+                                  onChanged: (_) {},
+                                  width: 280,
+                                  height: 60,
+                                  pillStyle: const LiquidGlassTabPillStyle(
+                                    mode: LiquidGlassPillMode.both,
+                                    show: true,
+                                    animated: true,
+                                    rest: LiquidGlassStyle(
+                                      color: Color(0x38FFFFFF),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const Positioned(
+                                left: 16,
+                                bottom: 12,
+                                width: 280,
+                                height: 60,
+                                child: IgnorePointer(
+                                  child: ChatSnowShelf(
+                                    shelfId: 'main_tab_pill',
+                                    cornerRadius: 30.0,
+                                    zIndex: 1,
+                                    child: SizedBox.expand(),
+                                  ),
+                                ),
+                              ),
+                              const ChatSnowShelfOverlay(),
+                            ],
+                          ),
+                        )
+                      : const Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Scaffold(
+                              backgroundColor: Colors.black,
+                              body: effectsBody,
+                            ),
+                            Positioned(
+                              left: 16,
+                              bottom: 12,
+                              width: 280,
+                              height: 60,
+                              child: IgnorePointer(
+                                child: ChatSnowShelf(
+                                  shelfId: 'main_tab_pill',
+                                  cornerRadius: 30.0,
+                                  zIndex: 1,
+                                  child: SizedBox.expand(),
+                                ),
+                              ),
+                            ),
+                            ChatSnowShelfOverlay(),
+                          ],
+                        );
+
+                  return ChatSnowShelfScope(
+                    surface: 'chat_list',
+                    enabled: true,
+                    controller: controller,
+                    child: activeRoot,
+                  );
+                },
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildModeTree());
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.activeListenable.value, isTrue);
+
+        // Switch from Classic -> Liquid Glass mode in the same frame and advance several frames.
+        hostSetState(() => glassEnabled = true);
+        await tester.pump();
+        for (int i = 0; i < 12; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+
+        expect(tester.takeException(), isNull);
+        expect(controller.activeListenable.value, isTrue);
+        expect(controller.activeShelfCount, greaterThanOrEqualTo(1));
+
+        // Verify snow lands and accumulates on Liquid Glass main_tab_pill.
+        for (int i = 0; i < 10; i++) {
+          controller.stepSimulation(0.05);
+        }
+        final RenderBox scopeBox = controller.scopeRenderBox!;
+        final double targetY = scopeBox.size.height - 72.0;
+        for (int i = 0; i < 6; i++) {
+          controller.tryCatchSnowflake(
+            x: 80.0 + i * 24.0,
+            prevY: targetY - 6.0,
+            nextY: targetY + 6.0,
+            size: 4.5,
+            snowKind: 1,
+            color: const Color(0xFFFFFFFF),
+          );
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.totalAccumulatedMass, greaterThan(0.0));
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('10-language localization completeness for seasonal effects toggle', () {
@@ -1186,3 +1380,6 @@ void main() {
     });
   });
 }
+
+Widget _buildDummyGlassIcon(BuildContext context, LiquidGlassGlyph glyph) =>
+    Icon(Icons.circle, size: glyph.size, color: glyph.color);
