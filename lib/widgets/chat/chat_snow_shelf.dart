@@ -1781,18 +1781,12 @@ class _ChatSnowShelfPainter extends CustomPainter {
 
   // Hoisted Paths & Paints — zero heap allocations inside paint().
   final Path _rimPath = Path();
-  final Path _crestPath = Path();
   final Path _holeClipPath = Path()..fillType = PathFillType.evenOdd;
   final Float32List _ptsX = Float32List(132);
   final Float32List _topY = Float32List(132);
   final Float32List _botY = Float32List(132);
 
   final Paint _rimFillPaint = Paint()..style = PaintingStyle.fill;
-  final Paint _crestStrokePaint = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeCap = StrokeCap.round
-    ..strokeJoin = StrokeJoin.round
-    ..strokeWidth = 0.95;
   final Paint _sparkleDotPaint = Paint()..style = PaintingStyle.fill;
   final Paint _sparkleCrystalPaint = Paint()
     ..style = PaintingStyle.stroke
@@ -1872,10 +1866,7 @@ class _ChatSnowShelfPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     controller._ensureSorted();
     final isDark = scene.isDark;
-    final Color rimColor =
-        isDark ? const Color(0xFFF2F8FF) : const Color(0xFF6B89A8);
-    final Color crestColor =
-        isDark ? const Color(0xFFFFFFFF) : const Color(0xFFF8FBFF);
+    const Color snowColor = Color(0xFFFFFFFF);
     final shelves = controller._sortedShelves;
 
     for (int s = 0; s < shelves.length; s++) {
@@ -1931,37 +1922,27 @@ class _ChatSnowShelfPainter extends CustomPainter {
 
         if (n >= 3) {
           _rimPath.reset();
-          _crestPath.reset();
           _rimPath.moveTo(_ptsX[0], _botY[0]);
           _rimPath.lineTo(_ptsX[0], _topY[0]);
-          _crestPath.moveTo(_ptsX[0], _topY[0]);
 
           for (int k = 1; k < n - 1; k++) {
             final mx = (_ptsX[k] + _ptsX[k + 1]) * 0.5;
             final my = (_topY[k] + _topY[k + 1]) * 0.5;
             _rimPath.quadraticBezierTo(_ptsX[k], _topY[k], mx, my);
-            _crestPath.quadraticBezierTo(_ptsX[k], _topY[k], mx, my);
           }
 
           _rimPath.lineTo(_ptsX[n - 1], _topY[n - 1]);
-          _crestPath.lineTo(_ptsX[n - 1], _topY[n - 1]);
 
           for (int k = n - 1; k >= 0; k--) {
             _rimPath.lineTo(_ptsX[k], _botY[k]);
           }
           _rimPath.close();
 
-          final double t = ((runPeak - 0.045) / 0.38).clamp(0.0, 1.0);
+          final double t = ((runPeak - 0.04) / 0.10).clamp(0.0, 1.0);
           final double appear = t * t * (3.0 - 2.0 * t);
 
-          _rimFillPaint.color =
-              rimColor.withValues(alpha: (isDark ? 0.70 : 0.56) * appear);
-          _crestStrokePaint
-            ..color =
-                crestColor.withValues(alpha: (isDark ? 0.95 : 0.90) * appear)
-            ..strokeWidth = 0.65 + 0.65 * appear;
+          _rimFillPaint.color = snowColor.withValues(alpha: appear);
           canvas.drawPath(_rimPath, _rimFillPaint);
-          canvas.drawPath(_crestPath, _crestStrokePaint);
         }
       }
 
@@ -1983,7 +1964,7 @@ class _ChatSnowShelfPainter extends CustomPainter {
         final r = sh._spSize[spIdx];
 
         if (sh._spKind[spIdx] == 0) {
-          _sparkleDotPaint.color = rimColor.withValues(alpha: alpha);
+          _sparkleDotPaint.color = snowColor.withValues(alpha: alpha);
           canvas.drawCircle(Offset(sx, sy), r * 0.6, _sparkleDotPaint);
         } else {
           canvas.save();
@@ -1991,7 +1972,7 @@ class _ChatSnowShelfPainter extends CustomPainter {
           canvas.rotate(sh._spRot[spIdx]);
           canvas.scale(r);
           _sparkleCrystalPaint
-            ..color = crestColor.withValues(alpha: alpha)
+            ..color = snowColor.withValues(alpha: alpha)
             ..strokeWidth = 0.95 / r;
           canvas.drawPath(_unitCrystal, _sparkleCrystalPaint);
           canvas.restore();
