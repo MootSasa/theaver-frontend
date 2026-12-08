@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../services/power_saving_provider.dart';
 
@@ -21,6 +22,7 @@ class SnowShelfState {
         _cornerRadius = cornerRadius,
         _bins = _computeBinCount(rect.width),
         heights = Float32List(_computeBinCount(rect.width)),
+        displayHeights = Float32List(_computeBinCount(rect.width)),
         scratch = Float32List(_computeBinCount(rect.width));
 
   static const int _sparkleCapacity = 16;
@@ -31,8 +33,10 @@ class SnowShelfState {
   bool active;
   int _bins;
   Float32List heights;
+  Float32List displayHeights;
   Float32List scratch;
   double warmth = 0.0;
+  double morphCooldown = 0.0;
 
   // Fixed ring buffer for recently settled surface sparkles (zero heap churn).
   final Float32List _spNormX = Float32List(_sparkleCapacity);
@@ -85,27 +89,67 @@ class SnowShelfState {
 
   double heightAt(double x) => heights[binForX(x)];
 
+  double displayHeightAt(double x) => displayHeights[binForX(x)];
+
   void clear() {
     heights.fillRange(0, _bins, 0.0);
+    displayHeights.fillRange(0, _bins, 0.0);
     _spMaxAge.fillRange(0, _sparkleCapacity, 0.0);
     warmth = 0.0;
   }
 
-  void resizeIfNeeded(double newWidth) {
-    final newBins = _computeBinCount(newWidth);
-    if ((newBins - _bins).abs() <= 4) return;
-    final nextH = Float32List(newBins);
-    final nextScratch = Float32List(newBins);
-    for (int i = 0; i < newBins; i++) {
-      final srcPos = (i + 0.5) / newBins * _bins - 0.5;
-      final i0 = srcPos.floor().clamp(0, _bins - 1);
-      final i1 = (i0 + 1).clamp(0, _bins - 1);
-      final frac = (srcPos - i0).clamp(0.0, 1.0);
-      nextH[i] = heights[i0] * (1.0 - frac) + heights[i1] * frac;
+  /// Preserves world-X coordinates across capsule width morphs without rubber-stretching
+  /// and attenuates snow by surface strain when the capsule expands or contracts.
+  void remapToRect(
+    Rect prevRect,
+    Rect nextRect,
+    double nextCornerRadius, {
+    required double maxHeight,
+  }) {
+    _rect = nextRect;
+    _cornerRadius = nextCornerRadius;
+
+    final newBins = _computeBinCount(nextRect.width);
+    final dw = (nextRect.width - prevRect.width).abs();
+    if (dw < 0.8 && newBins == _bins) {
+      return;
     }
+
+    final keepRatio =
+        (1.0 - (dw / math.max(24.0, prevRect.width)) * 1.35).clamp(0.0, 1.0);
+    final nextH = Float32List(newBins);
+    final nextDisp = Float32List(newBins);
+
+    if (keepRatio > 0.01 && prevRect.width > 1.0 && nextRect.width > 1.0) {
+      for (int i = 0; i < newBins; i++) {
+        final bx = nextRect.left + ((i + 0.5) / newBins) * nextRect.width;
+        if (bx <= prevRect.left + 1.0 || bx >= prevRect.right - 1.0) {
+          nextH[i] = 0.0;
+          nextDisp[i] = 0.0;
+          continue;
+        }
+        final arch = archAt(bx);
+        if (arch.retention <= 0.08) continue;
+
+        final tOld = ((bx - prevRect.left) / prevRect.width).clamp(0.0, 1.0);
+        final srcPos = tOld * _bins - 0.5;
+        final i0 = srcPos.floor().clamp(0, _bins - 1);
+        final i1 = (i0 + 1).clamp(0, _bins - 1);
+        final frac = (srcPos - i0).clamp(0.0, 1.0);
+        final cap = maxHeight * arch.retention;
+
+        final sampledH = heights[i0] * (1.0 - frac) + heights[i1] * frac;
+        final sampledDisp =
+            displayHeights[i0] * (1.0 - frac) + displayHeights[i1] * frac;
+        nextH[i] = (sampledH * keepRatio).clamp(0.0, cap);
+        nextDisp[i] = (sampledDisp * keepRatio).clamp(0.0, cap);
+      }
+    }
+
     _bins = newBins;
     heights = nextH;
-    scratch = nextScratch;
+    displayHeights = nextDisp;
+    scratch = Float32List(newBins);
   }
 
   void pushSparkle({
@@ -144,7 +188,7 @@ class _DislodgedFlake {
 /// Manages static UI capsule shelves, 1D frost heightfields, melting, diffusion,
 /// and dislodged micro-crystals within a single viewport scope.
 class ChatSnowShelfController {
-  static const int _maxShelves = 10;
+  static const int _maxShelves = 14;
   static const int _dislodgedPoolSize = 36;
 
   final ValueNotifier<bool> activeListenable = ValueNotifier<bool>(false);
@@ -164,7 +208,26 @@ class ChatSnowShelfController {
   bool _scopeEnabled = true;
   bool _effectActive = false;
   bool _orderDirty = false;
+  bool _repaintScheduled = false;
+  bool _disposed = false;
   double _smoothAccSec = 0.0;
+
+  void _notifyOrDeferRepaint() {
+    if (_disposed) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (_repaintScheduled) return;
+      _repaintScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _repaintScheduled = false;
+        if (!_disposed && activeListenable.value) {
+          _repaintNotifier.notify();
+        }
+      });
+    } else {
+      _repaintNotifier.notify();
+    }
+  }
 
   double maxHeight = 3.2;
   bool shakeEnabled = true;
@@ -225,7 +288,7 @@ class ChatSnowShelfController {
     _sortedShelves.sort((a, b) => a.rect.top.compareTo(b.rect.top));
   }
 
-  /// Called from `RenderChatSnowShelf.paint` only when geometry shifts by `> 0.5 px`.
+  /// Called from `RenderChatSnowShelf.paint` when shelf geometry mounts or shifts.
   void updateShelfGeometry(
     String shelfId, {
     required Rect rect,
@@ -243,6 +306,7 @@ class ChatSnowShelfController {
       );
       _shelves[shelfId] = shelf;
       _orderDirty = true;
+      _notifyOrDeferRepaint();
       return;
     }
 
@@ -251,33 +315,50 @@ class ChatSnowShelfController {
     shelf.active = true;
 
     if (!wasActive) {
-      shelf._rect = rect;
-      shelf._cornerRadius = cornerRadius;
-      shelf.resizeIfNeeded(rect.width);
+      shelf.remapToRect(prevRect, rect, cornerRadius, maxHeight: maxHeight);
+      shelf.clear();
+      shelf.morphCooldown = 0.42;
       _orderDirty = true;
+      _notifyOrDeferRepaint();
       return;
     }
 
     final dy = rect.top - prevRect.top;
     final dw = (rect.width - prevRect.width).abs();
     final dx = (rect.left - prevRect.left).abs();
-    if (dy.abs() < 0.5 && dw < 0.5 && dx < 0.5 && (shelf._cornerRadius - cornerRadius).abs() < 0.5) {
+    final dh = (rect.height - prevRect.height).abs();
+    if (dy.abs() < 0.05 &&
+        dw < 0.05 &&
+        dx < 0.05 &&
+        dh < 0.05 &&
+        (shelf._cornerRadius - cornerRadius).abs() < 0.05) {
       return;
     }
 
-    if (dw > 12.0) {
-      shelf.resizeIfNeeded(rect.width);
-    }
-
-    if (dy.abs() > 2.0) {
-      _orderDirty = true;
-      if (dy.abs() > 3.2 && shakeEnabled) {
-        _shedFractionFromMotion(shelf, fraction: (dy.abs() / 16.0).clamp(0.22, 0.52));
+    if (dw > 36.0 || dh > 30.0) {
+      if (shakeEnabled) {
+        _shedFractionFromMotion(shelf, fraction: 1.0);
       }
+      shelf.remapToRect(prevRect, rect, cornerRadius, maxHeight: maxHeight);
+      shelf.clear();
+      shelf.morphCooldown = 0.28;
+    } else {
+      if ((dw > 1.8 || dh > 1.8 || dy.abs() > 2.4) && shakeEnabled) {
+        _shedFractionFromMotion(
+          shelf,
+          fraction: ((dw + dh + dy.abs()) / 24.0).clamp(0.14, 0.55),
+        );
+      }
+      if (dw > 1.5 || dh > 1.5) {
+        shelf.morphCooldown = math.max(shelf.morphCooldown, 0.16);
+      }
+      shelf.remapToRect(prevRect, rect, cornerRadius, maxHeight: maxHeight);
     }
 
-    shelf._rect = rect;
-    shelf._cornerRadius = cornerRadius;
+    if (dy.abs() > 0.5) {
+      _orderDirty = true;
+    }
+    _notifyOrDeferRepaint();
   }
 
   void _shedFractionFromMotion(SnowShelfState shelf, {required double fraction}) {
@@ -358,6 +439,7 @@ class ChatSnowShelfController {
 
     for (int s = 0; s < _sortedShelves.length; s++) {
       final shelf = _sortedShelves[s];
+      if (shelf.morphCooldown > 0.0) continue;
       final r = shelf.rect;
       if (x <= r.left + 2.0 || x >= r.right - 2.0) continue;
       if (nextY < r.top - 3.0 || prevY > r.top + r.height * 0.55) continue;
@@ -395,19 +477,9 @@ class ChatSnowShelfController {
 
         final scaleFactor = (maxHeight / 3.2).clamp(0.65, 2.0);
         final centerGain =
-            (0.72 + size * 0.095) * scaleFactor * arch.retention;
-        const weights = <double>[
-          0.12,
-          0.28,
-          0.54,
-          0.82,
-          1.00,
-          0.82,
-          0.54,
-          0.28,
-          0.12,
-        ];
-        for (int k = -4; k <= 4; k++) {
+            (0.42 + size * 0.055) * scaleFactor * arch.retention;
+        const weights = <double>[0.18, 0.58, 1.00, 0.58, 0.18];
+        for (int k = -2; k <= 2; k++) {
           final bi = idx + k;
           if (bi < 0 || bi >= shelf.bins) continue;
           final binArch = shelf.archAt(shelf.binCenterX(bi));
@@ -416,7 +488,7 @@ class ChatSnowShelfController {
           final cur = shelf.heights[bi];
           final sat = (1.0 - cur / math.max(0.25, binMaxH)).clamp(0.0, 1.0);
           shelf.heights[bi] =
-              (cur + centerGain * weights[k + 4] * (0.18 + 0.82 * sat))
+              (cur + centerGain * weights[k + 2] * (0.18 + 0.82 * sat))
                   .clamp(0.0, binMaxH);
         }
 
@@ -526,12 +598,15 @@ class ChatSnowShelfController {
     _ensureSorted();
 
     _smoothAccSec += dt;
-    final bool doSmooth = _smoothAccSec >= 0.22;
+    final bool doSmooth = _smoothAccSec >= 0.26;
     if (doSmooth) _smoothAccSec = 0.0;
 
+    final double growMix = 1.0 - math.exp(-dt * 3.4);
+    final double shrinkMix = 1.0 - math.exp(-dt * 15.0);
     final scaleFactor = (maxHeight / 3.2).clamp(0.65, 2.0);
     for (int s = 0; s < _sortedShelves.length; s++) {
       final shelf = _sortedShelves[s];
+      shelf.morphCooldown = math.max(0.0, shelf.morphCooldown - dt);
       final passiveMelt = 0.0075 * scaleFactor;
       final warmthMelt = 0.26 * shelf.warmth;
       shelf.warmth = math.max(0.0, shelf.warmth - 0.38 * dt);
@@ -559,9 +634,17 @@ class ChatSnowShelfController {
           final bx = shelf.binCenterX(i);
           final arch = shelf.archAt(bx);
           final keep = arch.retention > 0.08 ? 1.0 : 0.0;
-          shelf.scratch[i] = (0.14 * l + 0.72 * c + 0.14 * r) * keep;
+          shelf.scratch[i] = (0.12 * l + 0.76 * c + 0.12 * r) * keep;
         }
         shelf.heights.setRange(0, shelf.bins, shelf.scratch);
+      }
+
+      for (int i = 0; i < shelf.bins; i++) {
+        final target = shelf.heights[i];
+        final disp = shelf.displayHeights[i];
+        final mix = target >= disp ? growMix : shrinkMix;
+        final nextDisp = disp + (target - disp) * mix;
+        shelf.displayHeights[i] = nextDisp < 0.002 ? 0.0 : nextDisp;
       }
 
       for (int i = 0; i < SnowShelfState._sparkleCapacity; i++) {
@@ -652,7 +735,34 @@ class ChatSnowShelfController {
     return sh.heightAt(x);
   }
 
+  @visibleForTesting
+  double shelfDisplayHeightAt(String shelfId, double x) {
+    final sh = _shelves[shelfId];
+    if (sh == null || !sh.active) return 0.0;
+    return sh.displayHeightAt(x);
+  }
+
+  @visibleForTesting
+  int activeSnowIslandCount(String shelfId) {
+    final sh = _shelves[shelfId];
+    if (sh == null || !sh.active) return 0;
+    int islands = 0;
+    bool inRun = false;
+    for (int i = 0; i < sh.bins; i++) {
+      final hasSnow =
+          sh.displayHeights[i] > 0.08 && sh.archAt(sh.binCenterX(i)).retention > 0.06;
+      if (hasSnow && !inRun) {
+        islands++;
+        inRun = true;
+      } else if (!hasSnow) {
+        inRun = false;
+      }
+    }
+    return islands;
+  }
+
   void dispose() {
+    _disposed = true;
     activeListenable.dispose();
     _repaintNotifier.dispose();
   }
@@ -1109,9 +1219,9 @@ class _ChatSnowShelfPainter extends CustomPainter {
   // Hoisted Paths & Paints — zero heap allocations inside paint().
   final Path _rimPath = Path();
   final Path _crestPath = Path();
-  final Float32List _ptsX = Float32List(128);
-  final Float32List _topY = Float32List(128);
-  final Float32List _botY = Float32List(128);
+  final Float32List _ptsX = Float32List(132);
+  final Float32List _topY = Float32List(132);
+  final Float32List _botY = Float32List(132);
 
   final Paint _rimFillPaint = Paint()..style = PaintingStyle.fill;
   final Paint _crestStrokePaint = Paint()
@@ -1169,77 +1279,113 @@ class _ChatSnowShelfPainter extends CustomPainter {
 
     for (int s = 0; s < shelves.length; s++) {
       final sh = shelves[s];
-      double peak = 0.0;
-      for (int i = 0; i < sh.bins; i++) {
-        if (sh.heights[i] > peak) peak = sh.heights[i];
-      }
-      if (peak <= 0.035) continue;
+      final double binW = sh.rect.width / sh.bins;
+      int i = 0;
+      while (i < sh.bins) {
+        final bx0 = sh.binCenterX(i);
+        if (sh.displayHeights[i] <= 0.08 || sh.archAt(bx0).retention <= 0.06) {
+          i++;
+          continue;
+        }
+        final int runStart = i;
+        double runPeak = 0.0;
+        while (i < sh.bins) {
+          final bx = sh.binCenterX(i);
+          final dh = sh.displayHeights[i];
+          if (dh <= 0.08 || sh.archAt(bx).retention <= 0.06) break;
+          if (dh > runPeak) runPeak = dh;
+          i++;
+        }
+        final int runEnd = i - 1;
+        if (runPeak <= 0.08) continue;
 
-      int n = 0;
-      for (int i = 0; i < sh.bins; i++) {
-        final bx = sh.binCenterX(i);
-        final arch = sh.archAt(bx);
-        final h = sh.heights[i];
-        if (arch.retention <= 0.08 && h <= 0.04) continue;
-        if (n >= _ptsX.length) break;
-        _ptsX[n] = bx;
-        _topY[n] = arch.archY - h;
-        _botY[n] = arch.archY + 0.75;
+        int n = 0;
+        final double leftX = (sh.binCenterX(runStart) - binW * 0.65)
+            .clamp(sh.rect.left + 1.0, sh.rect.right - 1.0);
+        final leftArch = sh.archAt(leftX);
+        _ptsX[n] = leftX;
+        _topY[n] = leftArch.archY;
+        _botY[n] = leftArch.archY + 0.12;
         n++;
-      }
 
-      if (n >= 3) {
-        _rimPath.reset();
-        _crestPath.reset();
-        _rimPath.moveTo(_ptsX[0], _botY[0]);
-        _rimPath.lineTo(_ptsX[0], _topY[0]);
-        _crestPath.moveTo(_ptsX[0], _topY[0]);
-
-        for (int k = 1; k < n - 1; k++) {
-          final mx = (_ptsX[k] + _ptsX[k + 1]) * 0.5;
-          final my = (_topY[k] + _topY[k + 1]) * 0.5;
-          _rimPath.quadraticBezierTo(_ptsX[k], _topY[k], mx, my);
-          _crestPath.quadraticBezierTo(_ptsX[k], _topY[k], mx, my);
+        for (int b = runStart; b <= runEnd && n < _ptsX.length - 1; b++) {
+          final bx = sh.binCenterX(b);
+          final arch = sh.archAt(bx);
+          final h = sh.displayHeights[b];
+          _ptsX[n] = bx;
+          _topY[n] = arch.archY - h;
+          _botY[n] = arch.archY + (h * 0.35).clamp(0.12, 0.70);
+          n++;
         }
 
-        _rimPath.lineTo(_ptsX[n - 1], _topY[n - 1]);
-        _crestPath.lineTo(_ptsX[n - 1], _topY[n - 1]);
+        final double rightX = (sh.binCenterX(runEnd) + binW * 0.65)
+            .clamp(sh.rect.left + 1.0, sh.rect.right - 1.0);
+        final rightArch = sh.archAt(rightX);
+        _ptsX[n] = rightX;
+        _topY[n] = rightArch.archY;
+        _botY[n] = rightArch.archY + 0.12;
+        n++;
 
-        for (int k = n - 1; k >= 0; k--) {
-          _rimPath.lineTo(_ptsX[k], _botY[k]);
+        if (n >= 3) {
+          _rimPath.reset();
+          _crestPath.reset();
+          _rimPath.moveTo(_ptsX[0], _botY[0]);
+          _rimPath.lineTo(_ptsX[0], _topY[0]);
+          _crestPath.moveTo(_ptsX[0], _topY[0]);
+
+          for (int k = 1; k < n - 1; k++) {
+            final mx = (_ptsX[k] + _ptsX[k + 1]) * 0.5;
+            final my = (_topY[k] + _topY[k + 1]) * 0.5;
+            _rimPath.quadraticBezierTo(_ptsX[k], _topY[k], mx, my);
+            _crestPath.quadraticBezierTo(_ptsX[k], _topY[k], mx, my);
+          }
+
+          _rimPath.lineTo(_ptsX[n - 1], _topY[n - 1]);
+          _crestPath.lineTo(_ptsX[n - 1], _topY[n - 1]);
+
+          for (int k = n - 1; k >= 0; k--) {
+            _rimPath.lineTo(_ptsX[k], _botY[k]);
+          }
+          _rimPath.close();
+
+          final double t = ((runPeak - 0.08) / 0.72).clamp(0.0, 1.0);
+          final double appear = t * t * (3.0 - 2.0 * t);
+
+          _rimFillPaint.color =
+              rimColor.withValues(alpha: (isDark ? 0.58 : 0.46) * appear);
+          _crestStrokePaint
+            ..color =
+                crestColor.withValues(alpha: (isDark ? 0.90 : 0.86) * appear)
+            ..strokeWidth = 0.55 + 0.65 * appear;
+          canvas.drawPath(_rimPath, _rimFillPaint);
+          canvas.drawPath(_crestPath, _crestStrokePaint);
         }
-        _rimPath.close();
-
-        _rimFillPaint.color = rimColor.withValues(alpha: isDark ? 0.58 : 0.46);
-        _crestStrokePaint
-          ..color = crestColor.withValues(alpha: isDark ? 0.92 : 0.88)
-          ..strokeWidth = 1.2;
-        canvas.drawPath(_rimPath, _rimFillPaint);
-        canvas.drawPath(_crestPath, _crestStrokePaint);
       }
 
       // Resting surface sparkles from fixed ring buffer
-      for (int i = 0; i < SnowShelfState._sparkleCapacity; i++) {
-        final maxAge = sh._spMaxAge[i];
+      for (int spIdx = 0; spIdx < SnowShelfState._sparkleCapacity; spIdx++) {
+        final maxAge = sh._spMaxAge[spIdx];
         if (maxAge <= 0.0) continue;
-        final t = (sh._spAge[i] / maxAge).clamp(0.0, 1.0);
+        final t = (sh._spAge[spIdx] / maxAge).clamp(0.0, 1.0);
         final fade = t < 0.15 ? (t / 0.15) : (1.0 - (t - 0.15) / 0.85);
         final alpha = (fade * (isDark ? 0.72 : 0.62)).clamp(0.0, 1.0);
         if (alpha <= 0.02) continue;
 
-        final sx = sh.rect.left + sh._spNormX[i] * sh.rect.width;
+        final sx = sh.rect.left + sh._spNormX[spIdx] * sh.rect.width;
         final arch = sh.archAt(sx);
         if (arch.retention <= 0.08) continue;
-        final sy = arch.archY - sh.heightAt(sx) * 0.82;
-        final r = sh._spSize[i];
+        final dispH = sh.displayHeightAt(sx);
+        if (dispH <= 0.05) continue;
+        final sy = arch.archY - dispH * 0.82;
+        final r = sh._spSize[spIdx];
 
-        if (sh._spKind[i] == 0) {
+        if (sh._spKind[spIdx] == 0) {
           _sparkleDotPaint.color = rimColor.withValues(alpha: alpha);
           canvas.drawCircle(Offset(sx, sy), r * 0.6, _sparkleDotPaint);
         } else {
           canvas.save();
           canvas.translate(sx, sy);
-          canvas.rotate(sh._spRot[i]);
+          canvas.rotate(sh._spRot[spIdx]);
           canvas.scale(r);
           _sparkleCrystalPaint
             ..color = crestColor.withValues(alpha: alpha)

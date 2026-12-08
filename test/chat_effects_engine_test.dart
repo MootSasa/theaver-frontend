@@ -717,6 +717,120 @@ void main() {
       expect(bottomPeak, greaterThan(topPeak * 0.45));
     });
 
+    test('local snow islands swell gradually without full-width pop-in', () {
+      final controller = ChatSnowShelfController();
+      addTearDown(controller.dispose);
+
+      controller.configureFromEffect(
+        active: true,
+        maxHeight: 3.6,
+        shakeEnabled: true,
+        isDark: true,
+        colors: const [Color(0xFFFFFFFF)],
+      );
+      controller.registerShelfForTest(
+        'test_pill',
+        rect: const Rect.fromLTWH(20, 200, 240, 44),
+        cornerRadius: 22.0,
+      );
+
+      final caught = controller.tryCatchSnowflake(
+        x: 140.0,
+        prevY: 190.0,
+        nextY: 205.0,
+        size: 4.5,
+        snowKind: 1,
+        color: const Color(0xFFFFFFFF),
+      );
+      expect(caught, isTrue);
+
+      final targetCenter = controller.shelfHeightAt('test_pill', 140.0);
+      expect(targetCenter, greaterThan(0.0));
+      expect(controller.shelfDisplayHeightAt('test_pill', 140.0), equals(0.0));
+      expect(controller.shelfHeightAt('test_pill', 70.0), equals(0.0));
+      expect(controller.shelfHeightAt('test_pill', 210.0), equals(0.0));
+
+      controller.stepSimulation(0.08);
+      final dispCenter = controller.shelfDisplayHeightAt('test_pill', 140.0);
+      expect(dispCenter, greaterThan(0.0));
+      expect(dispCenter, lessThan(targetCenter));
+      expect(controller.activeSnowIslandCount('test_pill'), equals(1));
+      expect(controller.shelfDisplayHeightAt('test_pill', 70.0), equals(0.0));
+      expect(controller.shelfDisplayHeightAt('test_pill', 210.0), equals(0.0));
+    });
+
+    test('morphing shelf width preserves world-X without rubber-stretching and enforces post-menu morphCooldown', () {
+      final controller = ChatSnowShelfController();
+      addTearDown(controller.dispose);
+
+      controller.configureFromEffect(
+        active: true,
+        maxHeight: 3.6,
+        shakeEnabled: true,
+        isDark: true,
+        colors: const [Color(0xFFFFFFFF)],
+      );
+      controller.registerShelfForTest(
+        'morph_pill',
+        rect: const Rect.fromLTWH(20, 100, 60, 44),
+        cornerRadius: 22.0,
+      );
+
+      for (int i = 0; i < 4; i++) {
+        controller.tryCatchSnowflake(
+          x: 50.0,
+          prevY: 90.0,
+          nextY: 105.0,
+          size: 4.0,
+          snowKind: 1,
+          color: const Color(0xFFFFFFFF),
+        );
+      }
+      controller.stepSimulation(0.2);
+      expect(controller.shelfDisplayHeightAt('morph_pill', 50.0), greaterThan(0.0));
+
+      // Expand width — newly revealed area [80..240] must remain snow-free (no rubber stretch).
+      controller.updateShelfGeometry(
+        'morph_pill',
+        rect: const Rect.fromLTWH(20, 100, 220, 44),
+        cornerRadius: 22.0,
+      );
+      expect(controller.shelfHeightAt('morph_pill', 160.0), equals(0.0));
+      expect(controller.shelfDisplayHeightAt('morph_pill', 160.0), equals(0.0));
+
+      // Menu opens -> shelf deactivates; menu closes -> post-menu settle cooldown blocks catches briefly.
+      controller.deactivateShelf('morph_pill');
+      controller.updateShelfGeometry(
+        'morph_pill',
+        rect: const Rect.fromLTWH(20, 100, 60, 44),
+        cornerRadius: 22.0,
+      );
+      expect(
+        controller.tryCatchSnowflake(
+          x: 50.0,
+          prevY: 90.0,
+          nextY: 105.0,
+          size: 4.0,
+          snowKind: 1,
+          color: const Color(0xFFFFFFFF),
+        ),
+        isFalse,
+      );
+
+      controller.stepSimulation(0.5);
+      expect(
+        controller.tryCatchSnowflake(
+          x: 50.0,
+          prevY: 90.0,
+          nextY: 105.0,
+          size: 4.0,
+          snowKind: 1,
+          color: const Color(0xFFFFFFFF),
+        ),
+        isTrue,
+      );
+    });
+
     testWidgets('ChatSnowShelfScope & Overlay accumulate falling snowflakes cleanly over 45 frames', (tester) async {
       final prov = ChatEffectsProvider();
       addTearDown(prov.dispose);

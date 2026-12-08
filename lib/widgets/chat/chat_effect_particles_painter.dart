@@ -640,7 +640,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
           size: pt.size,
           snowKind: pt.snowKind,
           color: pt.color,
-          catchProbability: 0.22,
+          catchProbability: 0.30,
         )) {
           _particles[i] = _makeAmbientParticle(
             _lastSize,

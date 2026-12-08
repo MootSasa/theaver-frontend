@@ -467,19 +467,15 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                 left: _kAppBarHorizontalPadding,
                 right: _kAppBarHorizontalPadding,
                 height: _kAppBarHeight,
-                child: ChatSnowShelf(
-                  shelfId: 'appbar_selection_pill',
-                  cornerRadius: _kAppBarBorderRadius,
-                  child: ChatMessageSelectionHeader(
-                    selectedCount: widget.selectedCount,
-                    onCancel: widget.onCancelSelection ?? () {},
-                    onReply: widget.onReplySelected,
-                    onCopy: widget.onCopySelected,
-                    onPin: widget.onPinSelected,
-                    onForward: widget.onForwardSelected,
-                    onDelete: widget.onDeleteSelected,
-                    hasProtectedContent: widget.hasProtectedContent,
-                  ),
+                child: ChatMessageSelectionHeader(
+                  selectedCount: widget.selectedCount,
+                  onCancel: widget.onCancelSelection ?? () {},
+                  onReply: widget.onReplySelected,
+                  onCopy: widget.onCopySelected,
+                  onPin: widget.onPinSelected,
+                  onForward: widget.onForwardSelected,
+                  onDelete: widget.onDeleteSelected,
+                  hasProtectedContent: widget.hasProtectedContent,
                 ),
               )
             else ...[
@@ -606,17 +602,13 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                                       )
                                       .toList(),
                                 )
-                              : ChatSnowShelf(
-                                  shelfId: 'appbar_right_pill',
-                                  cornerRadius: _kAppBarBorderRadius,
-                                  enabled: !_isMenuOpen,
-                                  child: _RightPillContent(
-                                    key: const ValueKey<String>('chat_right_pill_content'),
-                                    width: rightCollapsedWidth,
-                                    hasCall: hasCall,
-                                    onVoiceCall: widget.onVoiceCall,
-                                    onThreeDotsTap: _toggleMenu,
-                                  ),
+                              : _RightPillContent(
+                                  key: const ValueKey<String>(
+                                      'chat_right_pill_content'),
+                                  width: rightCollapsedWidth,
+                                  hasCall: hasCall,
+                                  onVoiceCall: widget.onVoiceCall,
+                                  onThreeDotsTap: _toggleMenu,
                                 ),
                         ),
                       )
@@ -669,21 +661,34 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                                         )
                                         .toList(),
                                   )
-                                : ChatSnowShelf(
-                                    shelfId: 'appbar_right_pill',
-                                    cornerRadius: _kAppBarBorderRadius,
-                                    enabled: !_isMenuOpen,
-                                    child: _RightPillContent(
-                                      key: const ValueKey<String>('chat_right_pill_matte_content'),
-                                      width: rightCollapsedWidth,
-                                      hasCall: hasCall,
-                                      onVoiceCall: widget.onVoiceCall,
-                                      onThreeDotsTap: _toggleMenu,
-                                    ),
+                                : _RightPillContent(
+                                    key: const ValueKey<String>(
+                                        'chat_right_pill_matte_content'),
+                                    width: rightCollapsedWidth,
+                                    hasCall: hasCall,
+                                    onVoiceCall: widget.onVoiceCall,
+                                    onThreeDotsTap: _toggleMenu,
                                   ),
                           ),
                         ),
                       ),
+              ),
+
+              Positioned(
+                key: const ValueKey<String>('chat_appbar_right_snow_shelf'),
+                top: statusBarHeight + _kAppBarVerticalPadding,
+                right: _kAppBarHorizontalPadding,
+                width: rightCollapsedWidth,
+                height: _kAppBarHeight,
+                child: IgnorePointer(
+                  child: ChatSnowShelf(
+                    shelfId: 'appbar_right_pill',
+                    cornerRadius: _kAppBarBorderRadius,
+                    enabled: !_isMenuOpen,
+                    shakeOnPointerDown: false,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
               ),
             ],
           ],

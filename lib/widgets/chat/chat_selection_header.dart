@@ -551,13 +551,19 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
         }
 
         final bool anyMenuOpen = centerMenuActive || isRightMenuActive;
+        final bool reduceMotion =
+            MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+        final Duration morphPosDuration =
+            reduceMotion ? Duration.zero : const Duration(milliseconds: 240);
 
         Widget wrapWithTopSnowShelves(Widget barBody) {
           return Stack(
             clipBehavior: Clip.none,
             children: [
               barBody,
-              Positioned(
+              AnimatedPositioned(
+                duration: morphPosDuration,
+                curve: Curves.easeOutCubic,
                 top: 2,
                 left: edgePadding,
                 width: _ctrlSize,
@@ -572,7 +578,9 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
                   ),
                 ),
               ),
-              Positioned(
+              AnimatedPositioned(
+                duration: morphPosDuration,
+                curve: Curves.easeOutCubic,
                 top: 2,
                 left: closedCenterLeft,
                 width: centerClosedWidth,
@@ -587,7 +595,9 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
                   ),
                 ),
               ),
-              Positioned(
+              AnimatedPositioned(
+                duration: morphPosDuration,
+                curve: Curves.easeOutCubic,
                 top: 2,
                 right: edgePadding,
                 width: rightClosedBoxWidth,
@@ -767,8 +777,6 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
           );
         }
 
-        final bool reduceMotion =
-            MediaQuery.maybeDisableAnimationsOf(context) ?? false;
         final Widget closedCenterContent = _buildClosedCenterPillChild(
           context,
           textColor: textColor,
@@ -2082,57 +2090,64 @@ class ChatMessageSelectionHeader extends StatelessWidget {
               if (remainingForLeft > 0.0)
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: remainingForLeft),
-                  child: SizedBox(
-                    key: const ValueKey<String>('chat_message_selection_left_island'),
-                    height: barHeight,
-                    child: TheavFloatingSurface(
-                      borderRadius: barHeight / 2,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(barHeight / 2),
-                          onTap: () {
-                            HapticUtils.tap();
-                            onCancel();
-                          },
-                          child: Padding(
-                            padding: EdgeInsets.only(
-                              left: ultraTightLeft ? 9.0 : 12.0,
-                              right: ultraTightLeft ? 10.0 : 16.0,
-                            ),
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerLeft,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: math.max(
-                                    24.0,
-                                    remainingForLeft - (ultraTightLeft ? 19.0 : 28.0),
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    iconoir.Xmark(
-                                      width: ultraTightLeft ? 18 : 20,
-                                      height: ultraTightLeft ? 18 : 20,
-                                      color: primaryFg,
+                  child: ChatSnowShelf(
+                    shelfId: 'appbar_sel_left_pill',
+                    cornerRadius: barHeight / 2,
+                    child: SizedBox(
+                      key: const ValueKey<String>(
+                        'chat_message_selection_left_island',
+                      ),
+                      height: barHeight,
+                      child: TheavFloatingSurface(
+                        borderRadius: barHeight / 2,
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(barHeight / 2),
+                            onTap: () {
+                              HapticUtils.tap();
+                              onCancel();
+                            },
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                left: ultraTightLeft ? 9.0 : 12.0,
+                                right: ultraTightLeft ? 10.0 : 16.0,
+                              ),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: math.max(
+                                      24.0,
+                                      remainingForLeft -
+                                          (ultraTightLeft ? 19.0 : 28.0),
                                     ),
-                                    SizedBox(width: ultraTightLeft ? 5 : 8),
-                                    Flexible(
-                                      child: AnimatedRollingCountText(
-                                        count: selectedCount,
-                                        compact: useCompactLeft,
-                                        alignment: Alignment.centerLeft,
-                                        style: TextStyle(
-                                          fontSize: ultraTightLeft ? 14 : 15,
-                                          fontWeight: FontWeight.w600,
-                                          letterSpacing: -0.2,
-                                          color: primaryFg,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      iconoir.Xmark(
+                                        width: ultraTightLeft ? 18 : 20,
+                                        height: ultraTightLeft ? 18 : 20,
+                                        color: primaryFg,
+                                      ),
+                                      SizedBox(width: ultraTightLeft ? 5 : 8),
+                                      Flexible(
+                                        child: AnimatedRollingCountText(
+                                          count: selectedCount,
+                                          compact: useCompactLeft,
+                                          alignment: Alignment.centerLeft,
+                                          style: TextStyle(
+                                            fontSize: ultraTightLeft ? 14 : 15,
+                                            fontWeight: FontWeight.w600,
+                                            letterSpacing: -0.2,
+                                            color: primaryFg,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -2145,42 +2160,52 @@ class ChatMessageSelectionHeader extends StatelessWidget {
               if (actions.isNotEmpty)
                 ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: rightCapsuleWidth),
-                  child: SizedBox(
-                    key: const ValueKey<String>('chat_message_selection_right_island'),
-                    height: barHeight,
-                    child: TheavFloatingSurface(
-                      borderRadius: barHeight / 2,
-                      padding: EdgeInsets.symmetric(horizontal: rightHorizPadding),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (final action in actions)
-                              Tooltip(
-                                message: action.tooltip,
-                                child: Semantics(
-                                  button: true,
-                                  label: action.tooltip,
-                                  child: Material(
-                                    key: action.key,
-                                    type: MaterialType.transparency,
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(barHeight / 2),
-                                      onTap: () {
-                                        HapticUtils.tap();
-                                        action.onTap();
-                                      },
-                                      child: SizedBox(
-                                        width: actionBtnWidth,
-                                        height: barHeight,
-                                        child: Center(child: action.icon),
+                  child: ChatSnowShelf(
+                    shelfId: 'appbar_sel_right_pill',
+                    cornerRadius: barHeight / 2,
+                    child: SizedBox(
+                      key: const ValueKey<String>(
+                        'chat_message_selection_right_island',
+                      ),
+                      height: barHeight,
+                      child: TheavFloatingSurface(
+                        borderRadius: barHeight / 2,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: rightHorizPadding,
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final action in actions)
+                                Tooltip(
+                                  message: action.tooltip,
+                                  child: Semantics(
+                                    button: true,
+                                    label: action.tooltip,
+                                    child: Material(
+                                      key: action.key,
+                                      type: MaterialType.transparency,
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(
+                                          barHeight / 2,
+                                        ),
+                                        onTap: () {
+                                          HapticUtils.tap();
+                                          action.onTap();
+                                        },
+                                        child: SizedBox(
+                                          width: actionBtnWidth,
+                                          height: barHeight,
+                                          child: Center(child: action.icon),
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
