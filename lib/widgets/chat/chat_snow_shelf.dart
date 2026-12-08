@@ -1,0 +1,1231 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+
+import '../../services/power_saving_provider.dart';
+
+class _ShelfRepaintNotifier extends ChangeNotifier {
+  void notify() => notifyListeners();
+}
+
+/// Geometry and 1D heightfield state for a single UI capsule shelf.
+class SnowShelfState {
+  SnowShelfState({
+    required this.id,
+    required Rect rect,
+    required double cornerRadius,
+    required this.active,
+  })  : _rect = rect,
+        _cornerRadius = cornerRadius,
+        _bins = _computeBinCount(rect.width),
+        heights = Float32List(_computeBinCount(rect.width)),
+        scratch = Float32List(_computeBinCount(rect.width));
+
+  static const int _sparkleCapacity = 16;
+
+  final String id;
+  Rect _rect;
+  double _cornerRadius;
+  bool active;
+  int _bins;
+  Float32List heights;
+  Float32List scratch;
+  double warmth = 0.0;
+
+  // Fixed ring buffer for recently settled surface sparkles (zero heap churn).
+  final Float32List _spNormX = Float32List(_sparkleCapacity);
+  final Float32List _spSize = Float32List(_sparkleCapacity);
+  final Float32List _spAge = Float32List(_sparkleCapacity);
+  final Float32List _spMaxAge = Float32List(_sparkleCapacity);
+  final Float32List _spRot = Float32List(_sparkleCapacity);
+  final Uint8List _spKind = Uint8List(_sparkleCapacity);
+  int _spHead = 0;
+
+  Rect get rect => _rect;
+  double get cornerRadius => _cornerRadius;
+  int get bins => _bins;
+
+  static int _computeBinCount(double width) =>
+      (width / 3.0).round().clamp(16, 128);
+
+  ({double archY, double retention}) archAt(double x) {
+    final w = _rect.width;
+    final h = _rect.height;
+    final rEff = math.min(_cornerRadius, math.min(w * 0.5, h * 0.5));
+    if (rEff <= 0.5) {
+      return (archY: _rect.top, retention: 1.0);
+    }
+    final flatLeft = _rect.left + rEff;
+    final flatRight = _rect.right - rEff;
+    final double dx;
+    if (x < flatLeft) {
+      dx = flatLeft - x;
+    } else if (x > flatRight) {
+      dx = x - flatRight;
+    } else {
+      dx = 0.0;
+    }
+    final denom = math.max(1.0, rEff * 0.86);
+    final ratio = dx / denom;
+    final retention = (1.0 - ratio * ratio).clamp(0.0, 1.0);
+    final archY = _rect.top + rEff - math.sqrt(math.max(0.0, rEff * rEff - dx * dx));
+    return (archY: archY, retention: retention);
+  }
+
+  double binCenterX(int index) =>
+      _rect.left + ((index + 0.5) / _bins) * _rect.width;
+
+  int binForX(double x) {
+    if (_rect.width <= 0) return 0;
+    final t = ((x - _rect.left) / _rect.width).clamp(0.0, 0.999999);
+    return (t * _bins).floor().clamp(0, _bins - 1);
+  }
+
+  double heightAt(double x) => heights[binForX(x)];
+
+  void clear() {
+    heights.fillRange(0, _bins, 0.0);
+    _spMaxAge.fillRange(0, _sparkleCapacity, 0.0);
+    warmth = 0.0;
+  }
+
+  void resizeIfNeeded(double newWidth) {
+    final newBins = _computeBinCount(newWidth);
+    if ((newBins - _bins).abs() <= 4) return;
+    final nextH = Float32List(newBins);
+    final nextScratch = Float32List(newBins);
+    for (int i = 0; i < newBins; i++) {
+      final srcPos = (i + 0.5) / newBins * _bins - 0.5;
+      final i0 = srcPos.floor().clamp(0, _bins - 1);
+      final i1 = (i0 + 1).clamp(0, _bins - 1);
+      final frac = (srcPos - i0).clamp(0.0, 1.0);
+      nextH[i] = heights[i0] * (1.0 - frac) + heights[i1] * frac;
+    }
+    _bins = newBins;
+    heights = nextH;
+    scratch = nextScratch;
+  }
+
+  void pushSparkle({
+    required double normX,
+    required double size,
+    required double maxAge,
+    required double rotation,
+    required int kind,
+  }) {
+    final idx = _spHead;
+    _spHead = (_spHead + 1) % _sparkleCapacity;
+    _spNormX[idx] = normX.clamp(0.02, 0.98);
+    _spSize[idx] = size;
+    _spAge[idx] = 0.0;
+    _spMaxAge[idx] = maxAge;
+    _spRot[idx] = rotation;
+    _spKind[idx] = kind;
+  }
+}
+
+class _DislodgedFlake {
+  bool alive = false;
+  double x = 0.0;
+  double y = 0.0;
+  double vx = 0.0;
+  double vy = 0.0;
+  double size = 2.0;
+  double rotation = 0.0;
+  double rotSpeed = 0.0;
+  double age = 0.0;
+  double maxLife = 0.8;
+  int snowKind = 1;
+  Color color = const Color(0xFFFFFFFF);
+}
+
+/// Manages static UI capsule shelves, 1D frost heightfields, melting, diffusion,
+/// and dislodged micro-crystals within a single viewport scope.
+class ChatSnowShelfController {
+  static const int _maxShelves = 10;
+  static const int _dislodgedPoolSize = 36;
+
+  final ValueNotifier<bool> activeListenable = ValueNotifier<bool>(false);
+  final _ShelfRepaintNotifier _repaintNotifier = _ShelfRepaintNotifier();
+
+  Listenable get repaintListenable => _repaintNotifier;
+
+  final Map<String, SnowShelfState> _shelves = <String, SnowShelfState>{};
+  final List<SnowShelfState> _sortedShelves = <SnowShelfState>[];
+  final List<_DislodgedFlake> _dislodgedPool = List<_DislodgedFlake>.generate(
+    _dislodgedPoolSize,
+    (_) => _DislodgedFlake(),
+  );
+  final math.Random _rng = math.Random();
+
+  RenderBox? scopeRenderBox;
+  bool _scopeEnabled = true;
+  bool _effectActive = false;
+  bool _orderDirty = false;
+  double _smoothAccSec = 0.0;
+
+  double maxHeight = 3.2;
+  bool shakeEnabled = true;
+  bool isDark = true;
+  List<Color> colors = const [Color(0xFFFFFFFF), Color(0xFFE2EFFA)];
+
+  bool get scopeEnabled => _scopeEnabled;
+
+  set scopeEnabled(bool value) {
+    if (_scopeEnabled == value) return;
+    _scopeEnabled = value;
+    _updateActiveFlag();
+  }
+
+  void _updateActiveFlag() {
+    final next = _scopeEnabled && _effectActive;
+    if (activeListenable.value == next) return;
+    if (!next) {
+      for (final sh in _shelves.values) {
+        sh.clear();
+        sh.active = false;
+      }
+      for (final df in _dislodgedPool) {
+        df.alive = false;
+      }
+      _orderDirty = true;
+    }
+    activeListenable.value = next;
+  }
+
+  /// Updates effect-driven accumulation settings from [ChatEffectParticlesView].
+  void configureFromEffect({
+    required bool active,
+    required double maxHeight,
+    required bool shakeEnabled,
+    required bool isDark,
+    required List<Color> colors,
+  }) {
+    _effectActive = active;
+    this.maxHeight = maxHeight.clamp(1.2, 6.5);
+    this.shakeEnabled = shakeEnabled;
+    this.isDark = isDark;
+    this.colors = colors.isEmpty
+        ? (isDark
+            ? const [Color(0xFFFFFFFF), Color(0xFFE2EFFA)]
+            : const [Color(0xFF5B7898), Color(0xFF7592B2)])
+        : colors;
+    _updateActiveFlag();
+    _repaintNotifier.notify();
+  }
+
+  void _ensureSorted() {
+    if (!_orderDirty) return;
+    _orderDirty = false;
+    _sortedShelves
+      ..clear()
+      ..addAll(_shelves.values.where((s) => s.active));
+    _sortedShelves.sort((a, b) => a.rect.top.compareTo(b.rect.top));
+  }
+
+  /// Called from `RenderChatSnowShelf.paint` only when geometry shifts by `> 0.5 px`.
+  void updateShelfGeometry(
+    String shelfId, {
+    required Rect rect,
+    required double cornerRadius,
+  }) {
+    if (!activeListenable.value) return;
+    var shelf = _shelves[shelfId];
+    if (shelf == null) {
+      if (_shelves.length >= _maxShelves) return;
+      shelf = SnowShelfState(
+        id: shelfId,
+        rect: rect,
+        cornerRadius: cornerRadius,
+        active: true,
+      );
+      _shelves[shelfId] = shelf;
+      _orderDirty = true;
+      return;
+    }
+
+    final prevRect = shelf._rect;
+    final wasActive = shelf.active;
+    shelf.active = true;
+
+    if (!wasActive) {
+      shelf._rect = rect;
+      shelf._cornerRadius = cornerRadius;
+      shelf.resizeIfNeeded(rect.width);
+      _orderDirty = true;
+      return;
+    }
+
+    final dy = rect.top - prevRect.top;
+    final dw = (rect.width - prevRect.width).abs();
+    final dx = (rect.left - prevRect.left).abs();
+    if (dy.abs() < 0.5 && dw < 0.5 && dx < 0.5 && (shelf._cornerRadius - cornerRadius).abs() < 0.5) {
+      return;
+    }
+
+    if (dw > 12.0) {
+      shelf.resizeIfNeeded(rect.width);
+    }
+
+    if (dy.abs() > 2.0) {
+      _orderDirty = true;
+      if (dy.abs() > 3.2 && shakeEnabled) {
+        _shedFractionFromMotion(shelf, fraction: (dy.abs() / 16.0).clamp(0.22, 0.52));
+      }
+    }
+
+    shelf._rect = rect;
+    shelf._cornerRadius = cornerRadius;
+  }
+
+  void _shedFractionFromMotion(SnowShelfState shelf, {required double fraction}) {
+    int spawned = 0;
+    final step = math.max(1, shelf.bins ~/ 8);
+    for (int i = 0; i < shelf.bins; i++) {
+      final h = shelf.heights[i];
+      if (h > 0.35 && i % step == 0 && spawned < 6 && _rng.nextDouble() < 0.65) {
+        final bx = shelf.binCenterX(i);
+        final arch = shelf.archAt(bx);
+        _spawnDislodgedFlake(
+          x: bx,
+          y: arch.archY - h * 0.5,
+          vx: (_rng.nextDouble() - 0.5) * 30.0,
+          vy: -(6.0 + _rng.nextDouble() * 14.0),
+          size: 1.6 + _rng.nextDouble() * 1.6,
+          snowKind: _rng.nextBool() ? 1 : 0,
+        );
+        spawned++;
+      }
+      shelf.heights[i] = h * (1.0 - fraction);
+    }
+  }
+
+  /// Deactivates a shelf when hidden/unmounted, cascading loose snow downward.
+  void deactivateShelf(String shelfId) {
+    final shelf = _shelves[shelfId];
+    if (shelf == null || !shelf.active) return;
+
+    if (activeListenable.value && shakeEnabled) {
+      double peak = 0.0;
+      for (int i = 0; i < shelf.bins; i++) {
+        if (shelf.heights[i] > peak) peak = shelf.heights[i];
+      }
+      if (peak > 0.35) {
+        int spawned = 0;
+        final step = math.max(1, shelf.bins ~/ 10);
+        int nextAllowedIdx = 0;
+        for (int i = 0; i < shelf.bins && spawned < 10; i++) {
+          if (i < nextAllowedIdx) continue;
+          final h = shelf.heights[i];
+          if (h < 0.25) continue;
+          final bx = shelf.binCenterX(i);
+          final arch = shelf.archAt(bx);
+          _spawnDislodgedFlake(
+            x: bx,
+            y: arch.archY - h * 0.4,
+            vx: (_rng.nextDouble() - 0.5) * 28.0,
+            vy: -4.0 + _rng.nextDouble() * 14.0,
+            size: 1.8 + _rng.nextDouble() * 1.8,
+            snowKind: _rng.nextBool() ? 1 : 0,
+          );
+          spawned++;
+          nextAllowedIdx = i + step;
+        }
+      }
+    }
+
+    shelf.clear();
+    shelf.active = false;
+    _orderDirty = true;
+  }
+
+  /// Checks whether a falling snowflake crosses the top arch of any active shelf.
+  /// Shelves are checked top-to-bottom so upper capsules shadow lower ones.
+  bool tryCatchSnowflake({
+    required double x,
+    required double prevY,
+    required double nextY,
+    required double size,
+    required int snowKind,
+    required Color color,
+  }) {
+    if (!activeListenable.value) return false;
+    _ensureSorted();
+
+    for (int s = 0; s < _sortedShelves.length; s++) {
+      final shelf = _sortedShelves[s];
+      final r = shelf.rect;
+      if (x <= r.left + 2.0 || x >= r.right - 2.0) continue;
+      if (nextY < r.top - 3.0 || prevY > r.top + r.height * 0.55) continue;
+
+      final arch = shelf.archAt(x);
+      if (arch.retention <= 0.08) continue;
+
+      final idx = shelf.binForX(x);
+      final surfaceY = arch.archY - shelf.heights[idx];
+      if (prevY <= surfaceY + 4.5 && nextY >= surfaceY - 1.0) {
+        final localMaxH = maxHeight * arch.retention;
+        final gain = (0.20 + size * 0.055) * arch.retention;
+        const weights = <double>[0.25, 0.50, 0.25];
+        for (int k = -1; k <= 1; k++) {
+          final bi = idx + k;
+          if (bi < 0 || bi >= shelf.bins) continue;
+          final cur = shelf.heights[bi];
+          final sat = (1.0 - cur / math.max(0.4, localMaxH)).clamp(0.0, 1.0);
+          shelf.heights[bi] = (cur + gain * weights[k + 1] * sat).clamp(0.0, localMaxH);
+        }
+
+        final normX = ((x - r.left) / math.max(1.0, r.width)).clamp(0.02, 0.98);
+        shelf.pushSparkle(
+          normX: normX,
+          size: (size * 0.42).clamp(1.3, 2.8),
+          maxAge: 3.6 + _rng.nextDouble() * 2.8,
+          rotation: _rng.nextDouble() * math.pi * 2.0,
+          kind: snowKind,
+        );
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Shakes loose snow off [shelfId] into airborne micro-crystals (e.g. on tap or Send).
+  void triggerImpulse(
+    String shelfId, {
+    double intensity = 0.65,
+    double? localX,
+  }) {
+    if (!activeListenable.value || !shakeEnabled) return;
+    final shelf = _shelves[shelfId];
+    if (shelf == null || !shelf.active) return;
+
+    double peak = 0.0;
+    for (int i = 0; i < shelf.bins; i++) {
+      if (shelf.heights[i] > peak) peak = shelf.heights[i];
+    }
+    if (peak <= 0.15) return;
+
+    final int maxSpawn = (4 + (intensity * 6).round()).clamp(3, 10);
+    int spawned = 0;
+    final double? targetGlobalX =
+        localX != null ? (shelf.rect.left + localX) : null;
+
+    for (int i = 0; i < shelf.bins; i++) {
+      final bx = shelf.binCenterX(i);
+      double localFalloff = 1.0;
+      if (targetGlobalX != null) {
+        final dist = bx - targetGlobalX;
+        localFalloff = 0.25 + 0.75 * math.exp(-(dist * dist) / (56.0 * 56.0));
+      }
+      final prev = shelf.heights[i];
+      final removeRatio = (intensity * localFalloff).clamp(0.0, 0.78);
+      if (prev > 0.35 &&
+          spawned < maxSpawn &&
+          _rng.nextDouble() < (0.28 * localFalloff)) {
+        final arch = shelf.archAt(bx);
+        _spawnDislodgedFlake(
+          x: bx,
+          y: arch.archY - prev * 0.55,
+          vx: (_rng.nextDouble() - 0.5) * 38.0,
+          vy: -(10.0 + _rng.nextDouble() * 24.0 * intensity),
+          size: 1.7 + _rng.nextDouble() * 1.8,
+          snowKind: _rng.nextBool() ? 1 : 2,
+        );
+        spawned++;
+      }
+      shelf.heights[i] = prev * (1.0 - removeRatio);
+    }
+
+    _repaintNotifier.notify();
+  }
+
+  /// Gently warms a shelf (e.g. during text typing) to accelerate snow melting.
+  void notifyWarmth(String shelfId, {double amount = 0.22}) {
+    if (!activeListenable.value) return;
+    final shelf = _shelves[shelfId];
+    if (shelf == null || !shelf.active) return;
+    shelf.warmth = (shelf.warmth + amount).clamp(0.0, 1.0);
+  }
+
+  void _spawnDislodgedFlake({
+    required double x,
+    required double y,
+    required double vx,
+    required double vy,
+    required double size,
+    required int snowKind,
+  }) {
+    for (int i = 0; i < _dislodgedPool.length; i++) {
+      final df = _dislodgedPool[i];
+      if (!df.alive) {
+        df.alive = true;
+        df.x = x;
+        df.y = y;
+        df.vx = vx;
+        df.vy = vy;
+        df.size = size;
+        df.rotation = _rng.nextDouble() * math.pi * 2.0;
+        df.rotSpeed = (_rng.nextBool() ? 1.0 : -1.0) * (1.2 + _rng.nextDouble() * 2.2);
+        df.age = 0.0;
+        df.maxLife = 0.65 + _rng.nextDouble() * 0.50;
+        df.snowKind = snowKind;
+        df.color = colors[i % colors.length];
+        return;
+      }
+    }
+  }
+
+  /// Advances melting, periodic 3-tap smoothing, sparkles, and dislodged flakes.
+  void stepSimulation(double dt) {
+    if (!activeListenable.value) return;
+    _ensureSorted();
+
+    _smoothAccSec += dt;
+    final bool doSmooth = _smoothAccSec >= 0.12;
+    if (doSmooth) _smoothAccSec = 0.0;
+
+    for (int s = 0; s < _sortedShelves.length; s++) {
+      final shelf = _sortedShelves[s];
+      final meltRate = 0.13 * (1.0 + 1.8 * shelf.warmth);
+      shelf.warmth = math.max(0.0, shelf.warmth - 0.45 * dt);
+
+      double peak = 0.0;
+      for (int i = 0; i < shelf.bins; i++) {
+        final cur = shelf.heights[i];
+        if (cur > 0.0) {
+          final extra = 0.08 * (cur / math.max(0.5, maxHeight));
+          final next = math.max(0.0, cur - (meltRate + extra) * dt);
+          shelf.heights[i] = next;
+          if (next > peak) peak = next;
+        }
+      }
+
+      if (doSmooth && peak > 0.04) {
+        for (int i = 0; i < shelf.bins; i++) {
+          final l = i > 0 ? shelf.heights[i - 1] : 0.0;
+          final c = shelf.heights[i];
+          final r = i < shelf.bins - 1 ? shelf.heights[i + 1] : 0.0;
+          final bx = shelf.binCenterX(i);
+          final arch = shelf.archAt(bx);
+          final keep = arch.retention > 0.08 ? 1.0 : 0.0;
+          shelf.scratch[i] = (0.22 * l + 0.56 * c + 0.22 * r) * keep;
+        }
+        shelf.heights.setRange(0, shelf.bins, shelf.scratch);
+      }
+
+      for (int i = 0; i < SnowShelfState._sparkleCapacity; i++) {
+        if (shelf._spMaxAge[i] > 0.0) {
+          shelf._spAge[i] += dt;
+          if (shelf._spAge[i] >= shelf._spMaxAge[i]) {
+            shelf._spMaxAge[i] = 0.0;
+          }
+        }
+      }
+    }
+
+    for (int i = 0; i < _dislodgedPool.length; i++) {
+      final df = _dislodgedPool[i];
+      if (!df.alive) continue;
+      df.age += dt;
+      if (df.age >= df.maxLife) {
+        df.alive = false;
+        continue;
+      }
+      final prevY = df.y;
+      df.vy += 96.0 * dt;
+      df.x += df.vx * dt;
+      df.y += df.vy * dt;
+      df.rotation += df.rotSpeed * dt;
+
+      if (df.vy > 0.0 && df.age > 0.12) {
+        if (tryCatchSnowflake(
+          x: df.x,
+          prevY: prevY,
+          nextY: df.y,
+          size: df.size,
+          snowKind: df.snowKind,
+          color: df.color,
+        )) {
+          df.alive = false;
+        }
+      }
+    }
+
+    _repaintNotifier.notify();
+  }
+
+  /// Registers a test/synthetic shelf directly (primarily for unit tests).
+  @visibleForTesting
+  void registerShelfForTest(
+    String shelfId, {
+    required Rect rect,
+    double cornerRadius = 24.0,
+  }) {
+    updateShelfGeometry(shelfId, rect: rect, cornerRadius: cornerRadius);
+  }
+
+  @visibleForTesting
+  int get activeShelfCount {
+    int count = 0;
+    for (final s in _shelves.values) {
+      if (s.active) count++;
+    }
+    return count;
+  }
+
+  @visibleForTesting
+  int get aliveDislodgedCount {
+    int count = 0;
+    for (final df in _dislodgedPool) {
+      if (df.alive) count++;
+    }
+    return count;
+  }
+
+  @visibleForTesting
+  double get totalAccumulatedMass {
+    double sum = 0.0;
+    for (final sh in _shelves.values) {
+      if (!sh.active) continue;
+      for (int i = 0; i < sh.bins; i++) {
+        sum += sh.heights[i];
+      }
+    }
+    return sum;
+  }
+
+  @visibleForTesting
+  double shelfHeightAt(String shelfId, double x) {
+    final sh = _shelves[shelfId];
+    if (sh == null || !sh.active) return 0.0;
+    return sh.heightAt(x);
+  }
+
+  void dispose() {
+    activeListenable.dispose();
+    _repaintNotifier.dispose();
+  }
+}
+
+class _SnowShelfScopeInherited extends InheritedWidget {
+  final ChatSnowShelfController controller;
+
+  const _SnowShelfScopeInherited({
+    required this.controller,
+    required super.child,
+  });
+
+  @override
+  bool updateShouldNotify(_SnowShelfScopeInherited oldWidget) =>
+      !identical(oldWidget.controller, controller);
+}
+
+class _SnowShelfScopeBoundary extends SingleChildRenderObjectWidget {
+  final ChatSnowShelfController controller;
+
+  const _SnowShelfScopeBoundary({
+    required this.controller,
+    required super.child,
+  });
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderSnowShelfScopeBoundary(controller);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSnowShelfScopeBoundary renderObject,
+  ) {
+    renderObject.controller = controller;
+  }
+}
+
+class _RenderSnowShelfScopeBoundary extends RenderProxyBox {
+  ChatSnowShelfController _controller;
+
+  _RenderSnowShelfScopeBoundary(this._controller);
+
+  set controller(ChatSnowShelfController value) {
+    if (identical(_controller, value)) return;
+    if (identical(_controller.scopeRenderBox, this)) {
+      _controller.scopeRenderBox = null;
+    }
+    _controller = value;
+    if (attached) {
+      _controller.scopeRenderBox = this;
+    }
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _controller.scopeRenderBox = this;
+  }
+
+  @override
+  void detach() {
+    if (identical(_controller.scopeRenderBox, this)) {
+      _controller.scopeRenderBox = null;
+    }
+    super.detach();
+  }
+}
+
+/// Coordinates falling snow layers and foreground snow-shelf rendering
+/// within one isolated screen or tiling viewport.
+class ChatSnowShelfScope extends StatefulWidget {
+  final String surface;
+  final bool enabled;
+  final ChatSnowShelfController? controller;
+  final Widget child;
+
+  const ChatSnowShelfScope({
+    super.key,
+    required this.surface,
+    this.enabled = true,
+    this.controller,
+    required this.child,
+  });
+
+  /// Returns the enclosing [ChatSnowShelfController] without registering a rebuild dependency.
+  static ChatSnowShelfController? maybeOf(BuildContext context) =>
+      context
+          .getInheritedWidgetOfExactType<_SnowShelfScopeInherited>()
+          ?.controller;
+
+  @override
+  State<ChatSnowShelfScope> createState() => _ChatSnowShelfScopeState();
+}
+
+class _ChatSnowShelfScopeState extends State<ChatSnowShelfScope> {
+  ChatSnowShelfController? _ownedController;
+
+  ChatSnowShelfController get _controller =>
+      widget.controller ?? (_ownedController ??= ChatSnowShelfController());
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.scopeEnabled = widget.enabled;
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatSnowShelfScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller &&
+        oldWidget.controller == null &&
+        widget.controller != null) {
+      _ownedController?.dispose();
+      _ownedController = null;
+    }
+    _controller.scopeEnabled = widget.enabled;
+  }
+
+  @override
+  void dispose() {
+    _ownedController?.dispose();
+    _ownedController = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = _controller;
+    return _SnowShelfScopeInherited(
+      controller: ctrl,
+      child: _SnowShelfScopeBoundary(
+        controller: ctrl,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Marks a static UI capsule or button as a snow-catching shelf.
+///
+/// Completely passive (`0` matrix calls) whenever `surface_accumulation` is inactive.
+class ChatSnowShelf extends StatefulWidget {
+  final String shelfId;
+  final double cornerRadius;
+  final bool enabled;
+  final bool shakeOnPointerDown;
+  final EdgeInsets inset;
+  final Widget child;
+
+  const ChatSnowShelf({
+    super.key,
+    required this.shelfId,
+    this.cornerRadius = 22.0,
+    this.enabled = true,
+    this.shakeOnPointerDown = true,
+    this.inset = EdgeInsets.zero,
+    required this.child,
+  });
+
+  @override
+  State<ChatSnowShelf> createState() => _ChatSnowShelfState();
+}
+
+class _ChatSnowShelfState extends State<ChatSnowShelf> {
+  ChatSnowShelfController? _controller;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = ChatSnowShelfScope.maybeOf(context);
+    if (!identical(_controller, next)) {
+      _controller?.deactivateShelf(widget.shelfId);
+      _controller = next;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatSnowShelf oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.shelfId != widget.shelfId ||
+        (oldWidget.enabled && !widget.enabled)) {
+      _controller?.deactivateShelf(oldWidget.shelfId);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.deactivateShelf(widget.shelfId);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = _controller;
+    if (ctrl == null) {
+      return widget.child;
+    }
+
+    Widget content = _ChatSnowShelfRenderWidget(
+      controller: ctrl,
+      shelfId: widget.shelfId,
+      cornerRadius: widget.cornerRadius,
+      enabled: widget.enabled,
+      inset: widget.inset,
+      child: widget.child,
+    );
+
+    if (widget.shakeOnPointerDown && widget.enabled) {
+      content = Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (event) {
+          ctrl.triggerImpulse(
+            widget.shelfId,
+            intensity: 0.52,
+            localX: event.localPosition.dx,
+          );
+        },
+        child: content,
+      );
+    }
+
+    return content;
+  }
+}
+
+class _ChatSnowShelfRenderWidget extends SingleChildRenderObjectWidget {
+  final ChatSnowShelfController controller;
+  final String shelfId;
+  final double cornerRadius;
+  final bool enabled;
+  final EdgeInsets inset;
+
+  const _ChatSnowShelfRenderWidget({
+    required this.controller,
+    required this.shelfId,
+    required this.cornerRadius,
+    required this.enabled,
+    required this.inset,
+    required super.child,
+  });
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderChatSnowShelf(
+        controller: controller,
+        shelfId: shelfId,
+        cornerRadius: cornerRadius,
+        enabled: enabled,
+        inset: inset,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderChatSnowShelf renderObject,
+  ) {
+    renderObject
+      ..controller = controller
+      ..shelfId = shelfId
+      ..cornerRadius = cornerRadius
+      ..enabled = enabled
+      ..inset = inset;
+  }
+}
+
+class _RenderChatSnowShelf extends RenderProxyBox {
+  ChatSnowShelfController _controller;
+  String _shelfId;
+  double _cornerRadius;
+  bool _enabled;
+  EdgeInsets _inset;
+
+  _RenderChatSnowShelf({
+    required ChatSnowShelfController controller,
+    required String shelfId,
+    required double cornerRadius,
+    required bool enabled,
+    required EdgeInsets inset,
+  })  : _controller = controller,
+        _shelfId = shelfId,
+        _cornerRadius = cornerRadius,
+        _enabled = enabled,
+        _inset = inset;
+
+  set controller(ChatSnowShelfController value) {
+    if (identical(_controller, value)) return;
+    if (attached) {
+      _controller.activeListenable.removeListener(_handleActiveChanged);
+    }
+    _controller.deactivateShelf(_shelfId);
+    _controller = value;
+    if (attached) {
+      _controller.activeListenable.addListener(_handleActiveChanged);
+    }
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _controller.activeListenable.addListener(_handleActiveChanged);
+  }
+
+  @override
+  void detach() {
+    _controller.activeListenable.removeListener(_handleActiveChanged);
+    super.detach();
+  }
+
+  void _handleActiveChanged() {
+    if (_enabled && _controller.activeListenable.value) {
+      markNeedsPaint();
+    }
+  }
+
+  set shelfId(String value) {
+    if (_shelfId == value) return;
+    _controller.deactivateShelf(_shelfId);
+    _shelfId = value;
+    markNeedsPaint();
+  }
+
+  set cornerRadius(double value) {
+    if (_cornerRadius == value) return;
+    _cornerRadius = value;
+    markNeedsPaint();
+  }
+
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    if (!value) {
+      _controller.deactivateShelf(_shelfId);
+    } else {
+      markNeedsPaint();
+    }
+  }
+
+  set inset(EdgeInsets value) {
+    if (_inset == value) return;
+    _inset = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    if (!_enabled || !_controller.activeListenable.value) return;
+
+    final ancestor = _controller.scopeRenderBox;
+    if (ancestor == null || !ancestor.attached || !ancestor.hasSize || !hasSize) {
+      return;
+    }
+
+    final topLeft = localToGlobal(Offset.zero, ancestor: ancestor);
+    final bottomRight =
+        localToGlobal(size.bottomRight(Offset.zero), ancestor: ancestor);
+    final rawRect = Rect.fromPoints(topLeft, bottomRight);
+    final rect = _inset == EdgeInsets.zero
+        ? rawRect
+        : Rect.fromLTRB(
+            rawRect.left + _inset.left,
+            rawRect.top + _inset.top,
+            rawRect.right - _inset.right,
+            rawRect.bottom - _inset.bottom,
+          );
+    if (!rect.left.isFinite ||
+        !rect.top.isFinite ||
+        rect.width < 14.0 ||
+        rect.height < 10.0) {
+      _controller.deactivateShelf(_shelfId);
+      return;
+    }
+
+    _controller.updateShelfGeometry(
+      _shelfId,
+      rect: rect,
+      cornerRadius: _cornerRadius,
+    );
+  }
+}
+
+@immutable
+class _SnowOverlayScene {
+  final bool isDark;
+  final double maxHeight;
+
+  const _SnowOverlayScene({
+    required this.isDark,
+    required this.maxHeight,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      other is _SnowOverlayScene &&
+      other.isDark == isDark &&
+      other.maxHeight == maxHeight;
+
+  @override
+  int get hashCode => Object.hash(isDark, maxHeight);
+}
+
+/// Renders settled frost rims, resting surface sparkles, and shaken micro-flakes
+/// strictly above UI capsules inside an isolated `IgnorePointer` + `RepaintBoundary`.
+class ChatSnowShelfOverlay extends StatelessWidget {
+  const ChatSnowShelfOverlay({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = ChatSnowShelfScope.maybeOf(context);
+    if (controller == null) return const SizedBox.shrink();
+    if (MediaQuery.maybeDisableAnimationsOf(context) == true) {
+      return const SizedBox.shrink();
+    }
+
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        controller.activeListenable,
+        PowerSavingProvider.instance,
+      ]),
+      builder: (context, _) {
+        if (!controller.activeListenable.value ||
+            !PowerSavingProvider.instance.allowAnimations) {
+          return const SizedBox.shrink();
+        }
+        return IgnorePointer(
+          child: ExcludeSemantics(
+            child: RepaintBoundary(
+              child: CustomPaint(
+                size: Size.infinite,
+                isComplex: false,
+                willChange: true,
+                painter: _ChatSnowShelfPainter(
+                  controller: controller,
+                  scene: _SnowOverlayScene(
+                    isDark: controller.isDark,
+                    maxHeight: controller.maxHeight,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ChatSnowShelfPainter extends CustomPainter {
+  final ChatSnowShelfController controller;
+  final _SnowOverlayScene scene;
+
+  // Hoisted Paths & Paints — zero heap allocations inside paint().
+  final Path _rimPath = Path();
+  final Path _crestPath = Path();
+  final Float32List _ptsX = Float32List(128);
+  final Float32List _topY = Float32List(128);
+  final Float32List _botY = Float32List(128);
+
+  final Paint _rimFillPaint = Paint()..style = PaintingStyle.fill;
+  final Paint _crestStrokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..strokeWidth = 0.95;
+  final Paint _sparkleDotPaint = Paint()..style = PaintingStyle.fill;
+  final Paint _sparkleCrystalPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  static final Path _unitCrystal = _buildUnitCrystal();
+
+  static Path _buildUnitCrystal() {
+    final path = Path();
+    const double branchAngle = math.pi / 3.0;
+    for (int k = 0; k < 6; k++) {
+      final ang = k * (math.pi / 3.0);
+      final ux = math.cos(ang);
+      final uy = math.sin(ang);
+      path.moveTo(0.0, 0.0);
+      path.lineTo(ux, uy);
+      final ax = ux * 0.54;
+      final ay = uy * 0.54;
+      path.moveTo(ax, ay);
+      path.lineTo(
+        ax + math.cos(ang + branchAngle) * 0.36,
+        ay + math.sin(ang + branchAngle) * 0.36,
+      );
+      path.moveTo(ax, ay);
+      path.lineTo(
+        ax + math.cos(ang - branchAngle) * 0.36,
+        ay + math.sin(ang - branchAngle) * 0.36,
+      );
+    }
+    return path;
+  }
+
+  _ChatSnowShelfPainter({
+    required this.controller,
+    required this.scene,
+  }) : super(repaint: controller.repaintListenable);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    controller._ensureSorted();
+    final isDark = scene.isDark;
+    final Color rimColor = isDark ? const Color(0xFFFFFFFF) : const Color(0xFF5B7898);
+    final Color crestColor = isDark ? const Color(0xFFFFFFFF) : const Color(0xFF7592B2);
+    final shelves = controller._sortedShelves;
+
+    for (int s = 0; s < shelves.length; s++) {
+      final sh = shelves[s];
+      double peak = 0.0;
+      for (int i = 0; i < sh.bins; i++) {
+        if (sh.heights[i] > peak) peak = sh.heights[i];
+      }
+      if (peak <= 0.12) continue;
+
+      int n = 0;
+      for (int i = 0; i < sh.bins; i++) {
+        final bx = sh.binCenterX(i);
+        final arch = sh.archAt(bx);
+        final h = sh.heights[i];
+        if (arch.retention <= 0.08 && h <= 0.04) continue;
+        if (n >= _ptsX.length) break;
+        _ptsX[n] = bx;
+        _topY[n] = arch.archY - h;
+        _botY[n] = arch.archY + 0.55;
+        n++;
+      }
+
+      if (n >= 3) {
+        _rimPath.reset();
+        _crestPath.reset();
+        _rimPath.moveTo(_ptsX[0], _botY[0]);
+        _rimPath.lineTo(_ptsX[0], _topY[0]);
+        _crestPath.moveTo(_ptsX[0], _topY[0]);
+
+        for (int k = 1; k < n - 1; k++) {
+          final mx = (_ptsX[k] + _ptsX[k + 1]) * 0.5;
+          final my = (_topY[k] + _topY[k + 1]) * 0.5;
+          _rimPath.quadraticBezierTo(_ptsX[k], _topY[k], mx, my);
+          _crestPath.quadraticBezierTo(_ptsX[k], _topY[k], mx, my);
+        }
+
+        _rimPath.lineTo(_ptsX[n - 1], _topY[n - 1]);
+        _crestPath.lineTo(_ptsX[n - 1], _topY[n - 1]);
+
+        for (int k = n - 1; k >= 0; k--) {
+          _rimPath.lineTo(_ptsX[k], _botY[k]);
+        }
+        _rimPath.close();
+
+        _rimFillPaint.color = rimColor.withValues(alpha: isDark ? 0.42 : 0.36);
+        _crestStrokePaint.color =
+            crestColor.withValues(alpha: isDark ? 0.76 : 0.62);
+        canvas.drawPath(_rimPath, _rimFillPaint);
+        canvas.drawPath(_crestPath, _crestStrokePaint);
+      }
+
+      // Resting surface sparkles from fixed ring buffer
+      for (int i = 0; i < SnowShelfState._sparkleCapacity; i++) {
+        final maxAge = sh._spMaxAge[i];
+        if (maxAge <= 0.0) continue;
+        final t = (sh._spAge[i] / maxAge).clamp(0.0, 1.0);
+        final fade = t < 0.15 ? (t / 0.15) : (1.0 - (t - 0.15) / 0.85);
+        final alpha = (fade * (isDark ? 0.72 : 0.62)).clamp(0.0, 1.0);
+        if (alpha <= 0.02) continue;
+
+        final sx = sh.rect.left + sh._spNormX[i] * sh.rect.width;
+        final arch = sh.archAt(sx);
+        if (arch.retention <= 0.08) continue;
+        final sy = arch.archY - sh.heightAt(sx) * 0.82;
+        final r = sh._spSize[i];
+
+        if (sh._spKind[i] == 0) {
+          _sparkleDotPaint.color = rimColor.withValues(alpha: alpha);
+          canvas.drawCircle(Offset(sx, sy), r * 0.6, _sparkleDotPaint);
+        } else {
+          canvas.save();
+          canvas.translate(sx, sy);
+          canvas.rotate(sh._spRot[i]);
+          canvas.scale(r);
+          _sparkleCrystalPaint
+            ..color = crestColor.withValues(alpha: alpha)
+            ..strokeWidth = 0.95 / r;
+          canvas.drawPath(_unitCrystal, _sparkleCrystalPaint);
+          canvas.restore();
+        }
+      }
+    }
+
+    // Airborne dislodged micro-crystals from taps/send/shifts
+    final pool = controller._dislodgedPool;
+    for (int i = 0; i < pool.length; i++) {
+      final df = pool[i];
+      if (!df.alive) continue;
+      final t = (df.age / df.maxLife).clamp(0.0, 1.0);
+      final alpha = ((1.0 - t) * (isDark ? 0.84 : 0.76)).clamp(0.0, 1.0);
+      if (alpha <= 0.02) continue;
+
+      if (df.snowKind == 0) {
+        _sparkleDotPaint.color = df.color.withValues(alpha: alpha);
+        canvas.drawCircle(Offset(df.x, df.y), df.size * 0.65, _sparkleDotPaint);
+      } else {
+        canvas.save();
+        canvas.translate(df.x, df.y);
+        canvas.rotate(df.rotation);
+        canvas.scale(df.size);
+        _sparkleCrystalPaint
+          ..color = df.color.withValues(alpha: alpha)
+          ..strokeWidth = 1.05 / df.size;
+        canvas.drawPath(_unitCrystal, _sparkleCrystalPaint);
+        canvas.restore();
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ChatSnowShelfPainter oldDelegate) =>
+      !identical(oldDelegate.controller, controller) ||
+      oldDelegate.scene != scene;
+}

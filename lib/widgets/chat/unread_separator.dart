@@ -7,6 +7,7 @@ import '../../l10n/app_localizations.dart';
 import '../../models/theav_theme.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../utils/blur_utils.dart';
+import 'chat_snow_shelf.dart';
 
 /// Разделитель «Непрочитанные сообщения» в чате (статичный, как в классическом мессенджере)
 class UnreadSeparator extends StatelessWidget {
@@ -715,12 +716,17 @@ class _ScrollDownFabState extends State<ScrollDownFab>
               scale: _scaleAnimation,
               child: GestureDetector(
                 onTap: widget.onPressed,
-                child: SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: glassEnabled
-                      ? _buildGlassButton(context, isDark, child)
-                      : _buildMatteButton(context, isDark, child),
+                child: ChatSnowShelf(
+                  shelfId: 'chat_scroll_down_fab',
+                  cornerRadius: 24.0,
+                  enabled: widget.visible,
+                  child: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: glassEnabled
+                        ? _buildGlassButton(context, isDark, child)
+                        : _buildMatteButton(context, isDark, child),
+                  ),
                 ),
               ),
             ),

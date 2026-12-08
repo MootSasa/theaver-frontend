@@ -13,6 +13,7 @@ import '../theme/baked_chat_wallpaper.dart';
 import '../theme/motion_wallpaper_wrapper.dart';
 import '../tiling/tile_viewport_scope.dart';
 import 'chat_effect_layer.dart';
+import 'chat_snow_shelf.dart';
 
 
 export '../theme/tiled_wallpaper_pattern.dart';
@@ -135,10 +136,22 @@ class ChatScaffold extends StatelessWidget {
               chatType: effectChatType,
             ),
           ),
+
+        // 7. Settled snow rims & shaken micro-crystals on static UI capsules
+        if (enableChatEffects)
+          const Positioned.fill(
+            child: ChatSnowShelfOverlay(),
+          ),
       ],
     );
 
-    final Widget batchedStack = BlurBatch(child: stackContent);
+    final Widget scopedStack = ChatSnowShelfScope(
+      surface: 'chat',
+      enabled: enableChatEffects,
+      child: stackContent,
+    );
+
+    final Widget batchedStack = BlurBatch(child: scopedStack);
     final Widget groupedStack = BackdropGroup.of(context) == null
         ? BackdropGroup(child: batchedStack)
         : batchedStack;

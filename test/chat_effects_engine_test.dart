@@ -9,6 +9,7 @@ import 'package:theaver/models/theav_theme.dart';
 import 'package:theaver/services/chat_effects_provider.dart';
 import 'package:theaver/widgets/chat/chat_effect_layer.dart';
 import 'package:theaver/widgets/chat/chat_effect_particles_painter.dart';
+import 'package:theaver/widgets/chat/chat_snow_shelf.dart';
 
 void main() {
   group('ChatEffectModels & ScheduledMomentEvaluation', () {
@@ -466,6 +467,221 @@ void main() {
       expect(find.byType(IgnorePointer), findsWidgets);
       expect(find.byType(ExcludeSemantics), findsWidgets);
       expect(find.byType(RepaintBoundary), findsWidgets);
+    });
+  });
+
+  group('Surface snow accumulation engine (ChatSnowShelf)', () {
+    test('ChatEffectParticleConfig parses, clamps, and serializes accumulation fields', () {
+      final defaults = ChatEffectParticleConfig.fromJson(const {});
+      expect(defaults.surfaceAccumulation, isFalse);
+      expect(defaults.accumulationMaxHeight, closeTo(3.2, 0.001));
+      expect(defaults.accumulationShake, isTrue);
+
+      final custom = ChatEffectParticleConfig.fromJson(const {
+        'emitter': 'fall',
+        'shape': 'snowflake',
+        'surface_accumulation': true,
+        'accumulation_max_height': 42.0,
+        'accumulation_shake': false,
+      });
+      expect(custom.surfaceAccumulation, isTrue);
+      expect(custom.accumulationMaxHeight, closeTo(6.5, 0.001));
+      expect(custom.accumulationShake, isFalse);
+
+      final roundTrip = custom.toJson();
+      expect(roundTrip['surface_accumulation'], isTrue);
+      expect(roundTrip['accumulation_max_height'], closeTo(6.5, 0.001));
+      expect(roundTrip['accumulation_shake'], isFalse);
+    });
+
+    test('ChatSnowShelfController respects curved corners, overlap shadowing, warmth, and cascade shake-off', () {
+      final controller = ChatSnowShelfController();
+      addTearDown(controller.dispose);
+
+      controller.configureFromEffect(
+        active: true,
+        maxHeight: 4.0,
+        shakeEnabled: true,
+        isDark: true,
+        colors: const [Color(0xFFF5FAFF)],
+      );
+      controller.registerShelfForTest(
+        'upper_banner',
+        rect: const Rect.fromLTWH(40, 100, 200, 44),
+        cornerRadius: 22.0,
+      );
+      controller.registerShelfForTest(
+        'lower_input',
+        rect: const Rect.fromLTWH(20, 220, 240, 48),
+        cornerRadius: 24.0,
+      );
+
+      // Center landings stick on the upper shelf and shield the shelf directly below.
+      for (int i = 0; i < 12; i++) {
+        final caught = controller.tryCatchSnowflake(
+          x: 140.0 + ((i % 5) - 2) * 1.5,
+          prevY: 96.0,
+          nextY: 230.0,
+          size: 5.0,
+          snowKind: i % 3,
+          color: const Color(0xFFF5FAFF),
+        );
+        expect(caught, isTrue);
+      }
+      expect(controller.shelfHeightAt('upper_banner', 140.0), greaterThan(0.0));
+      expect(controller.shelfHeightAt('lower_input', 140.0), equals(0.0));
+
+      // Steep rounded corner (near x = 42, only 2dp from left edge with r = 22) stays snow-free.
+      final cornerCaught = controller.tryCatchSnowflake(
+        x: 42.0,
+        prevY: 96.0,
+        nextY: 105.0,
+        size: 3.5,
+        snowKind: 0,
+        color: const Color(0xFFF5FAFF),
+      );
+      expect(cornerCaught, isFalse);
+      expect(controller.shelfHeightAt('upper_banner', 42.0), equals(0.0));
+
+      // Flakes outside upper banner width reach lower_input.
+      for (int i = 0; i < 6; i++) {
+        final caughtLower = controller.tryCatchSnowflake(
+          x: 252.0, // >240 (outside upper banner [40..240]), inside lower_input flat/shoulder [20..260]
+          prevY: 214.0,
+          nextY: 226.0,
+          size: 4.0,
+          snowKind: 1,
+          color: const Color(0xFFF5FAFF),
+        );
+        expect(caughtLower, isTrue);
+      }
+      final beforeWarmth = controller.shelfHeightAt('lower_input', 252.0);
+      expect(beforeWarmth, greaterThan(0.0));
+
+      // Typing warmth accelerates melt on the target capsule.
+      controller.notifyWarmth('lower_input', amount: 0.9);
+      controller.stepSimulation(0.25);
+      final afterWarmth = controller.shelfHeightAt('lower_input', 252.0);
+      expect(afterWarmth, lessThan(beforeWarmth));
+
+      // Collapsing the upper banner shakes snow loose into live dislodged crystals.
+      controller.deactivateShelf('upper_banner');
+      expect(controller.aliveDislodgedCount, greaterThan(0));
+
+      // Sending / tapping triggers an impulse on remaining snow without errors.
+      controller.triggerImpulse('lower_input', intensity: 0.85, localX: 0.5);
+      for (int i = 0; i < 12; i++) {
+        controller.stepSimulation(0.04);
+      }
+      expect(controller.activeShelfCount, greaterThanOrEqualTo(1));
+    });
+
+    testWidgets('ChatSnowShelfScope & Overlay accumulate falling snowflakes cleanly over 45 frames', (tester) async {
+      final prov = ChatEffectsProvider();
+      addTearDown(prov.dispose);
+      prov.debugSetEffects(const [
+        ChatEffectModel(
+          id: 11,
+          slug: 'winter-shelf-snow',
+          mode: 'ambient',
+          renderer: 'particles',
+          surfaces: ['chat'],
+          layer: 'behind_messages',
+          priority: 100,
+          config: ChatEffectConfig(
+            particles: ChatEffectParticleConfig(
+              emitter: 'fall',
+              shape: 'snowflake',
+              count: 52,
+              speedMin: 120,
+              speedMax: 165,
+              sizeMin: 2.5,
+              sizeMax: 6.0,
+              opacityMin: 0.35,
+              opacityMax: 0.85,
+              swayAmplitude: 8,
+              swayFrequency: 0.5,
+              colorsLight: ['#94A8BD', '#DCE8F5'],
+              colorsDark: ['#FFFFFF', '#DCE8F5'],
+              surfaceAccumulation: true,
+              accumulationMaxHeight: 3.6,
+              accumulationShake: true,
+            ),
+          ),
+        ),
+      ]);
+
+      final controller = ChatSnowShelfController();
+      addTearDown(controller.dispose);
+
+      Widget buildScene({bool disableAnimations = false}) {
+        return MaterialApp(
+          theme: ThemeData.dark(),
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: const Size(390, 640),
+              disableAnimations: disableAnimations,
+            ),
+            child: ChangeNotifierProvider<ChatEffectsProvider>.value(
+              value: prov,
+              child: Scaffold(
+                body: ChatSnowShelfScope(
+                  surface: 'chat',
+                  controller: controller,
+                  child: const Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ChatEffectLayer(
+                        surface: 'chat',
+                        layer: 'behind_messages',
+                        registerHost: true,
+                      ),
+                      Align(
+                        alignment: Alignment.topCenter,
+                        child: Padding(
+                          padding: EdgeInsets.only(top: 120),
+                          child: ChatSnowShelf(
+                            shelfId: 'test_top_pill',
+                            cornerRadius: 20,
+                            child: SizedBox(width: 240, height: 40),
+                          ),
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Padding(
+                          padding: EdgeInsets.only(bottom: 40),
+                          child: ChatSnowShelf(
+                            shelfId: 'test_bottom_pill',
+                            cornerRadius: 24,
+                            child: SizedBox(width: 260, height: 48),
+                          ),
+                        ),
+                      ),
+                      ChatSnowShelfOverlay(),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(buildScene());
+      for (int i = 0; i < 45; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ChatSnowShelfOverlay), findsOneWidget);
+      expect(controller.activeShelfCount, equals(2));
+      expect(controller.totalAccumulatedMass, greaterThan(0.0));
+
+      // Reduced motion disables particle simulation & clears cleanly.
+      await tester.pumpWidget(buildScene(disableAnimations: true));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull);
     });
   });
 

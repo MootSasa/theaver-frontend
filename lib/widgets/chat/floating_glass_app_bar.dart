@@ -18,6 +18,7 @@ import '../common/peer_badges_widget.dart';
 import '../tiling/tile_viewport_scope.dart';
 import '../user/avatar_with_status.dart';
 import 'animated_ellipsis_text.dart';
+import 'chat_snow_shelf.dart';
 
 // --- НАСТРОЙКИ СТИЛЯ ПАНЕЛИ ---
 /// Высота панели без учета отступов и статус-бара (Apple HIG standard).
@@ -466,15 +467,19 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                 left: _kAppBarHorizontalPadding,
                 right: _kAppBarHorizontalPadding,
                 height: _kAppBarHeight,
-                child: ChatMessageSelectionHeader(
-                  selectedCount: widget.selectedCount,
-                  onCancel: widget.onCancelSelection ?? () {},
-                  onReply: widget.onReplySelected,
-                  onCopy: widget.onCopySelected,
-                  onPin: widget.onPinSelected,
-                  onForward: widget.onForwardSelected,
-                  onDelete: widget.onDeleteSelected,
-                  hasProtectedContent: widget.hasProtectedContent,
+                child: ChatSnowShelf(
+                  shelfId: 'appbar_selection_pill',
+                  cornerRadius: _kAppBarBorderRadius,
+                  child: ChatMessageSelectionHeader(
+                    selectedCount: widget.selectedCount,
+                    onCancel: widget.onCancelSelection ?? () {},
+                    onReply: widget.onReplySelected,
+                    onCopy: widget.onCopySelected,
+                    onPin: widget.onPinSelected,
+                    onForward: widget.onForwardSelected,
+                    onDelete: widget.onDeleteSelected,
+                    hasProtectedContent: widget.hasProtectedContent,
+                  ),
                 ),
               )
             else ...[
@@ -485,21 +490,25 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                 left: _kAppBarHorizontalPadding,
                 width: _kBackPillWidth,
                 height: _kAppBarHeight,
-                child: pillStyle != null
-                    ? LiquidGlassLens(
-                        style: pillStyle,
-                        touch: const LiquidGlassTouch.flexing(LiquidGlassFlex(
-                          stretch: 6,
-                          squeeze: 0.65,
-                          lean: 0.3,
-                          grip: 0.5,
-                        )),
-                        child: _buildBackButton(context),
-                      )
-                    : _buildMattePill(
-                        isDark: isDark,
-                        child: _buildBackButton(context),
-                      ),
+                child: ChatSnowShelf(
+                  shelfId: 'appbar_back_pill',
+                  cornerRadius: _kAppBarBorderRadius,
+                  child: pillStyle != null
+                      ? LiquidGlassLens(
+                          style: pillStyle,
+                          touch: const LiquidGlassTouch.flexing(LiquidGlassFlex(
+                            stretch: 6,
+                            squeeze: 0.65,
+                            lean: 0.3,
+                            grip: 0.5,
+                          )),
+                          child: _buildBackButton(context),
+                        )
+                      : _buildMattePill(
+                          isDark: isDark,
+                          child: _buildBackButton(context),
+                        ),
+                ),
               ),
 
               // 2. Center Pill: Avatar + Name & Status Pill (Theaver Style + Drag Handle for Tile)
@@ -509,26 +518,30 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                 left: _kAppBarHorizontalPadding + _kBackPillWidth + _kPillSpacing,
                 right: _kAppBarHorizontalPadding + rightCollapsedWidth + _kPillSpacing,
                 height: _kAppBarHeight,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _handleCenterPillTap,
-                  onPanStart: _onCenterPillPanStart,
-                  onPanUpdate: _onCenterPillPanUpdate,
-                  onPanEnd: _onCenterPillPanEnd,
-                  onPanCancel: _onCenterPillPanCancel,
-                  child: pillStyle != null
-                      ? LiquidGlassLens(
-                          style: pillStyle,
-                          child: RepaintBoundary(
-                            child: _buildCenterPillContent(context, isDark, theme),
+                child: ChatSnowShelf(
+                  shelfId: 'appbar_center_pill',
+                  cornerRadius: _kAppBarBorderRadius,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _handleCenterPillTap,
+                    onPanStart: _onCenterPillPanStart,
+                    onPanUpdate: _onCenterPillPanUpdate,
+                    onPanEnd: _onCenterPillPanEnd,
+                    onPanCancel: _onCenterPillPanCancel,
+                    child: pillStyle != null
+                        ? LiquidGlassLens(
+                            style: pillStyle,
+                            child: RepaintBoundary(
+                              child: _buildCenterPillContent(context, isDark, theme),
+                            ),
+                          )
+                        : _buildMattePill(
+                            isDark: isDark,
+                            child: RepaintBoundary(
+                              child: _buildCenterPillContent(context, isDark, theme),
+                            ),
                           ),
-                        )
-                      : _buildMattePill(
-                          isDark: isDark,
-                          child: RepaintBoundary(
-                            child: _buildCenterPillContent(context, isDark, theme),
-                          ),
-                        ),
+                  ),
                 ),
               ),
 
@@ -593,12 +606,17 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                                       )
                                       .toList(),
                                 )
-                              : _RightPillContent(
-                                  key: const ValueKey<String>('chat_right_pill_content'),
-                                  width: rightCollapsedWidth,
-                                  hasCall: hasCall,
-                                  onVoiceCall: widget.onVoiceCall,
-                                  onThreeDotsTap: _toggleMenu,
+                              : ChatSnowShelf(
+                                  shelfId: 'appbar_right_pill',
+                                  cornerRadius: _kAppBarBorderRadius,
+                                  enabled: !_isMenuOpen,
+                                  child: _RightPillContent(
+                                    key: const ValueKey<String>('chat_right_pill_content'),
+                                    width: rightCollapsedWidth,
+                                    hasCall: hasCall,
+                                    onVoiceCall: widget.onVoiceCall,
+                                    onThreeDotsTap: _toggleMenu,
+                                  ),
                                 ),
                         ),
                       )
@@ -651,12 +669,17 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                                         )
                                         .toList(),
                                   )
-                                : _RightPillContent(
-                                    key: const ValueKey<String>('chat_right_pill_matte_content'),
-                                    width: rightCollapsedWidth,
-                                    hasCall: hasCall,
-                                    onVoiceCall: widget.onVoiceCall,
-                                    onThreeDotsTap: _toggleMenu,
+                                : ChatSnowShelf(
+                                    shelfId: 'appbar_right_pill',
+                                    cornerRadius: _kAppBarBorderRadius,
+                                    enabled: !_isMenuOpen,
+                                    child: _RightPillContent(
+                                      key: const ValueKey<String>('chat_right_pill_matte_content'),
+                                      width: rightCollapsedWidth,
+                                      hasCall: hasCall,
+                                      onVoiceCall: widget.onVoiceCall,
+                                      onThreeDotsTap: _toggleMenu,
+                                    ),
                                   ),
                           ),
                         ),

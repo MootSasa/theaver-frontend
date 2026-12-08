@@ -4,6 +4,7 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../models/theav_theme.dart';
 import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
+import 'chat_snow_shelf.dart';
 
 /// Описание вкладки в нижнем баре.
 class ClassicBottomBarTab {
@@ -211,38 +212,46 @@ class _ClassicBottomBarState extends State<ClassicBottomBar> {
         children: [
           // Основной бар с вкладками (скруглённый суперквадрат)
           Expanded(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(32),
-                boxShadow: shadow,
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(32),
-                child: blurEnabled
-                    ? BackdropFilter.grouped(
-                        filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
-                        child: pillBody,
-                      )
-                    : pillBody,
+            child: ChatSnowShelf(
+              shelfId: 'main_tab_pill',
+              cornerRadius: 32.0,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(32),
+                  boxShadow: shadow,
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(32),
+                  child: blurEnabled
+                      ? BackdropFilter.grouped(
+                          filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
+                          child: pillBody,
+                        )
+                      : pillBody,
+                ),
               ),
             ),
           ),
           // Кнопка "+"
           if (widget.onAddTap != null)
-            GestureDetector(
-              onTap: widget.onAddTap,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  boxShadow: shadow,
-                ),
-                child: ClipOval(
-                  child: blurEnabled
-                      ? BackdropFilter.grouped(
-                          filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
-                          child: addButtonBody,
-                        )
-                      : addButtonBody,
+            ChatSnowShelf(
+              shelfId: 'main_add_pill',
+              cornerRadius: widget.barHeight / 2,
+              child: GestureDetector(
+                onTap: widget.onAddTap,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    boxShadow: shadow,
+                  ),
+                  child: ClipOval(
+                    child: blurEnabled
+                        ? BackdropFilter.grouped(
+                            filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
+                            child: addButtonBody,
+                          )
+                        : addButtonBody,
+                  ),
                 ),
               ),
             ),

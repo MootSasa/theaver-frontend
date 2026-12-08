@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 
 import '../../models/chat_effect_models.dart';
 import '../../services/chat_effects_service.dart';
+import 'chat_snow_shelf.dart';
 
 /// Lightweight `Listenable` used to drive 60/120 Hz canvas repaints without
 /// calling `setState` or rebuilding the widget tree on each ticker frame.
@@ -101,6 +102,14 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
   int _spritesReadyCount = 0;
   bool _appPaused = false;
   bool _completed = false;
+  ChatSnowShelfController? _shelfController;
+  bool _ownsShelfActivation = false;
+
+  bool get _shouldAccumulate =>
+      !widget.isBurst &&
+      widget.config.shape == 'snowflake' &&
+      widget.config.surfaceAccumulation &&
+      widget.config.emitter == 'fall';
 
   @override
   void initState() {
@@ -108,6 +117,69 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
     WidgetsBinding.instance.addObserver(this);
     _loadSprites();
     _ticker = createTicker(_onTick)..start();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextShelf = ChatSnowShelfScope.maybeOf(context);
+    if (!identical(nextShelf, _shelfController)) {
+      if (_ownsShelfActivation) {
+        final oldCtrl = _shelfController;
+        _ownsShelfActivation = false;
+        _deferDisableShelf(oldCtrl);
+      }
+      _shelfController = nextShelf;
+      _scheduleShelfConfigSync();
+    }
+  }
+
+  void _deferDisableShelf(ChatSnowShelfController? ctrl) {
+    if (ctrl == null) return;
+    void apply() {
+      ctrl.configureFromEffect(
+        active: false,
+        maxHeight: 3.2,
+        shakeEnabled: true,
+        isDark: widget.isDark,
+        colors: const [],
+      );
+    }
+
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => apply());
+    } else {
+      apply();
+    }
+  }
+
+  void _scheduleShelfConfigSync() {
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _applyShelfConfig();
+      });
+    } else {
+      _applyShelfConfig();
+    }
+  }
+
+  void _applyShelfConfig() {
+    final ctrl = _shelfController;
+    if (ctrl == null) {
+      _ownsShelfActivation = false;
+      return;
+    }
+    final active = _shouldAccumulate;
+    _ownsShelfActivation = active;
+    ctrl.configureFromEffect(
+      active: active,
+      maxHeight: widget.config.accumulationMaxHeight,
+      shakeEnabled: widget.config.accumulationShake,
+      isDark: widget.isDark,
+      colors: widget.config.resolvedColors(isDark: widget.isDark),
+    );
   }
 
   @override
@@ -128,6 +200,16 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
         _seedInitial(_lastSize);
       }
       _tickNotifier.notify();
+    }
+    if (oldWidget.config.surfaceAccumulation != widget.config.surfaceAccumulation ||
+        oldWidget.config.accumulationMaxHeight !=
+            widget.config.accumulationMaxHeight ||
+        oldWidget.config.accumulationShake != widget.config.accumulationShake ||
+        oldWidget.config.shape != widget.config.shape ||
+        oldWidget.config.emitter != widget.config.emitter ||
+        oldWidget.isDark != widget.isDark ||
+        oldWidget.isBurst != widget.isBurst) {
+      _scheduleShelfConfigSync();
     }
   }
 
@@ -309,6 +391,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
       swayAmp2: swayAmp2,
       snowKind: snowKind,
       strokeWidth: strokeW,
+      depth: z,
       driftTime: _rng.nextDouble() * 12.0,
       color: colors[index % colors.length],
       emoji: '',
@@ -390,6 +473,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
       swayAmp2: 0.0,
       snowKind: 0,
       strokeWidth: 1.0,
+      depth: 0.7,
       driftTime: 0.0,
       color: colors[index % colors.length],
       emoji: emojis[index % emojis.length],
@@ -479,6 +563,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
           swayAmp1: cfg.swayAmplitude,
           swayAmp2: 0.0,
           snowKind: 0,
+          depth: 0.5 + _rng.nextDouble() * 0.5,
           strokeWidth: 1.0,
           driftTime: 0.0,
           color: colors[i % colors.length],
@@ -515,6 +600,10 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
     }
 
     final isSnowflake = cfg.shape == 'snowflake';
+    final shelfCtrl = _shelfController;
+    final accumulateActive = _shouldAccumulate &&
+        shelfCtrl != null &&
+        shelfCtrl.activeListenable.value;
     bool anyAlive = false;
     for (int i = 0; i < _particles.length; i++) {
       final pt = _particles[i];
@@ -523,11 +612,36 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
         continue;
       }
       anyAlive = true;
+      final prevY = pt.y;
       pt.vy += cfg.gravity * dt;
       pt.x += pt.vx * dt;
       pt.y += pt.vy * dt;
       pt.rotation += pt.rotationSpeed * dt;
       pt.driftTime += dt;
+
+      if (accumulateActive && pt.depth >= 0.38) {
+        final swayOffset = math.sin(
+                pt.driftTime * pt.swayFreq1 * math.pi * 2 + pt.swayPhase) *
+            pt.swayAmp1 +
+            math.sin(
+                pt.driftTime * pt.swayFreq2 * math.pi * 2 + pt.swayPhase2) *
+                pt.swayAmp2;
+        if (shelfCtrl.tryCatchSnowflake(
+          x: pt.x + swayOffset,
+          prevY: prevY,
+          nextY: pt.y,
+          size: pt.size,
+          snowKind: pt.snowKind,
+          color: pt.color,
+        )) {
+          _particles[i] = _makeAmbientParticle(
+            _lastSize,
+            randomInitialY: false,
+            index: i,
+          );
+          continue;
+        }
+      }
 
       if (!widget.isBurst) {
         final margin = pt.size * 3 + 20;
@@ -577,6 +691,10 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
       return;
     }
 
+    if (accumulateActive) {
+      shelfCtrl.stepSimulation(dt);
+    }
+
     _tickNotifier.notify();
   }
 
@@ -584,6 +702,10 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
 
   @override
   void dispose() {
+    if (_ownsShelfActivation) {
+      _ownsShelfActivation = false;
+      _deferDisableShelf(_shelfController);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _ticker.dispose();
     _tickNotifier.dispose();
@@ -657,6 +779,7 @@ class _Particle {
   final double swayAmp2;
   final int snowKind;
   final double strokeWidth;
+  final double depth;
   double driftTime;
   final Color color;
   final String emoji;
@@ -681,6 +804,7 @@ class _Particle {
     required this.swayAmp2,
     required this.snowKind,
     required this.strokeWidth,
+    required this.depth,
     required this.driftTime,
     required this.color,
     required this.emoji,

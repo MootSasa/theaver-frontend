@@ -10,6 +10,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/entity_parser.dart';
 import '../design_system/theav_design_system.dart';
 import '../user/avatar_with_status.dart';
+import 'chat_snow_shelf.dart';
 import 'link_preview_input_bar.dart';
 import 'liquid_glass_input_field.dart';
 import 'reply_preview_bar.dart';
@@ -296,6 +297,15 @@ class _ChatInputBarState extends State<ChatInputBar> {
         sendPreviewOptions = LinkPreviewOptions(url: _detectedUrls.first);
       }
 
+      ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+        'chat_input_pill',
+        intensity: 0.78,
+      );
+      ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+        'chat_input_context_pill',
+        intensity: 0.85,
+      );
+
       widget.onSendDetailed!(
         trimmedText,
         adjustedEntities,
@@ -307,6 +317,14 @@ class _ChatInputBarState extends State<ChatInputBar> {
           widget.attachedFiles.isEmpty) {
         return;
       }
+      ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+        'chat_input_pill',
+        intensity: 0.78,
+      );
+      ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+        'chat_input_context_pill',
+        intensity: 0.85,
+      );
       widget.onSend?.call();
     }
     widget.controller.clear();
@@ -428,9 +446,13 @@ class _ChatInputBarState extends State<ChatInputBar> {
         );
         return Container(
           margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-          child: LiquidGlassLens(
-            style: style,
-            child: child,
+          child: ChatSnowShelf(
+            shelfId: 'chat_input_context_pill',
+            cornerRadius: 16.0,
+            child: LiquidGlassLens(
+              style: style,
+              child: child,
+            ),
           ),
         );
       }
@@ -444,17 +466,21 @@ class _ChatInputBarState extends State<ChatInputBar> {
     );
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-      child: FrostedBlurSurface(
-        sigma: 10.0,
-        enabled: blurEnabled,
-        tintColor: pillBg,
-        matteFallbackColor: pillBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark ? Colors.white12 : Colors.black12,
-          width: blurEnabled ? 0.6 : 0.5,
+      child: ChatSnowShelf(
+        shelfId: 'chat_input_context_pill',
+        cornerRadius: 16.0,
+        child: FrostedBlurSurface(
+          sigma: 10.0,
+          enabled: blurEnabled,
+          tintColor: pillBg,
+          matteFallbackColor: pillBg,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isDark ? Colors.white12 : Colors.black12,
+            width: blurEnabled ? 0.6 : 0.5,
+          ),
+          child: child,
         ),
-        child: child,
       ),
     );
   }
@@ -576,23 +602,28 @@ class _ChatInputBarState extends State<ChatInputBar> {
         _GlassSafeAnimatedSection(
           visible: hasLinkPreview,
           child: hasLinkPreview
-              ? LinkPreviewInputBar(
-                  options: _effectiveLinkPreviewOptions!,
-                  detectedUrls: _detectedUrls,
-                  enabled: glassEnabled,
-                  isLite: isLite,
-                  onOptionsChanged: (opts) {
-                    setState(() => _internalLinkPreviewOptions = opts);
-                    widget.onLinkPreviewOptionsChanged?.call(opts);
-                  },
-                  onRemove: () {
-                    const disabled = LinkPreviewOptions(isDisabled: true);
-                    setState(() {
-                      _internalLinkPreviewOptions = disabled;
-                      _linkPreviewDismissed = true;
-                    });
-                    widget.onLinkPreviewOptionsChanged?.call(disabled);
-                  },
+              ? ChatSnowShelf(
+                  shelfId: 'chat_input_context_pill',
+                  cornerRadius: 16.0,
+                  inset: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: LinkPreviewInputBar(
+                    options: _effectiveLinkPreviewOptions!,
+                    detectedUrls: _detectedUrls,
+                    enabled: glassEnabled,
+                    isLite: isLite,
+                    onOptionsChanged: (opts) {
+                      setState(() => _internalLinkPreviewOptions = opts);
+                      widget.onLinkPreviewOptionsChanged?.call(opts);
+                    },
+                    onRemove: () {
+                      const disabled = LinkPreviewOptions(isDisabled: true);
+                      setState(() {
+                        _internalLinkPreviewOptions = disabled;
+                        _linkPreviewDismissed = true;
+                      });
+                      widget.onLinkPreviewOptionsChanged?.call(disabled);
+                    },
+                  ),
                 )
               : null,
         ),
@@ -615,19 +646,24 @@ class _ChatInputBarState extends State<ChatInputBar> {
         _GlassSafeAnimatedSection(
           visible: widget.replyToMessage != null,
           child: widget.replyToMessage != null
-              ? ReplyPreviewBar(
-                  replyToMessage: widget.replyToMessage!,
-                  isQuote: widget.isQuote,
-                  quoteText: widget.quoteText,
-                  quoteOffset: widget.quoteOffset,
-                  quoteLength: widget.quoteLength,
-                  onClose: widget.onCancelReply ?? () {},
-                  onTap: widget.onTapReply,
-                  enabled: glassEnabled,
-                  isLite: isLite,
-                  currentUserId: widget.currentUserId,
-                  isChannelPost: widget.isChannelChat,
-                  fallbackAuthorName: widget.replyFallbackAuthorName,
+              ? ChatSnowShelf(
+                  shelfId: 'chat_input_context_pill',
+                  cornerRadius: 16.0,
+                  inset: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: ReplyPreviewBar(
+                    replyToMessage: widget.replyToMessage!,
+                    isQuote: widget.isQuote,
+                    quoteText: widget.quoteText,
+                    quoteOffset: widget.quoteOffset,
+                    quoteLength: widget.quoteLength,
+                    onClose: widget.onCancelReply ?? () {},
+                    onTap: widget.onTapReply,
+                    enabled: glassEnabled,
+                    isLite: isLite,
+                    currentUserId: widget.currentUserId,
+                    isChannelPost: widget.isChannelChat,
+                    fallbackAuthorName: widget.replyFallbackAuthorName,
+                  ),
                 )
               : null,
         ),

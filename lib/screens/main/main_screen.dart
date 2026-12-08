@@ -73,6 +73,7 @@ import '../../services/video_note_playback_service.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../widgets/chat/chat_batch_dialogs.dart';
 import '../../widgets/chat/chat_effect_layer.dart';
+import '../../widgets/chat/chat_snow_shelf.dart';
 import '../../services/chat_effects_provider.dart';
 import '../../widgets/chat/chat_list_tile_item.dart';
 import '../../widgets/chat/chat_selection_header.dart';
@@ -97,6 +98,8 @@ class _MainScreenState extends State<MainScreen>
   final Set<int> _visitedPages = <int>{1};
   int _activeFilter = 0; // Index of the active folder in _folderService.folders
   final ChatFolderService _folderService = ChatFolderService();
+  final ChatSnowShelfController _mainSnowShelfController =
+      ChatSnowShelfController();
   String _lastTilingSignature = '';
   Timer? _saveChatsDebounceTimer;
 
@@ -1813,6 +1816,7 @@ class _MainScreenState extends State<MainScreen>
 
   @override
   void dispose() {
+    _mainSnowShelfController.dispose();
     _selectModeAnimation.dispose();
     _classicCreateMenuAnimation.dispose();
     _selectModeController.dispose();
@@ -2119,6 +2123,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onTabTapped(int index) {
+    _mainSnowShelfController.triggerImpulse('main_tab_pill', intensity: 0.55);
     _swipingFromTabIndex = null;
     if (_isTopMenuOpen) {
       _closeTopMenu();
@@ -2215,6 +2220,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _toggleCreateMenu() {
+    _mainSnowShelfController.triggerImpulse('main_add_pill', intensity: 0.70);
     if (_isCreateMenuOpen) {
       _closeCreateMenu();
     } else {
@@ -4919,8 +4925,19 @@ class _MainScreenState extends State<MainScreen>
                           hideProgress;
                   final double actionOpacity =
                       (1.0 - hideProgress * 1.4).clamp(0.0, 1.0);
+                  final double shelfBottom =
+                      safeBottom + effectiveBottomMargin - hideOffset;
+                  final TextDirection textDirection =
+                      Directionality.of(context);
 
-                  return LiquidGlassScaffold(
+                  return ChatSnowShelfScope(
+                    surface: 'chat_list',
+                    enabled: _currentIndex == 1 && !_isSelectMode,
+                    controller: _mainSnowShelfController,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        LiquidGlassScaffold(
                     pixelRatio: 1.0,
                     useSync: true,
                     batch: false,
@@ -5111,6 +5128,43 @@ class _MainScreenState extends State<MainScreen>
                         ),
                       ),
                     ),
+                        ),
+                        Positioned(
+                          left: leftMargin,
+                          bottom: shelfBottom,
+                          width: barWidth,
+                          height: barHeight,
+                          child: IgnorePointer(
+                            child: ChatSnowShelf(
+                              shelfId: 'main_tab_pill',
+                              cornerRadius: barHeight / 2,
+                              enabled: !_isSelectMode && hideProgress < 0.05,
+                              shakeOnPointerDown: false,
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        ),
+                        Positioned.directional(
+                          textDirection: textDirection,
+                          end: actionMargin,
+                          bottom: shelfBottom,
+                          width: actionSize,
+                          height: actionSize,
+                          child: IgnorePointer(
+                            child: ChatSnowShelf(
+                              shelfId: 'main_add_pill',
+                              cornerRadius: barHeight / 2,
+                              enabled: !_isSelectMode &&
+                                  !_isCreateMenuOpen &&
+                                  actionOpacity > 0.2,
+                              shakeOnPointerDown: false,
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        ),
+                        const ChatSnowShelfOverlay(),
+                      ],
+                    ),
                   );
                 },
               );
@@ -5219,12 +5273,23 @@ class _MainScreenState extends State<MainScreen>
               ],
             );
 
-            return Scaffold(
-              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-              resizeToAvoidBottomInset: true,
-              body: BackdropGroup.of(context) == null
-                  ? BackdropGroup(child: classicStack)
-                  : classicStack,
+            return ChatSnowShelfScope(
+              surface: 'chat_list',
+              enabled: _currentIndex == 1 && !_isSelectMode,
+              controller: _mainSnowShelfController,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Scaffold(
+                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    resizeToAvoidBottomInset: true,
+                    body: BackdropGroup.of(context) == null
+                        ? BackdropGroup(child: classicStack)
+                        : classicStack,
+                  ),
+                  const ChatSnowShelfOverlay(),
+                ],
+              ),
             );
           },
         ),

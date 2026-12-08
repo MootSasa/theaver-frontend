@@ -142,6 +142,9 @@ class ChatEffectParticleConfig {
   final List<String> colorsDark;
   final int durationMs;
   final int burstWaves;
+  final bool surfaceAccumulation;
+  final double accumulationMaxHeight;
+  final bool accumulationShake;
 
   const ChatEffectParticleConfig({
     this.emitter = 'fall',
@@ -165,6 +168,9 @@ class ChatEffectParticleConfig {
     this.colorsDark = const [],
     this.durationMs = 3400,
     this.burstWaves = 1,
+    this.surfaceAccumulation = false,
+    this.accumulationMaxHeight = 3.2,
+    this.accumulationShake = true,
   });
 
   factory ChatEffectParticleConfig.fromJson(Map<String, dynamic> json) {
@@ -198,6 +204,9 @@ class ChatEffectParticleConfig {
       colorsDark: strList(json['colors_dark']),
       durationMs: ((json['duration_ms'] as num?)?.toInt() ?? 3400).clamp(400, 20000),
       burstWaves: ((json['burst_waves'] as num?)?.toInt() ?? 1).clamp(1, 6),
+      surfaceAccumulation: json['surface_accumulation'] == true,
+      accumulationMaxHeight: numOr(json['accumulation_max_height'], 3.2).clamp(1.2, 6.5),
+      accumulationShake: json['accumulation_shake'] != false,
     );
   }
 
@@ -223,6 +232,9 @@ class ChatEffectParticleConfig {
         'colors_dark': colorsDark,
         'duration_ms': durationMs,
         'burst_waves': burstWaves,
+        'surface_accumulation': surfaceAccumulation,
+        'accumulation_max_height': accumulationMaxHeight,
+        'accumulation_shake': accumulationShake,
       };
 
   List<String> get resolvedEmojis {
