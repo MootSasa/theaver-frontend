@@ -938,6 +938,229 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'foreground morph occluder blocks snow catch under overlapped region and paints cleanly',
+      (tester) async {
+        final controller = ChatSnowShelfController();
+        addTearDown(controller.dispose);
+        controller.configureFromEffect(
+          active: true,
+          maxHeight: 3.6,
+          shakeEnabled: true,
+          isDark: true,
+          colors: const [Color(0xFFFFFFFF)],
+        );
+
+        controller.registerShelfForTest(
+          'main_tab_pill',
+          rect: const Rect.fromLTWH(16, 740, 290, 58),
+          cornerRadius: 29.0,
+          zIndex: 1,
+        );
+        for (int i = 0; i < 10; i++) {
+          controller.stepSimulation(0.05);
+        }
+
+        // Pre-seed snow on both halves before occluder opens so the painter tests cutout clipping.
+        for (int i = 0; i < 4; i++) {
+          controller.tryCatchSnowflake(
+            x: 60.0,
+            prevY: 734.0,
+            nextY: 746.0,
+            size: 4.5,
+            snowKind: 1,
+            color: const Color(0xFFFFFFFF),
+          );
+          controller.tryCatchSnowflake(
+            x: 220.0,
+            prevY: 734.0,
+            nextY: 746.0,
+            size: 4.5,
+            snowKind: 1,
+            color: const Color(0xFFFFFFFF),
+          );
+        }
+        expect(controller.shelfHeightAt('main_tab_pill', 220.0), greaterThan(0.5));
+
+        // Reset shelf & activate foreground occluder covering right half (x: 130..340).
+        controller.registerShelfForTest(
+          'main_tab_pill',
+          rect: const Rect.fromLTWH(16, 740, 290, 58),
+          cornerRadius: 29.0,
+          zIndex: 1,
+        );
+        for (int i = 0; i < 10; i++) {
+          controller.stepSimulation(0.05);
+        }
+        controller.triggerImpulse('main_tab_pill', intensity: 1.0);
+        for (int i = 0; i < 60; i++) {
+          controller.stepSimulation(0.05);
+        }
+        // Clear any remainder cleanly via re-activation
+        controller.deactivateShelf('main_tab_pill');
+        controller.registerShelfForTest(
+          'main_tab_pill',
+          rect: const Rect.fromLTWH(16, 740, 290, 58),
+          cornerRadius: 29.0,
+          zIndex: 1,
+        );
+        for (int i = 0; i < 10; i++) {
+          controller.stepSimulation(0.05);
+        }
+
+        controller.updateOccluder(
+          'main_create_panel_occ',
+          rrect: RRect.fromRectAndRadius(
+            const Rect.fromLTWH(130, 540, 210, 265),
+            const Radius.circular(26.0),
+          ),
+          zIndex: 10,
+        );
+
+        controller.tryCatchSnowflake(
+          x: 60.0,
+          prevY: 734.0,
+          nextY: 746.0,
+          size: 4.5,
+          snowKind: 1,
+          color: const Color(0xFFFFFFFF),
+        );
+        controller.tryCatchSnowflake(
+          x: 220.0,
+          prevY: 734.0,
+          nextY: 746.0,
+          size: 4.5,
+          snowKind: 1,
+          color: const Color(0xFFFFFFFF),
+        );
+
+        expect(controller.shelfHeightAt('main_tab_pill', 60.0), greaterThan(0.4));
+        expect(controller.shelfHeightAt('main_tab_pill', 220.0), equals(0.0));
+
+        Widget buildOverlayScene({required bool menuOpen}) => MaterialApp(
+              home: Directionality(
+                textDirection: TextDirection.ltr,
+                child: ChatSnowShelfScope(
+                  surface: 'chat_list',
+                  enabled: true,
+                  controller: controller,
+                  child: SizedBox(
+                    width: 400,
+                    height: 820,
+                    child: Stack(
+                      children: [
+                        const Positioned(
+                          left: 16,
+                          bottom: 22,
+                          width: 290,
+                          height: 58,
+                          child: ChatSnowShelf(
+                            shelfId: 'main_tab_pill',
+                            cornerRadius: 29.0,
+                            zIndex: 1,
+                            child: SizedBox.expand(),
+                          ),
+                        ),
+                        Positioned(
+                          right: 16,
+                          bottom: 22,
+                          width: 210,
+                          height: 265,
+                          child: ChatSnowMorphOccluder(
+                            occluderId: 'main_create_panel_occ_widget',
+                            isOpen: menuOpen,
+                            alignment: Alignment.bottomRight,
+                            collapsedSize: const Size(58, 58),
+                            expandedSize: const Size(210, 265),
+                            collapsedRadius: 29.0,
+                            expandedRadius: 26.0,
+                            zIndex: 10,
+                          ),
+                        ),
+                        const ChatSnowShelfOverlay(),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+
+        await tester.pumpWidget(buildOverlayScene(menuOpen: true));
+        await tester.pump(const Duration(milliseconds: 120));
+        controller.tryCatchSnowflake(
+          x: 60.0,
+          prevY: 734.0,
+          nextY: 746.0,
+          size: 4.5,
+          snowKind: 1,
+          color: const Color(0xFFFFFFFF),
+        );
+        controller.stepSimulation(0.05);
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.pumpWidget(buildOverlayScene(menuOpen: false));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    test('winter accumulation builds lush caps under normal snowfall and retains >90% over 10s idle', () {
+      final controller = ChatSnowShelfController();
+      addTearDown(controller.dispose);
+
+      controller.configureFromEffect(
+        active: true,
+        maxHeight: 3.6,
+        shakeEnabled: true,
+        isDark: true,
+        colors: const [Color(0xFFFFFFFF)],
+      );
+      controller.registerShelfForTest(
+        'winter_capsule',
+        rect: const Rect.fromLTWH(20, 400, 240, 44),
+        cornerRadius: 22.0,
+      );
+
+      // Simulate 20s of normal 1x snowfall (~3 hits/s across the 240px capsule).
+      for (int step = 0; step < 200; step++) {
+        if (step % 3 == 0) {
+          final x = 52.0 + ((step * 29) % 176);
+          controller.tryCatchSnowflake(
+            x: x,
+            prevY: 394.0,
+            nextY: 406.0,
+            size: 4.5,
+            snowKind: step % 3,
+            color: const Color(0xFFFFFFFF),
+          );
+        }
+        controller.stepSimulation(0.1);
+      }
+
+      double displayPeak = 0.0;
+      for (double x = 50.0; x <= 230.0; x += 3.0) {
+        final h = controller.shelfDisplayHeightAt('winter_capsule', x);
+        if (h > displayPeak) displayPeak = h;
+      }
+      expect(displayPeak, greaterThan(1.8));
+
+      final massBeforeIdle = controller.totalAccumulatedMass;
+      expect(massBeforeIdle, greaterThan(0.0));
+
+      // Over 10s of calm winter air with zero new snowflakes, snow retains >90% of its mass.
+      for (int step = 0; step < 100; step++) {
+        controller.stepSimulation(0.1);
+      }
+      final massAfterIdle = controller.totalAccumulatedMass;
+      expect(massAfterIdle, greaterThan(massBeforeIdle * 0.90));
+
+      // Typing warmth actively melts snow down cleanly (0.26 dp/s at warmth=1.0).
+      for (int step = 0; step < 90; step++) {
+        controller.notifyWarmth('winter_capsule', amount: 1.0);
+        controller.stepSimulation(0.1);
+      }
+      expect(controller.totalAccumulatedMass, lessThan(massAfterIdle * 0.40));
+    });
   });
 
   group('10-language localization completeness for seasonal effects toggle', () {

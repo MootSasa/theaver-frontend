@@ -578,6 +578,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       child: ChatSnowShelf(
         shelfId: 'chat_input_pill',
         cornerRadius: _kInputFillBorderRadius,
+        zIndex: 1,
         shakeOnPointerDown: false,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(_kInputFillBorderRadius),
@@ -614,6 +615,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       child: ChatSnowShelf(
         shelfId: 'chat_input_pill',
         cornerRadius: _kInputFillBorderRadius,
+        zIndex: 1,
         shakeOnPointerDown: false,
         child: LiquidGlassLens(
           style: style,

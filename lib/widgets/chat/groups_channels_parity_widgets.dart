@@ -1262,6 +1262,7 @@ class _UnreadJumpFab extends StatelessWidget {
           ChatSnowShelf(
             shelfId: shelfId,
             cornerRadius: 23.0,
+            zIndex: 2,
             child: SizedBox(
               width: 46,
               height: 46,

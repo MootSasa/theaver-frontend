@@ -215,6 +215,7 @@ class _ClassicBottomBarState extends State<ClassicBottomBar> {
             child: ChatSnowShelf(
               shelfId: 'main_tab_pill',
               cornerRadius: 32.0,
+              zIndex: 1,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(32),
@@ -237,6 +238,7 @@ class _ClassicBottomBarState extends State<ClassicBottomBar> {
             ChatSnowShelf(
               shelfId: 'main_add_pill',
               cornerRadius: widget.barHeight / 2,
+              zIndex: 1,
               child: GestureDetector(
                 onTap: widget.onAddTap,
                 child: DecoratedBox(

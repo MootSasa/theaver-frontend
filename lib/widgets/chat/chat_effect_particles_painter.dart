@@ -275,6 +275,31 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
     return widget.config.count.clamp(1, cap);
   }
 
+  int _effectiveAmbientCount(Size size) {
+    if (widget.isBurst) {
+      return widget.config.count.clamp(1, 120);
+    }
+    if (widget.config.shape == 'snowflake' && size.width > 0) {
+      final widthScale = (size.width / 390.0).clamp(1.0, 2.4);
+      return (widget.config.count * widthScale).round().clamp(1, 160);
+    }
+    return widget.config.count.clamp(1, 90);
+  }
+
+  void _syncAmbientParticleCount(Size size) {
+    if (widget.isBurst || widget.config.shape != 'snowflake') return;
+    final target = _effectiveAmbientCount(size);
+    while (_particles.length < target) {
+      final idx = _particles.length;
+      _particles.add(
+        _makeAmbientParticle(size, randomInitialY: true, index: idx),
+      );
+    }
+    if (_particles.length > target) {
+      _particles.removeRange(target, _particles.length);
+    }
+  }
+
   void _seedInitial(Size size) {
     if (size.width <= 0 || size.height <= 0) return;
     _particles.clear();
@@ -282,7 +307,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
       _spawnedWaves = 0;
       _spawnBurstWave(size);
     } else {
-      final count = _clampedCount;
+      final count = _effectiveAmbientCount(size);
       for (int i = 0; i < count; i++) {
         _particles
             .add(_makeAmbientParticle(size, randomInitialY: true, index: i));
@@ -317,8 +342,9 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
         math.max(2.15, cfg.sizeMin * 0.92),
         zn,
       );
-      speed = _lerp(cfg.speedMin, cfg.speedMax, 0.10 + z * 0.62) *
+      final rawSpeed = _lerp(cfg.speedMin, cfg.speedMax, 0.10 + z * 0.62) *
           (0.90 + _rng.nextDouble() * 0.20);
+      speed = isBurst ? rawSpeed : math.max(26.0, rawSpeed * 1.18);
       op = _lerp(cfg.opacityMin, cfg.opacityMax, 0.22 + z * 0.65);
       rotSpeed = 0.0;
       strokeW = 1.0;
@@ -329,8 +355,9 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
       final cMax = math.max(cMin + 1.4, cfg.sizeMax);
       sz = _lerp(cMin, cMax, zn);
       strokeW = _lerp(1.02, 1.36, zn);
-      speed = _lerp(cfg.speedMin, cfg.speedMax, 0.32 + zn * 0.68) *
+      final rawSpeed = _lerp(cfg.speedMin, cfg.speedMax, 0.32 + zn * 0.68) *
           (0.88 + _rng.nextDouble() * 0.24);
+      speed = isBurst ? rawSpeed : math.max(38.0, rawSpeed * 1.18);
       op = _lerp(cfg.opacityMin, cfg.opacityMax, 0.44 + zn * 0.56);
       rotSpeed = cfg.rotationSpeed *
           (_rng.nextBool() ? 1.0 : -1.0) *
@@ -640,7 +667,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
           size: pt.size,
           snowKind: pt.snowKind,
           color: pt.color,
-          catchProbability: 0.30,
+          catchProbability: 0.36,
         )) {
           _particles[i] = _makeAmbientParticle(
             _lastSize,
@@ -737,6 +764,8 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
           _lastSize = size;
           if (wasZero || _particles.isEmpty) {
             _seedInitial(size);
+          } else {
+            _syncAmbientParticleCount(size);
           }
         }
 

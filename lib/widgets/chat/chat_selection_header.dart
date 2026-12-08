@@ -572,6 +572,7 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
                   child: ChatSnowShelf(
                     shelfId: 'main_top_left_pill',
                     cornerRadius: _barRadius,
+                    zIndex: 2,
                     enabled: showLeftControl,
                     shakeOnPointerDown: false,
                     child: const SizedBox.expand(),
@@ -589,6 +590,7 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
                   child: ChatSnowShelf(
                     shelfId: 'main_top_center_pill',
                     cornerRadius: _barRadius,
+                    zIndex: 2,
                     enabled: !centerMenuActive,
                     shakeOnPointerDown: false,
                     child: const SizedBox.expand(),
@@ -606,10 +608,40 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
                   child: ChatSnowShelf(
                     shelfId: 'main_top_right_pill',
                     cornerRadius: _barRadius,
+                    zIndex: 2,
                     enabled: showRightControl && !isRightMenuActive,
                     shakeOnPointerDown: false,
                     child: const SizedBox.expand(),
                   ),
+                ),
+              ),
+              Positioned(
+                top: 2,
+                left: 8,
+                right: 8,
+                child: ChatSnowMorphOccluder(
+                  occluderId: 'main_center_folder_menu_occ',
+                  isOpen: centerMenuActive,
+                  alignment: Alignment.topCenter,
+                  collapsedSize: Size(centerClosedWidth, _ctrlSize),
+                  expandedSize: Size(expandedCenterWidth, expandedCenterHeight),
+                  collapsedRadius: _barRadius,
+                  expandedRadius: _barRadius,
+                  zIndex: 10,
+                ),
+              ),
+              Positioned(
+                top: 2,
+                right: edgePadding,
+                child: ChatSnowMorphOccluder(
+                  occluderId: 'main_right_menu_occ',
+                  isOpen: isRightMenuActive,
+                  alignment: Alignment.topRight,
+                  collapsedSize: Size(rightClosedBoxWidth, _ctrlSize),
+                  expandedSize: Size(rightMenuWidth, rightMenuHeight),
+                  collapsedRadius: _barRadius,
+                  expandedRadius: _barRadius,
+                  zIndex: 10,
                 ),
               ),
             ],
@@ -2093,6 +2125,7 @@ class ChatMessageSelectionHeader extends StatelessWidget {
                   child: ChatSnowShelf(
                     shelfId: 'appbar_sel_left_pill',
                     cornerRadius: barHeight / 2,
+                    zIndex: 2,
                     child: SizedBox(
                       key: const ValueKey<String>(
                         'chat_message_selection_left_island',
@@ -2163,6 +2196,7 @@ class ChatMessageSelectionHeader extends StatelessWidget {
                   child: ChatSnowShelf(
                     shelfId: 'appbar_sel_right_pill',
                     cornerRadius: barHeight / 2,
+                    zIndex: 2,
                     child: SizedBox(
                       key: const ValueKey<String>(
                         'chat_message_selection_right_island',

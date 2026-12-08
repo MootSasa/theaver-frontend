@@ -5138,6 +5138,7 @@ class _MainScreenState extends State<MainScreen>
                             child: ChatSnowShelf(
                               shelfId: 'main_tab_pill',
                               cornerRadius: barHeight / 2,
+                              zIndex: 1,
                               enabled: !_isSelectMode && hideProgress < 0.05,
                               shakeOnPointerDown: false,
                               child: const SizedBox.expand(),
@@ -5154,12 +5155,33 @@ class _MainScreenState extends State<MainScreen>
                             child: ChatSnowShelf(
                               shelfId: 'main_add_pill',
                               cornerRadius: barHeight / 2,
+                              zIndex: 1,
                               enabled: !_isSelectMode &&
                                   !_isCreateMenuOpen &&
                                   actionOpacity > 0.2,
                               shakeOnPointerDown: false,
                               child: const SizedBox.expand(),
                             ),
+                          ),
+                        ),
+                        Positioned.directional(
+                          textDirection: textDirection,
+                          end: actionMargin,
+                          bottom: shelfBottom,
+                          width: CreateChatSelectorPanel.kPanelWidth,
+                          height: CreateChatSelectorPanel.kPanelHeight,
+                          child: ChatSnowMorphOccluder(
+                            occluderId: 'main_create_panel_occ',
+                            isOpen: _isCreateMenuOpen && !_isSelectMode,
+                            alignment: Alignment.bottomRight,
+                            collapsedSize: Size(actionSize, actionSize),
+                            expandedSize: const Size(
+                              CreateChatSelectorPanel.kPanelWidth,
+                              CreateChatSelectorPanel.kPanelHeight,
+                            ),
+                            collapsedRadius: barHeight / 2,
+                            expandedRadius: 26.0,
+                            zIndex: 10,
                           ),
                         ),
                         const ChatSnowShelfOverlay(),
@@ -5400,28 +5422,34 @@ class _MainScreenState extends State<MainScreen>
           top: false,
           child: Padding(
             padding: const EdgeInsets.only(right: 16.0, bottom: 12.0),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(currentRadius),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(
-                      alpha: (baseShadowAlpha * (0.6 + 0.5 * progress))
-                          .clamp(0.0, 1.0),
+            child: ChatSnowShelfOccluder(
+              occluderId: 'main_classic_create_occ',
+              cornerRadius: currentRadius,
+              zIndex: 10,
+              enabled: progress > 0.02,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(currentRadius),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: (baseShadowAlpha * (0.6 + 0.5 * progress))
+                            .clamp(0.0, 1.0),
+                      ),
+                      blurRadius: 12 + 12 * progress,
+                      offset: Offset(0, 4 + 4 * progress),
                     ),
-                    blurRadius: 12 + 12 * progress,
-                    offset: Offset(0, 4 + 4 * progress),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(currentRadius),
-                child: blurEnabled
-                    ? BackdropFilter.grouped(
-                        filter: BlurUtils.createMaterialHudBlur(sigma: 12.0),
-                        child: menuCard,
-                      )
-                    : menuCard,
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(currentRadius),
+                  child: blurEnabled
+                      ? BackdropFilter.grouped(
+                          filter: BlurUtils.createMaterialHudBlur(sigma: 12.0),
+                          child: menuCard,
+                        )
+                      : menuCard,
+                ),
               ),
             ),
           ),

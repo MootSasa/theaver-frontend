@@ -719,6 +719,7 @@ class _ScrollDownFabState extends State<ScrollDownFab>
                 child: ChatSnowShelf(
                   shelfId: 'chat_scroll_down_fab',
                   cornerRadius: 24.0,
+                  zIndex: 2,
                   enabled: widget.visible,
                   child: SizedBox(
                     width: 48,

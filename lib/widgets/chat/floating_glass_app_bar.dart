@@ -489,6 +489,7 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                 child: ChatSnowShelf(
                   shelfId: 'appbar_back_pill',
                   cornerRadius: _kAppBarBorderRadius,
+                  zIndex: 2,
                   child: pillStyle != null
                       ? LiquidGlassLens(
                           style: pillStyle,
@@ -517,6 +518,7 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                 child: ChatSnowShelf(
                   shelfId: 'appbar_center_pill',
                   cornerRadius: _kAppBarBorderRadius,
+                  zIndex: 2,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: _handleCenterPillTap,
@@ -684,10 +686,31 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                   child: ChatSnowShelf(
                     shelfId: 'appbar_right_pill',
                     cornerRadius: _kAppBarBorderRadius,
+                    zIndex: 2,
                     enabled: !_isMenuOpen,
                     shakeOnPointerDown: false,
                     child: const SizedBox.expand(),
                   ),
+                ),
+              ),
+              Positioned(
+                key: const ValueKey<String>('chat_appbar_right_menu_occluder'),
+                top: statusBarHeight + _kAppBarVerticalPadding,
+                right: _kAppBarHorizontalPadding,
+                width: adaptiveMenuWidth,
+                height: _computedMenuHeight,
+                child: ChatSnowMorphOccluder(
+                  occluderId: 'chat_appbar_right_menu_occ',
+                  isOpen: _isMenuOpen,
+                  alignment: Alignment.topRight,
+                  collapsedSize: Size(rightCollapsedWidth, _kAppBarHeight),
+                  expandedSize: Size(adaptiveMenuWidth, _computedMenuHeight),
+                  collapsedRadius: _kAppBarBorderRadius,
+                  expandedRadius: _kAppBarBorderRadius,
+                  zIndex: 10,
+                  duration: morphStyle != null
+                      ? const Duration(milliseconds: 340)
+                      : const Duration(milliseconds: 250),
                 ),
               ),
             ],

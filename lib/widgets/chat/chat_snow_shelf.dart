@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -18,6 +19,7 @@ class SnowShelfState {
     required Rect rect,
     required double cornerRadius,
     required this.active,
+    this.zIndex = 0,
   })  : _rect = rect,
         _cornerRadius = cornerRadius,
         _bins = _computeBinCount(rect.width),
@@ -31,6 +33,7 @@ class SnowShelfState {
   Rect _rect;
   double _cornerRadius;
   bool active;
+  int zIndex;
   int _bins;
   Float32List heights;
   Float32List displayHeights;
@@ -49,6 +52,8 @@ class SnowShelfState {
 
   Rect get rect => _rect;
   double get cornerRadius => _cornerRadius;
+  double get effectiveRadius =>
+      math.min(_cornerRadius, math.min(_rect.width * 0.5, _rect.height * 0.5));
   int get bins => _bins;
 
   static int _computeBinCount(double width) =>
@@ -170,6 +175,21 @@ class SnowShelfState {
   }
 }
 
+/// Foreground UI element geometry used to occlude background snow rims and landings.
+class SnowOccluderState {
+  final String id;
+  RRect rrect;
+  int zIndex;
+  bool active;
+
+  SnowOccluderState({
+    required this.id,
+    required this.rrect,
+    required this.zIndex,
+    this.active = true,
+  });
+}
+
 class _DislodgedFlake {
   bool alive = false;
   double x = 0.0;
@@ -197,6 +217,8 @@ class ChatSnowShelfController {
   Listenable get repaintListenable => _repaintNotifier;
 
   final Map<String, SnowShelfState> _shelves = <String, SnowShelfState>{};
+  final Map<String, SnowOccluderState> _occluders =
+      <String, SnowOccluderState>{};
   final List<SnowShelfState> _sortedShelves = <SnowShelfState>[];
   final List<_DislodgedFlake> _dislodgedPool = List<_DislodgedFlake>.generate(
     _dislodgedPoolSize,
@@ -250,6 +272,7 @@ class ChatSnowShelfController {
         sh.clear();
         sh.active = false;
       }
+      _occluders.clear();
       for (final df in _dislodgedPool) {
         df.alive = false;
       }
@@ -293,6 +316,7 @@ class ChatSnowShelfController {
     String shelfId, {
     required Rect rect,
     required double cornerRadius,
+    int zIndex = 0,
   }) {
     if (!activeListenable.value) return;
     var shelf = _shelves[shelfId];
@@ -303,6 +327,7 @@ class ChatSnowShelfController {
         rect: rect,
         cornerRadius: cornerRadius,
         active: true,
+        zIndex: zIndex,
       );
       _shelves[shelfId] = shelf;
       _orderDirty = true;
@@ -312,6 +337,8 @@ class ChatSnowShelfController {
 
     final prevRect = shelf._rect;
     final wasActive = shelf.active;
+    final bool zChanged = shelf.zIndex != zIndex;
+    shelf.zIndex = zIndex;
     shelf.active = true;
 
     if (!wasActive) {
@@ -327,7 +354,8 @@ class ChatSnowShelfController {
     final dw = (rect.width - prevRect.width).abs();
     final dx = (rect.left - prevRect.left).abs();
     final dh = (rect.height - prevRect.height).abs();
-    if (dy.abs() < 0.05 &&
+    if (!zChanged &&
+        dy.abs() < 0.05 &&
         dw < 0.05 &&
         dx < 0.05 &&
         dh < 0.05 &&
@@ -359,6 +387,66 @@ class ChatSnowShelfController {
       _orderDirty = true;
     }
     _notifyOrDeferRepaint();
+  }
+
+  /// Registers or updates a foreground morphing panel / popup occluder so lower-Z
+  /// snow rims beneath it are cleanly clipped out and blocked from catching snow.
+  void updateOccluder(
+    String occluderId, {
+    required RRect rrect,
+    int zIndex = 10,
+  }) {
+    if (!activeListenable.value) return;
+    final existing = _occluders[occluderId];
+    if (existing == null) {
+      _occluders[occluderId] = SnowOccluderState(
+        id: occluderId,
+        rrect: rrect,
+        zIndex: zIndex,
+        active: true,
+      );
+      _notifyOrDeferRepaint();
+      return;
+    }
+    final changed = !existing.active ||
+        existing.zIndex != zIndex ||
+        (existing.rrect.left - rrect.left).abs() > 0.25 ||
+        (existing.rrect.top - rrect.top).abs() > 0.25 ||
+        (existing.rrect.right - rrect.right).abs() > 0.25 ||
+        (existing.rrect.bottom - rrect.bottom).abs() > 0.25 ||
+        (existing.rrect.tlRadiusX - rrect.tlRadiusX).abs() > 0.25;
+    existing.rrect = rrect;
+    existing.zIndex = zIndex;
+    existing.active = true;
+    if (changed) {
+      _notifyOrDeferRepaint();
+    }
+  }
+
+  /// Deactivates a foreground occluder when its morphing panel closes or unmounts.
+  void deactivateOccluder(String occluderId) {
+    final existing = _occluders[occluderId];
+    if (existing == null || !existing.active) return;
+    existing.active = false;
+    _notifyOrDeferRepaint();
+  }
+
+  bool _isPointOccludedForShelf(SnowShelfState shelf, double x, double y) {
+    final pt = Offset(x, y);
+    for (final occ in _occluders.values) {
+      if (!occ.active || occ.zIndex < shelf.zIndex) continue;
+      if (occ.rrect.contains(pt)) return true;
+    }
+    for (int i = 0; i < _sortedShelves.length; i++) {
+      final other = _sortedShelves[i];
+      if (identical(other, shelf) || !other.active) continue;
+      if (other.zIndex <= shelf.zIndex) continue;
+      final r = other.effectiveRadius;
+      if (RRect.fromRectAndRadius(other.rect, Radius.circular(r)).contains(pt)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _shedFractionFromMotion(SnowShelfState shelf, {required double fraction}) {
@@ -449,7 +537,8 @@ class ChatSnowShelfController {
 
       final idx = shelf.binForX(x);
       final surfaceY = arch.archY - shelf.heights[idx];
-      if (prevY < surfaceY && nextY >= surfaceY) {
+      if (prevY <= surfaceY + 2.5 && nextY >= surfaceY - 1.5) {
+        if (_isPointOccludedForShelf(shelf, x, surfaceY)) continue;
         final localMaxH = maxHeight * arch.retention;
         final centerSat =
             (1.0 - shelf.heights[idx] / math.max(0.25, localMaxH)).clamp(0.0, 1.0);
@@ -475,21 +564,22 @@ class ChatSnowShelfController {
           }
         }
 
+        const weights = <double>[0.16, 0.46, 0.82, 1.00, 0.82, 0.46, 0.16];
         final scaleFactor = (maxHeight / 3.2).clamp(0.65, 2.0);
         final centerGain =
-            (0.42 + size * 0.055) * scaleFactor * arch.retention;
-        const weights = <double>[0.18, 0.58, 1.00, 0.58, 0.18];
-        for (int k = -2; k <= 2; k++) {
+            (0.58 + size * 0.068) * scaleFactor * arch.retention;
+        for (int k = -3; k <= 3; k++) {
           final bi = idx + k;
           if (bi < 0 || bi >= shelf.bins) continue;
           final binArch = shelf.archAt(shelf.binCenterX(bi));
-          if (binArch.retention <= 0.08) continue;
-          final binMaxH = maxHeight * binArch.retention;
+          if (binArch.retention <= 0.05) continue;
+          final localCap = maxHeight * binArch.retention;
           final cur = shelf.heights[bi];
-          final sat = (1.0 - cur / math.max(0.25, binMaxH)).clamp(0.0, 1.0);
-          shelf.heights[bi] =
-              (cur + centerGain * weights[k + 2] * (0.18 + 0.82 * sat))
-                  .clamp(0.0, binMaxH);
+          if (cur >= localCap) continue;
+          final saturation = (1.0 - (cur / math.max(0.4, localCap)) * 0.62)
+              .clamp(0.18, 1.0);
+          final delta = centerGain * weights[k + 3] * saturation;
+          shelf.heights[bi] = math.min(localCap, cur + delta);
         }
 
         final normX = ((x - r.left) / math.max(1.0, r.width)).clamp(0.02, 0.98);
@@ -598,7 +688,7 @@ class ChatSnowShelfController {
     _ensureSorted();
 
     _smoothAccSec += dt;
-    final bool doSmooth = _smoothAccSec >= 0.26;
+    final bool doSmooth = _smoothAccSec >= 0.45;
     if (doSmooth) _smoothAccSec = 0.0;
 
     final double growMix = 1.0 - math.exp(-dt * 3.4);
@@ -607,7 +697,7 @@ class ChatSnowShelfController {
     for (int s = 0; s < _sortedShelves.length; s++) {
       final shelf = _sortedShelves[s];
       shelf.morphCooldown = math.max(0.0, shelf.morphCooldown - dt);
-      final passiveMelt = 0.0075 * scaleFactor;
+      final passiveMelt = 0.0011 * scaleFactor;
       final warmthMelt = 0.26 * shelf.warmth;
       shelf.warmth = math.max(0.0, shelf.warmth - 0.38 * dt);
 
@@ -616,7 +706,7 @@ class ChatSnowShelfController {
         final cur = shelf.heights[i];
         if (cur > 0.0) {
           final extra =
-              0.006 * scaleFactor * (cur / math.max(0.5, maxHeight));
+              0.0010 * scaleFactor * (cur / math.max(0.5, maxHeight));
           final next = math.max(
             0.0,
             cur - (passiveMelt + warmthMelt + extra) * dt,
@@ -634,7 +724,7 @@ class ChatSnowShelfController {
           final bx = shelf.binCenterX(i);
           final arch = shelf.archAt(bx);
           final keep = arch.retention > 0.08 ? 1.0 : 0.0;
-          shelf.scratch[i] = (0.12 * l + 0.76 * c + 0.12 * r) * keep;
+          shelf.scratch[i] = (0.08 * l + 0.84 * c + 0.08 * r) * keep;
         }
         shelf.heights.setRange(0, shelf.bins, shelf.scratch);
       }
@@ -694,8 +784,14 @@ class ChatSnowShelfController {
     String shelfId, {
     required Rect rect,
     double cornerRadius = 24.0,
+    int zIndex = 0,
   }) {
-    updateShelfGeometry(shelfId, rect: rect, cornerRadius: cornerRadius);
+    updateShelfGeometry(
+      shelfId,
+      rect: rect,
+      cornerRadius: cornerRadius,
+      zIndex: zIndex,
+    );
   }
 
   @visibleForTesting
@@ -750,7 +846,7 @@ class ChatSnowShelfController {
     bool inRun = false;
     for (int i = 0; i < sh.bins; i++) {
       final hasSnow =
-          sh.displayHeights[i] > 0.08 && sh.archAt(sh.binCenterX(i)).retention > 0.06;
+          sh.displayHeights[i] > 0.045 && sh.archAt(sh.binCenterX(i)).retention > 0.06;
       if (hasSnow && !inRun) {
         islands++;
         inRun = true;
@@ -909,6 +1005,7 @@ class _ChatSnowShelfScopeState extends State<ChatSnowShelfScope> {
 class ChatSnowShelf extends StatefulWidget {
   final String shelfId;
   final double cornerRadius;
+  final int zIndex;
   final bool enabled;
   final bool shakeOnPointerDown;
   final EdgeInsets inset;
@@ -918,6 +1015,7 @@ class ChatSnowShelf extends StatefulWidget {
     super.key,
     required this.shelfId,
     this.cornerRadius = 22.0,
+    this.zIndex = 0,
     this.enabled = true,
     this.shakeOnPointerDown = true,
     this.inset = EdgeInsets.zero,
@@ -967,6 +1065,7 @@ class _ChatSnowShelfState extends State<ChatSnowShelf> {
       controller: ctrl,
       shelfId: widget.shelfId,
       cornerRadius: widget.cornerRadius,
+      zIndex: widget.zIndex,
       enabled: widget.enabled,
       inset: widget.inset,
       child: widget.child,
@@ -994,6 +1093,7 @@ class _ChatSnowShelfRenderWidget extends SingleChildRenderObjectWidget {
   final ChatSnowShelfController controller;
   final String shelfId;
   final double cornerRadius;
+  final int zIndex;
   final bool enabled;
   final EdgeInsets inset;
 
@@ -1001,6 +1101,7 @@ class _ChatSnowShelfRenderWidget extends SingleChildRenderObjectWidget {
     required this.controller,
     required this.shelfId,
     required this.cornerRadius,
+    required this.zIndex,
     required this.enabled,
     required this.inset,
     required super.child,
@@ -1011,6 +1112,7 @@ class _ChatSnowShelfRenderWidget extends SingleChildRenderObjectWidget {
         controller: controller,
         shelfId: shelfId,
         cornerRadius: cornerRadius,
+        zIndex: zIndex,
         enabled: enabled,
         inset: inset,
       );
@@ -1024,6 +1126,7 @@ class _ChatSnowShelfRenderWidget extends SingleChildRenderObjectWidget {
       ..controller = controller
       ..shelfId = shelfId
       ..cornerRadius = cornerRadius
+      ..zIndex = zIndex
       ..enabled = enabled
       ..inset = inset;
   }
@@ -1033,6 +1136,7 @@ class _RenderChatSnowShelf extends RenderProxyBox {
   ChatSnowShelfController _controller;
   String _shelfId;
   double _cornerRadius;
+  int _zIndex;
   bool _enabled;
   EdgeInsets _inset;
 
@@ -1040,11 +1144,13 @@ class _RenderChatSnowShelf extends RenderProxyBox {
     required ChatSnowShelfController controller,
     required String shelfId,
     required double cornerRadius,
+    required int zIndex,
     required bool enabled,
     required EdgeInsets inset,
   })  : _controller = controller,
         _shelfId = shelfId,
         _cornerRadius = cornerRadius,
+        _zIndex = zIndex,
         _enabled = enabled,
         _inset = inset;
 
@@ -1089,6 +1195,12 @@ class _RenderChatSnowShelf extends RenderProxyBox {
   set cornerRadius(double value) {
     if (_cornerRadius == value) return;
     _cornerRadius = value;
+    markNeedsPaint();
+  }
+
+  set zIndex(int value) {
+    if (_zIndex == value) return;
+    _zIndex = value;
     markNeedsPaint();
   }
 
@@ -1142,6 +1254,369 @@ class _RenderChatSnowShelf extends RenderProxyBox {
       _shelfId,
       rect: rect,
       cornerRadius: _cornerRadius,
+      zIndex: _zIndex,
+    );
+  }
+}
+
+/// Marks a foreground panel or popup region that occludes snow on lower-Z shelves.
+class ChatSnowShelfOccluder extends StatefulWidget {
+  final String occluderId;
+  final double cornerRadius;
+  final int zIndex;
+  final bool enabled;
+  final EdgeInsets inset;
+  final Widget child;
+
+  const ChatSnowShelfOccluder({
+    super.key,
+    required this.occluderId,
+    this.cornerRadius = 24.0,
+    this.zIndex = 10,
+    this.enabled = true,
+    this.inset = EdgeInsets.zero,
+    required this.child,
+  });
+
+  @override
+  State<ChatSnowShelfOccluder> createState() => _ChatSnowShelfOccluderState();
+}
+
+class _ChatSnowShelfOccluderState extends State<ChatSnowShelfOccluder> {
+  ChatSnowShelfController? _controller;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = ChatSnowShelfScope.maybeOf(context);
+    if (!identical(_controller, next)) {
+      _controller?.deactivateOccluder(widget.occluderId);
+      _controller = next;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatSnowShelfOccluder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.occluderId != widget.occluderId ||
+        (oldWidget.enabled && !widget.enabled)) {
+      _controller?.deactivateOccluder(oldWidget.occluderId);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.deactivateOccluder(widget.occluderId);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = _controller;
+    if (ctrl == null) return widget.child;
+
+    return _ChatSnowShelfOccluderRenderWidget(
+      controller: ctrl,
+      occluderId: widget.occluderId,
+      cornerRadius: widget.cornerRadius,
+      zIndex: widget.zIndex,
+      enabled: widget.enabled,
+      inset: widget.inset,
+      child: widget.child,
+    );
+  }
+}
+
+class _ChatSnowShelfOccluderRenderWidget extends SingleChildRenderObjectWidget {
+  final ChatSnowShelfController controller;
+  final String occluderId;
+  final double cornerRadius;
+  final int zIndex;
+  final bool enabled;
+  final EdgeInsets inset;
+
+  const _ChatSnowShelfOccluderRenderWidget({
+    required this.controller,
+    required this.occluderId,
+    required this.cornerRadius,
+    required this.zIndex,
+    required this.enabled,
+    required this.inset,
+    required super.child,
+  });
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderChatSnowShelfOccluder(
+        controller: controller,
+        occluderId: occluderId,
+        cornerRadius: cornerRadius,
+        zIndex: zIndex,
+        enabled: enabled,
+        inset: inset,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderChatSnowShelfOccluder renderObject,
+  ) {
+    renderObject
+      ..controller = controller
+      ..occluderId = occluderId
+      ..cornerRadius = cornerRadius
+      ..zIndex = zIndex
+      ..enabled = enabled
+      ..inset = inset;
+  }
+}
+
+class _RenderChatSnowShelfOccluder extends RenderProxyBox {
+  ChatSnowShelfController _controller;
+  String _occluderId;
+  double _cornerRadius;
+  int _zIndex;
+  bool _enabled;
+  EdgeInsets _inset;
+
+  _RenderChatSnowShelfOccluder({
+    required ChatSnowShelfController controller,
+    required String occluderId,
+    required double cornerRadius,
+    required int zIndex,
+    required bool enabled,
+    required EdgeInsets inset,
+  })  : _controller = controller,
+        _occluderId = occluderId,
+        _cornerRadius = cornerRadius,
+        _zIndex = zIndex,
+        _enabled = enabled,
+        _inset = inset;
+
+  set controller(ChatSnowShelfController value) {
+    if (identical(_controller, value)) return;
+    if (attached) {
+      _controller.activeListenable.removeListener(_handleActiveChanged);
+    }
+    _controller.deactivateOccluder(_occluderId);
+    _controller = value;
+    if (attached) {
+      _controller.activeListenable.addListener(_handleActiveChanged);
+    }
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _controller.activeListenable.addListener(_handleActiveChanged);
+  }
+
+  @override
+  void detach() {
+    _controller.activeListenable.removeListener(_handleActiveChanged);
+    _controller.deactivateOccluder(_occluderId);
+    super.detach();
+  }
+
+  void _handleActiveChanged() {
+    if (_enabled && _controller.activeListenable.value) {
+      markNeedsPaint();
+    }
+  }
+
+  set occluderId(String value) {
+    if (_occluderId == value) return;
+    _controller.deactivateOccluder(_occluderId);
+    _occluderId = value;
+    markNeedsPaint();
+  }
+
+  set cornerRadius(double value) {
+    if (_cornerRadius == value) return;
+    _cornerRadius = value;
+    markNeedsPaint();
+  }
+
+  set zIndex(int value) {
+    if (_zIndex == value) return;
+    _zIndex = value;
+    markNeedsPaint();
+  }
+
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    if (!value) {
+      _controller.deactivateOccluder(_occluderId);
+    } else {
+      markNeedsPaint();
+    }
+  }
+
+  set inset(EdgeInsets value) {
+    if (_inset == value) return;
+    _inset = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    if (!_enabled || !_controller.activeListenable.value) {
+      _controller.deactivateOccluder(_occluderId);
+      return;
+    }
+
+    final ancestor = _controller.scopeRenderBox;
+    if (ancestor == null || !ancestor.attached || !ancestor.hasSize || !hasSize) {
+      return;
+    }
+
+    final topLeft = localToGlobal(Offset.zero, ancestor: ancestor);
+    final bottomRight =
+        localToGlobal(size.bottomRight(Offset.zero), ancestor: ancestor);
+    final rawRect = Rect.fromPoints(topLeft, bottomRight);
+    final rect = _inset == EdgeInsets.zero
+        ? rawRect
+        : Rect.fromLTRB(
+            rawRect.left + _inset.left,
+            rawRect.top + _inset.top,
+            rawRect.right - _inset.right,
+            rawRect.bottom - _inset.bottom,
+          );
+    if (!rect.left.isFinite ||
+        !rect.top.isFinite ||
+        rect.width < 10.0 ||
+        rect.height < 10.0) {
+      _controller.deactivateOccluder(_occluderId);
+      return;
+    }
+
+    final effR =
+        math.min(_cornerRadius, math.min(rect.width * 0.5, rect.height * 0.5));
+    _controller.updateOccluder(
+      _occluderId,
+      rrect: RRect.fromRectAndRadius(rect, Radius.circular(effR)),
+      zIndex: _zIndex,
+    );
+  }
+}
+
+/// Animated occluder synced to `LiquidGlassMorph` open/close bounds so snow on
+/// overlapped background pills stays clipped throughout the morph transition.
+class ChatSnowMorphOccluder extends StatefulWidget {
+  final String occluderId;
+  final bool isOpen;
+  final AlignmentGeometry alignment;
+  final Size collapsedSize;
+  final Size expandedSize;
+  final double collapsedRadius;
+  final double expandedRadius;
+  final int zIndex;
+  final Duration duration;
+
+  const ChatSnowMorphOccluder({
+    super.key,
+    required this.occluderId,
+    required this.isOpen,
+    required this.alignment,
+    required this.collapsedSize,
+    required this.expandedSize,
+    this.collapsedRadius = 22.0,
+    this.expandedRadius = 24.0,
+    this.zIndex = 10,
+    this.duration = const Duration(milliseconds: 340),
+  });
+
+  @override
+  State<ChatSnowMorphOccluder> createState() => _ChatSnowMorphOccluderState();
+}
+
+class _ChatSnowMorphOccluderState extends State<ChatSnowMorphOccluder>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+  late Size _cachedExpandedSize;
+
+  @override
+  void initState() {
+    super.initState();
+    _cachedExpandedSize = widget.expandedSize;
+    _anim = AnimationController(
+      vsync: this,
+      duration: widget.duration,
+      value: widget.isOpen ? 1.0 : 0.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatSnowMorphOccluder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.duration != oldWidget.duration) {
+      _anim.duration = widget.duration;
+    }
+    if (widget.isOpen) {
+      _cachedExpandedSize = widget.expandedSize;
+    }
+    if (widget.isOpen != oldWidget.isOpen) {
+      final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      if (reduceMotion) {
+        _anim.value = widget.isOpen ? 1.0 : 0.0;
+      } else if (widget.isOpen) {
+        _anim.forward();
+      } else {
+        _anim.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: _anim,
+        builder: (context, _) {
+          if (_anim.value <= 0.01) {
+            return const SizedBox.shrink();
+          }
+          final t = widget.isOpen
+              ? Curves.easeOutCubic.transform(_anim.value)
+              : Curves.easeInOutCubic.transform(_anim.value);
+          final w = ui.lerpDouble(
+                widget.collapsedSize.width,
+                _cachedExpandedSize.width,
+                t,
+              ) ??
+              widget.collapsedSize.width;
+          final h = ui.lerpDouble(
+                widget.collapsedSize.height,
+                _cachedExpandedSize.height,
+                t,
+              ) ??
+              widget.collapsedSize.height;
+          final r = ui.lerpDouble(
+                widget.collapsedRadius,
+                widget.expandedRadius,
+                t,
+              ) ??
+              widget.expandedRadius;
+          return Align(
+            alignment: widget.alignment,
+            child: ChatSnowShelfOccluder(
+              occluderId: widget.occluderId,
+              cornerRadius: r,
+              zIndex: widget.zIndex,
+              child: SizedBox(width: w, height: h),
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -1219,6 +1694,7 @@ class _ChatSnowShelfPainter extends CustomPainter {
   // Hoisted Paths & Paints — zero heap allocations inside paint().
   final Path _rimPath = Path();
   final Path _crestPath = Path();
+  final Path _holeClipPath = Path()..fillType = PathFillType.evenOdd;
   final Float32List _ptsX = Float32List(132);
   final Float32List _topY = Float32List(132);
   final Float32List _botY = Float32List(132);
@@ -1267,6 +1743,43 @@ class _ChatSnowShelfPainter extends CustomPainter {
     required this.scene,
   }) : super(repaint: controller.repaintListenable);
 
+  int _applyOcclusionClips(Canvas canvas, Size size, SnowShelfState sh) {
+    int clipCount = 0;
+    final inflRect = sh.rect.inflate(8.0);
+    for (final occ in controller._occluders.values) {
+      if (!occ.active || occ.zIndex < sh.zIndex) continue;
+      if (!occ.rrect.outerRect.overlaps(inflRect)) continue;
+      if (clipCount == 0) canvas.save();
+      _holeClipPath
+        ..reset()
+        ..fillType = PathFillType.evenOdd
+        ..addRect(Offset.zero & size)
+        ..addRRect(occ.rrect);
+      canvas.clipPath(_holeClipPath);
+      clipCount++;
+    }
+    final shelves = controller._sortedShelves;
+    for (int i = 0; i < shelves.length; i++) {
+      final other = shelves[i];
+      if (identical(other, sh) || !other.active || other.zIndex <= sh.zIndex) {
+        continue;
+      }
+      if (!other.rect.overlaps(inflRect)) continue;
+      if (clipCount == 0) canvas.save();
+      _holeClipPath
+        ..reset()
+        ..fillType = PathFillType.evenOdd
+        ..addRect(Offset.zero & size)
+        ..addRRect(RRect.fromRectAndRadius(
+          other.rect,
+          Radius.circular(other.effectiveRadius),
+        ));
+      canvas.clipPath(_holeClipPath);
+      clipCount++;
+    }
+    return clipCount;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     controller._ensureSorted();
@@ -1279,11 +1792,13 @@ class _ChatSnowShelfPainter extends CustomPainter {
 
     for (int s = 0; s < shelves.length; s++) {
       final sh = shelves[s];
+      final bool clipped = _applyOcclusionClips(canvas, size, sh) > 0;
       final double binW = sh.rect.width / sh.bins;
       int i = 0;
       while (i < sh.bins) {
         final bx0 = sh.binCenterX(i);
-        if (sh.displayHeights[i] <= 0.08 || sh.archAt(bx0).retention <= 0.06) {
+        if (sh.displayHeights[i] <= 0.045 ||
+            sh.archAt(bx0).retention <= 0.06) {
           i++;
           continue;
         }
@@ -1292,12 +1807,12 @@ class _ChatSnowShelfPainter extends CustomPainter {
         while (i < sh.bins) {
           final bx = sh.binCenterX(i);
           final dh = sh.displayHeights[i];
-          if (dh <= 0.08 || sh.archAt(bx).retention <= 0.06) break;
+          if (dh <= 0.045 || sh.archAt(bx).retention <= 0.06) break;
           if (dh > runPeak) runPeak = dh;
           i++;
         }
         final int runEnd = i - 1;
-        if (runPeak <= 0.08) continue;
+        if (runPeak <= 0.045) continue;
 
         int n = 0;
         final double leftX = (sh.binCenterX(runStart) - binW * 0.65)
@@ -1348,15 +1863,15 @@ class _ChatSnowShelfPainter extends CustomPainter {
           }
           _rimPath.close();
 
-          final double t = ((runPeak - 0.08) / 0.72).clamp(0.0, 1.0);
+          final double t = ((runPeak - 0.045) / 0.38).clamp(0.0, 1.0);
           final double appear = t * t * (3.0 - 2.0 * t);
 
           _rimFillPaint.color =
-              rimColor.withValues(alpha: (isDark ? 0.58 : 0.46) * appear);
+              rimColor.withValues(alpha: (isDark ? 0.70 : 0.56) * appear);
           _crestStrokePaint
             ..color =
-                crestColor.withValues(alpha: (isDark ? 0.90 : 0.86) * appear)
-            ..strokeWidth = 0.55 + 0.65 * appear;
+                crestColor.withValues(alpha: (isDark ? 0.95 : 0.90) * appear)
+            ..strokeWidth = 0.65 + 0.65 * appear;
           canvas.drawPath(_rimPath, _rimFillPaint);
           canvas.drawPath(_crestPath, _crestStrokePaint);
         }
@@ -1375,7 +1890,7 @@ class _ChatSnowShelfPainter extends CustomPainter {
         final arch = sh.archAt(sx);
         if (arch.retention <= 0.08) continue;
         final dispH = sh.displayHeightAt(sx);
-        if (dispH <= 0.05) continue;
+        if (dispH <= 0.045) continue;
         final sy = arch.archY - dispH * 0.82;
         final r = sh._spSize[spIdx];
 
@@ -1393,6 +1908,9 @@ class _ChatSnowShelfPainter extends CustomPainter {
           canvas.drawPath(_unitCrystal, _sparkleCrystalPaint);
           canvas.restore();
         }
+      }
+      if (clipped) {
+        canvas.restore();
       }
     }
 

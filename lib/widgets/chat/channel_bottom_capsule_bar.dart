@@ -374,6 +374,7 @@ class _ChannelBottomCapsuleBarState extends State<ChannelBottomCapsuleBar> {
         ? ChatSnowShelf(
             shelfId: 'channel_main_capsule',
             cornerRadius: _kCapsuleRadius,
+            zIndex: 1,
             child: _buildCapsuleSurface(
               context: context,
               glassProvider: glassProvider,
@@ -428,6 +429,7 @@ class _ChannelBottomCapsuleBarState extends State<ChannelBottomCapsuleBar> {
                 child: ChatSnowShelf(
                   shelfId: 'channel_main_capsule',
                   cornerRadius: _kCapsuleRadius,
+                  zIndex: 1,
                   child: _buildCapsuleSurface(
                     context: context,
                     glassProvider: glassProvider,
@@ -485,6 +487,7 @@ class _ChannelBottomCapsuleBarState extends State<ChannelBottomCapsuleBar> {
                     child: ChatSnowShelf(
                       shelfId: 'channel_discussion_pill',
                       cornerRadius: _kCapsuleRadius,
+                      zIndex: 1,
                       child: SizedBox(
                         width: _kCapsuleHeight,
                         height: _kCapsuleHeight,
