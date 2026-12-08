@@ -12,7 +12,7 @@ import 'package:theaver/widgets/campaigns/campaign_story_screen.dart';
 
 void main() {
   group('CampaignModels & Forward Compatibility', () {
-    test('parses full render bundle and handles unknown future slide type cleanly', () {
+    test('parses full render bundle, new slide fields, and unknown future slide type cleanly', () {
       final raw = {
         'id': 7,
         'slug': 'year-in-review-2026',
@@ -30,9 +30,24 @@ void main() {
           {
             'id': 'hero',
             'type': 'hero',
-            'theme': 'paper',
+            'theme': 'auto',
+            'accent_color': '#C84B31',
+            'background_image_url': '/api/stickers/media/campaigns/test/bg1.webp',
+            'background_dim': 0.25,
             'title': '2026',
             'subtitle': 'Your year in Theaver',
+          },
+          {
+            'id': 'top_peer_quiz',
+            'type': 'quiz_reveal',
+            'theme': 'auto',
+            'title': 'Who survived you the most?',
+            'quiz_correct_msg': 'Spot on — you know your victim.',
+            'quiz_wrong_msg': 'Plot twist — it was actually Masha.',
+            'quiz_options': [
+              {'id': '1', 'label': 'Dev Squad', 'is_correct': false, 'stat_label': '420'},
+              {'id': '2', 'label': 'Masha', 'is_correct': true, 'stat_label': '1 500'},
+            ],
           },
           {
             'id': 'future_block',
@@ -46,14 +61,78 @@ void main() {
 
       final bundle = CampaignRenderBundle.fromJson(raw);
       expect(bundle.slug, 'year-in-review-2026');
-      expect(bundle.slides.length, 2);
-      expect(bundle.slides[1].type, 'unknown_future_slide_v99');
+      expect(bundle.slides.length, 3);
+      expect(bundle.slides[0].accentColorHex, '#C84B31');
+      expect(bundle.slides[0].backgroundImageUrl, '/api/stickers/media/campaigns/test/bg1.webp');
+      expect(bundle.slides[0].backgroundDim, closeTo(0.25, 0.001));
+      expect(bundle.slides[1].quizCorrectMsg, 'Spot on — you know your victim.');
+      expect(bundle.slides[1].quizWrongMsg, 'Plot twist — it was actually Masha.');
+      expect(bundle.slides[2].type, 'unknown_future_slide_v99');
       expect(bundle.hasSlideAudio, isTrue);
+    });
+
+    test('parses banner action_type and action_target', () {
+      final banner = CampaignBannerConfig.fromJson({
+        'title': 'Maintenance notice',
+        'subtitle': 'Server restarts at 04:00 UTC',
+        'action_type': 'banner_only',
+        'action_target': '',
+        'dismissible': true,
+      });
+      expect(banner.actionType, 'banner_only');
+      expect(banner.dismissible, isTrue);
+    });
+  });
+
+  group('CampaignEditorialPalette WCAG contrast guarantees', () {
+    testWidgets('maintains WCAG AA text & non-text contrast on light and dark themes with extreme server tints', (tester) async {
+      late CampaignEditorialPalette lightPal;
+      late CampaignEditorialPalette darkPal;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.light(),
+          home: Builder(
+            builder: (context) {
+              lightPal = CampaignEditorialPalette.fromContext(
+                context,
+                serverAccentHex: '#FFFFEE',
+              );
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Builder(
+            builder: (context) {
+              darkPal = CampaignEditorialPalette.fromContext(
+                context,
+                serverAccentHex: '#111111',
+              );
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+
+      for (final p in [lightPal, darkPal]) {
+        expect(CampaignEditorialPalette.contrastRatio(p.textPrimary, p.background), greaterThanOrEqualTo(4.5));
+        expect(CampaignEditorialPalette.contrastRatio(p.textPrimary, p.surface), greaterThanOrEqualTo(4.5));
+        expect(CampaignEditorialPalette.contrastRatio(p.textSecondary, p.surface), greaterThanOrEqualTo(4.5));
+        expect(CampaignEditorialPalette.contrastRatio(p.textMuted, p.surface), greaterThanOrEqualTo(4.5));
+        expect(CampaignEditorialPalette.contrastRatio(p.accent, p.surface), greaterThanOrEqualTo(4.5));
+        expect(CampaignEditorialPalette.contrastRatio(p.onAccent, p.accent), greaterThanOrEqualTo(4.5));
+        expect(CampaignEditorialPalette.contrastRatio(p.chartInactiveBar, p.surface), greaterThanOrEqualTo(3.0));
+      }
     });
   });
 
   group('DeepLinkService campaign routing', () {
-    test('parses custom scheme and https campaign links', () {
+    test('parses theaver custom scheme and official host links, rejects unrelated domains', () {
       final a = DeepLinkService.parseUri(
         Uri.parse('theaver://campaign/year-in-review-2026'),
       );
@@ -67,6 +146,19 @@ void main() {
       expect(b, isNotNull);
       expect(b!.type, DeepLinkType.campaign);
       expect(b.identifier, 'spring-event');
+
+      final c = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/campaigns/autumn-drop'),
+      );
+      expect(c, isNotNull);
+      expect(c!.type, DeepLinkType.campaign);
+      expect(c.identifier, 'autumn-drop');
+
+      // Must NOT hijack third-party marketing URLs containing /campaigns/
+      final foreign = DeepLinkService.parseUri(
+        Uri.parse('https://example.com/campaigns/black-friday'),
+      );
+      expect(foreign, isNull);
     });
   });
 
@@ -117,49 +209,120 @@ void main() {
       expect(dismissed, isTrue);
     });
 
-    testWidgets('Quiz slide reveals answer and Archetype slide toggles privacy', (tester) async {
-      bool revealed = false;
-      bool hidePeer = false;
+    testWidgets('CampaignChatBanner banner_only disables body tap but keeps dismiss working', (tester) async {
+      bool opened = false;
+      bool dismissed = false;
 
+      const summary = CampaignSummary(
+        id: 2,
+        slug: 'maintenance-notice',
+        status: 'active',
+        campaignKind: 'banner_only',
+        showBanner: true,
+        banner: CampaignBannerConfig(
+          title: 'Quick update',
+          subtitle: 'No tap target here',
+          actionType: 'banner_only',
+          dismissible: true,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CampaignChatBanner(
+              campaign: summary,
+              onOpen: () => opened = true,
+              onDismiss: () => dismissed = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Quick update'));
+      await tester.pump();
+      expect(opened, isFalse);
+
+      await tester.tap(find.bySemanticsLabel('Закрыть'));
+      await tester.pump();
+      expect(dismissed, isTrue);
+    });
+
+    testWidgets('Quiz slide distinguishes correct vs wrong reveal messages', (tester) async {
       const quizSlide = CampaignSlide(
         id: 'quiz',
         type: 'quiz_reveal',
-        theme: 'paper',
+        theme: 'auto',
         title: 'Who took up most of your year',
         quizOptions: [
           CampaignQuizOption(id: '1', label: 'Dev Squad', isCorrect: false, statLabel: '420 msgs'),
           CampaignQuizOption(id: '2', label: 'Masha', isCorrect: true, statLabel: '1 500 msgs'),
         ],
-        quizRevealMsg: 'Spot on: Masha — 1 500 messages',
+        quizCorrectMsg: 'Spot on: Masha — 1 500 messages',
+        quizWrongMsg: 'Nope! Actually Masha — 1 500 messages',
       );
 
+      // 1) Tap wrong option -> quizWrongMsg
+      bool revealedWrong = false;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: Padding(
               padding: const EdgeInsets.all(20),
               child: CampaignSlideBody(
+                key: const ValueKey('wrong_run'),
                 slide: quizSlide,
-                palette: CampaignEditorialPalette.paper,
+                palette: CampaignEditorialPalette.resolve('paper'),
                 reduceMotion: true,
                 onAction: (_) {},
-                onQuizRevealed: () => revealed = true,
+                onQuizRevealed: () => revealedWrong = true,
               ),
             ),
           ),
         ),
       );
 
-      expect(find.text('Masha'), findsOneWidget);
+      await tester.tap(find.text('Dev Squad'));
+      await tester.pumpAndSettle();
+      expect(revealedWrong, isTrue);
+      expect(find.text('Nope! Actually Masha — 1 500 messages'), findsOneWidget);
+      expect(find.text('Spot on: Masha — 1 500 messages'), findsNothing);
+
+      // 2) Tap right option -> quizCorrectMsg
+      bool revealedCorrect = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(20),
+              child: CampaignSlideBody(
+                key: const ValueKey('correct_run'),
+                slide: quizSlide,
+                palette: CampaignEditorialPalette.resolve('paper'),
+                reduceMotion: true,
+                onAction: (_) {},
+                onQuizRevealed: () => revealedCorrect = true,
+              ),
+            ),
+          ),
+        ),
+      );
+
       await tester.tap(find.text('Masha'));
       await tester.pumpAndSettle();
-      expect(revealed, isTrue);
+      expect(revealedCorrect, isTrue);
       expect(find.text('Spot on: Masha — 1 500 messages'), findsOneWidget);
+    });
+
+    testWidgets('Archetype slide toggles privacy and renders cleanly over background image mode', (tester) async {
+      bool hidePeer = false;
 
       const summarySlide = CampaignSlide(
         id: 'summary',
         type: 'archetype_summary',
-        theme: 'ink',
+        theme: 'auto',
+        backgroundImageUrl: '/api/stickers/media/campaigns/test/bg8.webp',
         kicker: 'Year archetype',
         title: 'Pocket Podcaster',
         shareData: CampaignShareData(
@@ -172,7 +335,7 @@ void main() {
           stats: [
             CampaignReceiptRow(label: 'Messages', value: '4 210'),
           ],
-          footerTag: 'theaver.app · 2026 almanac',
+          footerTag: 'theaver.app · 2026',
         ),
       );
 
@@ -185,7 +348,7 @@ void main() {
                   padding: const EdgeInsets.all(20),
                   child: CampaignSlideBody(
                     slide: summarySlide,
-                    palette: CampaignEditorialPalette.ink,
+                    palette: CampaignEditorialPalette.resolve('ink'),
                     reduceMotion: true,
                     hideTopPeer: hidePeer,
                     onHideTopPeerChanged: (v) => setState(() => hidePeer = v),
@@ -205,7 +368,7 @@ void main() {
       expect(find.text('Masha'), findsNothing);
     });
 
-    testWidgets('CampaignStoryScreen renders unknown slide fallback and navigates pages on wide viewport', (tester) async {
+    testWidgets('CampaignStoryScreen navigates on wide viewport and does not auto-close on final slide right tap', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -218,14 +381,14 @@ void main() {
           CampaignSlide(
             id: 's1',
             type: 'hero',
-            theme: 'paper',
+            theme: 'auto',
             title: '2026',
             subtitle: 'Your year in Theaver',
           ),
           CampaignSlide(
             id: 's2',
             type: 'future_unreleased_type',
-            theme: 'slate',
+            theme: 'auto',
             title: 'Fallback Works',
             subtitle: 'Zero crash on older app',
           ),
@@ -233,21 +396,41 @@ void main() {
       );
 
       await tester.pumpWidget(
-        const MaterialApp(
-          home: CampaignStoryScreen(bundle: bundle),
+        MaterialApp(
+          home: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const CampaignStoryScreen(bundle: bundle),
+                ),
+              ),
+              child: const Text('Launch'),
+            ),
+          ),
         ),
       );
+      await tester.tap(find.text('Launch'));
       await tester.pumpAndSettle();
 
       expect(find.text('01 / 02'), findsOneWidget);
       expect(find.text('2026'), findsOneWidget);
 
-      // Tap right desktop nav arrow
-      await tester.tap(find.byType(InkWell).last);
+      // Tap next slide button on desktop
+      await tester.tap(find.bySemanticsLabel('Следующий слайд'));
       await tester.pumpAndSettle();
 
       expect(find.text('02 / 02'), findsOneWidget);
       expect(find.text('Fallback Works'), findsOneWidget);
+
+      // Tapping right edge of the story card on final slide must NOT pop the screen
+      await tester.tapAt(const Offset(760, 450));
+      await tester.pumpAndSettle();
+      expect(find.text('02 / 02'), findsOneWidget);
+
+      // Close button pops cleanly
+      await tester.tap(find.bySemanticsLabel('Закрыть'));
+      await tester.pumpAndSettle();
+      expect(find.text('Launch'), findsOneWidget);
     });
   });
 
@@ -260,6 +443,15 @@ void main() {
         'campaigns_hide_top_peer',
         'campaigns_share_to_chat',
         'campaigns_reward_claimed_toast',
+        'campaigns_audio_mute',
+        'campaigns_audio_unmute',
+        'campaigns_prev_slide',
+        'campaigns_next_slide',
+        'campaigns_slide_progress',
+        'campaigns_quiz_correct_badge',
+        'campaigns_loading',
+        'campaigns_uploading_share',
+        'campaigns_got_it',
         'badgeRecap2026Name',
         'decoAlmanac2026',
         'rewardEquipLabel',

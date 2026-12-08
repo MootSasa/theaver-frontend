@@ -18,6 +18,7 @@ import 'browser_site_settings_service.dart';
 import 'browser_vault_auth_gate.dart';
 import 'browser_vault_service.dart';
 import 'cache_service.dart';
+import 'campaign_provider.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'deep_link_service.dart';
@@ -420,6 +421,7 @@ class AuthService {
         WebSocketService().disconnect();
       } catch (_) {}
       PresenceStore.instance.clear();
+      unawaited(CampaignProvider.activeInstance?.switchUser(null));
 
       // Grab token & current account info before wiping
       final token = await getToken();

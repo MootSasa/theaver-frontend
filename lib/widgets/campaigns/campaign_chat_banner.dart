@@ -7,11 +7,11 @@ import '../../models/campaign_models.dart';
 import '../design_system/theav_design_system.dart';
 import 'campaign_editorial_tokens.dart';
 
-/// Quiet, tactile editorial banner embedded at the top of the chat list.
+/// Quiet, native-themed banner embedded at the top of the chat list.
 ///
-/// Designed without AI tropes: flat themed surface, 1px hairline border,
-/// subtle 3px accent strip on the leading edge, single line icon (`iconoir`),
-/// and accessible 44x44 dismiss target.
+/// Adapts directly to the user's active [TheavPalette] & [TheavSurfaceStyle],
+/// separates primary action & dismiss button as clean sibling semantics nodes,
+/// and enforces >= 48x48 touch targets.
 class CampaignChatBanner extends StatefulWidget {
   final CampaignSummary campaign;
   final VoidCallback onOpen;
@@ -81,13 +81,86 @@ class _CampaignChatBannerState extends State<CampaignChatBanner> {
     }
 
     final surfaceStyle = TheavSurfaceStyle.of(context);
-    final palette = surfaceStyle.palette;
-    final accent = CampaignEditorialPalette.parseAccentHex(
-      banner.accentColorHex,
-      palette.primary,
+    final dyn = CampaignEditorialPalette.fromContext(
+      context,
+      serverAccentHex: banner.accentColorHex,
     );
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final int maxLines = textScale > 1.25 ? 2 : 1;
     final closeLabel = context.trOr('common_close', 'Закрыть');
+
+    final String actionType = banner.actionType.trim().toLowerCase();
+    final bool hasExplicitAction =
+        actionType.isNotEmpty && actionType != 'banner_only' && actionType != 'none';
+    final bool isInteractive = widget.campaign.campaignKind != 'banner_only'
+        ? actionType != 'banner_only' && actionType != 'none'
+        : hasExplicitAction;
+
+    final Widget mainBody = Padding(
+      padding: EdgeInsets.fromLTRB(12, 10, banner.dismissible ? 4 : 12, 10),
+      child: Row(
+        children: [
+          ExcludeSemantics(
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: dyn.accent.withValues(alpha: surfaceStyle.isDark ? 0.18 : 0.11),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              alignment: Alignment.center,
+              child: _buildLeadingIcon(banner.iconName, dyn.accent),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  banner.title,
+                  maxLines: maxLines,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: dyn.textPrimary,
+                        height: 1.22,
+                      ),
+                ),
+                if (banner.subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    banner.subtitle,
+                    maxLines: maxLines,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w400,
+                          color: dyn.textMuted,
+                          height: 1.25,
+                        ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (isInteractive) ...[
+            const SizedBox(width: 6),
+            ExcludeSemantics(
+              child: iconoir.NavArrowRight(
+                width: 16,
+                height: 16,
+                color: dyn.textMuted,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
@@ -98,114 +171,65 @@ class _CampaignChatBannerState extends State<CampaignChatBanner> {
         child: Material(
           color: surfaceStyle.cardSurface,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: surfaceStyle.hairlineBorder, width: 1),
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: surfaceStyle.hairlineBorder, width: 0.8),
           ),
           clipBehavior: Clip.antiAlias,
-          child: Semantics(
-            button: true,
-            label: '${banner.title}. ${banner.subtitle}',
-            child: InkWell(
-              onTap: () {
-                HapticFeedback.selectionClick();
-                widget.onOpen();
-              },
-              onHighlightChanged: (v) {
-                if (_isPressed != v) setState(() => _isPressed = v);
-              },
-              child: IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(width: 3, color: accent),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: surfaceStyle.isDark ? 0.16 : 0.10),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              alignment: Alignment.center,
-                              child: _buildLeadingIcon(banner.iconName, accent),
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(width: 3, color: dyn.accent),
+                Expanded(
+                  child: isInteractive
+                      ? MergeSemantics(
+                          child: Semantics(
+                            button: true,
+                            child: InkWell(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                widget.onOpen();
+                              },
+                              onHighlightChanged: (v) {
+                                if (_isPressed != v) setState(() => _isPressed = v);
+                              },
+                              child: mainBody,
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    banner.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                          fontSize: 14.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: palette.onSurface,
-                                          height: 1.2,
-                                        ),
-                                  ),
-                                  if (banner.subtitle.isNotEmpty) ...[
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      banner.subtitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w400,
-                                            color: palette.subtext,
-                                            height: 1.25,
-                                          ),
-                                    ),
-                                  ],
-                                ],
+                          ),
+                        )
+                      : MergeSemantics(child: mainBody),
+                ),
+                if (banner.dismissible)
+                  Semantics(
+                    container: true,
+                    button: true,
+                    label: closeLabel,
+                    child: Tooltip(
+                      message: closeLabel,
+                      excludeFromSemantics: true,
+                      child: SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: InkResponse(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            widget.onDismiss();
+                          },
+                          radius: 22,
+                          child: Center(
+                            child: ExcludeSemantics(
+                              child: iconoir.Xmark(
+                                width: 16,
+                                height: 16,
+                                color: dyn.textMuted,
                               ),
                             ),
-                            const SizedBox(width: 4),
-                            iconoir.NavArrowRight(
-                              width: 16,
-                              height: 16,
-                              color: palette.subtext,
-                            ),
-                            if (banner.dismissible)
-                              Semantics(
-                                button: true,
-                                label: closeLabel,
-                                child: SizedBox(
-                                  width: 44,
-                                  height: 44,
-                                  child: InkResponse(
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      widget.onDismiss();
-                                    },
-                                    radius: 20,
-                                    child: Center(
-                                      child: iconoir.Xmark(
-                                        width: 16,
-                                        height: 16,
-                                        color: palette.subtext,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              )
-                            else
-                              const SizedBox(width: 8),
-                          ],
+                          ),
                         ),
                       ),
                     ),
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
           ),
         ),

@@ -19,82 +19,94 @@ import '../../utils/image_utils.dart';
 import '../chat/forward_chat_picker_sheet.dart';
 import '../design_system/theav_design_system.dart';
 import 'campaign_editorial_tokens.dart';
+import 'campaign_slide_views.dart';
 
-/// Print-inspired collectible poster card rendered both on the final recap slide
-/// and exported cleanly to PNG via [RepaintBoundary] for chat or social sharing.
+/// Collectible summary poster card rendered in the user's active theme both on
+/// slide 08 and exported cleanly to PNG via [RepaintBoundary] for chat/OS sharing.
 class CampaignSharePosterCard extends StatelessWidget {
   final CampaignShareData data;
   final bool hideTopPeer;
-  final CampaignEditorialPalette palette;
+  final CampaignEditorialPalette? palette;
 
   const CampaignSharePosterCard({
     super.key,
     required this.data,
     required this.hideTopPeer,
-    this.palette = CampaignEditorialPalette.paper,
+    this.palette,
   });
 
   @override
   Widget build(BuildContext context) {
+    final p = palette ?? CampaignEditorialPalette.fromContext(context);
     final avatarProvider = avatarImageProvider(data.avatarUrl);
     final initial = data.displayName.trim().isNotEmpty
         ? data.displayName.trim()[0].toUpperCase()
         : '?';
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final int statMaxLines = textScale > 1.25 ? 2 : 1;
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: palette.background,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: palette.hairline, width: 1),
+        color: p.background,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: p.hairline, width: 1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Top folio line
+          // Top folio line with active app icon emblem
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'THEAVER · ${data.year}',
-                style: palette.folioStyle(context),
+              const CampaignAppIconEmblem(size: 24),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'THEAVER · ${data.year}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: p.folioStyle(context),
+                ),
               ),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: palette.accent, width: 1),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: p.accent, width: 1),
                 ),
                 child: Text(
                   '${data.year}',
-                  style: palette.folioStyle(context).copyWith(
-                        color: palette.accent,
-                        fontWeight: FontWeight.w600,
+                  style: p.folioStyle(context).copyWith(
+                        color: p.accent,
+                        fontWeight: FontWeight.w700,
                       ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
-          Container(height: 1, color: palette.hairline),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          Container(height: 1, color: p.hairline),
+          const SizedBox(height: 14),
 
           // Identity row
           Row(
             children: [
               CircleAvatar(
                 radius: 22,
-                backgroundColor: palette.surface,
+                backgroundColor: p.surface,
                 backgroundImage: avatarProvider,
                 child: avatarProvider == null
-                    ? Text(
-                        initial,
-                        style: palette.tabularValueStyle(
-                          context,
-                          size: 16,
-                          color: palette.textPrimary,
+                    ? ExcludeSemantics(
+                        child: Text(
+                          initial,
+                          style: p.tabularValueStyle(
+                            context,
+                            size: 16,
+                            color: p.textPrimary,
+                          ),
                         ),
                       )
                     : null,
@@ -106,19 +118,19 @@ class CampaignSharePosterCard extends StatelessWidget {
                   children: [
                     Text(
                       data.displayName,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: palette.tabularValueStyle(context, size: 15.5),
+                      style: p.tabularValueStyle(context, size: 15.5),
                     ),
                     if (data.username.isNotEmpty)
                       Text(
                         '@${data.username}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: palette.bodyStyle(
+                        style: p.bodyStyle(
                           context,
                           size: 12.5,
-                          color: palette.textMuted,
+                          color: p.textMuted,
                         ),
                       ),
                   ],
@@ -126,56 +138,62 @@ class CampaignSharePosterCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
 
           // Archetype headline
-          Text(
-            data.archetypeTitle,
-            style: palette.titleStyle(context, size: 24),
+          Semantics(
+            header: true,
+            child: Text(
+              data.archetypeTitle,
+              style: p.titleStyle(context, size: 22),
+            ),
           ),
           const SizedBox(height: 6),
           Text(
             data.archetypeDesc,
-            style: palette.bodyStyle(context, size: 13.5),
+            style: p.bodyStyle(context, size: 13.5),
           ),
-          const SizedBox(height: 18),
-          Container(height: 1, color: palette.hairline),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
+          Container(height: 1, color: p.hairline),
+          const SizedBox(height: 12),
 
           // Key stats row (tabular figures)
           if (data.stats.isNotEmpty)
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (int i = 0; i < data.stats.length; i++) ...[
                   if (i > 0)
                     Container(
                       width: 1,
                       height: 32,
-                      margin: const EdgeInsets.symmetric(horizontal: 12),
-                      color: palette.hairline,
+                      margin: const EdgeInsets.symmetric(horizontal: 10),
+                      color: p.hairline,
                     ),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          data.stats[i].value,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: palette.tabularValueStyle(context, size: 17),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          data.stats[i].label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: palette.bodyStyle(
-                            context,
-                            size: 11.5,
-                            color: palette.textMuted,
+                    child: MergeSemantics(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            data.stats[i].value,
+                            maxLines: statMaxLines,
+                            overflow: TextOverflow.ellipsis,
+                            style: p.tabularValueStyle(context, size: 16),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 2),
+                          Text(
+                            data.stats[i].label,
+                            maxLines: statMaxLines,
+                            overflow: TextOverflow.ellipsis,
+                            style: p.bodyStyle(
+                              context,
+                              size: 11.5,
+                              color: p.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -183,38 +201,45 @@ class CampaignSharePosterCard extends StatelessWidget {
             ),
 
           if (!hideTopPeer && data.topPeerName.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            Container(height: 1, color: palette.hairline),
             const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  data.topPeerLabel,
-                  style: palette.bodyStyle(
-                    context,
-                    size: 12.5,
-                    color: palette.textMuted,
+            Container(height: 1, color: p.hairline),
+            const SizedBox(height: 10),
+            MergeSemantics(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(
+                    child: Text(
+                      data.topPeerLabel,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: p.bodyStyle(
+                        context,
+                        size: 12.5,
+                        color: p.textMuted,
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Flexible(
-                  child: Text(
-                    data.topPeerName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: palette.tabularValueStyle(context, size: 13.5),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Text(
+                      data.topPeerName,
+                      textAlign: TextAlign.end,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: p.tabularValueStyle(context, size: 13.5),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
 
           if (data.footerTag.isNotEmpty) ...[
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             Text(
               data.footerTag,
-              style: palette.folioStyle(context),
+              style: p.folioStyle(context),
             ),
           ],
         ],
@@ -306,10 +331,14 @@ class CampaignShareExporter {
         messageCount: 1,
       );
       if (targetChat == null || !context.mounted) return false;
+      GlassToastService().show(
+        context,
+        l10n.trOr('campaigns_uploading_share', 'Отправляем карточку...'),
+      );
       final ok = await _uploadAndSendToChat(
         targetChatId: targetChat.chatId,
         pngBytes: pngBytes,
-        fileName: 'theaver_almanac_${data.year}.png',
+        fileName: 'theaver_recap_${data.year}.png',
         caption: '${data.archetypeTitle} — ${data.footerTag}',
       );
       if (context.mounted) {
@@ -324,12 +353,11 @@ class CampaignShareExporter {
       return ok;
     }
 
-    // External OS share (works on mobile, desktop, and web via XFile.fromData)
     try {
       final xFile = XFile.fromData(
         pngBytes,
         mimeType: 'image/png',
-        name: 'theaver_almanac_${data.year}.png',
+        name: 'theaver_recap_${data.year}.png',
       );
       await SharePlus.instance.share(
         ShareParams(
@@ -416,48 +444,60 @@ class _ShareOptionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final surface = TheavSurfaceStyle.of(context);
     final palette = surface.palette;
-    return Material(
-      color: surface.cardSurface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: surface.hairlineBorder, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: [
-              SizedBox(width: 24, height: 24, child: Center(child: icon)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        child: Material(
+          color: surface.cardSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: surface.hairlineBorder, width: 0.8),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 56),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
                   children: [
-                    Text(
-                      title,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: palette.onSurface,
-                          ),
+                    ExcludeSemantics(
+                      child: SizedBox(width: 24, height: 24, child: Center(child: icon)),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: palette.subtext,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: palette.onSurface,
+                                ),
                           ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  color: palette.subtext,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ExcludeSemantics(
+                      child: iconoir.NavArrowRight(
+                        width: 16,
+                        height: 16,
+                        color: palette.subtext,
+                      ),
                     ),
                   ],
                 ),
               ),
-              iconoir.NavArrowRight(
-                width: 16,
-                height: 16,
-                color: palette.subtext,
-              ),
-            ],
+            ),
           ),
         ),
       ),

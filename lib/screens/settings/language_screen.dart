@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:provider/provider.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../services/campaign_provider.dart';
+import '../../services/peer_customization_cache.dart';
 import '../../utils/haptic_utils.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import '../../widgets/settings/settings_floating_header.dart';
@@ -76,6 +80,19 @@ class LanguageScreen extends StatelessWidget {
                     onTap: () {
                       HapticUtils.selection();
                       localeProvider.resetToSystemLocale();
+                      final nextCode = LocaleProvider.resolveSystemLanguageCode();
+                      unawaited(
+                        CampaignProvider.activeInstance?.refreshActive(
+                          force: true,
+                          localeOverride: nextCode,
+                        ),
+                      );
+                      unawaited(
+                        PeerCustomizationCache.instance.refreshCatalogs(
+                          force: true,
+                          localeOverride: nextCode,
+                        ),
+                      );
                     },
                   ),
                 ],
@@ -97,6 +114,18 @@ class LanguageScreen extends StatelessWidget {
                       onTap: () {
                         HapticUtils.selection();
                         localeProvider.setLocaleByCode(entry.key);
+                        unawaited(
+                          CampaignProvider.activeInstance?.refreshActive(
+                            force: true,
+                            localeOverride: entry.key,
+                          ),
+                        );
+                        unawaited(
+                          PeerCustomizationCache.instance.refreshCatalogs(
+                            force: true,
+                            localeOverride: entry.key,
+                          ),
+                        );
                       },
                     ),
                 ],

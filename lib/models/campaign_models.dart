@@ -198,6 +198,9 @@ class CampaignSlide {
   final String id;
   final String type;
   final String theme;
+  final String accentColorHex;
+  final String backgroundImageUrl;
+  final double backgroundDim;
   final String folioLabel;
   final String kicker;
   final String title;
@@ -213,9 +216,10 @@ class CampaignSlide {
   final String mediaKind;
   final String emoji;
   final String sfxUrl;
-  final int durationMs;
   final List<CampaignQuizOption> quizOptions;
   final String quizRevealMsg;
+  final String quizCorrectMsg;
+  final String quizWrongMsg;
   final List<int> hourlyCounts;
   final int peakHour;
   final List<double> voiceBars;
@@ -230,7 +234,10 @@ class CampaignSlide {
   const CampaignSlide({
     required this.id,
     required this.type,
-    this.theme = 'paper',
+    this.theme = 'auto',
+    this.accentColorHex = '',
+    this.backgroundImageUrl = '',
+    this.backgroundDim = 0.0,
     this.folioLabel = '',
     this.kicker = '',
     this.title = '',
@@ -246,9 +253,10 @@ class CampaignSlide {
     this.mediaKind = '',
     this.emoji = '',
     this.sfxUrl = '',
-    this.durationMs = 0,
     this.quizOptions = const [],
     this.quizRevealMsg = '',
+    this.quizCorrectMsg = '',
+    this.quizWrongMsg = '',
     this.hourlyCounts = const [],
     this.peakHour = 0,
     this.voiceBars = const [],
@@ -270,7 +278,12 @@ class CampaignSlide {
     return CampaignSlide(
       id: (json['id'] ?? '').toString(),
       type: (json['type'] ?? 'hero').toString(),
-      theme: (json['theme'] ?? 'paper').toString(),
+      theme: (json['theme'] ?? 'auto').toString(),
+      accentColorHex: (json['accent_color'] ?? '').toString(),
+      backgroundImageUrl: (json['background_image_url'] ?? '').toString(),
+      backgroundDim: (json['background_dim'] is num)
+          ? (json['background_dim'] as num).toDouble().clamp(0.0, 0.85)
+          : 0.0,
       folioLabel: (json['folio_label'] ?? '').toString(),
       kicker: (json['kicker'] ?? '').toString(),
       title: (json['title'] ?? '').toString(),
@@ -286,9 +299,10 @@ class CampaignSlide {
       mediaKind: (json['media_kind'] ?? '').toString(),
       emoji: (json['emoji'] ?? '').toString(),
       sfxUrl: (json['sfx_url'] ?? '').toString(),
-      durationMs: (json['duration_ms'] is num) ? (json['duration_ms'] as num).toInt() : 0,
       quizOptions: parseList(json['quiz_options'], CampaignQuizOption.fromJson),
       quizRevealMsg: (json['quiz_reveal_msg'] ?? '').toString(),
+      quizCorrectMsg: (json['quiz_correct_msg'] ?? '').toString(),
+      quizWrongMsg: (json['quiz_wrong_msg'] ?? '').toString(),
       hourlyCounts: json['hourly_counts'] is List
           ? (json['hourly_counts'] as List).map((e) => (e is num) ? e.toInt() : 0).toList()
           : const [],
@@ -317,15 +331,19 @@ class CampaignBannerConfig {
   final String theme;
   final String accentColorHex;
   final String iconName;
+  final String actionType;
+  final String actionTarget;
   final bool dismissible;
 
   const CampaignBannerConfig({
     required this.title,
     this.subtitle = '',
     this.ctaLabel = '',
-    this.theme = 'paper',
-    this.accentColorHex = '#C84B31',
+    this.theme = 'auto',
+    this.accentColorHex = '',
     this.iconName = 'book',
+    this.actionType = '',
+    this.actionTarget = '',
     this.dismissible = true,
   });
 
@@ -334,9 +352,11 @@ class CampaignBannerConfig {
       title: (json['title'] ?? '').toString(),
       subtitle: (json['subtitle'] ?? '').toString(),
       ctaLabel: (json['cta_label'] ?? '').toString(),
-      theme: (json['theme'] ?? 'paper').toString(),
-      accentColorHex: (json['accent_color'] ?? '#C84B31').toString(),
+      theme: (json['theme'] ?? 'auto').toString(),
+      accentColorHex: (json['accent_color'] ?? '').toString(),
       iconName: (json['icon_name'] ?? 'book').toString(),
+      actionType: (json['action_type'] ?? '').toString(),
+      actionTarget: (json['action_target'] ?? '').toString(),
       dismissible: json['dismissible'] != false,
     );
   }
@@ -348,6 +368,8 @@ class CampaignBannerConfig {
         'theme': theme,
         'accent_color': accentColorHex,
         'icon_name': iconName,
+        if (actionType.isNotEmpty) 'action_type': actionType,
+        if (actionTarget.isNotEmpty) 'action_target': actionTarget,
         'dismissible': dismissible,
       };
 }

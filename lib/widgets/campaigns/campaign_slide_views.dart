@@ -7,21 +7,25 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:lottie/lottie.dart';
 
+import '../../config/app_config.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/campaign_models.dart';
+import '../../services/app_icon_service.dart';
 import '../../services/campaign_service.dart';
 import '../../utils/image_utils.dart';
+import '../chat/sticker_item_widget.dart';
+import '../settings/os_standard_app_icons.dart' show SquircleBorder;
 import 'campaign_editorial_tokens.dart';
 import 'campaign_share_card.dart';
 
-/// Dispatcher rendering any server-driven [CampaignSlide] with strict editorial craft.
-///
-/// Unknown future slide types gracefully degrade to [_FallbackSlideView] so old
-/// app versions never crash when the server introduces new slide layouts.
+/// Dispatcher rendering any server-driven [CampaignSlide] using the user's
+/// dynamic theme, optional compact matte card over 9:16 slide artwork, full
+/// vertical scroll safety at 200% font scale, and strict WCAG AA compliance.
 class CampaignSlideBody extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
   final bool reduceMotion;
+  final bool hasBackgroundImage;
   final bool hideTopPeer;
   final ValueChanged<bool>? onHideTopPeerChanged;
   final GlobalKey? shareBoundaryKey;
@@ -36,6 +40,7 @@ class CampaignSlideBody extends StatelessWidget {
     required this.palette,
     required this.reduceMotion,
     required this.onAction,
+    this.hasBackgroundImage = false,
     this.hideTopPeer = false,
     this.onHideTopPeerChanged,
     this.shareBoundaryKey,
@@ -46,37 +51,46 @@ class CampaignSlideBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    switch (slide.type) {
-      case 'hero':
-        return _HeroSlideView(slide: slide, palette: palette, onAction: onAction);
-      case 'stat_counter':
-        return _StatCounterSlideView(
+    final Widget inner = switch (slide.type) {
+      'hero' => _HeroSlideView(
           slide: slide,
           palette: palette,
           reduceMotion: reduceMotion,
-        );
-      case 'quiz_reveal':
-        return _QuizRevealSlideView(
+          onAction: onAction,
+        ),
+      'stat_counter' => _StatCounterSlideView(
+          slide: slide,
+          palette: palette,
+          reduceMotion: reduceMotion,
+        ),
+      'quiz_reveal' => _QuizRevealSlideView(
           slide: slide,
           palette: palette,
           onRevealed: onQuizRevealed,
-        );
-      case 'voice_artifact':
-        return _VoiceArtifactSlideView(slide: slide, palette: palette);
-      case 'hourly_chart':
-        return _HourlyChartSlideView(
+        ),
+      'voice_artifact' => _VoiceArtifactSlideView(
+          slide: slide,
+          palette: palette,
+        ),
+      'hourly_chart' => _HourlyChartSlideView(
           slide: slide,
           palette: palette,
           reduceMotion: reduceMotion,
-        );
-      case 'top_list':
-        return _TopListSlideView(slide: slide, palette: palette);
-      case 'media_showcase':
-        return _MediaShowcaseSlideView(slide: slide, palette: palette);
-      case 'receipt_list':
-        return _ReceiptListSlideView(slide: slide, palette: palette);
-      case 'archetype_summary':
-        return _ArchetypeSummarySlideView(
+        ),
+      'top_list' => _TopListSlideView(
+          slide: slide,
+          palette: palette,
+        ),
+      'media_showcase' => _MediaShowcaseSlideView(
+          slide: slide,
+          palette: palette,
+          reduceMotion: reduceMotion,
+        ),
+      'receipt_list' => _ReceiptListSlideView(
+          slide: slide,
+          palette: palette,
+        ),
+      'archetype_summary' => _ArchetypeSummarySlideView(
           slide: slide,
           palette: palette,
           hideTopPeer: hideTopPeer,
@@ -85,26 +99,129 @@ class CampaignSlideBody extends StatelessWidget {
           reward: reward,
           isClaimingReward: isClaimingReward,
           onAction: onAction,
-        );
-      default:
-        return _FallbackSlideView(
+        ),
+      _ => _FallbackSlideView(
           slide: slide,
           palette: palette,
+          reduceMotion: reduceMotion,
           onAction: onAction,
+        ),
+    };
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double minH = constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : 0.0;
+
+        if (hasBackgroundImage) {
+          // Leave upper 24–30% breathing room for the 9:16 artwork above the compact matte card
+          final double topShowcaseSpace = slide.type == 'archetype_summary'
+              ? math.max(12.0, minH * 0.06)
+              : math.max(24.0, minH * 0.24);
+          return SingleChildScrollView(
+            physics: const BouncingScrollPhysics(),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: minH),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(height: topShowcaseSpace),
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: palette.cardOverImageSurface,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: palette.hairline, width: 1),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: palette.isDark ? 0.34 : 0.10,
+                          ),
+                          blurRadius: 24,
+                          offset: const Offset(0, 8),
+                        ),
+                      ],
+                    ),
+                    child: inner,
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        // Standard dynamic-theme layout without background artwork (always scrollable for 200% font scale)
+        return SingleChildScrollView(
+          physics: const BouncingScrollPhysics(),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: minH),
+            child: Column(
+              mainAxisAlignment: slide.type == 'archetype_summary'
+                  ? MainAxisAlignment.start
+                  : MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SizedBox(height: 8),
+                inner,
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
         );
-    }
+      },
+    );
   }
 }
 
-/// 1. Cover / Hero Slide — oversized quiet editorial typography + user avatar.
+/// Compact squircle emblem rendering the user's active Theaver app icon (`AppIconService`).
+class CampaignAppIconEmblem extends StatelessWidget {
+  final double size;
+
+  const CampaignAppIconEmblem({super.key, this.size = 36});
+
+  @override
+  Widget build(BuildContext context) {
+    final iconService = AppIconService.of(context, listen: false);
+    final variant = iconService.activeVariant;
+    return ExcludeSemantics(
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: ClipPath(
+          clipper: const ShapeBorderClipper(shape: SquircleBorder()),
+          child: Image.asset(
+            variant.assetPath,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.high,
+            errorBuilder: (_, __, ___) => Container(
+              color: const Color(0xFF002A49),
+              alignment: Alignment.center,
+              child: iconoir.OpenBook(
+                width: size * 0.52,
+                height: size * 0.52,
+                color: const Color(0xFFFFB37F),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 1. Cover / Hero Slide — user's app icon + display year/title + identity row.
 class _HeroSlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
+  final bool reduceMotion;
   final void Function(CampaignAction action) onAction;
 
   const _HeroSlideView({
     required this.slide,
     required this.palette,
+    required this.reduceMotion,
     required this.onAction,
   });
 
@@ -115,30 +232,43 @@ class _HeroSlideView extends StatelessWidget {
     final initial = slide.metricUnit.trim().isNotEmpty
         ? slide.metricUnit.trim()[0].toUpperCase()
         : '?';
+    final bool isShortDisplay = slide.title.length <= 6;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 2),
-        if (slide.kicker.isNotEmpty) ...[
-          Text(slide.kicker, style: palette.kickerStyle(context)),
-          const SizedBox(height: 12),
-        ],
-        if (slide.title.isNotEmpty)
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              slide.title,
-              style: palette.displayNumberStyle(
-                context,
-                size: slide.title.length <= 6 ? 88 : 42,
+        Row(
+          children: [
+            const CampaignAppIconEmblem(size: 40),
+            const SizedBox(width: 12),
+            if (slide.kicker.isNotEmpty)
+              Expanded(
+                child: Text(slide.kicker, style: palette.kickerStyle(context)),
               ),
-            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        if (slide.title.isNotEmpty)
+          Semantics(
+            header: true,
+            child: isShortDisplay
+                ? FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      slide.title,
+                      style: palette.displayNumberStyle(context, size: 78),
+                    ),
+                  )
+                : Text(
+                    slide.title,
+                    style: palette.titleStyle(context, size: 30),
+                  ),
           ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
         Container(height: 1, color: palette.hairline),
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
         if (slide.metricUnit.isNotEmpty) ...[
           Row(
             children: [
@@ -147,12 +277,14 @@ class _HeroSlideView extends StatelessWidget {
                 backgroundColor: palette.surface,
                 backgroundImage: avatarProvider,
                 child: avatarProvider == null
-                    ? Text(
-                        initial,
-                        style: palette.tabularValueStyle(
-                          context,
-                          size: 15,
-                          color: palette.textPrimary,
+                    ? ExcludeSemantics(
+                        child: Text(
+                          initial,
+                          style: palette.tabularValueStyle(
+                            context,
+                            size: 15,
+                            color: palette.textPrimary,
+                          ),
                         ),
                       )
                     : null,
@@ -161,49 +293,51 @@ class _HeroSlideView extends StatelessWidget {
               Expanded(
                 child: Text(
                   slide.metricUnit,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: palette.tabularValueStyle(context, size: 16),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
         ],
         if (slide.subtitle.isNotEmpty) ...[
-          Text(slide.subtitle, style: palette.titleStyle(context, size: 24)),
-          const SizedBox(height: 10),
+          Text(slide.subtitle, style: palette.titleStyle(context, size: 22)),
+          const SizedBox(height: 8),
         ],
         if (slide.footnote.isNotEmpty)
           Text(slide.footnote, style: palette.bodyStyle(context, size: 14.5)),
         if (slide.mediaUrl.isNotEmpty) ...[
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
           _CampaignMediaBox(
             url: slide.mediaUrl,
             kind: slide.mediaKind,
-            maxHeight: 160,
+            maxHeight: 150,
+            reduceMotion: reduceMotion,
           ),
         ],
-        const Spacer(flex: 3),
         if (slide.actions.isNotEmpty) ...[
+          const SizedBox(height: 18),
           _ActionButtonsBar(
             actions: slide.actions,
             palette: palette,
             onAction: onAction,
           ),
-          const SizedBox(height: 12),
         ],
-        if (slide.receiptFooter.isNotEmpty)
+        if (slide.receiptFooter.isNotEmpty) ...[
+          const SizedBox(height: 16),
           Text(
             slide.receiptFooter,
             style: palette.folioStyle(context),
           ),
+        ],
       ],
     );
   }
 }
 
-/// 2. Stat Counter Slide — one quiet numerical count-up + hairline breakdown.
+/// 2. Stat Counter Slide — count-up figure + reply speed / DM balance breakdown.
 class _StatCounterSlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
@@ -233,60 +367,72 @@ class _StatCounterSlideView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final target = slide.metricValue.round();
+    final finalLabel = '${_formatSpaced(target)}${slide.metricSuffix}';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 2),
         if (slide.kicker.isNotEmpty) ...[
           Text(slide.kicker, style: palette.kickerStyle(context)),
           const SizedBox(height: 8),
         ],
         if (slide.title.isNotEmpty) ...[
-          Text(slide.title, style: palette.titleStyle(context, size: 22)),
-          const SizedBox(height: 24),
-        ],
-        TweenAnimationBuilder<double>(
-          tween: Tween<double>(
-            begin: reduceMotion ? target.toDouble() : 0.0,
-            end: target.toDouble(),
+          Semantics(
+            header: true,
+            child: Text(slide.title, style: palette.titleStyle(context, size: 22)),
           ),
-          duration: reduceMotion
-              ? Duration.zero
-              : CampaignEditorialPalette.kCounterDuration,
-          curve: CampaignEditorialPalette.kCurve,
-          builder: (context, value, _) {
-            return FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                '${_formatSpaced(value.round())}${slide.metricSuffix}',
-                style: palette.displayNumberStyle(context, size: 68),
-              ),
-            );
-          },
+          const SizedBox(height: 18),
+        ],
+        Semantics(
+          label: slide.metricUnit.isNotEmpty ? '$finalLabel ${slide.metricUnit}' : finalLabel,
+          excludeSemantics: true,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(
+              begin: reduceMotion ? target.toDouble() : 0.0,
+              end: target.toDouble(),
+            ),
+            duration: reduceMotion
+                ? Duration.zero
+                : CampaignEditorialPalette.kCounterDuration,
+            curve: CampaignEditorialPalette.kCurve,
+            builder: (context, value, _) {
+              return FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${_formatSpaced(value.round())}${slide.metricSuffix}',
+                  style: palette.displayNumberStyle(context, size: 64),
+                ),
+              );
+            },
+          ),
         ),
         if (slide.metricUnit.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text(
-            slide.metricUnit,
-            style: palette.bodyStyle(context, size: 16, color: palette.textMuted),
+          const SizedBox(height: 4),
+          ExcludeSemantics(
+            child: Text(
+              slide.metricUnit,
+              style: palette.bodyStyle(context, size: 15, color: palette.textMuted),
+            ),
           ),
         ],
         if (slide.subMetrics.isNotEmpty) ...[
-          const SizedBox(height: 28),
+          const SizedBox(height: 20),
           Container(height: 1, color: palette.hairline),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           _SubMetricsColumn(rows: slide.subMetrics, palette: palette),
         ],
-        const Spacer(flex: 3),
-        if (slide.footnote.isNotEmpty)
+        if (slide.footnote.isNotEmpty) ...[
+          const SizedBox(height: 18),
           Text(slide.footnote, style: palette.bodyStyle(context, size: 14.5)),
+        ],
       ],
     );
   }
 }
 
-/// 3. Interactive Quiz Reveal — 3 real chats from the user's year, quiet tactile reveal.
+/// 3. Interactive Quiz Reveal — distinct copy for correct vs wrong pick, strict WCAG contrast.
 class _QuizRevealSlideView extends StatefulWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
@@ -304,41 +450,60 @@ class _QuizRevealSlideView extends StatefulWidget {
 
 class _QuizRevealSlideViewState extends State<_QuizRevealSlideView> {
   String? _selectedId;
+  bool _pickedCorrect = false;
 
   @override
   void didUpdateWidget(covariant _QuizRevealSlideView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.slide.id != widget.slide.id) {
       _selectedId = null;
+      _pickedCorrect = false;
     }
   }
 
   void _selectOption(CampaignQuizOption option) {
     if (_selectedId != null) return;
     HapticFeedback.selectionClick();
-    setState(() => _selectedId = option.id);
+    setState(() {
+      _selectedId = option.id;
+      _pickedCorrect = option.isCorrect;
+    });
     widget.onRevealed?.call();
+  }
+
+  String _resolvedRevealMessage() {
+    if (_pickedCorrect && widget.slide.quizCorrectMsg.isNotEmpty) {
+      return widget.slide.quizCorrectMsg;
+    }
+    if (!_pickedCorrect && widget.slide.quizWrongMsg.isNotEmpty) {
+      return widget.slide.quizWrongMsg;
+    }
+    return widget.slide.quizRevealMsg;
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = widget.palette;
     final revealed = _selectedId != null;
+    final revealText = _resolvedRevealMessage();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 1),
         if (widget.slide.kicker.isNotEmpty) ...[
           Text(widget.slide.kicker, style: palette.kickerStyle(context)),
           const SizedBox(height: 8),
         ],
-        Text(widget.slide.title, style: palette.titleStyle(context, size: 26)),
+        Semantics(
+          header: true,
+          child: Text(widget.slide.title, style: palette.titleStyle(context, size: 24)),
+        ),
         if (widget.slide.subtitle.isNotEmpty) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(widget.slide.subtitle, style: palette.bodyStyle(context, size: 14.5)),
         ],
-        const SizedBox(height: 24),
+        const SizedBox(height: 18),
         for (int i = 0; i < widget.slide.quizOptions.length; i++) ...[
           if (i > 0) const SizedBox(height: 10),
           _QuizOptionCard(
@@ -349,30 +514,30 @@ class _QuizRevealSlideViewState extends State<_QuizRevealSlideView> {
             onTap: () => _selectOption(widget.slide.quizOptions[i]),
           ),
         ],
-        const SizedBox(height: 20),
-        AnimatedOpacity(
-          opacity: revealed ? 1.0 : 0.0,
-          duration: CampaignEditorialPalette.kSlideFade,
-          curve: CampaignEditorialPalette.kCurve,
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: palette.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: palette.hairline, width: 1),
-            ),
-            child: Text(
-              widget.slide.quizRevealMsg,
-              style: palette.bodyStyle(
-                context,
-                size: 14,
-                color: palette.textPrimary,
+        if (revealed && revealText.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Semantics(
+            container: true,
+            liveRegion: true,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: palette.background,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: palette.hairline, width: 1),
+              ),
+              child: Text(
+                revealText,
+                style: palette.bodyStyle(
+                  context,
+                  size: 14,
+                  color: palette.textPrimary,
+                ),
               ),
             ),
           ),
-        ),
-        const Spacer(flex: 2),
+        ],
       ],
     );
   }
@@ -401,71 +566,90 @@ class _QuizOptionCard extends StatelessWidget {
         option.label.trim().isNotEmpty ? option.label.trim()[0].toUpperCase() : '?';
 
     final bool highlightWinner = revealed && option.isCorrect;
-    final bool dimOther = revealed && !option.isCorrect && !isSelected;
-
     final Color borderColor = highlightWinner
         ? palette.accent
         : (isSelected ? palette.textSecondary : palette.hairline);
+    final Color cardBg = highlightWinner
+        ? Color.alphaBlend(
+            palette.accent.withValues(alpha: palette.isDark ? 0.16 : 0.09),
+            palette.background,
+          )
+        : palette.background;
+    final correctLabel = context.trOr('campaigns_quiz_correct_badge', 'Верный ответ');
 
-    return AnimatedOpacity(
-      opacity: dimOther ? 0.45 : 1.0,
-      duration: CampaignEditorialPalette.kSlideFade,
-      curve: CampaignEditorialPalette.kCurve,
-      child: Material(
-        color: highlightWinner
-            ? palette.accent.withValues(alpha: palette.isDark ? 0.16 : 0.10)
-            : palette.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: borderColor, width: highlightWinner ? 1.5 : 1),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: revealed ? null : onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                CircleAvatar(
-                  radius: 18,
-                  backgroundColor: palette.background,
-                  backgroundImage: avatarProvider,
-                  child: avatarProvider == null
-                      ? Text(
-                          initial,
-                          style: palette.tabularValueStyle(
-                            context,
-                            size: 14,
-                            color: palette.textPrimary,
-                          ),
-                        )
-                      : null,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    option.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: palette.tabularValueStyle(context, size: 15),
-                  ),
-                ),
-                if (revealed && option.statLabel.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    option.statLabel,
-                    style: palette.folioStyle(context).copyWith(
-                          color: highlightWinner
-                              ? palette.accent
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        selected: isSelected,
+        enabled: !revealed,
+        hint: highlightWinner ? correctLabel : null,
+        child: Material(
+          color: cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: borderColor, width: highlightWinner ? 1.8 : 1),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: revealed ? null : onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 52),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 18,
+                      backgroundColor: palette.surface,
+                      backgroundImage: avatarProvider,
+                      child: avatarProvider == null
+                          ? ExcludeSemantics(
+                              child: Text(
+                                initial,
+                                style: palette.tabularValueStyle(
+                                  context,
+                                  size: 14,
+                                  color: palette.textPrimary,
+                                ),
+                              ),
+                            )
+                          : null,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        option.label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: palette.tabularValueStyle(
+                          context,
+                          size: 15,
+                          color: highlightWinner || !revealed
+                              ? palette.textPrimary
                               : palette.textSecondary,
                         ),
-                  ),
-                ],
-                if (highlightWinner) ...[
-                  const SizedBox(width: 8),
-                  iconoir.Check(width: 16, height: 16, color: palette.accent),
-                ],
-              ],
+                      ),
+                    ),
+                    if (revealed && option.statLabel.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        option.statLabel,
+                        style: palette.folioStyle(context).copyWith(
+                              color: highlightWinner
+                                  ? palette.accent
+                                  : palette.textSecondary,
+                            ),
+                      ),
+                    ],
+                    if (highlightWinner) ...[
+                      const SizedBox(width: 6),
+                      ExcludeSemantics(
+                        child: iconoir.Check(width: 16, height: 16, color: palette.accent),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -474,7 +658,7 @@ class _QuizOptionCard extends StatelessWidget {
   }
 }
 
-/// 4. Voice & Round Video Artifact — miniature authentic Theaver voice message bubble.
+/// 4. Voice & Round Video Artifact — miniature authentic voice bubble (or 0-voice roast).
 class _VoiceArtifactSlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
@@ -492,38 +676,41 @@ class _VoiceArtifactSlideView extends StatelessWidget {
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 2),
         if (slide.kicker.isNotEmpty) ...[
           Text(slide.kicker, style: palette.kickerStyle(context)),
           const SizedBox(height: 8),
         ],
-        Text(slide.title, style: palette.titleStyle(context, size: 24)),
-        const SizedBox(height: 24),
-
-        // Real-world product artifact: clean tactile voice-note card
+        Semantics(
+          header: true,
+          child: Text(slide.title, style: palette.titleStyle(context, size: 24)),
+        ),
+        const SizedBox(height: 20),
         Container(
           width: double.infinity,
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: palette.surface,
-            borderRadius: BorderRadius.circular(16),
+            color: palette.background,
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(color: palette.hairline, width: 1),
           ),
           child: Row(
             children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: palette.accent,
-                  shape: BoxShape.circle,
-                ),
-                alignment: Alignment.center,
-                child: iconoir.Microphone(
-                  width: 18,
-                  height: 18,
-                  color: palette.onAccent,
+              ExcludeSemantics(
+                child: Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: iconoir.Microphone(
+                    width: 18,
+                    height: 18,
+                    color: palette.onAccent,
+                  ),
                 ),
               ),
               const SizedBox(width: 14),
@@ -531,29 +718,31 @@ class _VoiceArtifactSlideView extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    SizedBox(
-                      height: 30,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          for (int i = 0; i < bars.length; i++)
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 1.2),
-                                child: FractionallySizedBox(
-                                  heightFactor: bars[i].clamp(0.18, 1.0),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: i < (bars.length * 0.62)
-                                          ? palette.accent
-                                          : palette.textMuted.withValues(alpha: 0.45),
-                                      borderRadius: BorderRadius.circular(2),
+                    ExcludeSemantics(
+                      child: SizedBox(
+                        height: 30,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            for (int i = 0; i < bars.length; i++)
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 1.2),
+                                  child: FractionallySizedBox(
+                                    heightFactor: bars[i].clamp(0.18, 1.0),
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: i < (bars.length * 0.62)
+                                            ? palette.accent
+                                            : palette.chartInactiveBar,
+                                        borderRadius: BorderRadius.circular(2),
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -571,20 +760,20 @@ class _VoiceArtifactSlideView extends StatelessWidget {
             ],
           ),
         ),
-
         if (slide.subMetrics.isNotEmpty) ...[
-          const SizedBox(height: 24),
+          const SizedBox(height: 18),
           _SubMetricsColumn(rows: slide.subMetrics, palette: palette),
         ],
-        const Spacer(flex: 3),
-        if (slide.footnote.isNotEmpty)
+        if (slide.footnote.isNotEmpty) ...[
+          const SizedBox(height: 18),
           Text(slide.footnote, style: palette.bodyStyle(context, size: 14.5)),
+        ],
       ],
     );
   }
 }
 
-/// 5. 24-Hour Architectural Histogram — muted neutral bars, single peak bar in accent.
+/// 5. 24-Hour Activity Histogram — WCAG 1.4.11 compliant bars + accessible summary.
 class _HourlyChartSlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
@@ -602,16 +791,23 @@ class _HourlyChartSlideView extends StatelessWidget {
         ? slide.hourlyCounts
         : List<int>.filled(24, 0);
     final maxCount = counts.fold<int>(1, math.max);
+    final bool hasAny = counts.any((c) => c > 0);
+    final chartSummary = slide.subtitle.isNotEmpty
+        ? '${slide.title}. ${slide.subtitle}. ${slide.footnote}'
+        : '${slide.title}. ${slide.footnote}';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 2),
         if (slide.kicker.isNotEmpty) ...[
           Text(slide.kicker, style: palette.kickerStyle(context)),
           const SizedBox(height: 8),
         ],
-        Text(slide.title, style: palette.titleStyle(context, size: 24)),
+        Semantics(
+          header: true,
+          child: Text(slide.title, style: palette.titleStyle(context, size: 24)),
+        ),
         if (slide.subtitle.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(
@@ -623,81 +819,84 @@ class _HourlyChartSlideView extends StatelessWidget {
             ),
           ),
         ],
-        const SizedBox(height: 28),
-
-        // Clean 24-bar histogram
-        TweenAnimationBuilder<double>(
-          tween: Tween<double>(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
-          duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 380),
-          curve: CampaignEditorialPalette.kCurve,
-          builder: (context, progress, _) {
-            return Container(
-              padding: const EdgeInsets.fromLTRB(14, 18, 14, 12),
-              decoration: BoxDecoration(
-                color: palette.surface,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: palette.hairline, width: 1),
-              ),
-              child: Column(
-                children: [
-                  SizedBox(
-                    height: 132,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        for (int h = 0; h < 24; h++)
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 1.5),
-                              child: Align(
-                                alignment: Alignment.bottomCenter,
-                                child: FractionallySizedBox(
-                                  heightFactor: math.max(
-                                    0.06,
-                                    (counts[h] / maxCount) * progress,
-                                  ),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: h == slide.peakHour
-                                          ? palette.accent
-                                          : palette.textMuted.withValues(alpha: 0.35),
-                                      borderRadius: BorderRadius.circular(2),
+        const SizedBox(height: 20),
+        Semantics(
+          label: chartSummary,
+          excludeSemantics: true,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
+            duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 380),
+            curve: CampaignEditorialPalette.kCurve,
+            builder: (context, progress, _) {
+              return Container(
+                padding: const EdgeInsets.fromLTRB(14, 16, 14, 12),
+                decoration: BoxDecoration(
+                  color: palette.background,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: palette.hairline, width: 1),
+                ),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      height: 120,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          for (int h = 0; h < 24; h++)
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 1.5),
+                                child: Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: FractionallySizedBox(
+                                    heightFactor: math.max(
+                                      0.08,
+                                      (counts[h] / maxCount) * progress,
+                                    ),
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: (hasAny && h == slide.peakHour)
+                                            ? palette.accent
+                                            : palette.chartInactiveBar,
+                                        borderRadius: BorderRadius.circular(2),
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(height: 1, color: palette.hairline),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('00', style: palette.folioStyle(context)),
+                        Text('06', style: palette.folioStyle(context)),
+                        Text('12', style: palette.folioStyle(context)),
+                        Text('18', style: palette.folioStyle(context)),
+                        Text('23', style: palette.folioStyle(context)),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Container(height: 1, color: palette.hairline),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text('00', style: palette.folioStyle(context)),
-                      Text('06', style: palette.folioStyle(context)),
-                      Text('12', style: palette.folioStyle(context)),
-                      Text('18', style: palette.folioStyle(context)),
-                      Text('23', style: palette.folioStyle(context)),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          },
+                  ],
+                ),
+              );
+            },
+          ),
         ),
-        const Spacer(flex: 3),
-        if (slide.footnote.isNotEmpty)
+        if (slide.footnote.isNotEmpty) ...[
+          const SizedBox(height: 18),
           Text(slide.footnote, style: palette.bodyStyle(context, size: 14.5)),
+        ],
       ],
     );
   }
 }
 
-/// 6. Top-N Ranked List with thin horizontal proportion bars.
+/// 6. Top-N Ranked List with thin horizontal proportion bars & merged semantics.
 class _TopListSlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
@@ -711,21 +910,25 @@ class _TopListSlideView extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 2),
         if (slide.kicker.isNotEmpty) ...[
           Text(slide.kicker, style: palette.kickerStyle(context)),
           const SizedBox(height: 8),
         ],
-        Text(slide.title, style: palette.titleStyle(context, size: 24)),
-        const SizedBox(height: 24),
+        Semantics(
+          header: true,
+          child: Text(slide.title, style: palette.titleStyle(context, size: 24)),
+        ),
+        const SizedBox(height: 20),
         for (int i = 0; i < slide.topItems.length; i++) ...[
           if (i > 0) const SizedBox(height: 14),
           _TopListRow(item: slide.topItems[i], palette: palette),
         ],
-        const Spacer(flex: 3),
-        if (slide.footnote.isNotEmpty)
+        if (slide.footnote.isNotEmpty) ...[
+          const SizedBox(height: 18),
           Text(slide.footnote, style: palette.bodyStyle(context, size: 14.5)),
+        ],
       ],
     );
   }
@@ -739,80 +942,90 @@ class _TopListRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            SizedBox(
-              width: 24,
-              child: Text(
-                item.rank.toString().padLeft(2, '0'),
-                style: palette.folioStyle(context),
+    return MergeSemantics(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 24),
+                child: Text(
+                  item.rank.toString().padLeft(2, '0'),
+                  style: palette.folioStyle(context),
+                ),
               ),
-            ),
-            Expanded(
-              child: Text(
-                item.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: palette.tabularValueStyle(context, size: 15),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  item.label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: palette.tabularValueStyle(context, size: 15),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              item.value,
-              style: palette.folioStyle(context).copyWith(color: palette.textSecondary),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(2),
-          child: LinearProgressIndicator(
-            value: item.share.clamp(0.05, 1.0),
-            minHeight: 4,
-            backgroundColor: palette.hairline,
-            valueColor: AlwaysStoppedAnimation<Color>(
-              item.rank == 1 ? palette.accent : palette.textMuted,
+              const SizedBox(width: 8),
+              Text(
+                item.value,
+                style: palette.folioStyle(context).copyWith(color: palette.textSecondary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ExcludeSemantics(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                value: item.share.clamp(0.05, 1.0),
+                minHeight: 4,
+                backgroundColor: palette.hairline,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  item.rank == 1 ? palette.accent : palette.chartInactiveBar,
+                ),
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
-/// 7. Media Showcase — real favorite sticker or user reaction on calm matte space.
+/// 7. Media Showcase — renders real .tgs/.webp/.json stickers via [StickerMediaView] or emoji.
 class _MediaShowcaseSlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
+  final bool reduceMotion;
 
   const _MediaShowcaseSlideView({
     required this.slide,
     required this.palette,
+    required this.reduceMotion,
   });
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 2),
         if (slide.kicker.isNotEmpty) ...[
           Text(slide.kicker, style: palette.kickerStyle(context)),
           const SizedBox(height: 8),
         ],
-        Text(slide.title, style: palette.titleStyle(context, size: 24)),
-        const SizedBox(height: 28),
+        Semantics(
+          header: true,
+          child: Text(slide.title, style: palette.titleStyle(context, size: 24)),
+        ),
+        const SizedBox(height: 20),
         Center(
           child: Container(
-            width: 176,
-            height: 176,
-            padding: const EdgeInsets.all(18),
+            width: 164,
+            height: 164,
+            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: palette.surface,
-              borderRadius: BorderRadius.circular(20),
+              color: palette.background,
+              borderRadius: BorderRadius.circular(22),
               border: Border.all(color: palette.hairline, width: 1),
             ),
             alignment: Alignment.center,
@@ -820,36 +1033,44 @@ class _MediaShowcaseSlideView extends StatelessWidget {
                 ? _CampaignMediaBox(
                     url: slide.mediaUrl,
                     kind: slide.mediaKind,
-                    maxHeight: 140,
+                    maxHeight: 132,
+                    reduceMotion: reduceMotion,
                   )
-                : Text(
-                    slide.emoji.isNotEmpty ? slide.emoji : '—',
-                    style: const TextStyle(fontSize: 76, height: 1.1),
+                : FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      slide.emoji.isNotEmpty ? slide.emoji : '—',
+                      style: const TextStyle(fontSize: 72, height: 1.1),
+                    ),
                   ),
           ),
         ),
         if (slide.subtitle.isNotEmpty) ...[
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           Center(
             child: Text(
               slide.subtitle,
+              textAlign: TextAlign.center,
               style: palette.tabularValueStyle(context, size: 16),
             ),
           ),
         ],
         if (slide.subMetrics.isNotEmpty) ...[
-          const SizedBox(height: 24),
+          const SizedBox(height: 18),
           Container(height: 1, color: palette.hairline),
           const SizedBox(height: 14),
           _SubMetricsColumn(rows: slide.subMetrics, palette: palette),
         ],
-        const Spacer(flex: 3),
+        if (slide.footnote.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Text(slide.footnote, style: palette.bodyStyle(context, size: 14.5)),
+        ],
       ],
     );
   }
 }
 
-/// 8. Paper Receipt Slide — minimalist dotted-leader receipt for micro-habits & global totals.
+/// 8. Paper Receipt Slide — micro-habits & "sin receipt".
 class _ReceiptListSlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
@@ -863,24 +1084,27 @@ class _ReceiptListSlideView extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 1),
         if (slide.kicker.isNotEmpty) ...[
           Text(slide.kicker, style: palette.kickerStyle(context)),
           const SizedBox(height: 8),
         ],
-        Text(slide.title, style: palette.titleStyle(context, size: 24)),
+        Semantics(
+          header: true,
+          child: Text(slide.title, style: palette.titleStyle(context, size: 24)),
+        ),
         if (slide.subtitle.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(slide.subtitle, style: palette.bodyStyle(context, size: 14.5)),
         ],
-        const SizedBox(height: 22),
+        const SizedBox(height: 18),
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: palette.surface,
-            borderRadius: BorderRadius.circular(14),
+            color: palette.background,
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(color: palette.hairline, width: 1),
           ),
           child: Column(
@@ -888,47 +1112,50 @@ class _ReceiptListSlideView extends StatelessWidget {
               for (int i = 0; i < slide.receiptRows.length; i++) ...[
                 if (i > 0)
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 11),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
                     child: Container(height: 1, color: palette.hairline),
                   ),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        slide.receiptRows[i].label,
-                        style: palette.bodyStyle(
-                          context,
-                          size: 14,
-                          color: palette.textSecondary,
+                MergeSemantics(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          slide.receiptRows[i].label,
+                          style: palette.bodyStyle(
+                            context,
+                            size: 14,
+                            color: palette.textSecondary,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      slide.receiptRows[i].value,
-                      style: palette.tabularValueStyle(
-                        context,
-                        size: 15.5,
-                        color: palette.textPrimary,
+                      const SizedBox(width: 12),
+                      Text(
+                        slide.receiptRows[i].value,
+                        style: palette.tabularValueStyle(
+                          context,
+                          size: 15,
+                          color: palette.textPrimary,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ],
           ),
         ),
-        const Spacer(flex: 2),
-        if (slide.receiptFooter.isNotEmpty)
+        if (slide.receiptFooter.isNotEmpty) ...[
+          const SizedBox(height: 16),
           Text(slide.receiptFooter, style: palette.bodyStyle(context, size: 14)),
+        ],
       ],
     );
   }
 }
 
-/// 9. Archetype Summary Poster + Privacy Toggle + Share & Claim Reward buttons.
+/// 9. Archetype Diagnosis Poster + Accessible Privacy Toggle + Capsule CTA Buttons.
 class _ArchetypeSummarySlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
@@ -959,91 +1186,93 @@ class _ArchetypeSummarySlideView extends StatelessWidget {
       'Скрыть имя собеседника на карточке',
     );
 
-    return SingleChildScrollView(
-      physics: const BouncingScrollPhysics(),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (slide.kicker.isNotEmpty) ...[
-            Text(slide.kicker, style: palette.kickerStyle(context)),
-            const SizedBox(height: 12),
-          ],
-          if (shareData != null)
-            RepaintBoundary(
-              key: shareBoundaryKey,
-              child: CampaignSharePosterCard(
-                data: shareData,
-                hideTopPeer: hideTopPeer,
-                palette: CampaignEditorialPalette.paper,
-              ),
-            )
-          else ...[
-            Text(slide.title, style: palette.titleStyle(context, size: 28)),
-            const SizedBox(height: 8),
-            Text(slide.subtitle, style: palette.bodyStyle(context)),
-          ],
-          if (hasTopPeer && onHideTopPeerChanged != null) ...[
-            const SizedBox(height: 12),
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => onHideTopPeerChanged!(!hideTopPeer),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: Checkbox(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (slide.kicker.isNotEmpty) ...[
+          Text(slide.kicker, style: palette.kickerStyle(context)),
+          const SizedBox(height: 10),
+        ],
+        if (shareData != null)
+          RepaintBoundary(
+            key: shareBoundaryKey,
+            child: CampaignSharePosterCard(
+              data: shareData,
+              hideTopPeer: hideTopPeer,
+              palette: palette,
+            ),
+          )
+        else ...[
+          Semantics(
+            header: true,
+            child: Text(slide.title, style: palette.titleStyle(context, size: 26)),
+          ),
+          const SizedBox(height: 8),
+          Text(slide.subtitle, style: palette.bodyStyle(context)),
+        ],
+        if (hasTopPeer && onHideTopPeerChanged != null) ...[
+          const SizedBox(height: 8),
+          MergeSemantics(
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => onHideTopPeerChanged!(!hideTopPeer),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Row(
+                    children: [
+                      Checkbox(
                         value: hideTopPeer,
                         onChanged: (v) => onHideTopPeerChanged!(v ?? false),
                         activeColor: palette.accent,
                         checkColor: palette.onAccent,
-                        side: BorderSide(color: palette.textMuted, width: 1.5),
+                        side: BorderSide(color: palette.textMuted, width: 1.6),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(5),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        hideLabel,
-                        style: palette.bodyStyle(
-                          context,
-                          size: 13.5,
-                          color: palette.textSecondary,
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          hideLabel,
+                          style: palette.bodyStyle(
+                            context,
+                            size: 13.5,
+                            color: palette.textSecondary,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
-          ],
-          if (reward != null && reward!.description.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              reward!.description,
-              style: palette.bodyStyle(
-                context,
-                size: 12.5,
-                color: palette.textMuted,
-              ),
-            ),
-          ],
-          if (slide.actions.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            _ActionButtonsBar(
-              actions: slide.actions,
-              palette: palette,
-              reward: reward,
-              isClaimingReward: isClaimingReward,
-              onAction: onAction,
-            ),
-          ],
+          ),
         ],
-      ),
+        if (reward != null && reward!.description.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            reward!.description,
+            style: palette.bodyStyle(
+              context,
+              size: 12.5,
+              color: palette.textMuted,
+            ),
+          ),
+        ],
+        if (slide.actions.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _ActionButtonsBar(
+            actions: slide.actions,
+            palette: palette,
+            reward: reward,
+            isClaimingReward: isClaimingReward,
+            onAction: onAction,
+          ),
+        ],
+      ],
     );
   }
 }
@@ -1052,11 +1281,13 @@ class _ArchetypeSummarySlideView extends StatelessWidget {
 class _FallbackSlideView extends StatelessWidget {
   final CampaignSlide slide;
   final CampaignEditorialPalette palette;
+  final bool reduceMotion;
   final void Function(CampaignAction action) onAction;
 
   const _FallbackSlideView({
     required this.slide,
     required this.palette,
+    required this.reduceMotion,
     required this.onAction,
   });
 
@@ -1064,23 +1295,27 @@ class _FallbackSlideView extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        const Spacer(flex: 1),
         if (slide.kicker.isNotEmpty) ...[
           Text(slide.kicker, style: palette.kickerStyle(context)),
           const SizedBox(height: 8),
         ],
         if (slide.title.isNotEmpty) ...[
-          Text(slide.title, style: palette.titleStyle(context, size: 26)),
+          Semantics(
+            header: true,
+            child: Text(slide.title, style: palette.titleStyle(context, size: 24)),
+          ),
           const SizedBox(height: 12),
         ],
         if (slide.mediaUrl.isNotEmpty) ...[
           _CampaignMediaBox(
             url: slide.mediaUrl,
             kind: slide.mediaKind,
-            maxHeight: 180,
+            maxHeight: 160,
+            reduceMotion: reduceMotion,
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
         ],
         if (slide.bodyMarkdown.isNotEmpty)
           MarkdownBody(
@@ -1091,14 +1326,15 @@ class _FallbackSlideView extends StatelessWidget {
             ),
           )
         else if (slide.subtitle.isNotEmpty)
-          Text(slide.subtitle, style: palette.bodyStyle(context, size: 15.5)),
-        const Spacer(flex: 2),
-        if (slide.actions.isNotEmpty)
+          Text(slide.subtitle, style: palette.bodyStyle(context, size: 15)),
+        if (slide.actions.isNotEmpty) ...[
+          const SizedBox(height: 18),
           _ActionButtonsBar(
             actions: slide.actions,
             palette: palette,
             onAction: onAction,
           ),
+        ],
       ],
     );
   }
@@ -1116,25 +1352,27 @@ class _SubMetricsColumn extends StatelessWidget {
       children: [
         for (int i = 0; i < rows.length; i++) ...[
           if (i > 0) const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  rows[i].label,
-                  style: palette.bodyStyle(
-                    context,
-                    size: 14,
-                    color: palette.textMuted,
+          MergeSemantics(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    rows[i].label,
+                    style: palette.bodyStyle(
+                      context,
+                      size: 14,
+                      color: palette.textMuted,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                rows[i].value,
-                style: palette.tabularValueStyle(context, size: 15),
-              ),
-            ],
+                const SizedBox(width: 12),
+                Text(
+                  rows[i].value,
+                  style: palette.tabularValueStyle(context, size: 15),
+                ),
+              ],
+            ),
           ),
         ],
       ],
@@ -1146,11 +1384,13 @@ class _CampaignMediaBox extends StatelessWidget {
   final String url;
   final String kind;
   final double maxHeight;
+  final bool reduceMotion;
 
   const _CampaignMediaBox({
     required this.url,
     required this.kind,
     this.maxHeight = 160,
+    this.reduceMotion = false,
   });
 
   @override
@@ -1158,25 +1398,53 @@ class _CampaignMediaBox extends StatelessWidget {
     final resolved = CampaignService.resolveAssetUrl(url);
     if (resolved.isEmpty) return const SizedBox.shrink();
     final lower = resolved.toLowerCase();
-    if (kind == 'lottie' || lower.endsWith('.json')) {
-      return SizedBox(
-        height: maxHeight,
-        child: Lottie.network(
-          resolved,
+    final fmt = kind.trim().toLowerCase();
+
+    // Render stickers (including .tgs gzipped Lottie, .webp, animated_webp, .gif) via StickerMediaView
+    if (fmt == 'tgs' ||
+        fmt == 'sticker' ||
+        fmt == 'webp' ||
+        lower.endsWith('.tgs') ||
+        lower.endsWith('.webp')) {
+      return ExcludeSemantics(
+        child: StickerMediaView(
+          fileUrl: resolved,
+          format: fmt == 'sticker' ? 'webp' : (fmt.isNotEmpty ? fmt : 'webp'),
+          width: maxHeight,
+          height: maxHeight,
+          animate: !reduceMotion,
+          repeat: !reduceMotion,
           fit: BoxFit.contain,
-          repeat: true,
-          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
         ),
       );
     }
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: CachedNetworkImage(
-          imageUrl: resolved,
-          fit: BoxFit.contain,
-          errorWidget: (_, __, ___) => const SizedBox.shrink(),
+
+    if (fmt == 'lottie' || lower.endsWith('.json')) {
+      return ExcludeSemantics(
+        child: SizedBox(
+          height: maxHeight,
+          child: Lottie.network(
+            resolved,
+            fit: BoxFit.contain,
+            animate: !reduceMotion,
+            repeat: !reduceMotion,
+            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          ),
+        ),
+      );
+    }
+
+    return ExcludeSemantics(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: CachedNetworkImage(
+            imageUrl: resolved,
+            httpHeaders: AppConfig.authHeadersForUrl(resolved),
+            fit: BoxFit.contain,
+            errorWidget: (_, __, ___) => const SizedBox.shrink(),
+          ),
         ),
       ),
     );
@@ -1223,19 +1491,19 @@ class _ActionButtonsBar extends StatelessWidget {
                 : action.label))
         : action.label;
 
-    final Color bg = isPrimary
-        ? palette.accent
-        : palette.surface;
+    final Color bg = isPrimary ? palette.accent : palette.background;
     final Color fg = isPrimary
         ? palette.onAccent
-        : (alreadyClaimed ? palette.textMuted : palette.textPrimary);
+        : (alreadyClaimed ? palette.textSecondary : palette.textPrimary);
+    final loadingLabel = context.trOr('campaigns_loading', 'Загрузка...');
 
-    return SizedBox(
-      height: 48,
+    return Semantics(
+      button: true,
+      enabled: !(isClaim && isClaimingReward),
+      label: label,
       child: Material(
         color: bg,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+        shape: StadiumBorder(
           side: isPrimary
               ? BorderSide.none
               : BorderSide(color: palette.hairline, width: 1),
@@ -1243,33 +1511,46 @@ class _ActionButtonsBar extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: (isClaim && isClaimingReward) ? null : () => onAction(action),
-          child: Center(
-            child: (isClaim && isClaimingReward)
-                ? SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: fg,
-                    ),
-                  )
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (alreadyClaimed) ...[
-                        iconoir.Check(width: 16, height: 16, color: fg),
-                        const SizedBox(width: 6),
-                      ],
-                      Text(
-                        label,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: fg,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: Center(
+                child: (isClaim && isClaimingReward)
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: fg,
+                          semanticsLabel: loadingLabel,
+                        ),
+                      )
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (alreadyClaimed) ...[
+                            ExcludeSemantics(
+                              child: iconoir.Check(width: 16, height: 16, color: fg),
                             ),
+                            const SizedBox(width: 6),
+                          ],
+                          Flexible(
+                            child: Text(
+                              label,
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: fg,
+                                  ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+              ),
+            ),
           ),
         ),
       ),

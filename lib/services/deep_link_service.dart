@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../config/app_config.dart';
 import 'auth_service.dart';
 import 'chat_service.dart';
 import 'network_usage_service.dart';
@@ -342,6 +343,8 @@ class DeepLinkService with WidgetsBindingObserver {
     'qrlogin',
     'invoice',
     'invoices',
+    'campaign',
+    'campaigns',
     'resolve',
     'joinchat',
     's',
@@ -358,6 +361,21 @@ class DeepLinkService with WidgetsBindingObserver {
     'login',
     'api',
   };
+
+  static bool _isTheaverCampaignHost(String host) {
+    final h = host.trim().toLowerCase();
+    if (h.isEmpty ||
+        h == 'theaver.app' ||
+        h == 'www.theaver.app' ||
+        h == 'beta.theaver.app' ||
+        h == 'alpha.theaver.app' ||
+        h == 'localhost' ||
+        h == '127.0.0.1') {
+      return true;
+    }
+    final configuredHost = Uri.tryParse(AppConfig.baseUrl)?.host.toLowerCase();
+    return configuredHost != null && configuredHost.isNotEmpty && h == configuredHost;
+  }
 
   static ParsedDeepLink? _parseQrLink(
     Map<String, String> query, {
@@ -552,11 +570,13 @@ class DeepLinkService with WidgetsBindingObserver {
       }
     }
     if (first == 'campaign' || first == 'campaigns') {
-      final slug = cleanSegments.length >= 2
-          ? cleanSegments[1].trim().toLowerCase()
-          : (query['slug'] ?? '').trim().toLowerCase();
-      if (slug.isNotEmpty) {
-        return ParsedDeepLink(DeepLinkType.campaign, slug);
+      if (_isTheaverCampaignHost(host)) {
+        final slug = cleanSegments.length >= 2
+            ? cleanSegments[1].trim().toLowerCase()
+            : (query['slug'] ?? '').trim().toLowerCase();
+        if (slug.isNotEmpty) {
+          return ParsedDeepLink(DeepLinkType.campaign, slug);
+        }
       }
     }
     if (first == 'resolve') {

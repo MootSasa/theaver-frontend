@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/app_config.dart';
+import '../l10n/app_localizations.dart';
 import '../models/profile_customization.dart';
 import 'auth_service.dart';
 
@@ -153,14 +154,22 @@ class PeerCustomizationCache extends ChangeNotifier {
   }
 
   /// Refreshes `/api/decorations` and `/api/badges/catalog` from the server.
-  Future<void> refreshCatalogs({String? token, bool force = false}) async {
+  Future<void> refreshCatalogs({
+    String? token,
+    bool force = false,
+    String? localeOverride,
+  }) async {
     if (_catalogsFetched && !force) return;
     try {
       final authToken = token ?? await AuthService.getToken();
       if (authToken == null || authToken.isEmpty) return;
+      final localeCode = (localeOverride != null && localeOverride.trim().isNotEmpty)
+          ? localeOverride.trim()
+          : (AppLocalizations.current?.locale.languageCode ?? 'ru');
       final headers = {
         'Authorization': 'Bearer $authToken',
         'Content-Type': 'application/json',
+        'X-App-Locale': localeCode.isNotEmpty ? localeCode : 'ru',
       };
 
       final responses = await Future.wait([

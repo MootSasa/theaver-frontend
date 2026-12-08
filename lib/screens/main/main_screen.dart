@@ -683,9 +683,14 @@ class _MainScreenState extends State<MainScreen>
       (_) => _checkForUpdates(fromBackgroundTimer: true),
     );
 
-    // 5. Запрос разрешения на уведомления при первом входе + загрузка активных кампаний
-    _checkNotificationPermission();
-    unawaited(_refreshCampaigns());
+    // 5. Запрос разрешения на уведомления при первом входе, затем проверка авто-открытия кампаний
+    unawaited(_bootstrapStartupPromptsAndCampaigns());
+  }
+
+  Future<void> _bootstrapStartupPromptsAndCampaigns() async {
+    await _checkNotificationPermission();
+    if (!mounted) return;
+    await _refreshCampaigns();
   }
 
   Future<void> _refreshCampaigns({bool force = false}) async {
@@ -696,7 +701,7 @@ class _MainScreenState extends State<MainScreen>
       if (!mounted) return;
       final autoOpen = provider.consumePendingAutoOpen();
       if (autoOpen != null) {
-        await Future.delayed(const Duration(milliseconds: 600));
+        await Future.delayed(const Duration(milliseconds: 350));
         if (!mounted) return;
         unawaited(CampaignLauncher.openSummary(context, autoOpen));
       }

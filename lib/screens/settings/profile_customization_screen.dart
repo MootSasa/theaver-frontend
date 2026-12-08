@@ -968,13 +968,20 @@ class _ProfileCustomizationScreenState
                                   }
                                 }
                               : () {
-                                  _showToast(
-                                    translateOrFallback(
-                                      sheetCtx,
-                                      'rewardLockedHint',
-                                      'Откройте эту награду в разделе «События и итоги»',
-                                    ),
-                                  );
+                                  final msg = badge.isEventReward
+                                      ? translateOrFallback(
+                                          sheetCtx,
+                                          'rewardLockedHint',
+                                          'Откройте эту награду в разделе «События и итоги»',
+                                        )
+                                      : (badge.localizedDesc.isNotEmpty
+                                          ? badge.localizedDesc
+                                          : translateOrFallback(
+                                              sheetCtx,
+                                              badge.descKey,
+                                              badge.shortTag,
+                                            ));
+                                  _showToast(msg);
                                 },
                           leading: PeerBadgesRow.buildCapsule(
                             label: badge.shortTag,
