@@ -191,6 +191,7 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
   String? _registeredTileId;
   String? _cachedMenuWidthSignature;
   double? _cachedMenuWidth;
+  final ChatSnowMorphTracker _rightMenuMorphTracker = ChatSnowMorphTracker();
 
   // Состояние перетаскивания тайла чата за центральную плашку
   Offset? _dragStartGlobal;
@@ -234,6 +235,7 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
 
   @override
   void dispose() {
+    _rightMenuMorphTracker.dispose();
     if (_registeredTileId != null) {
       TilingLayoutController.instance.unregisterTileBackHandler(
         _registeredTileId!,
@@ -529,6 +531,12 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                     child: pillStyle != null
                         ? LiquidGlassLens(
                             style: pillStyle,
+                            touch: const LiquidGlassTouch.flexing(LiquidGlassFlex(
+                              stretch: 5,
+                              squeeze: 0.70,
+                              lean: 0.25,
+                              grip: 0.45,
+                            )),
                             child: RepaintBoundary(
                               child: _buildCenterPillContent(context, isDark, theme),
                             ),
@@ -552,21 +560,33 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                     ? SizedBox(
                         width: adaptiveMenuWidth,
                         height: _computedMenuHeight,
-                        child: LiquidGlassMorph(
-                          key: const ValueKey<String>('chat_right_morph'),
-                          alignment: Alignment.topRight,
-                          motion: _kChatMenuMotion,
-                          smoothness: 28,
-                          style: morphStyle,
-                          touch: !_isMenuOpen
-                              ? const LiquidGlassTouch.flexing(LiquidGlassFlex(
-                                  stretch: 5,
-                                  squeeze: 0.70,
-                                  lean: 0.25,
-                                  grip: 0.45,
-                                ))
-                              : null,
-                          child: _isMenuOpen
+                        child: Builder(
+                          builder: (morphContext) => LiquidGlassDeformObserver(
+                            onDeform: (deform, _) {
+                              if (!_isMenuOpen) {
+                                ChatSnowShelfScope.maybeOf(morphContext)
+                                    ?.updateShelfDeform(
+                                  'appbar_right_pill',
+                                  deform,
+                                );
+                              }
+                            },
+                            child: LiquidGlassMorph(
+                              key: const ValueKey<String>('chat_right_morph'),
+                              alignment: Alignment.topRight,
+                              motion: _kChatMenuMotion,
+                              smoothness: 28,
+                              style: morphStyle,
+                              onMorphFrame: _rightMenuMorphTracker.onMorphFrame,
+                              touch: !_isMenuOpen
+                                  ? const LiquidGlassTouch.flexing(LiquidGlassFlex(
+                                      stretch: 5,
+                                      squeeze: 0.70,
+                                      lean: 0.25,
+                                      grip: 0.45,
+                                    ))
+                                  : null,
+                              child: _isMenuOpen
                               ? _ChatActionsMorphMenu(
                                   key: const ValueKey<String>('chat_actions_menu'),
                                   width: adaptiveMenuWidth,
@@ -612,6 +632,8 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                                   onVoiceCall: widget.onVoiceCall,
                                   onThreeDotsTap: _toggleMenu,
                                 ),
+                            ),
+                          ),
                         ),
                       )
                     : AnimatedContainer(
@@ -708,6 +730,7 @@ class _FloatingGlassAppBarState extends State<FloatingGlassAppBar> {
                   collapsedRadius: _kAppBarBorderRadius,
                   expandedRadius: _kAppBarBorderRadius,
                   zIndex: 10,
+                  morphTracker: morphStyle != null ? _rightMenuMorphTracker : null,
                   duration: morphStyle != null
                       ? const Duration(milliseconds: 340)
                       : const Duration(milliseconds: 250),

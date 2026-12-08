@@ -11,6 +11,7 @@ import '../../liquid_glass_style.dart';
 import '../../utils/liquid_glass_light.dart';
 import '../../utils/liquid_glass_position.dart';
 import '../../utils/liquid_glass_adaptivity.dart';
+import '../../utils/liquid_glass_flex.dart';
 import '../../utils/liquid_glass_shape.dart';
 import '../liquid_glass_shadow.dart';
 import '../liquid_glass_adaptive_area.dart';
@@ -88,6 +89,7 @@ class LiquidGlassTabBar extends StatelessWidget {
     this.itemPadding = 4,
     this.alignment = Alignment.bottomCenter,
     this.swell = const LiquidGlassTabBarSwell(),
+    this.onBarDeformChanged,
     this.joinBatch = false,
     this.itemWidths,
   })  : assert(items.length > 0, 'Provide at least one item'),
@@ -114,6 +116,7 @@ class LiquidGlassTabBar extends StatelessWidget {
     this.itemPadding = 4,
     this.alignment = Alignment.bottomCenter,
     this.swell = const LiquidGlassTabBarSwell(),
+    this.onBarDeformChanged,
     this.joinBatch = false,
     this.itemWidths,
   })  : assert(items.length > 0, 'Provide at least one item'),
@@ -194,6 +197,10 @@ class LiquidGlassTabBar extends StatelessWidget {
   /// pill is lifted, as one scale (see [LiquidGlassTabBarSwell]). Glass
   /// pill modes only. `null` keeps the bar its size.
   final LiquidGlassTabBarSwell? swell;
+
+  /// Optional live edge deformation callback driven by [swell] while the bar
+  /// presses and springs back to rest.
+  final ValueChanged<LiquidGlassFlexDeform>? onBarDeformChanged;
 
   /// Whether the bar capsule joins an enclosing `LiquidGlassBatch`, such as
   /// a `LiquidGlassScaffold`'s chrome batch, and reads its shared copy of
@@ -404,6 +411,7 @@ class LiquidGlassTabBar extends StatelessWidget {
         barAppearance: barStyle.appearance,
         barLiteGlass: barStyle.liteGlass,
         barSwell: swell,
+        onBarDeformChanged: onBarDeformChanged,
         capsuleJoinsBatch: joinBatch,
         // The bar capsule's contact shadow rides its style's appearance —
         // the same place every lens carries one.

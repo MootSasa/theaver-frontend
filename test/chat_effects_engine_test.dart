@@ -1355,6 +1355,314 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    test(
+      'elastic LiquidGlassFlexDeform stretches snow cap with volume conservation and sheds flakes on fast snap-back',
+      () {
+        final controller = ChatSnowShelfController();
+        addTearDown(controller.dispose);
+        controller.configureFromEffect(
+          active: true,
+          maxHeight: 3.8,
+          shakeEnabled: true,
+          isDark: true,
+          colors: const [Color(0xFFFFFFFF)],
+        );
+        controller.registerShelfForTest(
+          'flex_pill',
+          rect: const Rect.fromLTWH(40, 200, 180, 44),
+          cornerRadius: 22.0,
+        );
+
+        for (int i = 0; i < 6; i++) {
+          final caught = controller.tryCatchSnowflake(
+            x: 118.0 + i * 4.5,
+            prevY: 194.0,
+            nextY: 206.0,
+            size: 4.5,
+            snowKind: 1,
+            color: const Color(0xFFFFFFFF),
+          );
+          expect(caught, isTrue);
+        }
+        for (int i = 0; i < 30; i++) {
+          controller.stepSimulation(0.05);
+        }
+
+        final restPaintedH =
+            controller.shelfEffectivePaintedHeightAtForTest('flex_pill', 130.0);
+        final massBeforeStretch = controller.totalAccumulatedMass;
+        expect(restPaintedH, greaterThan(0.5));
+        expect(massBeforeStretch, greaterThan(0.0));
+
+        // Slow finger stretch (< 95 px/s): cap widens and thins via volume conservation without shaking off snow.
+        for (int step = 1; step <= 15; step++) {
+          final dx = step * 0.9;
+          final dy = -step * 0.2;
+          controller.updateShelfDeform(
+            'flex_pill',
+            LiquidGlassFlexDeform(
+              left: dx,
+              right: dx,
+              top: dy,
+              bottom: dy,
+              childScaleX: 1.0,
+              childScaleY: 1.0,
+              childTranslateX: 0.0,
+              childTranslateY: 0.0,
+              pressAmount: 0.4,
+            ),
+          );
+          controller.stepSimulation(0.02);
+        }
+
+        final deformedRect = controller.shelfDeformedRectForTest('flex_pill')!;
+        expect(deformedRect.width, closeTo(207.0, 0.5));
+        final stretchedPaintedH =
+            controller.shelfEffectivePaintedHeightAtForTest('flex_pill', 130.0);
+        expect(stretchedPaintedH, lessThan(restPaintedH));
+        final massAfterStretch = controller.totalAccumulatedMass;
+        expect(massAfterStretch, greaterThan(massBeforeStretch * 0.98));
+
+        // Sudden spring snap-back recoil sheds snow into dislodged crystals.
+        controller.updateShelfDeform('flex_pill', LiquidGlassFlexDeform.none);
+        controller.stepSimulation(0.016);
+        expect(controller.totalAccumulatedMass, lessThan(massAfterStretch * 0.92));
+        expect(controller.aliveDislodgedCount, greaterThan(0));
+      },
+    );
+
+    testWidgets(
+      'live ChatSnowMorphTracker avoids early hard-cut, plows overlapped snow bins, bevels contact rim, and keeps swept area clear on close',
+      (tester) async {
+        final controller = ChatSnowShelfController();
+        addTearDown(controller.dispose);
+        controller.configureFromEffect(
+          active: true,
+          maxHeight: 3.8,
+          shakeEnabled: true,
+          isDark: true,
+          colors: const [Color(0xFFFFFFFF)],
+        );
+
+        final tracker = ChatSnowMorphTracker();
+        addTearDown(tracker.dispose);
+
+        bool menuOpen = false;
+        late StateSetter setHostState;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.ltr,
+              child: ChatSnowShelfScope(
+                surface: 'chat',
+                enabled: true,
+                controller: controller,
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    setHostState = setState;
+                    return SizedBox(
+                      width: 400,
+                      height: 300,
+                      child: Stack(
+                        children: [
+                          const Positioned(
+                            left: 60,
+                            top: 20,
+                            width: 220,
+                            height: 44,
+                            child: ChatSnowShelf(
+                              shelfId: 'appbar_center_pill',
+                              cornerRadius: 22.0,
+                              zIndex: 2,
+                              child: SizedBox.expand(),
+                            ),
+                          ),
+                          Positioned(
+                            left: 160,
+                            top: 20,
+                            width: 200,
+                            height: 180,
+                            child: ChatSnowMorphOccluder(
+                              occluderId: 'right_menu_occ',
+                              isOpen: menuOpen,
+                              alignment: Alignment.topRight,
+                              collapsedSize: const Size(60, 44),
+                              expandedSize: const Size(180, 160),
+                              zIndex: 10,
+                              morphTracker: tracker,
+                            ),
+                          ),
+                          const ChatSnowShelfOverlay(),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Seed snow across left half (x=110), rounded-corner bevel zone (x=190, ~3px from r=22 corner), and right half (x=230).
+        for (int i = 0; i < 6; i++) {
+          controller.tryCatchSnowflake(
+            x: 110.0,
+            prevY: 14.0,
+            nextY: 26.0,
+            size: 4.5,
+            snowKind: 1,
+            color: const Color(0xFFFFFFFF),
+          );
+          controller.tryCatchSnowflake(
+            x: 190.0,
+            prevY: 14.0,
+            nextY: 26.0,
+            size: 4.5,
+            snowKind: 1,
+            color: const Color(0xFFFFFFFF),
+          );
+          controller.tryCatchSnowflake(
+            x: 230.0,
+            prevY: 14.0,
+            nextY: 26.0,
+            size: 4.5,
+            snowKind: 1,
+            color: const Color(0xFFFFFFFF),
+          );
+        }
+        for (int i = 0; i < 6; i++) {
+          controller.stepSimulation(0.05);
+        }
+        expect(controller.shelfHeightAt('appbar_center_pill', 230.0), greaterThan(0.5));
+
+        // Frame 1 with menuOpen=true while glass blob is still inside collapsed button (global x: 300..360): zero premature cutoff!
+        setHostState(() => menuOpen = true);
+        tracker.onMorphFrame(
+          RRect.fromRectAndRadius(
+            const Rect.fromLTWH(140, 0, 60, 44),
+            const Radius.circular(22),
+          ),
+          null,
+          false,
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(controller.shelfHeightAt('appbar_center_pill', 230.0), greaterThan(0.5));
+
+        // Frame 2: real spring primary blob expands over right half (global x: 180..360) with trailing source blob.
+        tracker.onMorphFrame(
+          RRect.fromRectAndRadius(
+            const Rect.fromLTWH(20, 0, 180, 160),
+            const Radius.circular(22),
+          ),
+          RRect.fromRectAndRadius(
+            const Rect.fromLTWH(140, 0, 56, 42),
+            const Radius.circular(21),
+          ),
+          false,
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+
+        expect(controller.shelfHeightAt('appbar_center_pill', 230.0), equals(0.0));
+        expect(controller.aliveDislodgedCount, greaterThan(0));
+        expect(controller.shelfHeightAt('appbar_center_pill', 110.0), greaterThan(0.5));
+
+        final fullBevelSide =
+            controller.shelfDisplayHeightAt('appbar_center_pill', 190.0);
+        final beveledH = controller.shelfEffectivePaintedHeightAtForTest(
+          'appbar_center_pill',
+          190.0,
+        );
+        expect(beveledH, greaterThan(0.0));
+        expect(beveledH, lessThan(fullBevelSide));
+
+        // Close menu: swept right half remains naturally plowed rather than popping untouched snow back.
+        setHostState(() => menuOpen = false);
+        tracker.onMorphFrame(
+          RRect.fromRectAndRadius(
+            const Rect.fromLTWH(140, 0, 60, 44),
+            const Radius.circular(22),
+          ),
+          null,
+          true,
+        );
+        await tester.pump(const Duration(milliseconds: 32));
+        expect(controller.shelfHeightAt('appbar_center_pill', 230.0), equals(0.0));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'LiquidGlassDeformObserver automatically couples LiquidGlassLens touch drag to enclosing ChatSnowShelf',
+      (tester) async {
+        final controller = ChatSnowShelfController();
+        addTearDown(controller.dispose);
+        controller.configureFromEffect(
+          active: true,
+          maxHeight: 3.6,
+          shakeEnabled: true,
+          isDark: true,
+          colors: const [Color(0xFFFFFFFF)],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.ltr,
+              child: ChatSnowShelfScope(
+                surface: 'chat',
+                enabled: true,
+                controller: controller,
+                child: const Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Center(
+                      child: ChatSnowShelf(
+                        shelfId: 'drag_lens_pill',
+                        cornerRadius: 22.0,
+                        child: SizedBox(
+                          width: 160,
+                          height: 44,
+                          child: LiquidGlassLens(
+                            style: LiquidGlassStyle(liteGlass: true),
+                            touch: LiquidGlassTouch.flexing(
+                              LiquidGlassFlex(stretch: 10),
+                            ),
+                            child: SizedBox.expand(),
+                          ),
+                        ),
+                      ),
+                    ),
+                    ChatSnowShelfOverlay(),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final center = tester.getCenter(find.byType(LiquidGlassLens));
+        final gesture = await tester.startGesture(center);
+        for (int i = 0; i < 6; i++) {
+          await gesture.moveBy(const Offset(8, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+
+        final stretched = controller.shelfDeformedRectForTest('drag_lens_pill')!;
+        expect(stretched.width, greaterThan(161.0));
+
+        await gesture.up();
+        for (int i = 0; i < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        final settled = controller.shelfDeformedRectForTest('drag_lens_pill')!;
+        expect(settled.width, closeTo(160.0, 0.2));
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('10-language localization completeness for seasonal effects toggle', () {

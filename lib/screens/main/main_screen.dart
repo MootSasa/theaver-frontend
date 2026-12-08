@@ -100,6 +100,7 @@ class _MainScreenState extends State<MainScreen>
   final ChatFolderService _folderService = ChatFolderService();
   final ChatSnowShelfController _mainSnowShelfController =
       ChatSnowShelfController();
+  final ChatSnowMorphTracker _createMenuMorphTracker = ChatSnowMorphTracker();
   String _lastTilingSignature = '';
   Timer? _saveChatsDebounceTimer;
 
@@ -1816,6 +1817,7 @@ class _MainScreenState extends State<MainScreen>
 
   @override
   void dispose() {
+    _createMenuMorphTracker.dispose();
     _mainSnowShelfController.dispose();
     _selectModeAnimation.dispose();
     _classicCreateMenuAnimation.dispose();
@@ -5082,6 +5084,11 @@ class _MainScreenState extends State<MainScreen>
                       ),
                       itemPadding: 3,
                       swell: const LiquidGlassTabBarSwell(scale: 0.024),
+                      onBarDeformChanged: (deform) =>
+                          _mainSnowShelfController.updateShelfDeform(
+                        'main_tab_pill',
+                        deform,
+                      ),
                       style: barStyle,
                       itemStyle: LiquidGlassTabItemStyle(
                         selectedColor: primaryColor,
@@ -5115,32 +5122,43 @@ class _MainScreenState extends State<MainScreen>
                       child: SizedBox(
                         width: CreateChatSelectorPanel.kPanelWidth,
                         height: CreateChatSelectorPanel.kPanelHeight,
-                        child: LiquidGlassMorph(
-                          key: const ValueKey<String>('main_create_menu_morph'),
-                          alignment: Alignment.bottomRight,
-                          opacity: actionOpacity.clamp(0.0, 1.0),
-                          motion: LiquidGlassMorphMotion.fluid,
-                          smoothness: 28,
-                          style: actionStyle,
-                          touch: !_isCreateMenuOpen
-                              ? const LiquidGlassTouch.flexing(LiquidGlassFlex(
-                                  stretch: 6,
-                                  squeeze: 0.68,
-                                  lean: 0.30,
-                                  grip: 0.50,
-                                ))
-                              : null,
-                          child: _isCreateMenuOpen
-                              ? CreateChatSelectorPanel(
-                                  key: const ValueKey<String>('create_chat_panel'),
-                                  onClose: _closeCreateMenu,
-                                  onSelectOption: _handleCreateOptionSelected,
-                                )
-                              : _PlusActionGlyph(
-                                  key: const ValueKey<String>('plus_action_glyph'),
-                                  size: actionSize,
-                                  onTap: _toggleCreateMenu,
-                                ),
+                        child: LiquidGlassDeformObserver(
+                          onDeform: (deform, _) {
+                            if (!_isCreateMenuOpen) {
+                              _mainSnowShelfController.updateShelfDeform(
+                                'main_add_pill',
+                                deform,
+                              );
+                            }
+                          },
+                          child: LiquidGlassMorph(
+                            key: const ValueKey<String>('main_create_menu_morph'),
+                            alignment: Alignment.bottomRight,
+                            opacity: actionOpacity.clamp(0.0, 1.0),
+                            motion: LiquidGlassMorphMotion.fluid,
+                            smoothness: 28,
+                            style: actionStyle,
+                            onMorphFrame: _createMenuMorphTracker.onMorphFrame,
+                            touch: !_isCreateMenuOpen
+                                ? const LiquidGlassTouch.flexing(LiquidGlassFlex(
+                                    stretch: 6,
+                                    squeeze: 0.68,
+                                    lean: 0.30,
+                                    grip: 0.50,
+                                  ))
+                                : null,
+                            child: _isCreateMenuOpen
+                                ? CreateChatSelectorPanel(
+                                    key: const ValueKey<String>('create_chat_panel'),
+                                    onClose: _closeCreateMenu,
+                                    onSelectOption: _handleCreateOptionSelected,
+                                  )
+                                : _PlusActionGlyph(
+                                    key: const ValueKey<String>('plus_action_glyph'),
+                                    size: actionSize,
+                                    onTap: _toggleCreateMenu,
+                                  ),
+                          ),
                         ),
                       ),
                     ),
@@ -5198,6 +5216,7 @@ class _MainScreenState extends State<MainScreen>
                             collapsedRadius: barHeight / 2,
                             expandedRadius: 26.0,
                             zIndex: 10,
+                            morphTracker: _createMenuMorphTracker,
                           ),
                         ),
                         const ChatSnowShelfOverlay(),

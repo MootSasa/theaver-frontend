@@ -294,18 +294,45 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
   /// Spring driver behind [LiquidGlassTouch.flex]. Created on first use, so
   /// a lens without a `touch` never allocates a ticker.
   LiquidGlassFlexDriver? _flexDriver;
+  LiquidGlassDeformCallback? _deformCallback;
+  LiquidGlassFlexDeform _lastReportedDeform = LiquidGlassFlexDeform.none;
 
-  LiquidGlassFlexDriver _ensureFlexDriver(LiquidGlassFlex spec) =>
-      (_flexDriver ??= LiquidGlassFlexDriver(vsync: this, spec: spec))
-        ..spec = spec;
+  void _reportDeform(LiquidGlassFlexDeform deform, Size restSize) {
+    if (deform == _lastReportedDeform) return;
+    _lastReportedDeform = deform;
+    _deformCallback?.call(deform, restSize);
+  }
+
+  void _onFlexDriverTick() {
+    final LiquidGlassFlexDriver? driver = _flexDriver;
+    if (driver == null) return;
+    _reportDeform(driver.value, driver.restSize);
+  }
+
+  LiquidGlassFlexDriver _ensureFlexDriver(LiquidGlassFlex spec) {
+    final LiquidGlassFlexDriver? existing = _flexDriver;
+    if (existing != null) {
+      existing.spec = spec;
+      return existing;
+    }
+    final LiquidGlassFlexDriver created =
+        LiquidGlassFlexDriver(vsync: this, spec: spec);
+    created.addListener(_onFlexDriverTick);
+    _flexDriver = created;
+    return created;
+  }
 
   @override
   void dispose() {
+    _reportDeform(LiquidGlassFlexDeform.none, Size.zero);
+    _deformCallback = null;
     _adaptUnregister?.call(this);
     _adaptUnregister = null;
     _adaptRegisteredWith = null;
     _adaptDriver.dispose();
+    _flexDriver?.removeListener(_onFlexDriverTick);
     _flexDriver?.dispose();
+    _flexDriver = null;
     super.dispose();
   }
 
@@ -425,6 +452,7 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
     // painting its own glass: it hands its geometry to the blender, which
     // merges all member lenses into one metaball surface.
     final blenderScope = LiquidGlassBlenderScope.maybeOf(context);
+    _deformCallback = LiquidGlassDeformObserver.maybeOf(context)?.onDeform;
 
     // An externally-driven lens renders what it is handed and adds no
     // gesture machinery at all: its box is already the deformed size, so
@@ -432,11 +460,18 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
     final LiquidGlassFlexDeform? given = widget.deform;
     final Size? givenRest = widget.restSize;
     if (given != null && givenRest != null) {
+      _reportDeform(given, givenRest);
       return _buildInner(context, blenderScope, given, givenRest);
     }
 
     final LiquidGlassFlex? flex = widget.touch?.flex;
     if (flex == null) {
+      _reportDeform(LiquidGlassFlexDeform.none, Size.zero);
+      if (_flexDriver != null) {
+        _flexDriver!.removeListener(_onFlexDriverTick);
+        _flexDriver!.dispose();
+        _flexDriver = null;
+      }
       return _buildInner(
           context, blenderScope, LiquidGlassFlexDeform.none, Size.zero);
     }

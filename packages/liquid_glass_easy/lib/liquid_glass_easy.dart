@@ -107,6 +107,8 @@ export 'package:liquid_glass_easy/src/widgets/utils/liquid_glass_flex.dart'
         LiquidGlassFlex,
         LiquidGlassFlexDeform,
         LiquidGlassFlexAdvanced,
+        LiquidGlassDeformCallback,
+        LiquidGlassDeformObserver,
         // Debug-only A/B for the stretched outline; ships as `full`.
         LiquidGlassFlexOutline,
         debugLiquidGlassFlexOutline;

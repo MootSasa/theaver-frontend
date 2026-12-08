@@ -274,7 +274,7 @@ class SelectionQuickActionsConfig {
 
 /// Adaptive 3-pill floating top header supporting both normal navigation/menus
 /// and animated Theaver multi-select morphing in Liquid Glass and Classic modes.
-class ChatListAdaptiveTopBar extends StatelessWidget {
+class ChatListAdaptiveTopBar extends StatefulWidget {
   final bool isSelectMode;
   final int selectedCount;
   final VoidCallback onCancelSelection;
@@ -332,6 +332,50 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
   static const double _barRadius = _ctrlSize / 2;
   static const double _normalMenuWidth = 204.0;
   static const double _overflowMenuWidth = 232.0;
+
+  @override
+  State<ChatListAdaptiveTopBar> createState() => _ChatListAdaptiveTopBarState();
+}
+
+class _ChatListAdaptiveTopBarState extends State<ChatListAdaptiveTopBar> {
+  final ChatSnowMorphTracker _centerMorphTracker = ChatSnowMorphTracker();
+  final ChatSnowMorphTracker _rightMorphTracker = ChatSnowMorphTracker();
+
+  @override
+  void dispose() {
+    _centerMorphTracker.dispose();
+    _rightMorphTracker.dispose();
+    super.dispose();
+  }
+
+  static const double _ctrlSize = ChatListAdaptiveTopBar._ctrlSize;
+  static const double _barRadius = ChatListAdaptiveTopBar._barRadius;
+  static const double _normalMenuWidth = ChatListAdaptiveTopBar._normalMenuWidth;
+  static const double _overflowMenuWidth = ChatListAdaptiveTopBar._overflowMenuWidth;
+
+  bool get isSelectMode => widget.isSelectMode;
+  int get selectedCount => widget.selectedCount;
+  VoidCallback get onCancelSelection => widget.onCancelSelection;
+  SelectionQuickActionsConfig? get selectionConfig => widget.selectionConfig;
+  bool get isSelectionOverflowOpen => widget.isSelectionOverflowOpen;
+  ValueChanged<bool>? get onSelectionOverflowOpenChanged =>
+      widget.onSelectionOverflowOpenChanged;
+  Widget? get normalLeftButton => widget.normalLeftButton;
+  bool get showBackButton => widget.showBackButton;
+  VoidCallback? get onBack => widget.onBack;
+  String get normalTitle => widget.normalTitle;
+  String get normalTitleKey => widget.normalTitleKey;
+  bool get isTitleConnected => widget.isTitleConnected;
+  VoidCallback? get onTitleTap => widget.onTitleTap;
+  Widget? get openCenterMenu => widget.openCenterMenu;
+  double? get openCenterMenuWidth => widget.openCenterMenuWidth;
+  double? get openCenterMenuHeight => widget.openCenterMenuHeight;
+  bool get isCenterMenuOpen => widget.isCenterMenuOpen;
+  VoidCallback? get onDismissCenterMenu => widget.onDismissCenterMenu;
+  List<SelectionMorphMenuItem> get normalMenuItems => widget.normalMenuItems;
+  ValueChanged<String>? get onNormalMenuAction => widget.onNormalMenuAction;
+  bool get isNormalMenuOpen => widget.isNormalMenuOpen;
+  ValueChanged<bool>? get onNormalMenuOpenChanged => widget.onNormalMenuOpenChanged;
 
   double _measureTextWidth(
     BuildContext context,
@@ -556,6 +600,36 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
         final Duration morphPosDuration =
             reduceMotion ? Duration.zero : const Duration(milliseconds: 240);
 
+        final bool glassActive = isGlassEnabled && glassProvider != null;
+
+        final double glassCenterBoxWidth = math.max(
+          openCenterMenuWidth ?? 0.0,
+          math.max(centerClosedWidth, 130.0),
+        );
+        final double glassCenterLeft = centerMenuActive
+            ? ((totalWidth - glassCenterBoxWidth) / 2).clamp(
+                8.0,
+                math.max(8.0, totalWidth - glassCenterBoxWidth - 8.0),
+              )
+            : (centerLeft + centerClosedWidth / 2 - glassCenterBoxWidth / 2);
+
+        final double glassRightBoxWidth = math.max(
+          capsuleWidth,
+          isSelectMode
+              ? (showOverflow ? _overflowMenuWidth : capsuleWidth)
+              : (normalMenuItems.isNotEmpty ? _normalMenuWidth : _ctrlSize),
+        );
+        final double maxOverflowHeight = showOverflow
+            ? cfg.overflowItems.length * 44.0 + 12.0
+            : _ctrlSize;
+        final double maxNormalMenuHeight = normalMenuItems.isNotEmpty
+            ? normalMenuItems.length * 44.0 + 12.0
+            : _ctrlSize;
+        final double glassRightBoxHeight = math.max(
+          _ctrlSize,
+          isSelectMode ? maxOverflowHeight : maxNormalMenuHeight,
+        );
+
         Widget wrapWithTopSnowShelves(Widget barBody) {
           return Stack(
             clipBehavior: Clip.none,
@@ -615,40 +689,79 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
                   ),
                 ),
               ),
-              Positioned(
-                top: 2,
-                left: 8,
-                right: 8,
-                child: ChatSnowMorphOccluder(
-                  occluderId: 'main_center_folder_menu_occ',
-                  isOpen: centerMenuActive,
-                  alignment: Alignment.topCenter,
-                  collapsedSize: Size(centerClosedWidth, _ctrlSize),
-                  expandedSize: Size(expandedCenterWidth, expandedCenterHeight),
-                  collapsedRadius: _barRadius,
-                  expandedRadius: _barRadius,
-                  zIndex: 10,
+              if (glassActive) ...[
+                AnimatedPositioned(
+                  duration: morphPosDuration,
+                  curve: Curves.easeOutCubic,
+                  top: 2,
+                  left: glassCenterLeft,
+                  width: glassCenterBoxWidth,
+                  height: math.max(_ctrlSize, openCenterMenuHeight ?? _ctrlSize),
+                  child: ChatSnowMorphOccluder(
+                    occluderId: 'main_center_folder_menu_occ',
+                    isOpen: centerMenuActive,
+                    alignment: Alignment.topCenter,
+                    collapsedSize: Size(centerClosedWidth, _ctrlSize),
+                    expandedSize: Size(expandedCenterWidth, expandedCenterHeight),
+                    collapsedRadius: _barRadius,
+                    expandedRadius: _barRadius,
+                    zIndex: 10,
+                    morphTracker: _centerMorphTracker,
+                  ),
                 ),
-              ),
-              Positioned(
-                top: 2,
-                right: edgePadding,
-                child: ChatSnowMorphOccluder(
-                  occluderId: 'main_right_menu_occ',
-                  isOpen: isRightMenuActive,
-                  alignment: Alignment.topRight,
-                  collapsedSize: Size(rightClosedBoxWidth, _ctrlSize),
-                  expandedSize: Size(rightMenuWidth, rightMenuHeight),
-                  collapsedRadius: _barRadius,
-                  expandedRadius: _barRadius,
-                  zIndex: 10,
+                Positioned(
+                  top: 2,
+                  right: edgePadding,
+                  width: glassRightBoxWidth,
+                  height: glassRightBoxHeight,
+                  child: ChatSnowMorphOccluder(
+                    occluderId: 'main_right_menu_occ',
+                    isOpen: isRightMenuActive,
+                    alignment: Alignment.topRight,
+                    collapsedSize: Size(rightClosedBoxWidth, _ctrlSize),
+                    expandedSize: Size(rightMenuWidth, rightMenuHeight),
+                    collapsedRadius: _barRadius,
+                    expandedRadius: _barRadius,
+                    zIndex: 10,
+                    morphTracker: _rightMorphTracker,
+                  ),
                 ),
-              ),
+              ] else ...[
+                Positioned(
+                  top: 2,
+                  left: 8,
+                  right: 8,
+                  child: ChatSnowMorphOccluder(
+                    occluderId: 'main_center_folder_menu_occ',
+                    isOpen: centerMenuActive,
+                    alignment: Alignment.topCenter,
+                    collapsedSize: Size(centerClosedWidth, _ctrlSize),
+                    expandedSize: Size(expandedCenterWidth, expandedCenterHeight),
+                    collapsedRadius: _barRadius,
+                    expandedRadius: _barRadius,
+                    zIndex: 10,
+                  ),
+                ),
+                Positioned(
+                  top: 2,
+                  right: edgePadding,
+                  child: ChatSnowMorphOccluder(
+                    occluderId: 'main_right_menu_occ',
+                    isOpen: isRightMenuActive,
+                    alignment: Alignment.topRight,
+                    collapsedSize: Size(rightClosedBoxWidth, _ctrlSize),
+                    expandedSize: Size(rightMenuWidth, rightMenuHeight),
+                    collapsedRadius: _barRadius,
+                    expandedRadius: _barRadius,
+                    zIndex: 10,
+                  ),
+                ),
+              ],
             ],
           );
         }
 
-        if (isGlassEnabled && glassProvider != null) {
+        if (glassActive) {
           final Widget centerContent = _buildCenterPillChild(
             context,
             textColor: textColor,
@@ -681,34 +794,12 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
             refractionWidth: 24.0,
           );
           const morphMotion = LiquidGlassMorphMotion.fluid;
-
-          final double glassCenterBoxWidth = math.max(
-            openCenterMenuWidth ?? 0.0,
-            math.max(centerClosedWidth, 130.0),
-          );
-          final double glassCenterLeft = centerMenuActive
-              ? ((totalWidth - glassCenterBoxWidth) / 2).clamp(
-                  8.0,
-                  math.max(8.0, totalWidth - glassCenterBoxWidth - 8.0),
-                )
-              : (centerLeft + centerClosedWidth / 2 - glassCenterBoxWidth / 2);
-
-          final double glassRightBoxWidth = math.max(
-            capsuleWidth,
-            isSelectMode
-                ? (showOverflow ? _overflowMenuWidth : capsuleWidth)
-                : (normalMenuItems.isNotEmpty ? _normalMenuWidth : _ctrlSize),
-          );
-          final double maxOverflowHeight = showOverflow
-              ? cfg.overflowItems.length * 44.0 + 12.0
-              : _ctrlSize;
-          final double maxNormalMenuHeight = normalMenuItems.isNotEmpty
-              ? normalMenuItems.length * 44.0 + 12.0
-              : _ctrlSize;
-          final double glassRightBoxHeight = math.max(
-            _ctrlSize,
-            isSelectMode ? maxOverflowHeight : maxNormalMenuHeight,
-          );
+          const topBarTouch = LiquidGlassTouch.flexing(LiquidGlassFlex(
+            stretch: 5,
+            squeeze: 0.70,
+            lean: 0.25,
+            grip: 0.45,
+          ));
 
           final leftWidget = showLeftControl
               ? Positioned(
@@ -718,13 +809,22 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
                   child: SizedBox(
                     width: _ctrlSize,
                     height: _ctrlSize,
-                    child: LiquidGlassMorph(
-                      key: const ValueKey<String>('adaptive_left_morph'),
-                      alignment: Alignment.topLeft,
-                      motion: morphMotion,
-                      smoothness: 28,
-                      style: morphStyle,
-                      child: leftContent,
+                    child: LiquidGlassDeformObserver(
+                      onDeform: (deform, _) {
+                        ChatSnowShelfScope.maybeOf(context)?.updateShelfDeform(
+                          'main_top_left_pill',
+                          deform,
+                        );
+                      },
+                      child: LiquidGlassMorph(
+                        key: const ValueKey<String>('adaptive_left_morph'),
+                        alignment: Alignment.topLeft,
+                        motion: morphMotion,
+                        smoothness: 28,
+                        style: morphStyle,
+                        touch: topBarTouch,
+                        child: leftContent,
+                      ),
                     ),
                   ),
                 )
@@ -741,13 +841,25 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
               child: SizedBox(
                 width: glassCenterBoxWidth,
                 height: math.max(_ctrlSize, openCenterMenuHeight ?? _ctrlSize),
-                child: LiquidGlassMorph(
-                  key: const ValueKey<String>('adaptive_center_morph'),
-                  alignment: Alignment.topCenter,
-                  motion: morphMotion,
-                  smoothness: 28,
-                  style: morphStyle,
-                  child: centerContent,
+                child: LiquidGlassDeformObserver(
+                  onDeform: (deform, _) {
+                    if (!centerMenuActive) {
+                      ChatSnowShelfScope.maybeOf(context)?.updateShelfDeform(
+                        'main_top_center_pill',
+                        deform,
+                      );
+                    }
+                  },
+                  child: LiquidGlassMorph(
+                    key: const ValueKey<String>('adaptive_center_morph'),
+                    alignment: Alignment.topCenter,
+                    motion: morphMotion,
+                    smoothness: 28,
+                    style: morphStyle,
+                    onMorphFrame: _centerMorphTracker.onMorphFrame,
+                    touch: !centerMenuActive ? topBarTouch : null,
+                    child: centerContent,
+                  ),
                 ),
               ),
             ),
@@ -761,13 +873,25 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
                   child: SizedBox(
                     width: glassRightBoxWidth,
                     height: glassRightBoxHeight,
-                    child: LiquidGlassMorph(
-                      key: const ValueKey<String>('adaptive_right_morph'),
-                      alignment: Alignment.topRight,
-                      motion: morphMotion,
-                      smoothness: 28,
-                      style: morphStyle,
-                      child: rightContent,
+                    child: LiquidGlassDeformObserver(
+                      onDeform: (deform, _) {
+                        if (!isRightMenuActive) {
+                          ChatSnowShelfScope.maybeOf(context)?.updateShelfDeform(
+                            'main_top_right_pill',
+                            deform,
+                          );
+                        }
+                      },
+                      child: LiquidGlassMorph(
+                        key: const ValueKey<String>('adaptive_right_morph'),
+                        alignment: Alignment.topRight,
+                        motion: morphMotion,
+                        smoothness: 28,
+                        style: morphStyle,
+                        onMorphFrame: _rightMorphTracker.onMorphFrame,
+                        touch: !isRightMenuActive ? topBarTouch : null,
+                        child: rightContent,
+                      ),
                     ),
                   ),
                 )
