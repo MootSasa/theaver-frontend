@@ -363,14 +363,21 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
       initialAge = 0.0;
       y = -sz * 2.0 - _rng.nextDouble() * size.height * 0.25;
     } else {
-      maxLife = 6.2 + _rng.nextDouble() * 5.6;
+      final traverseSec = (size.height + 40.0) / math.max(14.0, vy.abs());
+      maxLife =
+          (traverseSec * (0.92 + _rng.nextDouble() * 0.38)).clamp(7.5, 22.0);
       if (randomInitialY) {
-        initialAge = _rng.nextDouble() * maxLife;
+        initialAge = _rng.nextDouble() * maxLife * 0.72;
         y = _rng.nextDouble() * size.height;
       } else {
-        // Spawn softly in upper/mid air at alpha=0 (fade-in) — never a top-edge curtain.
+        // 65% enter smoothly from above top edge; 35% materialize softly across
+        // full height (fade-in) so bottom capsules receive uniform snowfall.
         initialAge = 0.0;
-        y = -sz * 2.0 + _rng.nextDouble() * (size.height * 0.42);
+        if (_rng.nextDouble() < 0.65) {
+          y = -sz * 2.0 - _rng.nextDouble() * 32.0;
+        } else {
+          y = _rng.nextDouble() * (size.height * 0.88);
+        }
       }
     }
 
@@ -633,6 +640,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
           size: pt.size,
           snowKind: pt.snowKind,
           color: pt.color,
+          catchProbability: 0.22,
         )) {
           _particles[i] = _makeAmbientParticle(
             _lastSize,

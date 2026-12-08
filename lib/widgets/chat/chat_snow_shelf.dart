@@ -342,7 +342,8 @@ class ChatSnowShelfController {
   }
 
   /// Checks whether a falling snowflake crosses the top arch of any active shelf.
-  /// Shelves are checked top-to-bottom so upper capsules shadow lower ones.
+  /// Shelves are checked top-to-bottom; [catchProbability] allows most flakes to
+  /// pass grazing upper bars so lower capsules accumulate evenly.
   bool tryCatchSnowflake({
     required double x,
     required double prevY,
@@ -350,6 +351,7 @@ class ChatSnowShelfController {
     required double size,
     required int snowKind,
     required Color color,
+    double catchProbability = 1.0,
   }) {
     if (!activeListenable.value) return false;
     _ensureSorted();
@@ -365,10 +367,35 @@ class ChatSnowShelfController {
 
       final idx = shelf.binForX(x);
       final surfaceY = arch.archY - shelf.heights[idx];
-      if (prevY <= surfaceY + 4.5 && nextY >= surfaceY - 1.0) {
+      if (prevY < surfaceY && nextY >= surfaceY) {
+        final localMaxH = maxHeight * arch.retention;
+        final centerSat =
+            (1.0 - shelf.heights[idx] / math.max(0.25, localMaxH)).clamp(0.0, 1.0);
+        if (catchProbability < 0.999) {
+          double shieldFactor = 1.0;
+          for (int u = 0; u < s; u++) {
+            final up = _sortedShelves[u].rect;
+            final gap = r.top - up.bottom;
+            if (gap >= -4.0 &&
+                gap <= 18.0 &&
+                up.width >= r.width * 0.82 &&
+                x >= up.left + 4.0 &&
+                x <= up.right - 4.0) {
+              shieldFactor = 0.15;
+              break;
+            }
+          }
+          final effectiveProb =
+              (catchProbability * (0.15 + 0.85 * centerSat) * shieldFactor)
+                  .clamp(0.0, 1.0);
+          if (_rng.nextDouble() > effectiveProb) {
+            continue;
+          }
+        }
+
         final scaleFactor = (maxHeight / 3.2).clamp(0.65, 2.0);
         final centerGain =
-            (0.38 + size * 0.055) * scaleFactor * arch.retention;
+            (0.72 + size * 0.095) * scaleFactor * arch.retention;
         const weights = <double>[
           0.12,
           0.28,
@@ -505,7 +532,7 @@ class ChatSnowShelfController {
     final scaleFactor = (maxHeight / 3.2).clamp(0.65, 2.0);
     for (int s = 0; s < _sortedShelves.length; s++) {
       final shelf = _sortedShelves[s];
-      final passiveMelt = 0.009 * scaleFactor;
+      final passiveMelt = 0.0075 * scaleFactor;
       final warmthMelt = 0.26 * shelf.warmth;
       shelf.warmth = math.max(0.0, shelf.warmth - 0.38 * dt);
 

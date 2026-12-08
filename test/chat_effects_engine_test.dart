@@ -520,7 +520,7 @@ void main() {
       for (int i = 0; i < 12; i++) {
         final caught = controller.tryCatchSnowflake(
           x: 140.0 + ((i % 5) - 2) * 1.5,
-          prevY: 96.0,
+          prevY: 90.0,
           nextY: 230.0,
           size: 5.0,
           snowKind: i % 3,
@@ -534,7 +534,7 @@ void main() {
       // Steep rounded corner (near x = 42, only 2dp from left edge with r = 22) stays snow-free.
       final cornerCaught = controller.tryCatchSnowflake(
         x: 42.0,
-        prevY: 96.0,
+        prevY: 90.0,
         nextY: 105.0,
         size: 3.5,
         snowKind: 0,
@@ -548,7 +548,7 @@ void main() {
         final caughtLower = controller.tryCatchSnowflake(
           x: 252.0, // >240 (outside upper banner [40..240]), inside lower_input flat/shoulder [20..260]
           prevY: 214.0,
-          nextY: 226.0,
+          nextY: 229.0,
           size: 4.0,
           snowKind: 1,
           color: const Color(0xFFF5FAFF),
@@ -654,6 +654,67 @@ void main() {
       expect(peakAt5s, greaterThan(0.15));
       expect(peakAt15s, greaterThan(peakAt5s));
       expect(peakAt15s, greaterThan(0.4));
+    });
+
+    test('grazing catchProbability lets snowflakes pass upper bars so bottom capsules accumulate evenly', () {
+      final controller = ChatSnowShelfController();
+      addTearDown(controller.dispose);
+
+      controller.configureFromEffect(
+        active: true,
+        maxHeight: 3.6,
+        shakeEnabled: true,
+        isDark: true,
+        colors: const [Color(0xFFFFFFFF)],
+      );
+      controller.registerShelfForTest(
+        'top_appbar',
+        rect: const Rect.fromLTWH(20, 14, 240, 38),
+        cornerRadius: 19.0,
+      );
+      controller.registerShelfForTest(
+        'top_pinned',
+        rect: const Rect.fromLTWH(20, 60, 240, 34),
+        cornerRadius: 17.0,
+      );
+      controller.registerShelfForTest(
+        'bottom_input',
+        rect: const Rect.fromLTWH(20, 540, 240, 44),
+        cornerRadius: 22.0,
+      );
+
+      for (int flake = 0; flake < 120; flake++) {
+        final x = 44.0 + ((flake * 29) % 192);
+        for (double prevY = 0.0; prevY < 600.0; prevY += 8.0) {
+          final caught = controller.tryCatchSnowflake(
+            x: x,
+            prevY: prevY,
+            nextY: prevY + 8.0,
+            size: 4.0,
+            snowKind: flake % 3,
+            color: const Color(0xFFFFFFFF),
+            catchProbability: 0.22,
+          );
+          if (caught) break;
+        }
+        if (flake % 4 == 0) {
+          controller.stepSimulation(0.04);
+        }
+      }
+
+      double peakFor(String id) {
+        double p = 0.0;
+        for (double x = 44.0; x <= 236.0; x += 3.0) {
+          final h = controller.shelfHeightAt(id, x);
+          if (h > p) p = h;
+        }
+        return p;
+      }
+
+      final topPeak = peakFor('top_appbar');
+      final bottomPeak = peakFor('bottom_input');
+      expect(bottomPeak, greaterThan(0.6));
+      expect(bottomPeak, greaterThan(topPeak * 0.45));
     });
 
     testWidgets('ChatSnowShelfScope & Overlay accumulate falling snowflakes cleanly over 45 frames', (tester) async {
