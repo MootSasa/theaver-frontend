@@ -5,6 +5,7 @@ import 'package:lottie/lottie.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/chat_effect_models.dart';
+import '../../models/theav_theme.dart';
 import '../../services/chat_effects_provider.dart';
 import '../../services/chat_effects_service.dart';
 import '../../services/power_saving_provider.dart';
@@ -34,6 +35,36 @@ class ChatEffectLayer extends StatefulWidget {
     this.chatType,
     this.registerHost = false,
   });
+
+  /// Resolves whether particle colors should target a dark or light surface based on
+  /// the active chat wallpaper luminance when [respectWallpaperContrast] is enabled.
+  static bool resolveEffectiveIsDark(
+    BuildContext context, {
+    required String surface,
+    required bool respectWallpaperContrast,
+  }) {
+    final themeDark = Theme.of(context).brightness == Brightness.dark;
+    if (!respectWallpaperContrast || surface != 'chat') return themeDark;
+    final wp = Theme.of(context).extension<TheavThemeExtension>()?.wallpaper;
+    if (wp == null) return themeDark;
+
+    final dimFactor = 1.0 - wp.dimming.clamp(0.0, 1.0);
+    if (wp.type == 'image') {
+      if (wp.dimming >= 0.42) return true;
+      return themeDark;
+    }
+    final grad = wp.fourCornerGradient;
+    if (grad != null) {
+      final avgLum = 0.25 *
+          (grad.topLeft.computeLuminance() +
+              grad.topRight.computeLuminance() +
+              grad.bottomLeft.computeLuminance() +
+              grad.bottomRight.computeLuminance()) *
+          dimFactor;
+      return avgLum < 0.42;
+    }
+    return (wp.backgroundColor.computeLuminance() * dimFactor) < 0.42;
+  }
 
   @override
   State<ChatEffectLayer> createState() => _ChatEffectLayerState();
@@ -163,7 +194,6 @@ class _ChatEffectLayerState extends State<ChatEffectLayer> {
         if (ambientEffects.isEmpty && _runningBursts.isEmpty) {
           return const SizedBox.shrink();
         }
-        final isDark = Theme.of(context).brightness == Brightness.dark;
 
         return IgnorePointer(
           child: ExcludeSemantics(
@@ -176,14 +206,22 @@ class _ChatEffectLayerState extends State<ChatEffectLayer> {
                       key: ValueKey('amb_${effect.slug}_r${effect.revision}'),
                       effect: effect,
                       isBurst: false,
-                      isDark: isDark,
+                      isDark: ChatEffectLayer.resolveEffectiveIsDark(
+                        context,
+                        surface: widget.surface,
+                        respectWallpaperContrast: effect.config.respectWallpaperContrast,
+                      ),
                     ),
                   for (final burst in _runningBursts)
                     _buildEffectRenderer(
                       key: ValueKey('burst_${burst.runId}'),
                       effect: burst.effect,
                       isBurst: true,
-                      isDark: isDark,
+                      isDark: ChatEffectLayer.resolveEffectiveIsDark(
+                        context,
+                        surface: widget.surface,
+                        respectWallpaperContrast: burst.effect.config.respectWallpaperContrast,
+                      ),
                       onCompleted: () => _removeBurst(burst.runId),
                     ),
                 ],

@@ -122,7 +122,7 @@ class ChatEffectTriggerConfig {
 /// Parametric 2D particle physics and visual configuration sent from server JSON.
 class ChatEffectParticleConfig {
   final String emitter; // fall | rise | drift | fountain | firework
-  final String shape; // circle | star | petal | ribbon | spark | diamond | line | emoji | sprite
+  final String shape; // circle | snowflake | star | petal | ribbon | spark | diamond | line | emoji | sprite
   final String emoji;
   final List<String> emojis;
   final List<String> spriteUrls;
@@ -235,6 +235,11 @@ class ChatEffectParticleConfig {
     final raw = isDark ? colorsDark : colorsLight;
     final parsed = raw.map(parseHexColor).whereType<Color>().toList();
     if (parsed.isNotEmpty) return parsed;
+    if (shape == 'snowflake') {
+      return isDark
+          ? const [Color(0xFFFFFFFF), Color(0xFFE2EFFA)]
+          : const [Color(0xFF5B7898), Color(0xFF7592B2)];
+    }
     return isDark
         ? const [Color(0xFFFFFFFF), Color(0xFFCBD5E1)]
         : const [Color(0xFF64748B), Color(0xFF94A3B8)];

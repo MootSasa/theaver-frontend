@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:theaver/models/chat_effect_models.dart';
+import 'package:theaver/models/theav_theme.dart';
 import 'package:theaver/services/chat_effects_provider.dart';
 import 'package:theaver/widgets/chat/chat_effect_layer.dart';
 import 'package:theaver/widgets/chat/chat_effect_particles_painter.dart';
@@ -50,6 +51,34 @@ void main() {
         'layer': 'behind_messages',
       });
       expect(futureModel.isKnownRenderer, isFalse);
+    });
+
+    test('parses snowflake shape and returns tuned ice palettes when colors omitted', () {
+      final snowModel = ChatEffectModel.fromJson({
+        'id': 3,
+        'slug': 'telegram-snow',
+        'mode': 'ambient',
+        'renderer': 'particles',
+        'surfaces': ['chat'],
+        'layer': 'behind_messages',
+        'config': {
+          'particles': {
+            'emitter': 'fall',
+            'shape': 'snowflake',
+            'count': 46,
+          },
+        },
+      });
+      final cfg = snowModel.config.particles!;
+      expect(cfg.shape, 'snowflake');
+      expect(cfg.resolvedColors(isDark: true), const [
+        Color(0xFFFFFFFF),
+        Color(0xFFE2EFFA),
+      ]);
+      expect(cfg.resolvedColors(isDark: false), const [
+        Color(0xFF5B7898),
+        Color(0xFF7592B2),
+      ]);
     });
 
     test('evaluates user_local and utc scheduled moments with catchup windows', () {
@@ -321,6 +350,122 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
       }
       expect(find.byType(ChatEffectParticlesView), findsNothing);
+    });
+
+    testWidgets('renders snowflake ambient animation smoothly and resolves contrast from wallpaper luminance', (tester) async {
+      final prov = ChatEffectsProvider();
+      addTearDown(prov.dispose);
+      prov.debugSetEffects([
+        const ChatEffectModel(
+          id: 7,
+          slug: 'winter-snow-telegram',
+          mode: 'ambient',
+          renderer: 'particles',
+          surfaces: ['chat'],
+          layer: 'behind_messages',
+          config: ChatEffectConfig(
+            particles: ChatEffectParticleConfig(
+              emitter: 'fall',
+              shape: 'snowflake',
+              count: 46,
+              speedMin: 20,
+              speedMax: 52,
+              sizeMin: 2.2,
+              sizeMax: 6.8,
+              opacityMin: 0.24,
+              opacityMax: 0.68,
+              wind: 6,
+              swayAmplitude: 11,
+              swayFrequency: 0.28,
+              rotationSpeed: 0.35,
+            ),
+            respectWallpaperContrast: true,
+          ),
+        ),
+      ]);
+
+      late bool oceanDarkInLightTheme;
+      late bool classicDarkInDarkTheme;
+      final palette = TheavPalette.fromJson(const {});
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ChatEffectsProvider>.value(
+          value: prov,
+          child: MaterialApp(
+            theme: ThemeData.light().copyWith(
+              extensions: [
+                TheavThemeExtension(
+                  palette: palette,
+                  wallpaper: TheavWallpaper(
+                    type: 'gradient4',
+                    fourCornerGradient: FourCornerGradient.defaultOcean,
+                  ),
+                  bubbleRadius: 16,
+                ),
+              ],
+            ),
+            home: Scaffold(
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Builder(
+                    builder: (ctx) {
+                      oceanDarkInLightTheme = ChatEffectLayer.resolveEffectiveIsDark(
+                        ctx,
+                        surface: 'chat',
+                        respectWallpaperContrast: true,
+                      );
+                      return const SizedBox.shrink();
+                    },
+                  ),
+                  Theme(
+                    data: ThemeData.dark().copyWith(
+                      extensions: [
+                        TheavThemeExtension(
+                          palette: palette,
+                          wallpaper: TheavWallpaper(
+                            type: 'gradient4',
+                            fourCornerGradient: FourCornerGradient.defaultClassic,
+                          ),
+                          bubbleRadius: 16,
+                        ),
+                      ],
+                    ),
+                    child: Builder(
+                      builder: (ctx) {
+                        classicDarkInDarkTheme = ChatEffectLayer.resolveEffectiveIsDark(
+                          ctx,
+                          surface: 'chat',
+                          respectWallpaperContrast: true,
+                        );
+                        return const SizedBox.shrink();
+                      },
+                    ),
+                  ),
+                  const ChatEffectLayer(
+                    surface: 'chat',
+                    layer: 'behind_messages',
+                    registerHost: true,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(oceanDarkInLightTheme, isTrue);
+      expect(classicDarkInDarkTheme, isFalse);
+
+      for (int i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ChatEffectParticlesView), findsOneWidget);
+      expect(find.byType(IgnorePointer), findsWidgets);
+      expect(find.byType(ExcludeSemantics), findsWidgets);
+      expect(find.byType(RepaintBoundary), findsWidgets);
     });
   });
 
