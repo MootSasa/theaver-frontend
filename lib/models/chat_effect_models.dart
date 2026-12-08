@@ -430,7 +430,17 @@ class ChatEffectModel {
 
   bool supportsSurface(String surface) => surfaces.contains(surface);
 
-  bool matchesLayer(String targetLayer) => layer == targetLayer;
+  bool matchesLayer(String targetLayer, {String? surface}) {
+    if (layer == targetLayer) return true;
+    if (surface == 'chat_list') {
+      if (layer == 'behind_messages' && targetLayer == 'background') return true;
+      if (layer == 'above_messages' && targetLayer == 'foreground') return true;
+    } else if (surface == 'chat') {
+      if (layer == 'background' && targetLayer == 'behind_messages') return true;
+      if (layer == 'foreground' && targetLayer == 'above_messages') return true;
+    }
+    return false;
+  }
 
   bool matchesChatType(String? chatType) {
     if (trigger.chatTypes.isEmpty) return true;

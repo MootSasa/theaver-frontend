@@ -619,7 +619,7 @@ class _ChatEffectParticlesViewState extends State<ChatEffectParticlesView>
       pt.rotation += pt.rotationSpeed * dt;
       pt.driftTime += dt;
 
-      if (accumulateActive && pt.depth >= 0.38) {
+      if (accumulateActive && pt.depth >= 0.16) {
         final swayOffset = math.sin(
                 pt.driftTime * pt.swayFreq1 * math.pi * 2 + pt.swayPhase) *
             pt.swayAmp1 +

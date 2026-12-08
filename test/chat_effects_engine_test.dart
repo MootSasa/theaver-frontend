@@ -576,6 +576,86 @@ void main() {
       expect(controller.activeShelfCount, greaterThanOrEqualTo(1));
     });
 
+    test('ChatEffectModel.matchesLayer maps behind_messages and above_messages across chat and chat_list', () {
+      const snowModel = ChatEffectModel(
+        id: 1,
+        slug: 'snow',
+        surfaces: ['chat', 'chat_list'],
+        layer: 'behind_messages',
+      );
+      expect(snowModel.matchesLayer('behind_messages', surface: 'chat'), isTrue);
+      expect(snowModel.matchesLayer('background', surface: 'chat_list'), isTrue);
+      expect(snowModel.matchesLayer('foreground', surface: 'chat_list'), isFalse);
+
+      const aboveModel = ChatEffectModel(
+        id: 2,
+        slug: 'spark',
+        surfaces: ['chat', 'chat_list'],
+        layer: 'above_messages',
+      );
+      expect(aboveModel.matchesLayer('foreground', surface: 'chat_list'), isTrue);
+      expect(aboveModel.matchesLayer('background', surface: 'chat_list'), isFalse);
+
+      final prov = ChatEffectsProvider();
+      addTearDown(prov.dispose);
+      prov.debugSetEffects(const [snowModel]);
+      expect(
+        prov.ambientEffectsFor(surface: 'chat_list', layer: 'background').length,
+        equals(1),
+      );
+    });
+
+    test('ChatSnowShelfController snow cap grows monotonically across 15s of snowfall under continuous melt', () {
+      final controller = ChatSnowShelfController();
+      addTearDown(controller.dispose);
+
+      controller.configureFromEffect(
+        active: true,
+        maxHeight: 3.6,
+        shakeEnabled: true,
+        isDark: true,
+        colors: const [Color(0xFFFFFFFF)],
+      );
+      controller.registerShelfForTest(
+        'input_pill',
+        rect: const Rect.fromLTWH(20, 400, 240, 44),
+        cornerRadius: 22.0,
+      );
+
+      double measurePeak() {
+        double p = 0.0;
+        for (double x = 56.0; x <= 224.0; x += 3.0) {
+          final h = controller.shelfHeightAt('input_pill', x);
+          if (h > p) p = h;
+        }
+        return p;
+      }
+
+      double peakAt5s = 0.0;
+      for (int frame = 0; frame < 300; frame++) {
+        if (frame % 6 == 0) {
+          final x = 60.0 + ((frame * 37) % 160);
+          controller.tryCatchSnowflake(
+            x: x,
+            prevY: 394.0,
+            nextY: 404.0,
+            size: 4.0,
+            snowKind: frame % 3,
+            color: const Color(0xFFFFFFFF),
+          );
+        }
+        controller.stepSimulation(0.05);
+        if (frame == 99) {
+          peakAt5s = measurePeak();
+        }
+      }
+      final peakAt15s = measurePeak();
+
+      expect(peakAt5s, greaterThan(0.15));
+      expect(peakAt15s, greaterThan(peakAt5s));
+      expect(peakAt15s, greaterThan(0.4));
+    });
+
     testWidgets('ChatSnowShelfScope & Overlay accumulate falling snowflakes cleanly over 45 frames', (tester) async {
       final prov = ChatEffectsProvider();
       addTearDown(prov.dispose);

@@ -146,7 +146,7 @@ class _ChatEffectLayerState extends State<ChatEffectLayer> {
   void _onBurstEvent(ChatEffectBurstEvent event) {
     if (!mounted) return;
     if (event.surface != widget.surface) return;
-    if (!event.effect.matchesLayer(widget.layer)) return;
+    if (!event.effect.matchesLayer(widget.layer, surface: widget.surface)) return;
     if (!event.effect.matchesChatType(widget.chatType)) return;
     if (MediaQuery.disableAnimationsOf(context)) return;
 

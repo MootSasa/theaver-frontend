@@ -4932,7 +4932,7 @@ class _MainScreenState extends State<MainScreen>
 
                   return ChatSnowShelfScope(
                     surface: 'chat_list',
-                    enabled: _currentIndex == 1 && !_isSelectMode,
+                    enabled: _currentIndex == 1,
                     controller: _mainSnowShelfController,
                     child: Stack(
                       fit: StackFit.expand,
@@ -5275,7 +5275,7 @@ class _MainScreenState extends State<MainScreen>
 
             return ChatSnowShelfScope(
               surface: 'chat_list',
-              enabled: _currentIndex == 1 && !_isSelectMode,
+              enabled: _currentIndex == 1,
               controller: _mainSnowShelfController,
               child: Stack(
                 fit: StackFit.expand,

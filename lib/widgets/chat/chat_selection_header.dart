@@ -11,6 +11,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
 import '../tiling/tile_viewport_scope.dart';
+import 'chat_snow_shelf.dart';
 
 String _tr(
   BuildContext context,
@@ -551,6 +552,60 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
 
         final bool anyMenuOpen = centerMenuActive || isRightMenuActive;
 
+        Widget wrapWithTopSnowShelves(Widget barBody) {
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              barBody,
+              Positioned(
+                top: 2,
+                left: edgePadding,
+                width: _ctrlSize,
+                height: _ctrlSize,
+                child: IgnorePointer(
+                  child: ChatSnowShelf(
+                    shelfId: 'main_top_left_pill',
+                    cornerRadius: _barRadius,
+                    enabled: showLeftControl,
+                    shakeOnPointerDown: false,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 2,
+                left: closedCenterLeft,
+                width: centerClosedWidth,
+                height: _ctrlSize,
+                child: IgnorePointer(
+                  child: ChatSnowShelf(
+                    shelfId: 'main_top_center_pill',
+                    cornerRadius: _barRadius,
+                    enabled: !centerMenuActive,
+                    shakeOnPointerDown: false,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 2,
+                right: edgePadding,
+                width: rightClosedBoxWidth,
+                height: _ctrlSize,
+                child: IgnorePointer(
+                  child: ChatSnowShelf(
+                    shelfId: 'main_top_right_pill',
+                    cornerRadius: _barRadius,
+                    enabled: showRightControl && !isRightMenuActive,
+                    shakeOnPointerDown: false,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
         if (isGlassEnabled && glassProvider != null) {
           final Widget centerContent = _buildCenterPillChild(
             context,
@@ -701,11 +756,13 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
             ],
           );
 
-          return SizedBox(
-            width: double.infinity,
-            height: barHeight,
-            child: LiquidGlassBatch(
-              child: stack,
+          return wrapWithTopSnowShelves(
+            SizedBox(
+              width: double.infinity,
+              height: barHeight,
+              child: LiquidGlassBatch(
+                child: stack,
+              ),
             ),
           );
         }
@@ -739,27 +796,29 @@ class ChatListAdaptiveTopBar extends StatelessWidget {
           normalMenuActive: normalMenuActive,
         );
 
-        return _ClassicAdaptiveTopBarBody(
-          reduceMotion: reduceMotion,
-          edgePadding: edgePadding,
-          showLeftControl: showLeftControl,
-          showRightControl: showRightControl,
-          closedCenterWidth: centerClosedWidth,
-          closedCenterLeft: closedCenterLeft,
-          expandedCenterWidth: expandedCenterWidth,
-          expandedCenterHeight: expandedCenterHeight,
-          expandedCenterLeft: expandedCenterLeft,
-          centerMenuActive: centerMenuActive,
-          closedRightWidth: rightClosedBoxWidth,
-          expandedRightMenuWidth: rightMenuWidth,
-          expandedRightMenuHeight: rightMenuHeight,
-          isRightMenuActive: isRightMenuActive,
-          leftContent: leftContent,
-          closedCenterContent: closedCenterContent,
-          openCenterMenu: openCenterMenu,
-          closedRightContent: closedRightContent,
-          expandedRightMenu: expandedRightMenu,
-          onDismissOpenMenus: dismissOpenMenus,
+        return wrapWithTopSnowShelves(
+          _ClassicAdaptiveTopBarBody(
+            reduceMotion: reduceMotion,
+            edgePadding: edgePadding,
+            showLeftControl: showLeftControl,
+            showRightControl: showRightControl,
+            closedCenterWidth: centerClosedWidth,
+            closedCenterLeft: closedCenterLeft,
+            expandedCenterWidth: expandedCenterWidth,
+            expandedCenterHeight: expandedCenterHeight,
+            expandedCenterLeft: expandedCenterLeft,
+            centerMenuActive: centerMenuActive,
+            closedRightWidth: rightClosedBoxWidth,
+            expandedRightMenuWidth: rightMenuWidth,
+            expandedRightMenuHeight: rightMenuHeight,
+            isRightMenuActive: isRightMenuActive,
+            leftContent: leftContent,
+            closedCenterContent: closedCenterContent,
+            openCenterMenu: openCenterMenu,
+            closedRightContent: closedRightContent,
+            expandedRightMenu: expandedRightMenu,
+            onDismissOpenMenus: dismissOpenMenus,
+          ),
         );
       },
     );

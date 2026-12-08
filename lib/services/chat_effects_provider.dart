@@ -209,7 +209,7 @@ class ChatEffectsProvider extends ChangeNotifier {
     for (final effect in _activeEffects) {
       if (!effect.isAmbient || !effect.isKnownRenderer) continue;
       if (!effect.supportsSurface(surface)) continue;
-      if (!effect.matchesLayer(layer)) continue;
+      if (!effect.matchesLayer(layer, surface: surface)) continue;
       if (!effect.matchesChatType(chatType)) continue;
       if (!effect.isWithinSchedule(nowUtc)) continue;
       matches.add(effect);

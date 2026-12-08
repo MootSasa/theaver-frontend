@@ -383,7 +383,9 @@ class _SwipeableChatTileState extends State<SwipeableChatTile>
             child: Transform.translate(
               offset: Offset(_dragOffset, 0),
               child: Material(
-                color: Theme.of(context).scaffoldBackgroundColor,
+                color: isDragging
+                    ? Theme.of(context).scaffoldBackgroundColor
+                    : Colors.transparent,
                 child: widget.child,
               ),
             ),

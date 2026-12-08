@@ -366,15 +366,31 @@ class ChatSnowShelfController {
       final idx = shelf.binForX(x);
       final surfaceY = arch.archY - shelf.heights[idx];
       if (prevY <= surfaceY + 4.5 && nextY >= surfaceY - 1.0) {
-        final localMaxH = maxHeight * arch.retention;
-        final gain = (0.20 + size * 0.055) * arch.retention;
-        const weights = <double>[0.25, 0.50, 0.25];
-        for (int k = -1; k <= 1; k++) {
+        final scaleFactor = (maxHeight / 3.2).clamp(0.65, 2.0);
+        final centerGain =
+            (0.38 + size * 0.055) * scaleFactor * arch.retention;
+        const weights = <double>[
+          0.12,
+          0.28,
+          0.54,
+          0.82,
+          1.00,
+          0.82,
+          0.54,
+          0.28,
+          0.12,
+        ];
+        for (int k = -4; k <= 4; k++) {
           final bi = idx + k;
           if (bi < 0 || bi >= shelf.bins) continue;
+          final binArch = shelf.archAt(shelf.binCenterX(bi));
+          if (binArch.retention <= 0.08) continue;
+          final binMaxH = maxHeight * binArch.retention;
           final cur = shelf.heights[bi];
-          final sat = (1.0 - cur / math.max(0.4, localMaxH)).clamp(0.0, 1.0);
-          shelf.heights[bi] = (cur + gain * weights[k + 1] * sat).clamp(0.0, localMaxH);
+          final sat = (1.0 - cur / math.max(0.25, binMaxH)).clamp(0.0, 1.0);
+          shelf.heights[bi] =
+              (cur + centerGain * weights[k + 4] * (0.18 + 0.82 * sat))
+                  .clamp(0.0, binMaxH);
         }
 
         final normX = ((x - r.left) / math.max(1.0, r.width)).clamp(0.02, 0.98);
@@ -483,26 +499,32 @@ class ChatSnowShelfController {
     _ensureSorted();
 
     _smoothAccSec += dt;
-    final bool doSmooth = _smoothAccSec >= 0.12;
+    final bool doSmooth = _smoothAccSec >= 0.22;
     if (doSmooth) _smoothAccSec = 0.0;
 
+    final scaleFactor = (maxHeight / 3.2).clamp(0.65, 2.0);
     for (int s = 0; s < _sortedShelves.length; s++) {
       final shelf = _sortedShelves[s];
-      final meltRate = 0.13 * (1.0 + 1.8 * shelf.warmth);
-      shelf.warmth = math.max(0.0, shelf.warmth - 0.45 * dt);
+      final passiveMelt = 0.009 * scaleFactor;
+      final warmthMelt = 0.26 * shelf.warmth;
+      shelf.warmth = math.max(0.0, shelf.warmth - 0.38 * dt);
 
       double peak = 0.0;
       for (int i = 0; i < shelf.bins; i++) {
         final cur = shelf.heights[i];
         if (cur > 0.0) {
-          final extra = 0.08 * (cur / math.max(0.5, maxHeight));
-          final next = math.max(0.0, cur - (meltRate + extra) * dt);
+          final extra =
+              0.006 * scaleFactor * (cur / math.max(0.5, maxHeight));
+          final next = math.max(
+            0.0,
+            cur - (passiveMelt + warmthMelt + extra) * dt,
+          );
           shelf.heights[i] = next;
           if (next > peak) peak = next;
         }
       }
 
-      if (doSmooth && peak > 0.04) {
+      if (doSmooth && peak > 0.03) {
         for (int i = 0; i < shelf.bins; i++) {
           final l = i > 0 ? shelf.heights[i - 1] : 0.0;
           final c = shelf.heights[i];
@@ -510,7 +532,7 @@ class ChatSnowShelfController {
           final bx = shelf.binCenterX(i);
           final arch = shelf.archAt(bx);
           final keep = arch.retention > 0.08 ? 1.0 : 0.0;
-          shelf.scratch[i] = (0.22 * l + 0.56 * c + 0.22 * r) * keep;
+          shelf.scratch[i] = (0.14 * l + 0.72 * c + 0.14 * r) * keep;
         }
         shelf.heights.setRange(0, shelf.bins, shelf.scratch);
       }
@@ -1112,8 +1134,10 @@ class _ChatSnowShelfPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     controller._ensureSorted();
     final isDark = scene.isDark;
-    final Color rimColor = isDark ? const Color(0xFFFFFFFF) : const Color(0xFF5B7898);
-    final Color crestColor = isDark ? const Color(0xFFFFFFFF) : const Color(0xFF7592B2);
+    final Color rimColor =
+        isDark ? const Color(0xFFF2F8FF) : const Color(0xFF6B89A8);
+    final Color crestColor =
+        isDark ? const Color(0xFFFFFFFF) : const Color(0xFFF8FBFF);
     final shelves = controller._sortedShelves;
 
     for (int s = 0; s < shelves.length; s++) {
@@ -1122,7 +1146,7 @@ class _ChatSnowShelfPainter extends CustomPainter {
       for (int i = 0; i < sh.bins; i++) {
         if (sh.heights[i] > peak) peak = sh.heights[i];
       }
-      if (peak <= 0.12) continue;
+      if (peak <= 0.035) continue;
 
       int n = 0;
       for (int i = 0; i < sh.bins; i++) {
@@ -1133,7 +1157,7 @@ class _ChatSnowShelfPainter extends CustomPainter {
         if (n >= _ptsX.length) break;
         _ptsX[n] = bx;
         _topY[n] = arch.archY - h;
-        _botY[n] = arch.archY + 0.55;
+        _botY[n] = arch.archY + 0.75;
         n++;
       }
 
@@ -1159,9 +1183,10 @@ class _ChatSnowShelfPainter extends CustomPainter {
         }
         _rimPath.close();
 
-        _rimFillPaint.color = rimColor.withValues(alpha: isDark ? 0.42 : 0.36);
-        _crestStrokePaint.color =
-            crestColor.withValues(alpha: isDark ? 0.76 : 0.62);
+        _rimFillPaint.color = rimColor.withValues(alpha: isDark ? 0.58 : 0.46);
+        _crestStrokePaint
+          ..color = crestColor.withValues(alpha: isDark ? 0.92 : 0.88)
+          ..strokeWidth = 1.2;
         canvas.drawPath(_rimPath, _rimFillPaint);
         canvas.drawPath(_crestPath, _crestStrokePaint);
       }
