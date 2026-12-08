@@ -5948,6 +5948,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     final String heroTag = 'chat_avatar_${widget.channelId}';
 
     return ChatScaffold(
+      effectChatType: 'channel',
       swipeBackBlocked:
           _isSelectionMode || _isVoiceRecording || _isVideoRecording,
       canPop: !isKeyboardVisible &&

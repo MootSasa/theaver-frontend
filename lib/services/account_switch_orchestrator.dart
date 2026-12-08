@@ -12,6 +12,7 @@ import 'browser_vault_auth_gate.dart';
 import 'browser_vault_service.dart';
 import 'contacts_service.dart';
 import 'campaign_provider.dart';
+import 'chat_effects_provider.dart';
 import 'database/app_database.dart';
 import 'deep_link_service.dart';
 import 'draft_service.dart';
@@ -178,6 +179,9 @@ class AccountSwitchOrchestrator {
       }
       if (CampaignProvider.activeInstance != null) {
         unawaited(CampaignProvider.activeInstance!.switchUser(account.userId));
+      }
+      if (ChatEffectsProvider.activeInstance != null) {
+        unawaited(ChatEffectsProvider.activeInstance!.switchUser(account.userId));
       }
 
       unawaited(NotificationService().registerCurrentToken());

@@ -3385,6 +3385,7 @@ class _PostCommentsScreenState extends State<PostCommentsScreen>
     final isDark = theme.brightness == Brightness.dark;
 
     return ChatScaffold(
+      effectChatType: 'channel',
       swipeBackBlocked: _isSelectionMode,
       canPop: bottomInset == 0 && !_showEmojiPanel && !_isSelectionMode,
       onPopInvoked: (didPop, _) {

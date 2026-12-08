@@ -72,6 +72,8 @@ import '../../services/voice_playback_service.dart';
 import '../../services/video_note_playback_service.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../widgets/chat/chat_batch_dialogs.dart';
+import '../../widgets/chat/chat_effect_layer.dart';
+import '../../services/chat_effects_provider.dart';
 import '../../widgets/chat/chat_list_tile_item.dart';
 import '../../widgets/chat/chat_selection_header.dart';
 import '../../widgets/common/peer_badges_widget.dart';
@@ -695,6 +697,7 @@ class _MainScreenState extends State<MainScreen>
 
   Future<void> _refreshCampaigns({bool force = false}) async {
     try {
+      unawaited(ChatEffectsProvider.activeInstance?.refreshActive(force: force));
       final provider = context.read<CampaignProvider>();
       final localeCode = AppLocalizations.of(context)?.locale.languageCode;
       await provider.refreshActive(force: force, localeOverride: localeCode);
@@ -4712,9 +4715,37 @@ class _MainScreenState extends State<MainScreen>
                               duration: const Duration(milliseconds: 250),
                               curve: Curves.easeOutCubic,
                               builder: (context, animatedTopPadding, _) {
-                                return _buildChatList(
-                                  context,
-                                  topPadding: animatedTopPadding,
+                                return Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    const Positioned.fill(
+                                      child: ChatEffectLayer(
+                                        surface: 'chat_list',
+                                        layer: 'background',
+                                        registerHost: true,
+                                      ),
+                                    ),
+                                    _buildChatList(
+                                      context,
+                                      topPadding: animatedTopPadding,
+                                    ),
+                                    Positioned(
+                                      top: 0,
+                                      left: 0,
+                                      right: 0,
+                                      height: animatedTopPadding + 48.0,
+                                      child: const ChatEffectLayer(
+                                        surface: 'chat_list',
+                                        layer: 'header',
+                                      ),
+                                    ),
+                                    const Positioned.fill(
+                                      child: ChatEffectLayer(
+                                        surface: 'chat_list',
+                                        layer: 'foreground',
+                                      ),
+                                    ),
+                                  ],
                                 );
                               },
                             );

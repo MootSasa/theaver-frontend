@@ -12,6 +12,7 @@ import '../design_system/theav_status_bar_blur.dart';
 import '../theme/baked_chat_wallpaper.dart';
 import '../theme/motion_wallpaper_wrapper.dart';
 import '../tiling/tile_viewport_scope.dart';
+import 'chat_effect_layer.dart';
 
 
 export '../theme/tiled_wallpaper_pattern.dart';
@@ -32,6 +33,8 @@ class ChatScaffold extends StatelessWidget {
   final bool enableStatusBarBlur;
   final bool enableBottomScrollEdge;
   final double? bottomScrollEdgeHeight;
+  final String? effectChatType;
+  final bool enableChatEffects;
 
   const ChatScaffold({
     Key? key,
@@ -47,6 +50,8 @@ class ChatScaffold extends StatelessWidget {
     this.enableStatusBarBlur = true,
     this.enableBottomScrollEdge = true,
     this.bottomScrollEdgeHeight,
+    this.effectChatType,
+    this.enableChatEffects = true,
   }) : super(key: key);
 
   /// Helper to calculate standard top padding for chat message lists
@@ -66,6 +71,17 @@ class ChatScaffold extends StatelessWidget {
       children: [
         // 1. Wallpaper background layer
         _buildBackground(context),
+
+        // 1b. Server-driven seasonal/event animations behind messages
+        if (enableChatEffects)
+          Positioned.fill(
+            child: ChatEffectLayer(
+              surface: 'chat',
+              layer: 'behind_messages',
+              chatType: effectChatType,
+              registerHost: true,
+            ),
+          ),
 
         // 2. Main content layer
         Positioned.fill(
@@ -108,6 +124,16 @@ class ChatScaffold extends StatelessWidget {
             right: 16,
             bottom: bottomInset + 80,
             child: floatingActionButton!,
+          ),
+
+        // 6. Server-driven burst/foreground animations strictly non-interactive
+        if (enableChatEffects)
+          Positioned.fill(
+            child: ChatEffectLayer(
+              surface: 'chat',
+              layer: 'above_messages',
+              chatType: effectChatType,
+            ),
           ),
       ],
     );

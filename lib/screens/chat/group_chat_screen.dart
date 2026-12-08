@@ -7757,6 +7757,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     final String heroTag = 'chat_avatar_${widget.chatId}';
 
     return ChatScaffold(
+      effectChatType: 'group',
       swipeBackBlocked:
           _isSelectionMode || _isVoiceRecording || _isVideoRecording,
       canPop: !_isSelectionMode && !_showEmojiPanel && !isKeyboardVisible && !_isVoiceRecording && !_isVideoRecording,
