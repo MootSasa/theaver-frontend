@@ -255,10 +255,51 @@ class _ProceduralDecorationPainter extends CustomPainter {
       case 'starlight_orbit':
         _paintStarlightOrbit(canvas, center, ringRadius, strokeW, angle);
         break;
+      case 'almanac_2026':
+        _paintAlmanac2026(canvas, center, ringRadius, strokeW);
+        break;
       case 'neon_pulse':
       default:
         _paintNeonPulse(canvas, center, ringRadius, strokeW, angle);
         break;
+    }
+  }
+
+  /// Crisp editorial double-hairline ring with subtle cardinal tick marks (zero neon glow).
+  void _paintAlmanac2026(
+    Canvas canvas,
+    Offset center,
+    double radius,
+    double strokeWidth,
+  ) {
+    final outerPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = (strokeWidth * 0.72).clamp(1.2, 3.2)
+      ..color = primary.withValues(alpha: 0.92 * opacity);
+    canvas.drawCircle(center, radius, outerPaint);
+
+    final innerPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = (strokeWidth * 0.36).clamp(0.8, 1.8)
+      ..color = secondary.withValues(alpha: 0.78 * opacity);
+    canvas.drawCircle(center, radius - strokeWidth * 0.95, innerPaint);
+
+    final tickPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = (strokeWidth * 0.55).clamp(1.0, 2.2)
+      ..strokeCap = StrokeCap.round
+      ..color = secondary.withValues(alpha: 0.95 * opacity);
+    for (int i = 0; i < 4; i++) {
+      final a = i * (math.pi / 2);
+      final p1 = Offset(
+        center.dx + math.cos(a) * (radius - strokeWidth * 0.55),
+        center.dy + math.sin(a) * (radius - strokeWidth * 0.55),
+      );
+      final p2 = Offset(
+        center.dx + math.cos(a) * (radius + strokeWidth * 0.55),
+        center.dy + math.sin(a) * (radius + strokeWidth * 0.55),
+      );
+      canvas.drawLine(p1, p2, tickPaint);
     }
   }
 

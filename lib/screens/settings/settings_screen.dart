@@ -17,6 +17,7 @@ import 'appearance_screen.dart';
 import 'chat_settings_screen.dart';
 import 'accounts_screen.dart';
 import 'bots_and_mini_apps_screen.dart';
+import 'campaigns_hub_screen.dart';
 import 'settings_search_index.dart';
 import 'wallets_screen.dart';
 import '../../config/app_config.dart';
@@ -47,6 +48,7 @@ import '../../services/update_service.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/power_saving_provider.dart';
+import '../../services/campaign_provider.dart';
 import '../../theme/theme_provider.dart';
 
 /// Экран настроек.
@@ -607,6 +609,35 @@ class _SettingsScreenState extends State<SettingsScreen>
               Navigator.push(
                 context,
                 SwipeBackPageRoute(builder: (_) => const LanguageScreen()),
+              );
+            },
+          ),
+
+          // Events and Year in Review Hub
+          Builder(
+            builder: (ctx) {
+              final hasNew =
+                  ctx.watch<CampaignProvider?>()?.hasUnopenedCampaign ?? false;
+              return ListTile(
+                leading: iconoir.OpenBook(width: 22, height: 22, color: accent),
+                title: Text(l10n.trOr('settings_events_hub', 'События и итоги')),
+                trailing: hasNew
+                    ? Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: accent,
+                          shape: BoxShape.circle,
+                        ),
+                      )
+                    : null,
+                onTap: () {
+                  HapticUtils.tap();
+                  Navigator.push(
+                    context,
+                    SwipeBackPageRoute(builder: (_) => const CampaignsHubScreen()),
+                  );
+                },
               );
             },
           ),

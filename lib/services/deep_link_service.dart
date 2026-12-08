@@ -21,6 +21,7 @@ import '../l10n/app_localizations.dart';
 import '../widgets/auth/theav_auth_primitives.dart';
 import '../widgets/bot/mini_app_webview_sheet.dart';
 import '../widgets/bot/thv_invoice_sheet.dart';
+import '../widgets/campaigns/campaign_modal_sheet.dart';
 import '../widgets/design_system/theav_design_system.dart';
 import '../widgets/profile/user_profile_popup.dart';
 import '../widgets/qr/qr_login_confirm_sheet.dart';
@@ -42,6 +43,7 @@ enum DeepLinkType {
   miniApp,
   invoice,
   oauthCallback,
+  campaign,
 }
 
 /// Event emitted when `theaver://oauth-callback` returns from an external browser.
@@ -481,6 +483,15 @@ class DeepLinkService with WidgetsBindingObserver {
           botUsername: uri.queryParameters['provider']?.trim(),
           startParam: uri.queryParameters['error']?.trim(),
         );
+      } else if (host == 'campaign' || host == 'campaigns') {
+        final slug = (uri.pathSegments.isNotEmpty
+                ? uri.pathSegments.first
+                : (uri.queryParameters['slug'] ?? ''))
+            .trim()
+            .toLowerCase();
+        if (slug.isNotEmpty) {
+          return ParsedDeepLink(DeepLinkType.campaign, slug);
+        }
       }
     }
 
@@ -538,6 +549,14 @@ class DeepLinkService with WidgetsBindingObserver {
           slug,
           invoiceSlug: slug,
         );
+      }
+    }
+    if (first == 'campaign' || first == 'campaigns') {
+      final slug = cleanSegments.length >= 2
+          ? cleanSegments[1].trim().toLowerCase()
+          : (query['slug'] ?? '').trim().toLowerCase();
+      if (slug.isNotEmpty) {
+        return ParsedDeepLink(DeepLinkType.campaign, slug);
       }
     }
     if (first == 'resolve') {
@@ -640,6 +659,12 @@ class DeepLinkService with WidgetsBindingObserver {
         break;
       case DeepLinkType.oauthCallback:
         _emitOAuthUri(uri);
+        break;
+      case DeepLinkType.campaign:
+        final navCtx = navigatorKey.currentContext ?? context;
+        if (navCtx != null && navCtx.mounted) {
+          await CampaignLauncher.openBySlug(navCtx, parsed.identifier);
+        }
         break;
     }
   }

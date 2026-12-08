@@ -36,6 +36,9 @@ import '../../services/presence_store.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/profile_theme_provider.dart';
+import '../../services/campaign_provider.dart';
+import '../../widgets/campaigns/campaign_chat_banner.dart';
+import '../../widgets/campaigns/campaign_modal_sheet.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/unread_count_provider.dart';
 import '../../screens/auth/login_screen.dart';
@@ -680,8 +683,24 @@ class _MainScreenState extends State<MainScreen>
       (_) => _checkForUpdates(fromBackgroundTimer: true),
     );
 
-    // 5. Запрос разрешения на уведомления при первом входе
+    // 5. Запрос разрешения на уведомления при первом входе + загрузка активных кампаний
     _checkNotificationPermission();
+    unawaited(_refreshCampaigns());
+  }
+
+  Future<void> _refreshCampaigns({bool force = false}) async {
+    try {
+      final provider = context.read<CampaignProvider>();
+      final localeCode = AppLocalizations.of(context)?.locale.languageCode;
+      await provider.refreshActive(force: force, localeOverride: localeCode);
+      if (!mounted) return;
+      final autoOpen = provider.consumePendingAutoOpen();
+      if (autoOpen != null) {
+        await Future.delayed(const Duration(milliseconds: 600));
+        if (!mounted) return;
+        unawaited(CampaignLauncher.openSummary(context, autoOpen));
+      }
+    } catch (_) {}
   }
 
   Future<void> _checkNotificationPermission() async {
@@ -1551,6 +1570,7 @@ class _MainScreenState extends State<MainScreen>
           DateTime.now().difference(_lastUpdateCheckAt!) > const Duration(hours: 1)) {
         _checkForUpdates(fromBackgroundTimer: true);
       }
+      unawaited(_refreshCampaigns());
     }
   }
 
@@ -2942,6 +2962,13 @@ class _MainScreenState extends State<MainScreen>
 
     final List<Chat> filteredChats = _chatsForFolder(activeFolder);
 
+    final campaignProvider = context.watch<CampaignProvider?>();
+    final topBannerCampaign =
+        (activeFolder.id == 'all' && !_isSelectMode)
+            ? campaignProvider?.topBannerCampaign
+            : null;
+    final bool showCampaignBanner = topBannerCampaign != null && campaignProvider != null;
+
     final bool hasArchivedInAll =
         activeFolder.id == 'all' && _archivedChats.isNotEmpty;
     final bool isArchiveHidden = ArchivePreferencesService().isHiddenAboveList;
@@ -2949,7 +2976,7 @@ class _MainScreenState extends State<MainScreen>
     final bool enablePullReveal =
         hasArchivedInAll && isArchiveHidden && !_isSelectMode;
 
-    if (filteredChats.isEmpty && !showArchivedTile && !enablePullReveal) {
+    if (filteredChats.isEmpty && !showArchivedTile && !enablePullReveal && !showCampaignBanner) {
       if (_isLoadingChats && activeFolder.id != 'communities') {
         return Padding(
           padding: EdgeInsets.only(top: safeTopPadding),
@@ -3036,6 +3063,8 @@ class _MainScreenState extends State<MainScreen>
       );
     }
 
+    final int headerOffset =
+        (showCampaignBanner ? 1 : 0) + (showArchivedTile ? 1 : 0);
     final Widget scrollList = ListView.builder(
       controller: _chatsScrollController,
       cacheExtent: 600.0,
@@ -3046,12 +3075,31 @@ class _MainScreenState extends State<MainScreen>
         top: safeTopPadding,
         bottom: 100,
       ),
-      itemCount: filteredChats.length + (showArchivedTile ? 1 : 0),
+      itemCount: filteredChats.length + headerOffset,
       itemBuilder: (itemContext, index) {
-        if (showArchivedTile && index == 0) {
-          return _buildArchivedChatsHeaderTile(itemContext);
+        int cursor = index;
+        if (showCampaignBanner) {
+          if (cursor == 0) {
+            return CampaignChatBanner(
+              campaign: topBannerCampaign,
+              onVisible: () => campaignProvider.markBannerSeen(topBannerCampaign.slug),
+              onOpen: () => unawaited(
+                CampaignLauncher.openSummary(itemContext, topBannerCampaign),
+              ),
+              onDismiss: () => unawaited(
+                campaignProvider.dismissBanner(topBannerCampaign.slug),
+              ),
+            );
+          }
+          cursor -= 1;
         }
-        final chat = filteredChats[showArchivedTile ? index - 1 : index];
+        if (showArchivedTile) {
+          if (cursor == 0) {
+            return _buildArchivedChatsHeaderTile(itemContext);
+          }
+          cursor -= 1;
+        }
+        final chat = filteredChats[cursor];
         return _buildChatListItem(itemContext, chat);
       },
     );
