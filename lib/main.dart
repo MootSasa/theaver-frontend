@@ -44,6 +44,8 @@ import 'services/wallpaper_provider.dart';
 import 'services/profile_theme_provider.dart';
 import 'services/campaign_provider.dart';
 import 'services/chat_effects_provider.dart';
+import 'services/runtime_config_provider.dart';
+import 'widgets/common/maintenance_gate.dart';
 import 'services/peer_customization_cache.dart';
 import 'services/presence_store.dart';
 import 'services/profile_instant_cache.dart';
@@ -239,6 +241,9 @@ class TheaverApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => ProfileThemeProvider()..init(), lazy: false),
         ChangeNotifierProvider(create: (_) => CampaignProvider()..init(), lazy: false),
         ChangeNotifierProvider(create: (_) => ChatEffectsProvider()..init(), lazy: false),
+        ChangeNotifierProvider<RuntimeConfigProvider>.value(
+          value: RuntimeConfigProvider.instance..init(),
+        ),
         ChangeNotifierProvider(create: (_) => WalletSecurityProvider()),
         ChangeNotifierProvider.value(value: AppLockService.instance),
         ChangeNotifierProvider<AppIconService>.value(
@@ -294,22 +299,24 @@ class TheaverApp extends StatelessWidget {
                   child: _DesktopIdlePresenceWrapper(
                     child: Stack(
                       children: [
-                        AppLockGate(
-                          child: Stack(
-                            children: [
-                              ActiveCallTopBanner(
-                                onRestoreCall: () => _restoreActiveCall(context),
-                                child: MinimizedMiniAppHost(
-                                  navigatorKey: DeepLinkService().navigatorKey,
-                                  child: child ?? const SizedBox.shrink(),
+                        MaintenanceGate(
+                          child: AppLockGate(
+                            child: Stack(
+                              children: [
+                                ActiveCallTopBanner(
+                                  onRestoreCall: () => _restoreActiveCall(context),
+                                  child: MinimizedMiniAppHost(
+                                    navigatorKey: DeepLinkService().navigatorKey,
+                                    child: child ?? const SizedBox.shrink(),
+                                  ),
                                 ),
-                              ),
-                              CallPipOverlay(
-                                onRestoreCall: () => _restoreActiveCall(context),
-                              ),
-                              const FloatingVideoNoteOverlay(),
-                              const FloatingVideoPipOverlay(),
-                            ],
+                                CallPipOverlay(
+                                  onRestoreCall: () => _restoreActiveCall(context),
+                                ),
+                                const FloatingVideoNoteOverlay(),
+                                const FloatingVideoPipOverlay(),
+                              ],
+                            ),
                           ),
                         ),
                         // Mounted above AppLockGate so tapping the OS incoming-call
