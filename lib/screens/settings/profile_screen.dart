@@ -6388,9 +6388,15 @@ class ProfileScreenState extends State<ProfileScreen>
     final id = _isSelf
         ? (_accountManager.currentAccount?.userId ?? '')
         : (widget.userId ?? _resolvedChatId ?? '');
-    final uname = _usernameController.text.isNotEmpty
-        ? _usernameController.text
-        : (_inviteLink.isNotEmpty ? _inviteLink : id);
+    final rawUname = _usernameController.text.trim();
+    final String? qrLinkUrl = rawUname.isNotEmpty
+        ? AppConfig.getHandleUrl(rawUname)
+        : (_inviteLink.trim().isNotEmpty ? _inviteLink.trim() : null);
+    if (qrLinkUrl == null) {
+      _showToast('Установите @username в профиле, чтобы получить ссылку');
+      return;
+    }
+    final uname = rawUname.isNotEmpty ? rawUname : qrLinkUrl;
 
     String? qrAvatarUrl = (_avatarUrls.isNotEmpty &&
             _currentAvatarIndex >= 0 &&
@@ -6414,6 +6420,7 @@ class ProfileScreenState extends State<ProfileScreen>
       userId: id,
       displayName: _getDisplayName(),
       username: uname,
+      linkUrl: qrLinkUrl,
       avatarUrl: qrAvatarUrl,
       scanHintLabel: l10n.translate('profile_qr_scan_hint'),
     );
@@ -6564,17 +6571,15 @@ class ProfileScreenState extends State<ProfileScreen>
   }
 
   void _copyProfileLink() {
+    final username = _usernameController.text.trim();
     String link;
-    if (_inviteLink.isNotEmpty) {
-      link = _inviteLink;
+    if (username.isNotEmpty) {
+      link = AppConfig.getHandleUrl(username);
+    } else if (_inviteLink.trim().isNotEmpty) {
+      link = _inviteLink.trim();
     } else {
-      final username = _usernameController.text.trim();
-      final fallbackId = _isSelf
-          ? (_accountManager.currentAccount?.userId ?? '')
-          : (widget.userId ?? _resolvedChatId ?? '');
-      link = AppConfig.getProfileUrl(
-        username.isNotEmpty ? username : fallbackId,
-      );
+      _showToast('Установите @username в профиле, чтобы получить ссылку');
+      return;
     }
 
     Clipboard.setData(ClipboardData(text: link));
@@ -8218,9 +8223,17 @@ class ProfileScreenState extends State<ProfileScreen>
                                                     .text.isNotEmpty
                                                 ? _usernameController.text
                                                 : null,
-                                            inviteLink: _inviteLink.isNotEmpty
-                                                ? _inviteLink
-                                                : null,
+                                            inviteLink: (_isPublic &&
+                                                    _usernameController.text
+                                                        .trim()
+                                                        .isNotEmpty)
+                                                ? AppConfig.getHandleUrl(
+                                                    _usernameController.text
+                                                        .trim(),
+                                                  )
+                                                : (_inviteLink.isNotEmpty
+                                                    ? _inviteLink
+                                                    : null),
                                             birthday: _formatBirthday(
                                                 _birthday, l10n),
                                             age: _calculateAge(_birthday)

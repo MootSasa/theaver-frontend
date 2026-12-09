@@ -88,6 +88,7 @@ class MessageContextMenu extends StatefulWidget {
   final VoidCallback? onQuote;
   final void Function(String selectedText, int offset, int length)? onQuotePartial;
   final VoidCallback onCopy;
+  final VoidCallback? onCopyLink;
   final VoidCallback? onPin;
   final bool isPinned;
   final VoidCallback? onForward;
@@ -132,6 +133,7 @@ class MessageContextMenu extends StatefulWidget {
     this.onQuote,
     this.onQuotePartial,
     required this.onCopy,
+    this.onCopyLink,
     this.onPin,
     this.isPinned = false,
     this.onForward,
@@ -2061,6 +2063,14 @@ class MessageContextMenuState extends State<MessageContextMenu>
                               (c) => iconoir.Copy(color: c, width: 20, height: 20),
                               context.l10n.translate('chat_action_copy'),
                               widget.onCopy,
+                              theme,
+                              enabled: !isSending,
+                            ),
+                          if (widget.onCopyLink != null)
+                            _buildActionItem(
+                              (c) => iconoir.Link(color: c, width: 20, height: 20),
+                              'Копировать ссылку',
+                              widget.onCopyLink!,
                               theme,
                               enabled: !isSending,
                             ),

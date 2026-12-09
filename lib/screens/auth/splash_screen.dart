@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/account_manager.dart';
 import '../../services/app_icon_service.dart';
 import '../../services/auth_service.dart';
+import '../../services/deep_link_service.dart';
 import '../../services/notification_service.dart';
 import '../../utils/swipe_back_route.dart';
 import '../../widgets/auth/theav_auth_primitives.dart';
@@ -68,6 +71,7 @@ class _SplashScreenState extends State<SplashScreen> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       NotificationService().consumePendingNotification();
+      unawaited(DeepLinkService().consumePendingLink());
     });
   }
 

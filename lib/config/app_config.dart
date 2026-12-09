@@ -317,14 +317,47 @@ class AppConfig {
     }
   }
 
-  /// Generates a full profile deep link URL for a given user ID.
-  static String getProfileUrl(String userId) {
-    return '$webBaseUrl/u/$userId';
+  /// Generates a full public handle URL (`https://theaver.app/@username`).
+  static String getHandleUrl(String username) {
+    final clean = username.trim().replaceFirst(RegExp(r'^@+'), '');
+    return '$webBaseUrl/@$clean';
   }
 
-  /// Generates a full group/channel invite deep link URL for a given invite code.
-  static String getInviteUrl(String inviteCode) {
-    return '$webBaseUrl/join/$inviteCode';
+  /// Generates a full public post/message permalink (`https://theaver.app/@username/msgId`).
+  static String getMessageUrl(String username, String messageId) {
+    final clean = username.trim().replaceFirst(RegExp(r'^@+'), '');
+    return '$webBaseUrl/@$clean/${messageId.trim()}';
+  }
+
+  /// Generates a full private invite URL (`https://theaver.app/+code`).
+  static String getPrivateInviteUrl(String inviteCode) {
+    final clean = inviteCode.trim().replaceFirst(RegExp(r'^\++'), '');
+    return '$webBaseUrl/+$clean';
+  }
+
+  /// Generates a full theme link (`https://theaver.app/addtheme/code`).
+  static String getThemeUrl(String code) {
+    return '$webBaseUrl/addtheme/${code.trim()}';
+  }
+
+  /// Generates a full sticker pack link (`https://theaver.app/addstickers/slug`).
+  static String getStickerPackUrl(String slug) {
+    return '$webBaseUrl/addstickers/${slug.trim()}';
+  }
+
+  /// Generates a full emoji pack link (`https://theaver.app/addemoji/slug`).
+  static String getEmojiPackUrl(String slug) {
+    return '$webBaseUrl/addemoji/${slug.trim()}';
+  }
+
+  /// Generates a full Walt invoice link (`https://theaver.app/invoice/slug`).
+  static String getInvoiceUrl(String slug) {
+    return '$webBaseUrl/invoice/${slug.trim()}';
+  }
+
+  /// Generates a full Ads campaign link (`https://theaver.app/campaign/slug`).
+  static String getCampaignUrl(String slug) {
+    return '$webBaseUrl/campaign/${slug.trim()}';
   }
 
   /// Returns `true` when [url] refers to a local device file path rather than
@@ -642,19 +675,19 @@ class AppConfig {
   /// Official links displayed on the "About Theaver" screen
   static const String newsChannelUrl = String.fromEnvironment(
     'NEWS_CHANNEL_URL',
-    defaultValue: 'https://theaver.app/c/theaver_news',
+    defaultValue: 'https://theaver.app/@theaver_news',
   );
   static const String betaChannelUrl = String.fromEnvironment(
     'BETA_CHANNEL_URL',
-    defaultValue: 'https://theaver.app/c/theaver_beta',
+    defaultValue: 'https://theaver.app/@theaver_beta',
   );
   static const String officialChatUrl = String.fromEnvironment(
     'OFFICIAL_CHAT_URL',
-    defaultValue: 'https://theaver.app/c/theaver_chat',
+    defaultValue: 'https://theaver.app/@theaver_chat',
   );
   static const String floodChatUrl = String.fromEnvironment(
     'FLOOD_CHAT_URL',
-    defaultValue: 'https://theaver.app/c/theaver_offtop',
+    defaultValue: 'https://theaver.app/@theaver_offtop',
   );
   static const String sourceCodeUrl = String.fromEnvironment(
     'SOURCE_CODE_URL',
@@ -665,18 +698,18 @@ class AppConfig {
     defaultValue: 'https://theaver.app/privacy',
   );
 
-  /// Extracts a display `@handle` from an internal `/c/<slug>` URL (e.g.
-  /// `https://theaver.app/c/theaver_news` -> `@theaver_news`), or returns `null`.
+  /// Extracts a display `@handle` from a `/@<handle>` URL (e.g.
+  /// `https://theaver.app/@theaver_news` -> `@theaver_news`), or returns `null`.
   static String? extractPublicHandle(String url) {
     final uri = Uri.tryParse(url.trim());
     if (uri == null) return null;
     final segments =
         uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
-    if (segments.length >= 2 &&
-        (segments.first.toLowerCase() == 'c' ||
-            segments.first.toLowerCase() == 'channel')) {
-      final slug = segments[1].trim().replaceFirst(RegExp(r'^@+'), '');
-      if (slug.isNotEmpty) return '@$slug';
+    if (segments.isNotEmpty) {
+      final first = Uri.decodeComponent(segments.first).trim();
+      if (first.startsWith('@') && first.length > 1) {
+        return first;
+      }
     }
     return null;
   }

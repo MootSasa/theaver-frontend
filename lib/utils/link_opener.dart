@@ -75,7 +75,7 @@ class LinkOpener {
       return;
     }
 
-    // 3. Internal Theaver Deep Links (/u/..., /join/..., /c/..., theaver://...)
+    // 3. Internal Theaver Deep Links (/@..., /+..., /addtheme/..., theaver://...)
     if (DeepLinkService.parseUri(uri) != null) {
       await DeepLinkService().handleLink(uri, context: context);
       return;

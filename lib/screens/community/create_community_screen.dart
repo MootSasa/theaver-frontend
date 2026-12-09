@@ -297,7 +297,7 @@ class _CreateCommunityScreenState extends State<CreateCommunityScreen> {
   }
 
   String _extractCleanCode(String raw) {
-    final trimmed = raw.trim();
+    var trimmed = raw.trim();
     if (trimmed.contains('/')) {
       final parts = trimmed
           .split('/')
@@ -305,10 +305,10 @@ class _CreateCommunityScreenState extends State<CreateCommunityScreen> {
           .where((s) => s.isNotEmpty)
           .toList();
       if (parts.isNotEmpty) {
-        return parts.last.split('?').first;
+        trimmed = parts.last.split('?').first;
       }
     }
-    return trimmed;
+    return trimmed.replaceFirst(RegExp(r'^\++'), '');
   }
 
   Future<void> _submit() async {
@@ -865,7 +865,7 @@ class _CreateCommunityScreenState extends State<CreateCommunityScreen> {
               controller: _inviteCodeController,
               autofocus: true,
               label: 'Код или ссылка-приглашение',
-              placeholder: 'theav-abc123 или https://.../join/...',
+              placeholder: 'theav-abc123 или https://theaver.app/+...',
               prefix: iconoir.Link(
                 width: 19,
                 height: 19,

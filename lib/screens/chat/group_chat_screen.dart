@@ -11586,6 +11586,22 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           ? null
           : () => _enterEditMode(message),
       onSelect: () => _enterSelectionMode(message),
+      onCopyLink: (_chatDetails?.isPublic == true &&
+              (_chatDetails?.username?.trim().isNotEmpty ?? false) &&
+              int.tryParse(message.id) != null)
+          ? () {
+              final url = AppConfig.getMessageUrl(
+                _chatDetails!.username!,
+                message.id,
+              );
+              Clipboard.setData(ClipboardData(text: url));
+              GlassToastService().show(
+                context,
+                'Ссылка на сообщение скопирована',
+                iconWidget: const iconoir.Link(width: 18, height: 18),
+              );
+            }
+          : null,
       onTranslate: message.content.trim().isNotEmpty
           ? () => unawaited(_toggleTranslateMessage(message))
           : null,

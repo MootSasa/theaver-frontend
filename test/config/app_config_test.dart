@@ -50,12 +50,26 @@ void main() {
       );
     });
 
-    test('getProfileUrl and getInviteUrl format deep links', () {
-      final profileUrl = AppConfig.getProfileUrl('test_user_123');
-      expect(profileUrl, contains('/u/test_user_123'));
-
-      final inviteUrl = AppConfig.getInviteUrl('invite_abc_789');
-      expect(inviteUrl, contains('/join/invite_abc_789'));
+    test('link helpers format unified @handle and +invite URLs', () {
+      expect(AppConfig.getHandleUrl('alice'), endsWith('/@alice'));
+      expect(AppConfig.getHandleUrl('@alice'), endsWith('/@alice'));
+      expect(AppConfig.getMessageUrl('theaver_news', '142'), endsWith('/@theaver_news/142'));
+      expect(AppConfig.getPrivateInviteUrl('invite_abc_789'), endsWith('/+invite_abc_789'));
+      expect(AppConfig.getPrivateInviteUrl('+invite_abc_789'), endsWith('/+invite_abc_789'));
+      expect(AppConfig.getThemeUrl('thm1'), endsWith('/addtheme/thm1'));
+      expect(AppConfig.getStickerPackUrl('cats'), endsWith('/addstickers/cats'));
+      expect(AppConfig.getEmojiPackUrl('emojis'), endsWith('/addemoji/emojis'));
+      expect(AppConfig.getInvoiceUrl('inv_1'), endsWith('/invoice/inv_1'));
+      expect(AppConfig.getCampaignUrl('spring'), endsWith('/campaign/spring'));
+      expect(
+        AppConfig.extractPublicHandle(AppConfig.newsChannelUrl),
+        equals('@theaver_news'),
+      );
+      expect(
+        AppConfig.extractPublicHandle(AppConfig.officialChatUrl),
+        equals('@theaver_chat'),
+      );
+      expect(AppConfig.extractPublicHandle('https://theaver.app/c/old'), isNull);
     });
 
     test('resolveMediaUrl handles relative and absolute paths', () {

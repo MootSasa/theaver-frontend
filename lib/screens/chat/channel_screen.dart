@@ -169,6 +169,8 @@ class _ChannelScreenState extends State<ChannelScreen>
   bool _isSending = false;
   String? _currentUserId;
   String _channelName = '';
+  String? _channelUsername;
+  bool _channelIsPublic = false;
   String? _channelAvatar;
   int _subscriberCount = 0;
   bool _isAdmin = false;
@@ -384,6 +386,8 @@ class _ChannelScreenState extends State<ChannelScreen>
     }
     _seededFromChatDetails = true;
     _channelName = chat.name;
+    _channelUsername = chat.username;
+    _channelIsPublic = chat.isPublic;
     _channelAvatar = chat.avatarUrl;
     _channelDescription = chat.description;
     _subscriberCount = chat.effectiveMemberCount;
@@ -7401,6 +7405,19 @@ class _ChannelScreenState extends State<ChannelScreen>
               _startQuote(message, selectedText, offset, length)
           : null,
       onSelect: () => _enterFeedSelection(message, resolvedAlbum),
+      onCopyLink: (_channelIsPublic &&
+              (_channelUsername?.trim().isNotEmpty ?? false) &&
+              int.tryParse(message.id) != null)
+          ? () {
+              final url = AppConfig.getMessageUrl(_channelUsername!, message.id);
+              Clipboard.setData(ClipboardData(text: url));
+              GlassToastService().show(
+                context,
+                'Ссылка на сообщение скопирована',
+                iconWidget: const iconoir.Link(width: 18, height: 18),
+              );
+            }
+          : null,
       onPin: _canPinMessages ? () => _togglePinMessage(message) : null,
       isPinned: _pinnedMessage?.id == message.id,
       onForward: () => _forwardMessagesToPickedChat(targetIds),

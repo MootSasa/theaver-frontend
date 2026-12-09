@@ -20,7 +20,6 @@ import 'package:theaver/services/deep_link_service.dart';
 import 'package:theaver/services/glass_toast_service.dart';
 import 'package:theaver/services/liquid_glass_provider.dart';
 import 'package:theaver/services/power_saving_provider.dart';
-import 'package:theaver/services/search_service.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/widgets/design_system/theav_design_system.dart';
 
@@ -453,8 +452,7 @@ void main() {
   });
 
   group('AboutTheaverScreen & DeepLinkService public channel/group resolution', () {
-    test('extractPublicHandle parses /c/<slug> and findExactPublicChatPeer matches both channels and groups strictly',
-        () {
+    test('extractPublicHandle parses /@<slug> strictly for official URLs', () {
       expect(
         AppConfig.extractPublicHandle(AppConfig.newsChannelUrl),
         '@theaver_news',
@@ -471,50 +469,8 @@ void main() {
         AppConfig.extractPublicHandle(AppConfig.floodChatUrl),
         '@theaver_offtop',
       );
-
-      const result = UnifiedSearchResult(
-        myPeers: [],
-        globalPeers: [
-          SearchPeer(
-            peerType: 'channel',
-            id: '10',
-            name: 'Theaver News',
-            username: 'theaver_news',
-            isPublic: true,
-          ),
-          SearchPeer(
-            peerType: 'group',
-            id: '20',
-            name: 'Theaver Official Chat',
-            username: 'theaver_chat',
-            isPublic: true,
-          ),
-          SearchPeer(
-            peerType: 'user',
-            id: '30',
-            name: 'Random User',
-            username: 'theaver_offtop',
-          ),
-        ],
-      );
-
-      // Exact channel match
-      final news = DeepLinkService.findExactPublicChatPeer(result, 'theaver_news');
-      expect(news?.id, '10');
-      expect(news?.peerType, 'channel');
-
-      // Exact public group match (previously missed by searchChannels!)
-      final chat = DeepLinkService.findExactPublicChatPeer(result, '@THEAVER_CHAT');
-      expect(chat?.id, '20');
-      expect(chat?.peerType, 'group');
-
-      // Non-existent channel/chat returns null (never picks fuzzy first result or user!)
       expect(
-        DeepLinkService.findExactPublicChatPeer(result, 'theaver_beta'),
-        isNull,
-      );
-      expect(
-        DeepLinkService.findExactPublicChatPeer(result, 'theaver_offtop'),
+        AppConfig.extractPublicHandle('https://theaver.app/c/legacy_slug'),
         isNull,
       );
     });
@@ -575,10 +531,10 @@ void main() {
     testWidgets(
         'Tapping an uncreated channel/chat link on AboutTheaverScreen shows a visible GlassToast notification',
         (tester) async {
-      DeepLinkService.debugChannelSearchOverrideForTest = (_) async =>
-          const UnifiedSearchResult(myPeers: [], globalPeers: []);
+      DeepLinkService.debugResolveHandleOverrideForTest = (_, {postId}) async =>
+          const {'success': false};
       addTearDown(() {
-        DeepLinkService.debugChannelSearchOverrideForTest = null;
+        DeepLinkService.debugResolveHandleOverrideForTest = null;
         GlassToastService().hide();
       });
 

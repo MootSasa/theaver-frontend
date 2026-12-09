@@ -363,6 +363,7 @@ bool FlutterWindow::OnCreate() {
   taskbar_button_created_msg_ =
       ::RegisterWindowMessageW(L"TaskbarButtonCreated");
   SetupAppIconChannel();
+  SetupDeepLinksChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -526,6 +527,33 @@ void FlutterWindow::SetupAppIconChannel() {
       });
 }
 
+void FlutterWindow::SetupDeepLinksChannel() {
+  if (!flutter_controller_ || !flutter_controller_->engine()) {
+    return;
+  }
+  deep_links_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "app.theaver.messenger/deep_links",
+          &flutter::StandardMethodCodec::GetInstance());
+  deep_links_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "getInitialLink") {
+          if (initial_deep_link_.empty()) {
+            result->Success(flutter::EncodableValue());
+          } else {
+            const std::string link = std::move(initial_deep_link_);
+            initial_deep_link_.clear();
+            result->Success(flutter::EncodableValue(link));
+          }
+          return;
+        }
+        result->NotImplemented();
+      });
+}
+
 void FlutterWindow::DestroyCustomIcons() {
   HWND hwnd = GetHandle();
   if (hwnd && (custom_small_icon_ || custom_big_icon_)) {
@@ -552,6 +580,7 @@ void FlutterWindow::DestroyCustomIcons() {
 
 void FlutterWindow::OnDestroy() {
   app_icon_channel_.reset();
+  deep_links_channel_.reset();
   DestroyCustomIcons();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -582,6 +611,37 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_COPYDATA: {
+      const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+      constexpr ULONG_PTR kDeepLinkCopyDataTag = 0x54485644;
+      if (cds != nullptr && cds->dwData == kDeepLinkCopyDataTag &&
+          cds->lpData != nullptr && cds->cbData > 0) {
+        const char* raw = static_cast<const char*>(cds->lpData);
+        size_t len = 0;
+        while (len < cds->cbData && raw[len] != '\0') {
+          ++len;
+        }
+        std::string link(raw, len);
+        if (!::IsWindowVisible(hwnd)) {
+          ::ShowWindow(hwnd, SW_SHOW);
+        }
+        if (::IsIconic(hwnd)) {
+          ::ShowWindow(hwnd, SW_RESTORE);
+        }
+        ::SetForegroundWindow(hwnd);
+        if (!link.empty()) {
+          if (deep_links_channel_) {
+            deep_links_channel_->InvokeMethod(
+                "onDeepLink",
+                std::make_unique<flutter::EncodableValue>(link));
+          } else {
+            initial_deep_link_ = std::move(link);
+          }
+        }
+        return TRUE;
+      }
+      break;
+    }
     case WM_SHOWWINDOW:
       if (wparam == TRUE && last_badge_count_ > 0) {
         SetWindowTaskbarBadge(hwnd, last_badge_count_, &taskbar_badge_icon_);

@@ -38,6 +38,8 @@ class InviteLinksScreen extends StatefulWidget {
 
 class _InviteLinksScreenState extends State<InviteLinksScreen> {
   String _primaryLink = '';
+  bool _isPublic = false;
+  String _publicLink = '';
   List<InviteLinkItem> _links = [];
   List<ChatJoinRequest> _joinRequests = [];
   StreamSubscription<WebSocketEvent>? _joinRequestsSub;
@@ -81,37 +83,43 @@ class _InviteLinksScreenState extends State<InviteLinksScreen> {
   Future<void> _loadLinks({bool allowSettingsFallback = true}) async {
     try {
       final results = await Future.wait([
-        ChatService.getInviteLinks(widget.chatId),
-        if (_primaryLink.isEmpty && allowSettingsFallback)
-          ChatService.getGroupSettings(widget.chatId)
-        else
-          Future.value(const <String, dynamic>{}),
+        ChatService.getInviteLinksDetails(widget.chatId),
         ChatService.getJoinRequests(widget.chatId),
       ]);
 
       if (!mounted) return;
-      final fetchedLinks = results[0] as List<InviteLinkItem>;
-      final settingsRes = results[1] as Map<String, dynamic>;
-      final fetchedRequests = results[2] as List<ChatJoinRequest>;
+      final details = results[0] as InviteLinksDetails;
+      final fetchedRequests = results[1] as List<ChatJoinRequest>;
+      final fetchedLinks = details.links;
 
-      var resolvedPrimary = _primaryLink;
-      if (resolvedPrimary.isEmpty &&
-          allowSettingsFallback &&
-          settingsRes['success'] == true) {
-        resolvedPrimary =
-            (settingsRes['invite_link'] ?? '').toString().trim();
-      }
-      if (resolvedPrimary.isEmpty) {
-        final active = fetchedLinks.where((l) => l.isActive).toList();
-        if (active.isNotEmpty) {
-          resolvedPrimary = active.first.link;
+      var resolvedPrimary = details.primaryInviteLink.trim();
+      if (resolvedPrimary.isEmpty && !details.isPublic) {
+        final explicitPrimary =
+            fetchedLinks.where((l) => l.isActive && l.isPrimary).firstOrNull;
+        if (explicitPrimary != null) {
+          resolvedPrimary = explicitPrimary.link;
+        } else if (allowSettingsFallback && _primaryLink.isNotEmpty) {
+          final stillActive = fetchedLinks
+              .where((l) => l.isActive && l.link == _primaryLink)
+              .firstOrNull;
+          if (stillActive != null) {
+            resolvedPrimary = stillActive.link;
+          }
+        }
+        if (resolvedPrimary.isEmpty) {
+          final firstActive = fetchedLinks.where((l) => l.isActive).firstOrNull;
+          if (firstActive != null) {
+            resolvedPrimary = firstActive.link;
+          }
         }
       }
 
       setState(() {
+        _isPublic = details.isPublic;
+        _publicLink = details.publicLink.trim();
         _links = fetchedLinks;
         _joinRequests = fetchedRequests;
-        _primaryLink = resolvedPrimary;
+        _primaryLink = details.isPublic ? '' : resolvedPrimary;
         _isLoading = false;
       });
     } catch (_) {
@@ -128,7 +136,7 @@ class _InviteLinksScreenState extends State<InviteLinksScreen> {
 
   List<InviteLinkItem> get _activeAdditionalLinks {
     return _links
-        .where((l) => l.isActive && l.link != _primaryLink)
+        .where((l) => l.isActive && !l.isPrimary && l.link != _primaryLink)
         .toList();
   }
 
@@ -330,18 +338,7 @@ class _InviteLinksScreenState extends State<InviteLinksScreen> {
     HapticUtils.tap();
     setState(() => _isBusy = true);
 
-    final oldPrimary = _primaryLinkItem;
-    if (oldPrimary != null && oldPrimary.id > 0) {
-      await ChatService.updateInviteLink(
-        chatId: widget.chatId,
-        linkId: oldPrimary.id,
-        isRevoked: true,
-      );
-    }
-    final created = await ChatService.createInviteLink(
-      chatId: widget.chatId,
-      title: '',
-    );
+    final created = await ChatService.resetPrimaryInviteLink(widget.chatId);
 
     if (!mounted) return;
     setState(() => _isBusy = false);
@@ -614,11 +611,16 @@ class _InviteLinksScreenState extends State<InviteLinksScreen> {
     BuildContext context, {
     required TheavPalette palette,
   }) {
-    final hasLink = _primaryLink.isNotEmpty;
-    final primaryItem = _primaryLinkItem;
+    final isPublicWithHandle = _isPublic && _publicLink.isNotEmpty;
+    final displayLink = isPublicWithHandle ? _publicLink : _primaryLink;
+    final hasLink = displayLink.isNotEmpty;
+    final primaryItem = isPublicWithHandle ? null : _primaryLinkItem;
 
     return TheavInsetGroup(
-      header: 'ОСНОВНАЯ ССЫЛКА',
+      header: isPublicWithHandle ? 'ПУБЛИЧНАЯ ССЫЛКА' : 'ОСНОВНАЯ ССЫЛКА',
+      footer: isPublicWithHandle
+          ? 'Публичный чат открывается по этой ссылке. Пригласительные ссылки ниже не обязательны.'
+          : null,
       children: [
         Padding(
           padding: const EdgeInsets.all(16),
@@ -640,7 +642,11 @@ class _InviteLinksScreenState extends State<InviteLinksScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        hasLink ? _primaryLink : 'Основная ссылка не создана',
+                        hasLink
+                            ? displayLink
+                            : (_isPublic
+                                ? 'Укажите публичный @username в настройках чата'
+                                : 'Основная ссылка не создана'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -699,7 +705,7 @@ class _InviteLinksScreenState extends State<InviteLinksScreen> {
                     label: 'Копировать',
                     textColor: palette.onSurface,
                     accentColor: palette.primary,
-                    onTap: hasLink ? () => _copyLink(_primaryLink) : null,
+                    onTap: hasLink ? () => _copyLink(displayLink) : null,
                   ),
                   const SizedBox(width: 8),
                   _primaryActionBtn(
@@ -711,7 +717,7 @@ class _InviteLinksScreenState extends State<InviteLinksScreen> {
                     label: 'Поделиться',
                     textColor: palette.onSurface,
                     accentColor: palette.primary,
-                    onTap: hasLink ? () => _shareLink(_primaryLink) : null,
+                    onTap: hasLink ? () => _shareLink(displayLink) : null,
                   ),
                   const SizedBox(width: 8),
                   _primaryActionBtn(
@@ -724,21 +730,23 @@ class _InviteLinksScreenState extends State<InviteLinksScreen> {
                     textColor: palette.onSurface,
                     accentColor: palette.primary,
                     onTap: hasLink
-                        ? () => _showQrBottomSheet(_primaryLink)
+                        ? () => _showQrBottomSheet(displayLink)
                         : null,
                   ),
-                  const SizedBox(width: 8),
-                  _primaryActionBtn(
-                    icon: iconoir.RefreshDouble(
-                      width: 18,
-                      height: 18,
-                      color: palette.error,
+                  if (!_isPublic) ...[
+                    const SizedBox(width: 8),
+                    _primaryActionBtn(
+                      icon: iconoir.RefreshDouble(
+                        width: 18,
+                        height: 18,
+                        color: palette.error,
+                      ),
+                      label: 'Сбросить',
+                      textColor: palette.error,
+                      accentColor: palette.error,
+                      onTap: _isBusy ? null : _resetPrimaryLink,
                     ),
-                    label: 'Сбросить',
-                    textColor: palette.error,
-                    accentColor: palette.error,
-                    onTap: _isBusy ? null : _resetPrimaryLink,
-                  ),
+                  ],
                 ],
               ),
             ],

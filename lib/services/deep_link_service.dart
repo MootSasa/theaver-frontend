@@ -1,19 +1,21 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../config/app_config.dart';
+import '../models/community_models.dart';
 import 'auth_service.dart';
 import 'chat_service.dart';
+import 'community_service.dart';
 import 'network_usage_service.dart';
 import 'notification_settings_provider.dart';
 import 'privacy_settings_provider.dart';
-import 'search_service.dart';
 import 'settings_service.dart';
+import 'sticker_service.dart';
 import 'storage_settings_provider.dart';
 import 'account_manager.dart';
-import 'bot_service.dart';
 import 'draft_service.dart';
 import 'glass_toast_service.dart';
 import 'tiling_layout_controller.dart';
@@ -30,15 +32,18 @@ import '../widgets/tiling/tiling_workspace_scaffold.dart';
 import '../screens/chat/private_chat_screen.dart';
 import '../screens/chat/group_chat_screen.dart';
 import '../screens/chat/channel_screen.dart';
+import '../screens/community/community_screen.dart';
 import '../screens/settings/theme_preview_screen.dart';
+import '../screens/stickers/sticker_pack_detail_sheet.dart';
 import '../utils/swipe_back_route.dart';
 
 /// Supported types of deep links
 enum DeepLinkType {
-  userProfile,
-  groupInvite,
-  channel,
+  handle,
+  invite,
   addTheme,
+  addStickers,
+  addEmoji,
   qrLogin,
   qrGrant,
   miniApp,
@@ -64,6 +69,7 @@ class OAuthCallbackEvent {
 class ParsedDeepLink {
   final DeepLinkType type;
   final String identifier;
+  final String? messageId;
   final String? botUsername;
   final String? appShortName;
   final String? startParam;
@@ -73,6 +79,7 @@ class ParsedDeepLink {
   const ParsedDeepLink(
     this.type,
     this.identifier, {
+    this.messageId,
     this.botUsername,
     this.appShortName,
     this.startParam,
@@ -81,34 +88,24 @@ class ParsedDeepLink {
   });
 }
 
-/// DeepLinkService handles deep link routing for user profiles, invite links, and channels.
-///
-/// Supported URL formats:
-/// - Profiles:
-///   `https://theaver.app/u/{userId}`
-///   `http://<ip-or-domain>[:port]/u/{userId}`
-///   `http://<ip-or-domain>[:port]/#/u/{userId}`
-///   `theaver://u/{userId}`
-///
-/// - Group / Channel Invites:
-///   `https://theaver.app/join/{inviteCode}`
-///   `http://<ip-or-domain>[:port]/join/{inviteCode}`
-///   `http://<ip-or-domain>[:port]/#/join/{inviteCode}`
-///   `theaver://join/{inviteCode}`
-///
-/// - Channels:
-///   `https://theaver.app/c/{channelName}`
-///   `http://<ip-or-domain>[:port]/c/{channelName}`
-///   `http://<ip-or-domain>[:port]/#/c/{channelName}`
-///   `theaver://c/{channelName}`
+/// DeepLinkService handles deep link routing for handles (`/@username`),
+/// private invites (`/+code`), themes, sticker/emoji packs, invoices, campaigns,
+/// QR logins, Mini Apps, and custom `theaver://` links.
 class DeepLinkService with WidgetsBindingObserver {
   DeepLinkService._();
   static final DeepLinkService _instance = DeepLinkService._();
   factory DeepLinkService() => _instance;
 
+  static const MethodChannel _deepLinksChannel =
+      MethodChannel('app.theaver.messenger/deep_links');
+
   /// Global navigator key to access current context
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   bool _observerAdded = false;
+  Uri? _pendingUri;
+
+  /// Pending link queued while user was unauthenticated or navigator unmounted.
+  Uri? get pendingUri => _pendingUri;
 
   final StreamController<OAuthCallbackEvent> _oauthCallbackController =
       StreamController<OAuthCallbackEvent>.broadcast();
@@ -134,7 +131,7 @@ class DeepLinkService with WidgetsBindingObserver {
     }
   }
 
-  /// Initializes deep link handling and processes initial link on Web & native platforms.
+  /// Initializes deep link handling, platform method channel, and captures initial startup link.
   Future<void> init() async {
     debugPrint('DeepLinkService: initialized');
     if (!_observerAdded) {
@@ -142,25 +139,62 @@ class DeepLinkService with WidgetsBindingObserver {
       _observerAdded = true;
     }
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      try {
-        Uri? initialUri;
-        if (kIsWeb) {
-          initialUri = Uri.base;
-        } else {
-          final route =
-              WidgetsBinding.instance.platformDispatcher.defaultRouteName;
-          if (route.isNotEmpty && route != '/') {
-            initialUri = Uri.tryParse(route);
+    // Capture Web Uri.base or non-Web defaultRouteName synchronously before awaiting platform channels
+    // so SplashScreen._navigateToMain() calling consumePendingLink() never misses a cold-start URI.
+    try {
+      Uri? syncInitialUri;
+      if (kIsWeb) {
+        syncInitialUri = Uri.base;
+      } else {
+        final route =
+            WidgetsBinding.instance.platformDispatcher.defaultRouteName;
+        if (route.isNotEmpty && route != '/') {
+          syncInitialUri = Uri.tryParse(route);
+        }
+      }
+      if (syncInitialUri != null && parseUri(syncInitialUri) != null) {
+        _pendingUri ??= syncInitialUri;
+      }
+    } catch (e) {
+      debugPrint('DeepLinkService: initial sync link error: $e');
+    }
+
+    if (!kIsWeb) {
+      _deepLinksChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onDeepLink' && call.arguments is String) {
+          final uri = Uri.tryParse((call.arguments as String).trim());
+          if (uri != null && parseUri(uri) != null) {
+            await handleLink(uri);
           }
         }
-        if (initialUri != null && parseUri(initialUri) != null) {
-          handleLink(initialUri);
+      });
+
+      try {
+        final rawInitial =
+            await _deepLinksChannel.invokeMethod<String>('getInitialLink');
+        if (rawInitial != null && rawInitial.trim().isNotEmpty) {
+          final initialUri = Uri.tryParse(rawInitial.trim());
+          if (initialUri != null && parseUri(initialUri) != null) {
+            if (TilingLayoutController.instance.isWorkspaceMounted &&
+                _pendingUri == null) {
+              unawaited(handleLink(initialUri));
+            } else {
+              _pendingUri ??= initialUri;
+            }
+          }
         }
-      } catch (e) {
-        debugPrint('DeepLinkService: initial link error: $e');
+      } catch (_) {
+        // Platform does not implement native deep_links channel yet or test env.
       }
-    });
+    }
+  }
+
+  /// Replays a cold-start or pre-login deep link once workspace/auth are ready.
+  Future<void> consumePendingLink() async {
+    final pending = _pendingUri;
+    if (pending == null) return;
+    _pendingUri = null;
+    await handleLink(pending);
   }
 
   @override
@@ -321,60 +355,51 @@ class DeepLinkService with WidgetsBindingObserver {
     }
   }
 
-  static const Set<String> _botLinkHosts = {
+  static const Set<String> _telegramBotHosts = {
     't.me',
     'www.t.me',
     'telegram.me',
     'www.telegram.me',
+  };
+
+  static const Set<String> _trustedExactHosts = {
     'theaver.app',
     'www.theaver.app',
+    'app.theaver.app',
+    'beta.theaver.app',
+    'alpha.theaver.app',
+    'localhost',
+    '127.0.0.1',
   };
 
-  static const Set<String> _reservedBotPaths = {
-    'u',
-    'user',
-    'join',
-    'invite',
-    'c',
-    'channel',
-    'addtheme',
-    'theme',
-    'qr-login',
-    'qrlogin',
-    'invoice',
-    'invoices',
-    'campaign',
-    'campaigns',
-    'resolve',
-    'joinchat',
-    's',
-    'addstickers',
-    'addemoji',
-    'share',
-    'iv',
-    'proxy',
-    'socks',
-    'setlanguage',
-    'addlist',
-    'boost',
-    'giftcode',
-    'login',
-    'api',
-  };
+  static final RegExp _privateLanIpv4Regex = RegExp(
+    r'^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})$',
+  );
 
-  static bool _isTheaverCampaignHost(String host) {
+  static final RegExp _handleCharsRegex = RegExp(r'^[a-zA-Z][a-zA-Z0-9_]{1,63}$');
+  static final RegExp _inviteCodeRegex = RegExp(r'^[A-Za-z0-9_-]+$');
+
+  /// Returns true only for Theaver's own domains, configured server hosts,
+  /// localhost, or private LAN hosts (never arbitrary third-party websites).
+  static bool isTrustedDeepLinkHost(String host) {
     final h = host.trim().toLowerCase();
-    if (h.isEmpty ||
-        h == 'theaver.app' ||
-        h == 'www.theaver.app' ||
-        h == 'beta.theaver.app' ||
-        h == 'alpha.theaver.app' ||
-        h == 'localhost' ||
-        h == '127.0.0.1') {
+    if (h.isEmpty) return false;
+    if (_trustedExactHosts.contains(h)) return true;
+    if (_privateLanIpv4Regex.hasMatch(h)) return true;
+    final configuredApiHost = Uri.tryParse(AppConfig.baseUrl)?.host.toLowerCase();
+    if (configuredApiHost != null &&
+        configuredApiHost.isNotEmpty &&
+        h == configuredApiHost) {
       return true;
     }
-    final configuredHost = Uri.tryParse(AppConfig.baseUrl)?.host.toLowerCase();
-    return configuredHost != null && configuredHost.isNotEmpty && h == configuredHost;
+    final configuredWebHost =
+        Uri.tryParse(AppConfig.webBaseUrl)?.host.toLowerCase();
+    if (configuredWebHost != null &&
+        configuredWebHost.isNotEmpty &&
+        h == configuredWebHost) {
+      return true;
+    }
+    return false;
   }
 
   static ParsedDeepLink? _parseQrLink(
@@ -394,11 +419,13 @@ class DeepLinkService with WidgetsBindingObserver {
     final domain = (query['domain'] ?? '')
         .trim()
         .replaceFirst(RegExp(r'^@+'), '');
-    if (domain.isEmpty) return null;
+    if (domain.isEmpty || !_handleCharsRegex.hasMatch(domain)) return null;
     final appName = (query['appname'] ?? '').trim();
     final hasStartAppKey = query.containsKey('startapp');
     final startApp = (query['startapp'] ?? '').trim();
     final start = (query['start'] ?? '').trim();
+    final postRaw = (query['post'] ?? query['post_id'] ?? '').trim();
+    final postId = RegExp(r'^\d+$').hasMatch(postRaw) ? postRaw : null;
 
     if (appName.isNotEmpty || hasStartAppKey) {
       final id = appName.isNotEmpty ? '$domain/$appName' : domain;
@@ -413,9 +440,10 @@ class DeepLinkService with WidgetsBindingObserver {
     }
 
     return ParsedDeepLink(
-      DeepLinkType.userProfile,
+      DeepLinkType.handle,
       domain,
       botUsername: domain,
+      messageId: postId,
       startChatParam: start.isNotEmpty ? start : null,
     );
   }
@@ -425,16 +453,17 @@ class DeepLinkService with WidgetsBindingObserver {
     final scheme = uri.scheme.toLowerCase();
     final host = uri.host.toLowerCase();
 
-    // 1. Check fragment first (for Web hash routing e.g. /#/u/123 or /#/join/code)
-    if (uri.fragment.isNotEmpty) {
+    // 1. Check fragment first (only for trusted web hosts or internal relative routes)
+    final canInspectFragment =
+        isTrustedDeepLinkHost(host) || (scheme.isEmpty && host.isEmpty);
+    if (canInspectFragment && uri.fragment.isNotEmpty) {
       final fragmentPath =
           uri.fragment.startsWith('/') ? uri.fragment : '/${uri.fragment}';
       try {
-        final fragmentUri = Uri.parse('app://local$fragmentPath');
+        final fragmentUri = Uri.parse('https://theaver.app$fragmentPath');
         final fromFragment = _extractFromSegments(
           fragmentUri.pathSegments,
           fragmentUri.queryParameters,
-          host: host,
         );
         if (fromFragment != null) return fromFragment;
       } catch (_) {}
@@ -444,6 +473,15 @@ class DeepLinkService with WidgetsBindingObserver {
     if (scheme == 'tg') {
       if (host == 'resolve') {
         return _parseResolveQuery(uri.queryParameters);
+      }
+      if (host == 'join') {
+        final code = (uri.queryParameters['invite'] ??
+                (uri.pathSegments.isNotEmpty ? uri.pathSegments.first : ''))
+            .trim()
+            .replaceFirst(RegExp(r'^\++'), '');
+        if (code.isNotEmpty && _inviteCodeRegex.hasMatch(code)) {
+          return ParsedDeepLink(DeepLinkType.invite, code);
+        }
       }
       if (host == 'invoice' || host == 'invoices') {
         final slug = (uri.queryParameters['slug'] ??
@@ -457,12 +495,63 @@ class DeepLinkService with WidgetsBindingObserver {
           );
         }
       }
+      if (host == 'addstickers') {
+        final slug = (uri.queryParameters['set'] ??
+                (uri.pathSegments.isNotEmpty ? uri.pathSegments.first : ''))
+            .trim();
+        if (slug.isNotEmpty) return ParsedDeepLink(DeepLinkType.addStickers, slug);
+      }
+      if (host == 'addemoji') {
+        final slug = (uri.queryParameters['set'] ??
+                (uri.pathSegments.isNotEmpty ? uri.pathSegments.first : ''))
+            .trim();
+        if (slug.isNotEmpty) return ParsedDeepLink(DeepLinkType.addEmoji, slug);
+      }
       return null;
     }
 
     if (scheme == 'theaver') {
+      if (host.isEmpty) {
+        return _extractFromSegments(uri.pathSegments, uri.queryParameters);
+      }
       if (host == 'resolve') {
         return _parseResolveQuery(uri.queryParameters);
+      }
+      if (host == 'join' || host == 'invite') {
+        final rawCode = (uri.queryParameters['invite'] ??
+                (uri.pathSegments.isNotEmpty
+                    ? uri.pathSegments.first
+                    : (uri.queryParameters['code'] ?? '')))
+            .trim()
+            .replaceFirst(RegExp(r'^\++'), '');
+        if (rawCode.isNotEmpty && _inviteCodeRegex.hasMatch(rawCode)) {
+          return ParsedDeepLink(DeepLinkType.invite, rawCode);
+        }
+        return null;
+      }
+      if (host == 'addtheme' || host == 'theme') {
+        final code = (uri.pathSegments.isNotEmpty
+                ? uri.pathSegments.first
+                : (uri.queryParameters['code'] ?? ''))
+            .trim();
+        if (code.isNotEmpty) return ParsedDeepLink(DeepLinkType.addTheme, code);
+        return null;
+      }
+      if (host == 'addstickers') {
+        final slug = (uri.pathSegments.isNotEmpty
+                ? uri.pathSegments.first
+                : (uri.queryParameters['set'] ?? uri.queryParameters['slug'] ?? ''))
+            .trim();
+        if (slug.isNotEmpty) return ParsedDeepLink(DeepLinkType.addStickers, slug);
+        return null;
+      }
+      if (host == 'addemoji') {
+        final slug = (uri.pathSegments.isNotEmpty
+                ? uri.pathSegments.first
+                : (uri.queryParameters['set'] ?? uri.queryParameters['slug'] ?? ''))
+            .trim();
+        if (slug.isNotEmpty) return ParsedDeepLink(DeepLinkType.addEmoji, slug);
+        return null;
       }
       if (host == 'invoice' || host == 'invoices') {
         final slug = (uri.pathSegments.isNotEmpty
@@ -476,24 +565,13 @@ class DeepLinkService with WidgetsBindingObserver {
             invoiceSlug: slug,
           );
         }
+        return null;
       }
-      if (host == 'u' || host == 'user') {
-        final id = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : uri.queryParameters['id'];
-        if (id != null && id.isNotEmpty) return ParsedDeepLink(DeepLinkType.userProfile, id);
-      } else if (host == 'join' || host == 'invite') {
-        final code = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : uri.queryParameters['code'];
-        if (code != null && code.isNotEmpty) return ParsedDeepLink(DeepLinkType.groupInvite, code);
-      } else if (host == 'c' || host == 'channel') {
-        final name = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : uri.queryParameters['name'];
-        if (name != null && name.isNotEmpty) return ParsedDeepLink(DeepLinkType.channel, name);
-      } else if (host == 'addtheme' || host == 'theme') {
-        final code = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : uri.queryParameters['code'];
-        if (code != null && code.isNotEmpty) return ParsedDeepLink(DeepLinkType.addTheme, code);
-      } else if (host == 'qr-login' || host == 'qrlogin') {
+      if (host == 'qr-login' || host == 'qrlogin') {
         final seg = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : null;
-        final qr = _parseQrLink(uri.queryParameters, fallbackSegment: seg);
-        if (qr != null) return qr;
-      } else if (host == 'oauth-callback') {
+        return _parseQrLink(uri.queryParameters, fallbackSegment: seg);
+      }
+      if (host == 'oauth-callback') {
         final sid = (uri.queryParameters['session_id'] ?? '').trim();
         return ParsedDeepLink(
           DeepLinkType.oauthCallback,
@@ -501,7 +579,8 @@ class DeepLinkService with WidgetsBindingObserver {
           botUsername: uri.queryParameters['provider']?.trim(),
           startParam: uri.queryParameters['error']?.trim(),
         );
-      } else if (host == 'campaign' || host == 'campaigns') {
+      }
+      if (host == 'campaign' || host == 'campaigns') {
         final slug = (uri.pathSegments.isNotEmpty
                 ? uri.pathSegments.first
                 : (uri.queryParameters['slug'] ?? ''))
@@ -511,37 +590,166 @@ class DeepLinkService with WidgetsBindingObserver {
           return ParsedDeepLink(DeepLinkType.campaign, slug);
         }
       }
+      return null;
     }
 
-    // 3. Check regular path segments for any domain or IP
-    return _extractFromSegments(uri.pathSegments, uri.queryParameters, host: host);
+    // 3. External Telegram bot links (e.g. t.me/<bot>/<app>?startapp=...)
+    if ((scheme == 'http' || scheme == 'https') &&
+        _telegramBotHosts.contains(host)) {
+      return _extractTelegramBotLink(uri.pathSegments, uri.queryParameters);
+    }
+
+    // 4. Reject untrusted HTTP/HTTPS origins
+    if (scheme == 'http' || scheme == 'https') {
+      if (!isTrustedDeepLinkHost(host)) return null;
+      return _extractFromSegments(uri.pathSegments, uri.queryParameters);
+    }
+
+    // 5. Internal relative route URIs without scheme/host (e.g. from Flutter Navigator)
+    if (scheme.isEmpty && host.isEmpty) {
+      return _extractFromSegments(uri.pathSegments, uri.queryParameters);
+    }
+
+    return null;
+  }
+
+  static ParsedDeepLink? _extractTelegramBotLink(
+    List<String> segments,
+    Map<String, String> query,
+  ) {
+    final cleanSegments = segments
+        .map((s) => Uri.decodeComponent(s).trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (cleanSegments.isEmpty) return null;
+    final firstRaw = cleanSegments.first;
+    final botUsername = firstRaw.replaceFirst(RegExp(r'^@+'), '');
+    if (botUsername.isEmpty || !_handleCharsRegex.hasMatch(botUsername)) {
+      return null;
+    }
+    final hasStartAppKey = query.containsKey('startapp');
+    final startApp = (query['startapp'] ?? '').trim();
+    final start = (query['start'] ?? '').trim();
+    if (cleanSegments.length >= 2) {
+      final secondRaw = cleanSegments[1];
+      final isPostNumericId = RegExp(r'^\d+$').hasMatch(secondRaw);
+      if (secondRaw.isNotEmpty &&
+          !secondRaw.startsWith('+') &&
+          (!isPostNumericId || hasStartAppKey)) {
+        return ParsedDeepLink(
+          DeepLinkType.miniApp,
+          '$botUsername/$secondRaw',
+          botUsername: botUsername,
+          appShortName: secondRaw,
+          startParam: startApp.isNotEmpty ? startApp : null,
+          startChatParam: start.isNotEmpty ? start : null,
+        );
+      }
+    }
+    if (cleanSegments.length == 1 && hasStartAppKey) {
+      return ParsedDeepLink(
+        DeepLinkType.miniApp,
+        botUsername,
+        botUsername: botUsername,
+        startParam: startApp.isNotEmpty ? startApp : null,
+        startChatParam: start.isNotEmpty ? start : null,
+      );
+    }
+    if (cleanSegments.length == 1 && query.containsKey('start')) {
+      return ParsedDeepLink(
+        DeepLinkType.handle,
+        botUsername,
+        botUsername: botUsername,
+        startChatParam: start.isNotEmpty ? start : null,
+      );
+    }
+    return null;
   }
 
   static ParsedDeepLink? _extractFromSegments(
     List<String> segments,
-    Map<String, String> query, {
-    String host = '',
-  }) {
-    final cleanSegments = segments.where((s) => s.trim().isNotEmpty).toList();
+    Map<String, String> query,
+  ) {
+    final cleanSegments = segments
+        .map((s) => Uri.decodeComponent(s).trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
     if (cleanSegments.isEmpty) return null;
 
-    final firstRaw = cleanSegments.first.trim();
+    final firstRaw = cleanSegments.first;
     final first = firstRaw.toLowerCase();
-    if ((first == 'u' || first == 'user') && cleanSegments.length >= 2) {
-      final id = cleanSegments[1].trim();
-      if (id.isNotEmpty) return ParsedDeepLink(DeepLinkType.userProfile, id);
+
+    // Public handle: /@<username>, /@<username>/<msgId>, /@<bot>[/<app>]?start|startapp
+    if (firstRaw.startsWith('@')) {
+      final handle = firstRaw.substring(1).trim();
+      if (handle.isEmpty || !_handleCharsRegex.hasMatch(handle)) return null;
+
+      final hasStartAppKey = query.containsKey('startapp');
+      final startApp = (query['startapp'] ?? '').trim();
+      final start = (query['start'] ?? '').trim();
+
+      if (cleanSegments.length >= 2) {
+        final secondRaw = cleanSegments[1];
+        final isPostNumericId = RegExp(r'^\d+$').hasMatch(secondRaw);
+        if (isPostNumericId && !hasStartAppKey) {
+          return ParsedDeepLink(
+            DeepLinkType.handle,
+            handle,
+            botUsername: handle,
+            messageId: secondRaw,
+          );
+        }
+        if (secondRaw.isNotEmpty && !secondRaw.startsWith('+')) {
+          return ParsedDeepLink(
+            DeepLinkType.miniApp,
+            '$handle/$secondRaw',
+            botUsername: handle,
+            appShortName: secondRaw,
+            startParam: startApp.isNotEmpty ? startApp : null,
+            startChatParam: start.isNotEmpty ? start : null,
+          );
+        }
+        return null;
+      }
+
+      if (hasStartAppKey) {
+        return ParsedDeepLink(
+          DeepLinkType.miniApp,
+          handle,
+          botUsername: handle,
+          startParam: startApp.isNotEmpty ? startApp : null,
+          startChatParam: start.isNotEmpty ? start : null,
+        );
+      }
+
+      return ParsedDeepLink(
+        DeepLinkType.handle,
+        handle,
+        botUsername: handle,
+        startChatParam: start.isNotEmpty ? start : null,
+      );
     }
-    if ((first == 'join' || first == 'invite') && cleanSegments.length >= 2) {
-      final code = cleanSegments[1].trim();
-      if (code.isNotEmpty) return ParsedDeepLink(DeepLinkType.groupInvite, code);
+
+    // Private invite: /+<code>
+    if (firstRaw.startsWith('+')) {
+      final code = firstRaw.substring(1).trim();
+      if (code.isNotEmpty && _inviteCodeRegex.hasMatch(code)) {
+        return ParsedDeepLink(DeepLinkType.invite, code);
+      }
+      return null;
     }
-    if ((first == 'c' || first == 'channel') && cleanSegments.length >= 2) {
-      final name = cleanSegments[1].trim();
-      if (name.isNotEmpty) return ParsedDeepLink(DeepLinkType.channel, name);
-    }
+
     if ((first == 'addtheme' || first == 'theme') && cleanSegments.length >= 2) {
-      final code = cleanSegments[1].trim();
+      final code = cleanSegments[1];
       if (code.isNotEmpty) return ParsedDeepLink(DeepLinkType.addTheme, code);
+    }
+    if (first == 'addstickers' && cleanSegments.length >= 2) {
+      final slug = cleanSegments[1];
+      if (slug.isNotEmpty) return ParsedDeepLink(DeepLinkType.addStickers, slug);
+    }
+    if (first == 'addemoji' && cleanSegments.length >= 2) {
+      final slug = cleanSegments[1];
+      if (slug.isNotEmpty) return ParsedDeepLink(DeepLinkType.addEmoji, slug);
     }
     if (first == 'qr-login' || first == 'qrlogin') {
       final seg = cleanSegments.length >= 2 ? cleanSegments[1] : null;
@@ -559,7 +767,7 @@ class DeepLinkService with WidgetsBindingObserver {
     }
     if (first == 'invoice' || first == 'invoices') {
       final slug = cleanSegments.length >= 2
-          ? cleanSegments[1].trim()
+          ? cleanSegments[1]
           : (query['slug'] ?? '').trim();
       if (slug.isNotEmpty) {
         return ParsedDeepLink(
@@ -570,13 +778,11 @@ class DeepLinkService with WidgetsBindingObserver {
       }
     }
     if (first == 'campaign' || first == 'campaigns') {
-      if (_isTheaverCampaignHost(host)) {
-        final slug = cleanSegments.length >= 2
-            ? cleanSegments[1].trim().toLowerCase()
-            : (query['slug'] ?? '').trim().toLowerCase();
-        if (slug.isNotEmpty) {
-          return ParsedDeepLink(DeepLinkType.campaign, slug);
-        }
+      final slug = cleanSegments.length >= 2
+          ? cleanSegments[1].toLowerCase()
+          : (query['slug'] ?? '').trim().toLowerCase();
+      if (slug.isNotEmpty) {
+        return ParsedDeepLink(DeepLinkType.campaign, slug);
       }
     }
     if (first == 'resolve') {
@@ -584,59 +790,13 @@ class DeepLinkService with WidgetsBindingObserver {
       if (resolved != null) return resolved;
     }
 
-    if (_botLinkHosts.contains(host) &&
-        !_reservedBotPaths.contains(first) &&
-        !firstRaw.startsWith('+')) {
-      final botUsername = firstRaw.replaceFirst(RegExp(r'^@+'), '');
-      if (botUsername.isEmpty) return null;
-      final hasStartAppKey = query.containsKey('startapp');
-      final startApp = (query['startapp'] ?? '').trim();
-      final start = (query['start'] ?? '').trim();
-
-      if (cleanSegments.length >= 2) {
-        final secondRaw = cleanSegments[1].trim();
-        final isPostNumericId = RegExp(r'^\d+$').hasMatch(secondRaw);
-        if (secondRaw.isNotEmpty &&
-            !secondRaw.startsWith('+') &&
-            (!isPostNumericId || hasStartAppKey)) {
-          return ParsedDeepLink(
-            DeepLinkType.miniApp,
-            '$botUsername/$secondRaw',
-            botUsername: botUsername,
-            appShortName: secondRaw,
-            startParam: startApp.isNotEmpty ? startApp : null,
-            startChatParam: start.isNotEmpty ? start : null,
-          );
-        }
-      }
-
-      if (cleanSegments.length == 1 && hasStartAppKey) {
-        return ParsedDeepLink(
-          DeepLinkType.miniApp,
-          botUsername,
-          botUsername: botUsername,
-          startParam: startApp.isNotEmpty ? startApp : null,
-          startChatParam: start.isNotEmpty ? start : null,
-        );
-      }
-
-      if (cleanSegments.length == 1 && query.containsKey('start')) {
-        return ParsedDeepLink(
-          DeepLinkType.userProfile,
-          botUsername,
-          botUsername: botUsername,
-          startChatParam: start.isNotEmpty ? start : null,
-        );
-      }
-    }
-
     return null;
   }
 
-  /// Optional test hook overriding [SearchService.search] inside `_handleChannel`.
+  /// Optional test hook overriding [ChatService.resolveHandle] inside [_handlePublicHandle].
   @visibleForTesting
-  static Future<UnifiedSearchResult> Function(String query)?
-      debugChannelSearchOverrideForTest;
+  static Future<Map<String, dynamic>> Function(String handle, {String? postId})?
+      debugResolveHandleOverrideForTest;
 
   /// Processes an incoming deep link URI.
   Future<void> handleLink(Uri uri, {BuildContext? context}) async {
@@ -648,22 +808,48 @@ class DeepLinkService with WidgetsBindingObserver {
       return;
     }
 
+    if (parsed.type == DeepLinkType.oauthCallback) {
+      _emitOAuthUri(uri);
+      return;
+    }
+
+    final navCtx = _resolveContext(fallbackContext: context);
+    if (navCtx == null) {
+      _pendingUri = uri;
+      debugPrint('DeepLink: queued pending link (no mounted context): $uri');
+      return;
+    }
+
+    if (debugResolveHandleOverrideForTest == null) {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        _pendingUri = uri;
+        debugPrint('DeepLink: queued pending link (unauthenticated): $uri');
+        return;
+      }
+    }
+
     switch (parsed.type) {
-      case DeepLinkType.userProfile:
-        await _handleUserProfile(
+      case DeepLinkType.handle:
+        await _handlePublicHandle(
           parsed.identifier,
-          usernameHint: parsed.botUsername,
+          postId: parsed.messageId,
           startParam: parsed.startChatParam,
+          fallbackContext:
+              (context != null && context.mounted) ? context : null,
         );
         break;
-      case DeepLinkType.groupInvite:
-        await _handleGroupInvite(parsed.identifier);
-        break;
-      case DeepLinkType.channel:
-        await _handleChannel(parsed.identifier, fallbackContext: context);
+      case DeepLinkType.invite:
+        await _handleInvite(parsed.identifier);
         break;
       case DeepLinkType.addTheme:
         await _handleThemeLink(parsed.identifier);
+        break;
+      case DeepLinkType.addStickers:
+        await _handleStickerOrEmojiPack(parsed.identifier, isEmoji: false);
+        break;
+      case DeepLinkType.addEmoji:
+        await _handleStickerOrEmojiPack(parsed.identifier, isEmoji: true);
         break;
       case DeepLinkType.qrLogin:
         await _handleQrLogin(parsed.identifier);
@@ -681,12 +867,57 @@ class DeepLinkService with WidgetsBindingObserver {
         _emitOAuthUri(uri);
         break;
       case DeepLinkType.campaign:
-        final navCtx = navigatorKey.currentContext ?? context;
-        if (navCtx != null && navCtx.mounted) {
-          await CampaignLauncher.openBySlug(navCtx, parsed.identifier);
+        final campaignCtx = _resolveContext(
+          fallbackContext:
+              (context != null && context.mounted) ? context : null,
+        );
+        if (campaignCtx != null && campaignCtx.mounted) {
+          await CampaignLauncher.openBySlug(campaignCtx, parsed.identifier);
         }
         break;
     }
+  }
+
+  BuildContext? _resolveContext({BuildContext? fallbackContext}) {
+    if (fallbackContext != null && fallbackContext.mounted) {
+      return fallbackContext;
+    }
+    final overlayCtx = navigatorKey.currentState?.overlay?.context;
+    if (overlayCtx != null && overlayCtx.mounted) {
+      return overlayCtx;
+    }
+    final navCtx = navigatorKey.currentContext;
+    if (navCtx != null && navCtx.mounted) {
+      return navCtx;
+    }
+    return null;
+  }
+
+  /// Handles sticker or custom emoji pack link (`/addstickers/<slug>`, `/addemoji/<slug>`).
+  Future<void> _handleStickerOrEmojiPack(
+    String slug, {
+    required bool isEmoji,
+  }) async {
+    final ctx = _resolveContext();
+    if (ctx == null || !ctx.mounted) return;
+    final cleanSlug = slug.trim();
+    if (cleanSlug.isEmpty) return;
+
+    final pack = await StickerService.instance.getPackBySlugOrId(cleanSlug);
+    final freshCtx = _resolveContext();
+    if (freshCtx == null || !freshCtx.mounted) return;
+    if (pack == null) {
+      GlassToastService().show(
+        freshCtx,
+        isEmoji ? 'Набор эмодзи не найден' : 'Набор стикеров не найден',
+      );
+      return;
+    }
+    await StickerPackDetailSheet.show(
+      freshCtx,
+      packIdOrSlug: pack.id,
+      initialPack: pack,
+    );
   }
 
   /// Handles Mini App deep link (`t.me/<bot>/<short_name>?startapp=...`, `tg://resolve?...`).
@@ -735,93 +966,88 @@ class DeepLinkService with WidgetsBindingObserver {
     );
   }
 
-  /// Handles user/bot profile deep link (`/u/{userId}` or `tg://resolve?domain=...`).
-  Future<void> _handleUserProfile(
-    String userIdOrUsername, {
-    String? usernameHint,
+  /// Handles public `@username` deep links (user, bot, channel, group, and `/@username/<postId>`).
+  Future<void> _handlePublicHandle(
+    String rawHandle, {
+    String? postId,
     String? startParam,
+    BuildContext? fallbackContext,
   }) async {
-    final context = navigatorKey.currentContext;
-    if (context == null) {
+    final openCtx = _resolveContext(fallbackContext: fallbackContext);
+    if (openCtx == null) {
       debugPrint('DeepLink: no navigator context');
       return;
     }
 
-    String resolvedUserId = userIdOrUsername.trim();
-    String? resolvedChatId;
-    String? resolvedName;
-    String? resolvedAvatar;
+    final cleanHandle = rawHandle.trim().replaceFirst(RegExp(r'^@+'), '');
+    if (cleanHandle.isEmpty) return;
 
-    final lookupName =
-        (usernameHint ?? (int.tryParse(resolvedUserId) == null ? resolvedUserId : ''))
-            .trim()
-            .replaceFirst(RegExp(r'^@+'), '');
-    if (lookupName.isNotEmpty && int.tryParse(resolvedUserId) == null) {
-      final lower = lookupName.toLowerCase();
-      try {
-        final searchRes =
-            await SearchService.search(query: lookupName, type: 'all', limit: 20);
-        final allPeers = [...searchRes.myPeers, ...searchRes.globalPeers];
-        SearchPeer? exactPeer;
-        for (final p in allPeers) {
-          if (p.username.toLowerCase() == lower) {
-            exactPeer = p;
-            break;
-          }
-        }
-        if (exactPeer != null) {
-          if (exactPeer.isChannel || exactPeer.isGroup) {
-            final targetChatId = exactPeer.chatId ?? exactPeer.id;
-            if (!exactPeer.isMember && exactPeer.isPublic) {
-              await ChatService.joinPublicChat(targetChatId);
-            }
-            if (context.mounted && targetChatId.isNotEmpty) {
-              _openGroupOrChannel(
-                context,
-                targetChatId,
-                exactPeer.peerType,
-                exactPeer.name,
-              );
-            }
-            return;
-          }
-          resolvedUserId = exactPeer.id;
-          resolvedChatId = exactPeer.chatId;
-          resolvedName = exactPeer.name;
-          resolvedAvatar = exactPeer.avatarUrl;
-        }
-      } catch (e) {
-        debugPrint('DeepLink: peer lookup error: $e');
-      }
-
-      if (int.tryParse(resolvedUserId) == null) {
-        final bot = await BotService.resolveBotByUsername(lookupName);
-        if (bot != null && bot.userId.isNotEmpty) {
-          resolvedUserId = bot.userId;
-          resolvedName = bot.displayName;
-          resolvedAvatar = bot.avatarUrl;
-        }
-      }
-
-      if (int.tryParse(resolvedUserId) == null) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Пользователь не найден')),
-          );
-        }
-        return;
-      }
+    Map<String, dynamic> resolved;
+    try {
+      resolved = debugResolveHandleOverrideForTest != null
+          ? await debugResolveHandleOverrideForTest!(cleanHandle, postId: postId)
+          : await ChatService.resolveHandle(cleanHandle, postId: postId);
+    } catch (e) {
+      debugPrint('DeepLink: resolveHandle error for @$cleanHandle: $e');
+      resolved = {'success': false};
     }
 
-    // Ignore self-profile links
+    final currentCtx = _resolveContext(
+      fallbackContext:
+          (fallbackContext != null && fallbackContext.mounted)
+              ? fallbackContext
+              : null,
+    );
+    if (currentCtx == null || !currentCtx.mounted) return;
+
+    if (resolved['success'] != true) {
+      final message = currentCtx.trOr(
+        'about_link_not_ready',
+        'Канал или чат @{handle} пока недоступен',
+        {'handle': cleanHandle},
+      );
+      GlassToastService().show(currentCtx, message);
+      return;
+    }
+
+    final entityType = (resolved['entity_type'] ?? '').toString().toLowerCase();
+    if (entityType == 'channel' || entityType == 'group') {
+      final chatId = (resolved['chat_id'] ?? '').toString();
+      if (chatId.isEmpty) return;
+      final chatName = (resolved['name'] ?? '@$cleanHandle').toString();
+      final chatAvatar = resolved['avatar_url']?.toString();
+      final postExists = resolved['post_exists'] == true;
+      if (postId != null && postId.isNotEmpty && !postExists) {
+        GlassToastService().show(currentCtx, 'Сообщение не найдено');
+      }
+      _openGroupOrChannel(
+        currentCtx,
+        chatId,
+        entityType,
+        chatName,
+        avatarUrl: chatAvatar,
+        initialMessageId: (postId != null && postId.isNotEmpty && postExists)
+            ? postId
+            : null,
+      );
+      return;
+    }
+
+    final resolvedUserId = (resolved['user_id'] ?? '').toString();
+    if (resolvedUserId.isEmpty) return;
+
     final currentAccount = AccountManager().currentAccount;
     if (currentAccount != null && currentAccount.userId == resolvedUserId) {
       debugPrint('DeepLink: own profile, ignoring');
       return;
     }
 
+    final resolvedName = (resolved['display_name'] ?? cleanHandle).toString();
+    final resolvedAvatar = resolved['avatar_url']?.toString();
+    var existingChatId = resolved['existing_private_chat_id']?.toString();
+
     if (startParam != null && startParam.isNotEmpty) {
-      String? targetChatId = resolvedChatId;
+      String? targetChatId = existingChatId;
       if (targetChatId == null || targetChatId.isEmpty) {
         final createRes = await ChatService.createChat(
           chatType: 'private',
@@ -841,9 +1067,15 @@ class DeepLinkService with WidgetsBindingObserver {
           chatId: targetChatId,
           content: '/start $startParam',
         );
-        if (context.mounted) {
+        final ctxAfter = _resolveContext(
+          fallbackContext:
+              (fallbackContext != null && fallbackContext.mounted)
+                  ? fallbackContext
+                  : null,
+        );
+        if (ctxAfter != null && ctxAfter.mounted) {
           _navigateToPrivateChat(
-            context,
+            ctxAfter,
             targetChatId,
             otherUserId: resolvedUserId,
             otherUserName: resolvedName,
@@ -854,52 +1086,113 @@ class DeepLinkService with WidgetsBindingObserver {
       }
     }
 
-    // 1. Check if private chat already exists
-    final existingChatId = resolvedChatId ??
-        await _findPrivateChatWithUser(resolvedUserId);
+    if (!currentCtx.mounted) return;
 
-    if (existingChatId != null &&
-        existingChatId.isNotEmpty &&
-        context.mounted) {
+    if (existingChatId != null && existingChatId.isNotEmpty) {
       _navigateToPrivateChat(
-        context,
+        currentCtx,
         existingChatId,
         otherUserId: resolvedUserId,
         otherUserName: resolvedName,
         otherUserAvatar: resolvedAvatar,
       );
-    } else if (context.mounted) {
-      _showUserProfilePopup(context, resolvedUserId);
+      return;
     }
+
+    await _showUserProfilePopup(
+      currentCtx,
+      resolvedUserId,
+      preloadedDisplayName: resolvedName,
+      preloadedUsername: (resolved['username'] ?? cleanHandle).toString(),
+      preloadedAvatarUrl: resolvedAvatar,
+    );
   }
 
-  /// Handles group / channel invite deep link (`/join/{inviteCode}`).
-  Future<void> _handleGroupInvite(String inviteCode) async {
-    final context = navigatorKey.currentContext;
+  /// Handles private invite deep links (`/+<code>` for group, channel, or community).
+  Future<void> _handleInvite(String inviteCode) async {
+    final context = _resolveContext();
     if (context == null) {
       debugPrint('DeepLink: no navigator context');
       return;
     }
+    final cleanCode = inviteCode.trim().replaceFirst(RegExp(r'^\++'), '');
+    if (cleanCode.isEmpty) return;
 
-    final previewRes = await ChatService.checkInviteLink(inviteCode);
+    final previewRes = await ChatService.checkInviteLink(cleanCode);
     if (!context.mounted) return;
 
-    final l10n = context.l10n;
-    final preview = previewRes['success'] == true
-        ? (previewRes['chat'] as Map<String, dynamic>? ?? previewRes)
-        : null;
-
-    final chatName = preview?['name']?.toString() ?? 'Чат по приглашению';
-    final chatDesc = preview?['description']?.toString() ?? '';
-    final chatType = preview?['chat_type']?.toString() ?? 'group';
-    final memberCount = preview?['member_count'] ?? preview?['participants_count'];
-    final alreadyMember = preview?['already_member'] == true;
-    final previewChatId = preview?['id']?.toString() ?? preview?['chat_id']?.toString();
-
-    if (alreadyMember && previewChatId != null && previewChatId.isNotEmpty) {
-      _openGroupOrChannel(context, previewChatId, chatType, chatName);
+    if (previewRes['success'] != true) {
+      GlassToastService().show(
+        context,
+        previewRes['message']?.toString() ?? 'Ссылка-приглашение недействительна',
+      );
       return;
     }
+
+    final l10n = context.l10n;
+    final preview = previewRes['chat'] is Map
+        ? Map<String, dynamic>.from(previewRes['chat'] as Map)
+        : previewRes;
+
+    final entityType =
+        (previewRes['entity_type'] ?? preview['chat_type'] ?? 'group')
+            .toString()
+            .toLowerCase();
+    final chatName = preview['name']?.toString() ??
+        (entityType == 'community'
+            ? 'Сообщество по приглашению'
+            : 'Чат по приглашению');
+    final chatDesc = preview['description']?.toString() ?? '';
+    final chatType = preview['chat_type']?.toString() ?? entityType;
+    final memberCount = preview['member_count'] ?? preview['participants_count'];
+    final alreadyMember =
+        previewRes['already_member'] == true || preview['already_member'] == true;
+    final isBanned =
+        previewRes['is_banned'] == true || preview['is_banned'] == true;
+    final requiresApproval = previewRes['requires_approval'] == true ||
+        preview['requires_approval'] == true;
+    final pendingApproval = previewRes['pending_approval'] == true;
+    final previewChatId =
+        preview['id']?.toString() ?? preview['chat_id']?.toString() ?? '';
+    final communityId = previewRes['community_id']?.toString() ??
+        preview['community_id']?.toString() ??
+        '';
+
+    if (alreadyMember) {
+      if (entityType == 'community' && communityId.isNotEmpty) {
+        final comm = await CommunityService.getCommunity(communityId);
+        if (!context.mounted) return;
+        if (comm != null) {
+          _openCommunity(context, comm);
+          return;
+        }
+      }
+      if (!context.mounted) return;
+      if (previewChatId.isNotEmpty) {
+        _openGroupOrChannel(context, previewChatId, chatType, chatName);
+        return;
+      }
+    }
+
+    if (!context.mounted) return;
+
+    if (isBanned) {
+      GlassToastService().show(context, 'Вы заблокированы в этом чате');
+      return;
+    }
+
+    if (pendingApproval) {
+      GlassToastService().show(context, 'Заявка на вступление уже отправлена');
+      return;
+    }
+
+    final subtitle = memberCount != null
+        ? (entityType == 'community'
+            ? 'Сообщество • $memberCount участников'
+            : chatType == 'channel'
+                ? 'Канал • $memberCount подписчиков'
+                : 'Группа • $memberCount участников')
+        : null;
 
     showDialog(
       context: context,
@@ -909,13 +1202,11 @@ class DeepLinkService with WidgetsBindingObserver {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (memberCount != null)
+            if (subtitle != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Text(
-                  chatType == 'channel'
-                      ? 'Канал • $memberCount подписчиков'
-                      : 'Группа • $memberCount участников',
+                  subtitle,
                   style: TextStyle(
                     fontSize: 13,
                     color: Theme.of(context).colorScheme.primary,
@@ -930,7 +1221,9 @@ class DeepLinkService with WidgetsBindingObserver {
               )
             else
               Text(
-                l10n.translate('invite_join_prompt'),
+                requiresApproval
+                    ? 'Для вступления потребуется одобрение администратора.'
+                    : l10n.translate('invite_join_prompt'),
               ),
           ],
         ),
@@ -942,17 +1235,46 @@ class DeepLinkService with WidgetsBindingObserver {
           FilledButton(
             onPressed: () async {
               Navigator.of(dialogContext).pop();
-              final joinRes = await ChatService.joinByInviteLink(inviteCode);
+              final joinRes = await ChatService.joinByInviteLink(cleanCode);
               if (!context.mounted) return;
               if (joinRes['success'] == true) {
+                if (joinRes['pending_approval'] == true) {
+                  GlassToastService()
+                      .show(context, 'Заявка на вступление отправлена');
+                  return;
+                }
+                if ((joinRes['entity_type'] ?? '').toString() == 'community' &&
+                    joinRes['community'] is Map) {
+                  final comm = Community.fromJson(
+                    Map<String, dynamic>.from(joinRes['community'] as Map),
+                  ).copyWith(isMember: true);
+                  CommunityService.cacheCommunity(comm);
+                  _openCommunity(context, comm);
+                  return;
+                }
                 final joinedChat = joinRes['chat'];
                 final joinedId = joinedChat is Chat
                     ? joinedChat.id
-                    : (joinRes['chat_id']?.toString() ?? previewChatId ?? '');
-                final joinedType = joinedChat is Chat ? joinedChat.chatType : chatType;
-                final joinedName = joinedChat is Chat ? joinedChat.name : chatName;
+                    : (joinedChat is Map
+                        ? (joinedChat['id']?.toString() ?? previewChatId)
+                        : (joinRes['chat_id']?.toString() ?? previewChatId));
+                final joinedType = joinedChat is Chat
+                    ? joinedChat.chatType
+                    : (joinedChat is Map
+                        ? (joinedChat['chat_type']?.toString() ?? chatType)
+                        : chatType);
+                final joinedName = joinedChat is Chat
+                    ? joinedChat.name
+                    : (joinedChat is Map
+                        ? (joinedChat['name']?.toString() ?? chatName)
+                        : chatName);
                 if (joinedId.isNotEmpty) {
-                  _openGroupOrChannel(context, joinedId, joinedType, joinedName);
+                  _openGroupOrChannel(
+                    context,
+                    joinedId,
+                    joinedType,
+                    joinedName,
+                  );
                 }
               } else {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -965,9 +1287,27 @@ class DeepLinkService with WidgetsBindingObserver {
                 );
               }
             },
-            child: Text(l10n.translate('join')),
+            child: Text(requiresApproval ? 'Подать заявку' : l10n.translate('join')),
           ),
         ],
+      ),
+    );
+  }
+
+  void _openCommunity(BuildContext context, Community community) {
+    if (TilingLayoutController.instance.isWorkspaceMounted) {
+      TilingLayoutController.instance.openChatInActiveTile(
+        chatId: 'community_${community.id}',
+        chatType: 'community',
+        chatName: community.name,
+        avatarUrl: community.avatarUrl,
+        otherUserId: community.id,
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      SwipeBackPageRoute(
+        builder: (_) => CommunityScreen(community: community),
       ),
     );
   }
@@ -976,13 +1316,17 @@ class DeepLinkService with WidgetsBindingObserver {
     BuildContext context,
     String chatId,
     String chatType,
-    String chatName,
-  ) {
+    String chatName, {
+    String? avatarUrl,
+    String? initialMessageId,
+  }) {
     if (TilingLayoutController.instance.isWorkspaceMounted) {
       TilingLayoutController.instance.openChatInActiveTile(
         chatId: chatId,
         chatType: chatType,
         chatName: chatName,
+        avatarUrl: avatarUrl,
+        initialMessageId: initialMessageId,
       );
       return;
     }
@@ -992,6 +1336,8 @@ class DeepLinkService with WidgetsBindingObserver {
           builder: (_) => ChannelScreen(
             channelId: chatId,
             channelName: chatName,
+            channelAvatar: avatarUrl,
+            highlightMessageId: initialMessageId,
           ),
         ),
       );
@@ -1001,129 +1347,12 @@ class DeepLinkService with WidgetsBindingObserver {
           builder: (_) => GroupChatScreen(
             chatId: chatId,
             groupName: chatName,
+            groupAvatar: avatarUrl,
+            initialMessageId: initialMessageId,
           ),
         ),
       );
     }
-  }
-
-  /// Finds an exact case-insensitive `@username` match for a public channel or
-  /// group inside [result] (`myPeers` checked first, then `globalPeers`).
-  /// Returns `null` when no exact match exists (never falls back to an unrelated
-  /// fuzzy search hit).
-  static SearchPeer? findExactPublicChatPeer(
-    UnifiedSearchResult result,
-    String slug,
-  ) {
-    final normalized = slug.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
-    if (normalized.isEmpty) return null;
-
-    bool matches(SearchPeer p) {
-      if (!(p.isChannel || p.isGroup)) return false;
-      final uname =
-          p.username.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
-      return uname.isNotEmpty && uname == normalized;
-    }
-
-    for (final p in result.myPeers) {
-      if (matches(p)) return p;
-    }
-    for (final p in result.globalPeers) {
-      if (matches(p)) return p;
-    }
-    return null;
-  }
-
-  /// Handles channel or public group deep link (`/c/{slug}`).
-  Future<void> _handleChannel(
-    String channelName, {
-    BuildContext? fallbackContext,
-  }) async {
-    BuildContext? resolveContext() {
-      if (fallbackContext != null && fallbackContext.mounted) {
-        return fallbackContext;
-      }
-      final overlayCtx = navigatorKey.currentState?.overlay?.context;
-      if (overlayCtx != null && overlayCtx.mounted) {
-        return overlayCtx;
-      }
-      final navCtx = navigatorKey.currentContext;
-      if (navCtx != null && navCtx.mounted) {
-        return navCtx;
-      }
-      return null;
-    }
-
-    final initialCtx = resolveContext();
-    if (initialCtx == null) {
-      debugPrint('DeepLink: no navigator context');
-      return;
-    }
-
-    final cleanSlug = channelName.trim().replaceFirst(RegExp(r'^@+'), '');
-    if (cleanSlug.isEmpty) return;
-
-    try {
-      final searchResult = debugChannelSearchOverrideForTest != null
-          ? await debugChannelSearchOverrideForTest!(cleanSlug)
-          : await SearchService.search(
-              query: cleanSlug,
-              type: 'all',
-              limit: 20,
-            );
-      final match = findExactPublicChatPeer(searchResult, cleanSlug);
-      if (match != null) {
-        final chatId = (match.chatId != null && match.chatId!.isNotEmpty)
-            ? match.chatId!
-            : match.id;
-        if (!match.isMember && match.isPublic) {
-          await ChatService.joinPublicChat(chatId);
-        }
-        final openCtx = resolveContext();
-        if (openCtx == null || !openCtx.mounted) return;
-        _openGroupOrChannel(openCtx, chatId, match.peerType, match.name);
-        return;
-      }
-    } catch (e) {
-      debugPrint(
-        'DeepLink: error resolving public channel/group @$cleanSlug: $e',
-      );
-    }
-
-    final toastCtx = resolveContext();
-    if (toastCtx != null && toastCtx.mounted) {
-      final message = toastCtx.trOr(
-        'about_link_not_ready',
-        'Канал или чат @{handle} пока недоступен',
-        {'handle': cleanSlug},
-      );
-      GlassToastService().show(toastCtx, message);
-    }
-  }
-
-  /// Finds existing private chat with a specific user.
-  Future<String?> _findPrivateChatWithUser(String userId) async {
-    try {
-      final result = await ChatService.getChats();
-      if (result['success'] == true && result['chats'] != null) {
-        final chats = result['chats'] as List<Chat>;
-        for (final chat in chats) {
-          if (chat.chatType == 'private') {
-            final detailsResult = await ChatService.getChat(chat.id);
-            if (detailsResult['success'] == true && detailsResult['chat'] != null) {
-              final chatDetails = detailsResult['chat'] as ChatDetails;
-              final hasUser = chatDetails.participants.any((p) => p.id == userId);
-              if (hasUser) {
-                return chat.id;
-              }
-            }
-          }
-        }
-      }
-    } catch (e) {
-      debugPrint('DeepLink: error finding chat: $e');
-    }
-    return null;
   }
 
   /// Navigates to existing private chat.
@@ -1157,23 +1386,33 @@ class DeepLinkService with WidgetsBindingObserver {
   }
 
   /// Shows user profile popup dialog.
-  Future<void> _showUserProfilePopup(BuildContext context, String userId) async {
+  Future<void> _showUserProfilePopup(
+    BuildContext context,
+    String userId, {
+    String? preloadedDisplayName,
+    String? preloadedUsername,
+    String? preloadedAvatarUrl,
+  }) async {
     final l10n = context.l10n;
 
-    String displayName = userId;
-    String username = '';
-    String? avatarUrl;
+    String displayName = (preloadedDisplayName ?? '').trim().isNotEmpty
+        ? preloadedDisplayName!.trim()
+        : userId;
+    String username = (preloadedUsername ?? '').trim();
+    String? avatarUrl = preloadedAvatarUrl;
 
-    try {
-      final result = await AuthService.getUserProfile(userId);
-      if (result['success'] == true && result['user'] != null) {
-        final user = result['user'] as Map<String, dynamic>;
-        displayName = user['display_name']?.toString() ?? userId;
-        username = user['username']?.toString() ?? '';
-        avatarUrl = user['avatar_url']?.toString();
+    if (username.isEmpty) {
+      try {
+        final result = await AuthService.getUserProfile(userId);
+        if (result['success'] == true && result['user'] != null) {
+          final user = result['user'] as Map<String, dynamic>;
+          displayName = user['display_name']?.toString() ?? displayName;
+          username = user['username']?.toString() ?? '';
+          avatarUrl = user['avatar_url']?.toString() ?? avatarUrl;
+        }
+      } catch (e) {
+        debugPrint('DeepLink: error loading user profile: $e');
       }
-    } catch (e) {
-      debugPrint('DeepLink: error loading user profile: $e');
     }
 
     if (!context.mounted) return;
