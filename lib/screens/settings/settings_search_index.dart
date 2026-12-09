@@ -16,6 +16,7 @@ import 'appearance_screen.dart';
 import 'auto_delete_messages_screen.dart';
 import 'auto_download_settings_screen.dart';
 import 'bots_and_mini_apps_screen.dart';
+import 'campaigns_hub_screen.dart';
 import 'change_email_screen.dart';
 import 'chat_advanced_settings_screen.dart';
 import 'chat_settings_screen.dart';
@@ -373,6 +374,29 @@ class SettingsSearchIndex {
           'стекло',
         ],
         icon: Icons.palette_outlined,
+        onSelect: (c) => _push(c, const AppearanceScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'appearance_seasonal_effects',
+        titleKey: 'settings_seasonal_effects_title',
+        fallbackTitle: 'Сезонные эффекты в чатах',
+        sectionKey: 'settings_appearance',
+        fallbackSection: 'Оформление',
+        keywords: const [
+          'seasonal',
+          'effects',
+          'animations',
+          'snow',
+          'fireworks',
+          'holiday',
+          'сезонные',
+          'эффекты',
+          'анимации',
+          'снег',
+          'салют',
+          'праздник',
+        ],
+        icon: Icons.auto_awesome_outlined,
         onSelect: (c) => _push(c, const AppearanceScreen()),
       ),
       SettingsSearchEntry(
@@ -766,6 +790,27 @@ class SettingsSearchIndex {
         ],
         icon: Icons.language_outlined,
         onSelect: (c) => _push(c, const LanguageScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'events_hub',
+        titleKey: 'settings_events_hub',
+        fallbackTitle: 'События и итоги',
+        sectionKey: 'settings_events_hub',
+        fallbackSection: 'События и итоги',
+        keywords: const [
+          'events',
+          'recap',
+          'year in review',
+          'wrapped',
+          'almanac',
+          'rewards',
+          'итоги года',
+          'события',
+          'альманах',
+          'награды',
+        ],
+        icon: Icons.auto_stories_outlined,
+        onSelect: (c) => _push(c, const CampaignsHubScreen()),
       ),
       SettingsSearchEntry(
         id: 'about',

@@ -7,6 +7,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <memory>
+#include <string>
 
 #include "win32_window.h"
 
@@ -17,6 +18,8 @@ class FlutterWindow : public Win32Window {
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
+  void SetInitialDeepLink(const std::string& link) { initial_deep_link_ = link; }
+
  protected:
   // Win32Window:
   bool OnCreate() override;
@@ -26,6 +29,7 @@ class FlutterWindow : public Win32Window {
 
  private:
   void SetupAppIconChannel();
+  void SetupDeepLinksChannel();
   void DestroyCustomIcons();
 
   // The project to run.
@@ -36,6 +40,9 @@ class FlutterWindow : public Win32Window {
 
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       app_icon_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      deep_links_channel_;
+  std::string initial_deep_link_;
   HICON custom_small_icon_ = nullptr;
   HICON custom_big_icon_ = nullptr;
   HICON taskbar_badge_icon_ = nullptr;

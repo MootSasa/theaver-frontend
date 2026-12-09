@@ -401,7 +401,7 @@ class _AboutTheaverScreenState extends State<AboutTheaverScreen> {
                     ),
 
                     _ChannelOptionTile(
-                      title: kIsWeb ? 'Stable (theaver.app)' : 'Stable',
+                      title: kIsWeb ? 'Stable (app.theaver.app)' : 'Stable',
                       subtitle: l10n.translate('about_channel_stable_desc'),
                       selected: _selectedChannel == 'stable',
                       accent: palette.primary,

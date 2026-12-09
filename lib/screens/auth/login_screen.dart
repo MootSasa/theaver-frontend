@@ -216,6 +216,9 @@ class _LoginScreenState extends State<LoginScreen> {
         (route) => false,
       );
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(DeepLinkService().consumePendingLink());
+    });
   }
 
   Future<void> _submitPasswordLogin() async {

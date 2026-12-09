@@ -583,6 +583,9 @@ class ProfileThemeProvider extends ChangeNotifier {
     bool clearEmojiStatusUntil = false,
     bool clearProfileBanner = false,
     ProfileBannerLayout? bannerLayout,
+    String? badgeId,
+    UserBadge? optimisticBadge,
+    bool clearBadge = false,
     bool? badgeIsDisplayed,
     String? profileColorPresetId,
     String? nameColorPresetId,
@@ -673,6 +676,13 @@ class ProfileThemeProvider extends ChangeNotifier {
             );
     }
 
+    final UserBadge? nextBadge = clearBadge
+        ? null
+        : (optimisticBadge ??
+            (badgeId != null
+                ? PeerCustomizationCache.instance.findBadgeById(badgeId) ?? previous.badge
+                : previous.badge));
+
     final next = PeerCustomization(
       nameColorPresetId: nameColorPresetId ?? previous.nameColorPresetId,
       replyStripStyle: replyStripStyle ?? previous.replyStripStyle,
@@ -680,7 +690,7 @@ class ProfileThemeProvider extends ChangeNotifier {
           profileColorPresetId ?? previous.profileColorPresetId,
       avatarDecoration: nextDecoration,
       emojiStatus: nextStatus,
-      badge: previous.badge,
+      badge: nextBadge,
       badgeIsDisplayed: badgeIsDisplayed ?? previous.badgeIsDisplayed,
       profileBannerUrl: clearProfileBanner ? null : previous.profileBannerUrl,
       bannerLayout: clearProfileBanner
@@ -731,6 +741,11 @@ class ProfileThemeProvider extends ChangeNotifier {
         body['clear_profile_banner'] = true;
       } else if (bannerLayout != null) {
         body.addAll(bannerLayout.toAppearanceFields());
+      }
+      if (clearBadge) {
+        body['clear_badge'] = true;
+      } else if (badgeId != null) {
+        body['badge_id'] = badgeId;
       }
       if (badgeIsDisplayed != null) body['badge_is_displayed'] = badgeIsDisplayed;
       if (profileColorPresetId != null) body['profile_color_preset_id'] = profileColorPresetId;

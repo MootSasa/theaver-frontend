@@ -25,7 +25,7 @@ class CreateChannelScreen extends StatefulWidget {
 }
 
 class _CreateChannelScreenState extends State<CreateChannelScreen> {
-  static final RegExp _usernameRegex = RegExp(r'^[a-zA-Z][a-zA-Z0-9_]{2,63}$');
+  static final RegExp _usernameRegex = RegExp(r'^[a-zA-Z][a-zA-Z0-9_]{2,31}$');
 
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _descriptionController = TextEditingController();
@@ -49,7 +49,10 @@ class _CreateChannelScreenState extends State<CreateChannelScreen> {
   bool get _isUsernameValid {
     if (!_isPublic) return true;
     final clean = _cleanUsername;
-    return clean.isEmpty || _usernameRegex.hasMatch(clean);
+    return clean.isEmpty ||
+        (_usernameRegex.hasMatch(clean) &&
+            !clean.contains('__') &&
+            !clean.endsWith('_'));
   }
 
   String? get _usernameValidationMessage {
@@ -57,8 +60,10 @@ class _CreateChannelScreenState extends State<CreateChannelScreen> {
     if (_usernameServerError != null) return _usernameServerError;
     final clean = _cleanUsername;
     if (clean.isEmpty) return null;
-    if (!_usernameRegex.hasMatch(clean)) {
-      return 'От 3 до 64 символов: латинские буквы, цифры и _, начинается с буквы';
+    if (!_usernameRegex.hasMatch(clean) ||
+        clean.contains('__') ||
+        clean.endsWith('_')) {
+      return 'От 3 до 32 символов: латинские буквы, цифры и _, без __ и _ на конце';
     }
     return null;
   }

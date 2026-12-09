@@ -42,6 +42,8 @@ import 'services/banking_cards_provider.dart';
 import 'services/wallet_security_provider.dart';
 import 'services/wallpaper_provider.dart';
 import 'services/profile_theme_provider.dart';
+import 'services/campaign_provider.dart';
+import 'services/chat_effects_provider.dart';
 import 'services/peer_customization_cache.dart';
 import 'services/presence_store.dart';
 import 'services/profile_instant_cache.dart';
@@ -235,6 +237,8 @@ class TheaverApp extends StatelessWidget {
           value: PresenceStore.instance,
         ),
         ChangeNotifierProvider(create: (_) => ProfileThemeProvider()..init(), lazy: false),
+        ChangeNotifierProvider(create: (_) => CampaignProvider()..init(), lazy: false),
+        ChangeNotifierProvider(create: (_) => ChatEffectsProvider()..init(), lazy: false),
         ChangeNotifierProvider(create: (_) => WalletSecurityProvider()),
         ChangeNotifierProvider.value(value: AppLockService.instance),
         ChangeNotifierProvider<AppIconService>.value(

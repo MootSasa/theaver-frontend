@@ -93,6 +93,7 @@ class MessageContextMenuService {
     VoidCallback? onReply,
     VoidCallback? onQuote,
     void Function(String selectedText, int offset, int length)? onQuotePartial,
+    VoidCallback? onCopyLink,
     VoidCallback? onPin,
     bool isPinned = false,
     VoidCallback? onForward,
@@ -271,6 +272,7 @@ class MessageContextMenuService {
         onCopy: () {
           Clipboard.setData(ClipboardData(text: message.content));
         },
+        onCopyLink: onCopyLink,
         onPin: onPin,
         isPinned: isPinned,
         onForward: onForward,

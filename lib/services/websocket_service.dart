@@ -60,6 +60,8 @@ enum WebSocketEventType {
   chatHistoryCleared,
   memberJoined,
   notificationSettingsUpdated,
+  campaignUpdated,
+  chatEffectsUpdated,
   rpcResult,
   rpcError,
   unknown,
@@ -176,6 +178,10 @@ class WebSocketEvent {
         return WebSocketEventType.emojiInteraction;
       case 'app_update_available':
         return WebSocketEventType.appUpdateAvailable;
+      case 'campaign_updated':
+        return WebSocketEventType.campaignUpdated;
+      case 'chat_effects_updated':
+        return WebSocketEventType.chatEffectsUpdated;
       case 'message_listened':
         return WebSocketEventType.messageListened;
       case 'message_pinned':

@@ -1048,6 +1048,7 @@ class NotificationService with WidgetsBindingObserver {
       case 'new_message':
       case 'reaction':
       case 'security_alert':
+      case 'campaign':
       case 'scheduled_reminder':
       case 'join_request':
       case 'chat_invite':
@@ -2706,9 +2707,15 @@ class NotificationService with WidgetsBindingObserver {
 
     final notifType = data['type']?.toString();
     final chatId = data['chat_id']?.toString();
+    final campaignSlug = payloadString(data, const ['campaign_slug']);
+    final isCampaignTap = notifType == 'campaign' || campaignSlug.isNotEmpty;
     final isContactAddedTap = notifType == 'contact_added' &&
         (chatId == null || chatId.isEmpty || chatId == '0' || chatId.startsWith('contact_'));
-    if (!isContactAddedTap && (chatId == null || chatId.isEmpty || chatId == '0')) return;
+    if (!isContactAddedTap &&
+        !isCampaignTap &&
+        (chatId == null || chatId.isEmpty || chatId == '0')) {
+      return;
+    }
 
     if (!isMainScreenReady) {
       _pendingNotificationData = data;
@@ -2756,6 +2763,21 @@ class NotificationService with WidgetsBindingObserver {
       if (!res.isSuccess) return;
       navState = DeepLinkService().navigatorKey.currentState;
       if (navState == null || !navState.mounted) return;
+    }
+
+    if (isCampaignTap) {
+      if (chatId != null && chatId.isNotEmpty) {
+        cancelChatNotifications(chatId);
+      }
+      final rawLink = payloadString(data, const ['deep_link']);
+      final targetLink = rawLink.isNotEmpty
+          ? rawLink
+          : (campaignSlug.isNotEmpty ? 'theaver://campaign/$campaignSlug' : '');
+      final uri = Uri.tryParse(targetLink);
+      if (uri != null) {
+        await DeepLinkService().handleLink(uri);
+        return;
+      }
     }
 
     if (isContactAddedTap) {

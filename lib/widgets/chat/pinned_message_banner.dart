@@ -11,6 +11,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
 import '../message/theav_upload_progress.dart';
+import 'chat_snow_shelf.dart';
 
 /// Compact floating capsule banner displayed directly below the chat AppBar
 /// when the chat has one or more pinned messages.
@@ -400,23 +401,28 @@ class _PinnedMessageBannerState extends State<PinnedMessageBanner>
       );
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            HapticUtils.tap();
-            widget.onTap();
-          },
-          child: LiquidGlassLens(
-            style: style,
-            touch: const LiquidGlassTouch.flexing(
-              LiquidGlassFlex(
-                stretch: 4,
-                squeeze: 0.75,
-                lean: 0.2,
-                grip: 0.5,
+        child: ChatSnowShelf(
+          shelfId: 'chat_pinned_banner',
+          cornerRadius: _kCornerRadius,
+          enabled: widget.message != null,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              HapticUtils.tap();
+              widget.onTap();
+            },
+            child: LiquidGlassLens(
+              style: style,
+              touch: const LiquidGlassTouch.flexing(
+                LiquidGlassFlex(
+                  stretch: 4,
+                  squeeze: 0.75,
+                  lean: 0.2,
+                  grip: 0.5,
+                ),
               ),
+              child: inner,
             ),
-            child: inner,
           ),
         ),
       );
@@ -450,20 +456,25 @@ class _PinnedMessageBannerState extends State<PinnedMessageBanner>
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      child: FrostedBlurSurface(
-        sigma: 10.0,
-        enabled: blurActive,
-        tintColor: matteBg,
-        matteFallbackColor: matteBg,
-        borderRadius: BorderRadius.circular(_kCornerRadius),
-        border: Border.all(
-          color: (surfaceStyle.isGlass || blurActive)
-              ? (isDark ? Colors.white12 : Colors.black12)
-              : surfaceStyle.hairlineBorder,
-          width: blurActive ? 0.6 : 0.5,
+      child: ChatSnowShelf(
+        shelfId: 'chat_pinned_banner',
+        cornerRadius: _kCornerRadius,
+        enabled: widget.message != null,
+        child: FrostedBlurSurface(
+          sigma: 10.0,
+          enabled: blurActive,
+          tintColor: matteBg,
+          matteFallbackColor: matteBg,
+          borderRadius: BorderRadius.circular(_kCornerRadius),
+          border: Border.all(
+            color: (surfaceStyle.isGlass || blurActive)
+                ? (isDark ? Colors.white12 : Colors.black12)
+                : surfaceStyle.hairlineBorder,
+            width: blurActive ? 0.6 : 0.5,
+          ),
+          boxShadow: surfaceStyle.floatingShadow,
+          child: cardBody,
         ),
-        boxShadow: surfaceStyle.floatingShadow,
-        child: cardBody,
       ),
     );
   }

@@ -36,6 +36,9 @@ import '../../services/presence_store.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/profile_theme_provider.dart';
+import '../../services/campaign_provider.dart';
+import '../../widgets/campaigns/campaign_chat_banner.dart';
+import '../../widgets/campaigns/campaign_modal_sheet.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/unread_count_provider.dart';
 import '../../screens/auth/login_screen.dart';
@@ -69,6 +72,9 @@ import '../../services/voice_playback_service.dart';
 import '../../services/video_note_playback_service.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../widgets/chat/chat_batch_dialogs.dart';
+import '../../widgets/chat/chat_effect_layer.dart';
+import '../../widgets/chat/chat_snow_shelf.dart';
+import '../../services/chat_effects_provider.dart';
 import '../../widgets/chat/chat_list_tile_item.dart';
 import '../../widgets/chat/chat_selection_header.dart';
 import '../../widgets/common/peer_badges_widget.dart';
@@ -92,6 +98,9 @@ class _MainScreenState extends State<MainScreen>
   final Set<int> _visitedPages = <int>{1};
   int _activeFilter = 0; // Index of the active folder in _folderService.folders
   final ChatFolderService _folderService = ChatFolderService();
+  final ChatSnowShelfController _mainSnowShelfController =
+      ChatSnowShelfController();
+  final ChatSnowMorphTracker _createMenuMorphTracker = ChatSnowMorphTracker();
   String _lastTilingSignature = '';
   Timer? _saveChatsDebounceTimer;
 
@@ -680,8 +689,30 @@ class _MainScreenState extends State<MainScreen>
       (_) => _checkForUpdates(fromBackgroundTimer: true),
     );
 
-    // 5. Запрос разрешения на уведомления при первом входе
-    _checkNotificationPermission();
+    // 5. Запрос разрешения на уведомления при первом входе, затем проверка авто-открытия кампаний
+    unawaited(_bootstrapStartupPromptsAndCampaigns());
+  }
+
+  Future<void> _bootstrapStartupPromptsAndCampaigns() async {
+    await _checkNotificationPermission();
+    if (!mounted) return;
+    await _refreshCampaigns();
+  }
+
+  Future<void> _refreshCampaigns({bool force = false}) async {
+    try {
+      unawaited(ChatEffectsProvider.activeInstance?.refreshActive(force: force));
+      final provider = context.read<CampaignProvider>();
+      final localeCode = AppLocalizations.of(context)?.locale.languageCode;
+      await provider.refreshActive(force: force, localeOverride: localeCode);
+      if (!mounted) return;
+      final autoOpen = provider.consumePendingAutoOpen();
+      if (autoOpen != null) {
+        await Future.delayed(const Duration(milliseconds: 350));
+        if (!mounted) return;
+        unawaited(CampaignLauncher.openSummary(context, autoOpen));
+      }
+    } catch (_) {}
   }
 
   Future<void> _checkNotificationPermission() async {
@@ -1551,6 +1582,7 @@ class _MainScreenState extends State<MainScreen>
           DateTime.now().difference(_lastUpdateCheckAt!) > const Duration(hours: 1)) {
         _checkForUpdates(fromBackgroundTimer: true);
       }
+      unawaited(_refreshCampaigns());
     }
   }
 
@@ -1785,6 +1817,8 @@ class _MainScreenState extends State<MainScreen>
 
   @override
   void dispose() {
+    _createMenuMorphTracker.dispose();
+    _mainSnowShelfController.dispose();
     _selectModeAnimation.dispose();
     _classicCreateMenuAnimation.dispose();
     _selectModeController.dispose();
@@ -1994,6 +2028,12 @@ class _MainScreenState extends State<MainScreen>
   void _onSearchChanged() {
     final newQuery = _searchController.text;
     if (newQuery != _searchQuery) {
+      if (newQuery.isNotEmpty) {
+        _mainSnowShelfController.notifyWarmth(
+          'main_search_input_pill',
+          amount: 0.24,
+        );
+      }
       setState(() {
         _searchQuery = newQuery;
       });
@@ -2091,6 +2131,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onTabTapped(int index) {
+    _mainSnowShelfController.triggerImpulse('main_tab_pill', intensity: 0.55);
     _swipingFromTabIndex = null;
     if (_isTopMenuOpen) {
       _closeTopMenu();
@@ -2187,6 +2228,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _toggleCreateMenu() {
+    _mainSnowShelfController.triggerImpulse('main_add_pill', intensity: 0.70);
     if (_isCreateMenuOpen) {
       _closeCreateMenu();
     } else {
@@ -2942,6 +2984,13 @@ class _MainScreenState extends State<MainScreen>
 
     final List<Chat> filteredChats = _chatsForFolder(activeFolder);
 
+    final campaignProvider = context.watch<CampaignProvider?>();
+    final topBannerCampaign =
+        (activeFolder.id == 'all' && !_isSelectMode)
+            ? campaignProvider?.topBannerCampaign
+            : null;
+    final bool showCampaignBanner = topBannerCampaign != null && campaignProvider != null;
+
     final bool hasArchivedInAll =
         activeFolder.id == 'all' && _archivedChats.isNotEmpty;
     final bool isArchiveHidden = ArchivePreferencesService().isHiddenAboveList;
@@ -2949,7 +2998,7 @@ class _MainScreenState extends State<MainScreen>
     final bool enablePullReveal =
         hasArchivedInAll && isArchiveHidden && !_isSelectMode;
 
-    if (filteredChats.isEmpty && !showArchivedTile && !enablePullReveal) {
+    if (filteredChats.isEmpty && !showArchivedTile && !enablePullReveal && !showCampaignBanner) {
       if (_isLoadingChats && activeFolder.id != 'communities') {
         return Padding(
           padding: EdgeInsets.only(top: safeTopPadding),
@@ -3036,6 +3085,8 @@ class _MainScreenState extends State<MainScreen>
       );
     }
 
+    final int headerOffset =
+        (showCampaignBanner ? 1 : 0) + (showArchivedTile ? 1 : 0);
     final Widget scrollList = ListView.builder(
       controller: _chatsScrollController,
       cacheExtent: 600.0,
@@ -3046,12 +3097,31 @@ class _MainScreenState extends State<MainScreen>
         top: safeTopPadding,
         bottom: 100,
       ),
-      itemCount: filteredChats.length + (showArchivedTile ? 1 : 0),
+      itemCount: filteredChats.length + headerOffset,
       itemBuilder: (itemContext, index) {
-        if (showArchivedTile && index == 0) {
-          return _buildArchivedChatsHeaderTile(itemContext);
+        int cursor = index;
+        if (showCampaignBanner) {
+          if (cursor == 0) {
+            return CampaignChatBanner(
+              campaign: topBannerCampaign,
+              onVisible: () => campaignProvider.markBannerSeen(topBannerCampaign.slug),
+              onOpen: () => unawaited(
+                CampaignLauncher.openSummary(itemContext, topBannerCampaign),
+              ),
+              onDismiss: () => unawaited(
+                campaignProvider.dismissBanner(topBannerCampaign.slug),
+              ),
+            );
+          }
+          cursor -= 1;
         }
-        final chat = filteredChats[showArchivedTile ? index - 1 : index];
+        if (showArchivedTile) {
+          if (cursor == 0) {
+            return _buildArchivedChatsHeaderTile(itemContext);
+          }
+          cursor -= 1;
+        }
+        final chat = filteredChats[cursor];
         return _buildChatListItem(itemContext, chat);
       },
     );
@@ -4683,42 +4753,53 @@ class _MainScreenState extends State<MainScreen>
                                     Padding(
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 12, vertical: 8),
-                                      child: TextField(
-                                        controller: _searchController,
-                                        autofocus: false,
-                                        focusNode: _searchFocusNode,
-                                        decoration: InputDecoration(
-                                          hintText: l10n.translate('common_search'),
-                                          prefixIcon: Padding(
-                                            padding: const EdgeInsets.all(12),
-                                            child: iconoir.Search(
-                                              width: 20,
-                                              height: 20,
-                                              color: Theme.of(context).iconTheme.color ?? Colors.grey,
+                                      child: ChatSnowShelf(
+                                        shelfId: 'main_search_input_pill',
+                                        cornerRadius: 12.0,
+                                        zIndex: 1,
+                                        enabled: _currentIndex == 2,
+                                        shakeOnPointerDown: false,
+                                        child: TextField(
+                                          controller: _searchController,
+                                          autofocus: false,
+                                          focusNode: _searchFocusNode,
+                                          decoration: InputDecoration(
+                                            hintText: l10n.translate('common_search'),
+                                            prefixIcon: Padding(
+                                              padding: const EdgeInsets.all(12),
+                                              child: iconoir.Search(
+                                                width: 20,
+                                                height: 20,
+                                                color: Theme.of(context).iconTheme.color ?? Colors.grey,
+                                              ),
                                             ),
-                                          ),
-                                          suffixIcon: IconButton(
-                                            icon: iconoir.Xmark(
-                                              width: 20,
-                                              height: 20,
-                                              color: Theme.of(context)
-                                                  .colorScheme
-                                                  .onSurfaceVariant,
+                                            suffixIcon: IconButton(
+                                              icon: iconoir.Xmark(
+                                                width: 20,
+                                                height: 20,
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                              onPressed: () {
+                                                _mainSnowShelfController.triggerImpulse(
+                                                  'main_search_input_pill',
+                                                  intensity: 0.55,
+                                                );
+                                                _searchController.clear();
+                                                setState(() {
+                                                  _searchQuery = '';
+                                                  _unifiedSearchResult =
+                                                      UnifiedSearchResult.empty;
+                                                });
+                                              },
                                             ),
-                                            onPressed: () {
-                                              _searchController.clear();
-                                              setState(() {
-                                                _searchQuery = '';
-                                                _unifiedSearchResult =
-                                                    UnifiedSearchResult.empty;
-                                              });
-                                            },
+                                            border: OutlineInputBorder(
+                                              borderRadius: BorderRadius.circular(12),
+                                              borderSide: BorderSide.none,
+                                            ),
+                                            filled: true,
                                           ),
-                                          border: OutlineInputBorder(
-                                            borderRadius: BorderRadius.circular(12),
-                                            borderSide: BorderSide.none,
-                                          ),
-                                          filled: true,
                                         ),
                                       ),
                                     ),
@@ -4774,6 +4855,37 @@ class _MainScreenState extends State<MainScreen>
             final statusBarHeight = MediaQuery.of(context).padding.top;
             final topBarHeight = statusBarHeight + 52.0;
 
+            final Widget pageViewWithEffects = Stack(
+              fit: StackFit.expand,
+              children: [
+                const Positioned.fill(
+                  child: ChatEffectLayer(
+                    surface: 'chat_list',
+                    layer: 'background',
+                    registerHost: true,
+                  ),
+                ),
+                Positioned.fill(child: pageView),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: topBarHeight + 56.0,
+                  child: const ChatEffectLayer(
+                    surface: 'chat_list',
+                    layer: 'header',
+                  ),
+                ),
+                const Positioned.fill(
+                  child: ChatEffectLayer(
+                    surface: 'chat_list',
+                    layer: 'foreground',
+                  ),
+                ),
+              ],
+            );
+
+            final Widget activeModeRoot;
             if (glassProvider.enabled) {
               final double screen = TileViewportScope.widthOf(context);
               final double keyboardHeight = MediaQuery.viewInsetsOf(context).bottom;
@@ -4823,7 +4935,7 @@ class _MainScreenState extends State<MainScreen>
                   ? (bottomMargin + keyboardHeight - safeBottom)
                   : bottomMargin;
 
-              return AnimatedBuilder(
+              activeModeRoot = AnimatedBuilder(
                 animation: _selectModeAnimation,
                 builder: (context, _) {
                   final double hideProgress =
@@ -4835,8 +4947,15 @@ class _MainScreenState extends State<MainScreen>
                           hideProgress;
                   final double actionOpacity =
                       (1.0 - hideProgress * 1.4).clamp(0.0, 1.0);
+                  final double shelfBottom =
+                      safeBottom + effectiveBottomMargin - hideOffset;
+                  final TextDirection textDirection =
+                      Directionality.of(context);
 
-                  return LiquidGlassScaffold(
+                  return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        LiquidGlassScaffold(
                     pixelRatio: 1.0,
                     useSync: true,
                     batch: false,
@@ -4871,7 +4990,7 @@ class _MainScreenState extends State<MainScreen>
                       resizeToAvoidBottomInset: true,
                       body: Stack(
                         children: [
-                          Positioned.fill(child: pageView),
+                          Positioned.fill(child: pageViewWithEffects),
                           Positioned(
                             top: topBarHeight + 4.0,
                             left: 0,
@@ -4965,6 +5084,11 @@ class _MainScreenState extends State<MainScreen>
                       ),
                       itemPadding: 3,
                       swell: const LiquidGlassTabBarSwell(scale: 0.024),
+                      onBarDeformChanged: (deform) =>
+                          _mainSnowShelfController.updateShelfDeform(
+                        'main_tab_pill',
+                        deform,
+                      ),
                       style: barStyle,
                       itemStyle: LiquidGlassTabItemStyle(
                         selectedColor: primaryColor,
@@ -4998,47 +5122,116 @@ class _MainScreenState extends State<MainScreen>
                       child: SizedBox(
                         width: CreateChatSelectorPanel.kPanelWidth,
                         height: CreateChatSelectorPanel.kPanelHeight,
-                        child: LiquidGlassMorph(
-                          key: const ValueKey<String>('main_create_menu_morph'),
-                          alignment: Alignment.bottomRight,
-                          opacity: actionOpacity.clamp(0.0, 1.0),
-                          motion: LiquidGlassMorphMotion.fluid,
-                          smoothness: 28,
-                          style: actionStyle,
-                          touch: !_isCreateMenuOpen
-                              ? const LiquidGlassTouch.flexing(LiquidGlassFlex(
-                                  stretch: 6,
-                                  squeeze: 0.68,
-                                  lean: 0.30,
-                                  grip: 0.50,
-                                ))
-                              : null,
-                          child: _isCreateMenuOpen
-                              ? CreateChatSelectorPanel(
-                                  key: const ValueKey<String>('create_chat_panel'),
-                                  onClose: _closeCreateMenu,
-                                  onSelectOption: _handleCreateOptionSelected,
-                                )
-                              : _PlusActionGlyph(
-                                  key: const ValueKey<String>('plus_action_glyph'),
-                                  size: actionSize,
-                                  onTap: _toggleCreateMenu,
-                                ),
+                        child: LiquidGlassDeformObserver(
+                          onDeform: (deform, _) {
+                            if (!_isCreateMenuOpen) {
+                              _mainSnowShelfController.updateShelfDeform(
+                                'main_add_pill',
+                                deform,
+                              );
+                            }
+                          },
+                          child: LiquidGlassMorph(
+                            key: const ValueKey<String>('main_create_menu_morph'),
+                            alignment: Alignment.bottomRight,
+                            opacity: actionOpacity.clamp(0.0, 1.0),
+                            motion: LiquidGlassMorphMotion.fluid,
+                            smoothness: 28,
+                            style: actionStyle,
+                            onMorphFrame: _createMenuMorphTracker.onMorphFrame,
+                            touch: !_isCreateMenuOpen
+                                ? const LiquidGlassTouch.flexing(LiquidGlassFlex(
+                                    stretch: 6,
+                                    squeeze: 0.68,
+                                    lean: 0.30,
+                                    grip: 0.50,
+                                  ))
+                                : null,
+                            child: _isCreateMenuOpen
+                                ? CreateChatSelectorPanel(
+                                    key: const ValueKey<String>('create_chat_panel'),
+                                    onClose: _closeCreateMenu,
+                                    onSelectOption: _handleCreateOptionSelected,
+                                  )
+                                : _PlusActionGlyph(
+                                    key: const ValueKey<String>('plus_action_glyph'),
+                                    size: actionSize,
+                                    onTap: _toggleCreateMenu,
+                                  ),
+                          ),
                         ),
                       ),
                     ),
+                        ),
+                        Positioned(
+                          left: leftMargin,
+                          bottom: shelfBottom,
+                          width: barWidth,
+                          height: barHeight,
+                          child: IgnorePointer(
+                            child: ChatSnowShelf(
+                              shelfId: 'main_tab_pill',
+                              cornerRadius: barHeight / 2,
+                              zIndex: 1,
+                              enabled: !_isSelectMode && hideProgress < 0.05,
+                              shakeOnPointerDown: false,
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        ),
+                        Positioned.directional(
+                          textDirection: textDirection,
+                          end: actionMargin,
+                          bottom: shelfBottom,
+                          width: actionSize,
+                          height: actionSize,
+                          child: IgnorePointer(
+                            child: ChatSnowShelf(
+                              shelfId: 'main_add_pill',
+                              cornerRadius: barHeight / 2,
+                              zIndex: 1,
+                              enabled: !_isSelectMode &&
+                                  !_isCreateMenuOpen &&
+                                  actionOpacity > 0.2,
+                              shakeOnPointerDown: false,
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        ),
+                        Positioned.directional(
+                          textDirection: textDirection,
+                          end: actionMargin,
+                          bottom: shelfBottom,
+                          width: CreateChatSelectorPanel.kPanelWidth,
+                          height: CreateChatSelectorPanel.kPanelHeight,
+                          child: ChatSnowMorphOccluder(
+                            occluderId: 'main_create_panel_occ',
+                            isOpen: _isCreateMenuOpen && !_isSelectMode,
+                            alignment: Alignment.bottomRight,
+                            collapsedSize: Size(actionSize, actionSize),
+                            expandedSize: const Size(
+                              CreateChatSelectorPanel.kPanelWidth,
+                              CreateChatSelectorPanel.kPanelHeight,
+                            ),
+                            collapsedRadius: barHeight / 2,
+                            expandedRadius: 26.0,
+                            zIndex: 10,
+                            morphTracker: _createMenuMorphTracker,
+                          ),
+                        ),
+                        const ChatSnowShelfOverlay(),
+                      ],
                   );
                 },
               );
-            }
-
-            // Классический режим — матовый single-pass blur HUD поверх контента
-            final Widget classicStack = Stack(
-              children: [
-                Positioned.fill(
-                  key: const ValueKey<String>('main_classic_page_view'),
-                  child: pageView,
-                ),
+            } else {
+              // Классический режим — матовый single-pass blur HUD поверх контента
+              final Widget classicStack = Stack(
+                children: [
+                  Positioned.fill(
+                    key: const ValueKey<String>('main_classic_page_view'),
+                    child: pageViewWithEffects,
+                  ),
                 const Positioned(
                   top: 0,
                   left: 0,
@@ -5135,12 +5328,26 @@ class _MainScreenState extends State<MainScreen>
               ],
             );
 
-            return Scaffold(
-              backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-              resizeToAvoidBottomInset: true,
-              body: BackdropGroup.of(context) == null
-                  ? BackdropGroup(child: classicStack)
-                  : classicStack,
+              activeModeRoot = Stack(
+                fit: StackFit.expand,
+                children: [
+                  Scaffold(
+                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    resizeToAvoidBottomInset: true,
+                    body: BackdropGroup.of(context) == null
+                        ? BackdropGroup(child: classicStack)
+                        : classicStack,
+                  ),
+                  const ChatSnowShelfOverlay(),
+                ],
+              );
+            }
+
+            return ChatSnowShelfScope(
+              surface: 'chat_list',
+              enabled: true,
+              controller: _mainSnowShelfController,
+              child: activeModeRoot,
             );
           },
         ),
@@ -5251,28 +5458,34 @@ class _MainScreenState extends State<MainScreen>
           top: false,
           child: Padding(
             padding: const EdgeInsets.only(right: 16.0, bottom: 12.0),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(currentRadius),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(
-                      alpha: (baseShadowAlpha * (0.6 + 0.5 * progress))
-                          .clamp(0.0, 1.0),
+            child: ChatSnowShelfOccluder(
+              occluderId: 'main_classic_create_occ',
+              cornerRadius: currentRadius,
+              zIndex: 10,
+              enabled: progress > 0.02,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(currentRadius),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: (baseShadowAlpha * (0.6 + 0.5 * progress))
+                            .clamp(0.0, 1.0),
+                      ),
+                      blurRadius: 12 + 12 * progress,
+                      offset: Offset(0, 4 + 4 * progress),
                     ),
-                    blurRadius: 12 + 12 * progress,
-                    offset: Offset(0, 4 + 4 * progress),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(currentRadius),
-                child: blurEnabled
-                    ? BackdropFilter.grouped(
-                        filter: BlurUtils.createMaterialHudBlur(sigma: 12.0),
-                        child: menuCard,
-                      )
-                    : menuCard,
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(currentRadius),
+                  child: blurEnabled
+                      ? BackdropFilter.grouped(
+                          filter: BlurUtils.createMaterialHudBlur(sigma: 12.0),
+                          child: menuCard,
+                        )
+                      : menuCard,
+                ),
               ),
             ),
           ),

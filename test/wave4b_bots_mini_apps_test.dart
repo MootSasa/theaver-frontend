@@ -452,7 +452,7 @@ void main() {
       expect(shortPath?.startParam, 'ord_9');
 
       final directApp = DeepLinkService.parseUri(
-        Uri.parse('https://theaver.app/walt?startapp=pay_alice_TON_5'),
+        Uri.parse('https://theaver.app/@walt?startapp=pay_alice_TON_5'),
       );
       expect(directApp?.type, DeepLinkType.miniApp);
       expect(directApp?.botUsername, 'walt');

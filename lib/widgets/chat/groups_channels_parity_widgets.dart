@@ -18,6 +18,7 @@ import '../../utils/swipe_back_route.dart';
 import '../common/peer_badges_widget.dart';
 import '../design_system/theav_design_system.dart';
 import '../user/avatar_with_status.dart';
+import 'chat_snow_shelf.dart';
 
 String _trSendAs(BuildContext context, String key, String fallback) {
   final loc = AppLocalizations.of(context);
@@ -1200,6 +1201,7 @@ class UnreadJumpFabsColumn extends StatelessWidget {
         if (unreadReactionsCount > 0) ...[
           _UnreadJumpFab(
             key: const ValueKey('unread_reactions_fab'),
+            shelfId: 'chat_unread_reactions_fab',
             count: unreadReactionsCount,
             onTap: onReactionsTap,
             onLongPress: onReactionsLongPress,
@@ -1215,6 +1217,7 @@ class UnreadJumpFabsColumn extends StatelessWidget {
         if (unreadMentionsCount > 0)
           _UnreadJumpFab(
             key: const ValueKey('unread_mentions_fab'),
+            shelfId: 'chat_unread_mentions_fab',
             count: unreadMentionsCount,
             onTap: onMentionsTap,
             onLongPress: onMentionsLongPress,
@@ -1231,6 +1234,7 @@ class UnreadJumpFabsColumn extends StatelessWidget {
 }
 
 class _UnreadJumpFab extends StatelessWidget {
+  final String shelfId;
   final int count;
   final Widget Function(Color color) iconBuilder;
   final VoidCallback? onTap;
@@ -1239,6 +1243,7 @@ class _UnreadJumpFab extends StatelessWidget {
 
   const _UnreadJumpFab({
     super.key,
+    required this.shelfId,
     required this.count,
     required this.iconBuilder,
     this.onTap,
@@ -1254,10 +1259,14 @@ class _UnreadJumpFab extends StatelessWidget {
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          SizedBox(
-            width: 46,
-            height: 46,
-            child: TheavFloatingSurface(
+          ChatSnowShelf(
+            shelfId: shelfId,
+            cornerRadius: 23.0,
+            zIndex: 2,
+            child: SizedBox(
+              width: 46,
+              height: 46,
+              child: TheavFloatingSurface(
               borderRadius: 23,
               child: Material(
                 type: MaterialType.transparency,
@@ -1278,6 +1287,7 @@ class _UnreadJumpFab extends StatelessWidget {
               ),
             ),
           ),
+        ),
           Positioned(
             top: -5,
             right: -3,

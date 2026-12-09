@@ -12,9 +12,88 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  gchar* initial_deep_link;
+  FlMethodChannel* deep_links_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+// Registers ~/.local/share/applications/<APPLICATION_ID>.desktop with %u and x-scheme-handler/theaver.
+static void ensure_linux_scheme_handler_desktop_entry() {
+  const gchar* data_dir = g_get_user_data_dir();
+  if (data_dir == nullptr || data_dir[0] == '\0') {
+    return;
+  }
+  g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
+  if (exe_path == nullptr || exe_path[0] == '\0') {
+    return;
+  }
+  g_autofree gchar* apps_dir = g_build_filename(data_dir, "applications", nullptr);
+  if (g_mkdir_with_parents(apps_dir, 0755) != 0) {
+    return;
+  }
+  g_autofree gchar* desktop_name = g_strdup_printf("%s.desktop", APPLICATION_ID);
+  g_autofree gchar* desktop_path = g_build_filename(apps_dir, desktop_name, nullptr);
+
+  g_autoptr(GKeyFile) key_file = g_key_file_new();
+  gboolean loaded = g_key_file_load_from_file(
+      key_file, desktop_path,
+      static_cast<GKeyFileFlags>(G_KEY_FILE_KEEP_COMMENTS |
+                                 G_KEY_FILE_KEEP_TRANSLATIONS),
+      nullptr);
+
+  g_autofree gchar* desired_exec = g_strdup_printf("%s %%u", exe_path);
+  gboolean needs_save = !loaded;
+  if (!loaded) {
+    g_key_file_set_string(key_file, "Desktop Entry", "Type", "Application");
+    g_key_file_set_string(key_file, "Desktop Entry", "Name", "Theaver");
+    g_key_file_set_string(key_file, "Desktop Entry", "Categories",
+                          "Network;InstantMessaging;Chat;");
+    g_key_file_set_boolean(key_file, "Desktop Entry", "Terminal", FALSE);
+    g_key_file_set_string(key_file, "Desktop Entry", "StartupWMClass",
+                          APPLICATION_ID);
+  }
+  g_autofree gchar* existing_exec =
+      g_key_file_get_string(key_file, "Desktop Entry", "Exec", nullptr);
+  if (g_strcmp0(existing_exec, desired_exec) != 0) {
+    g_key_file_set_string(key_file, "Desktop Entry", "Exec", desired_exec);
+    needs_save = TRUE;
+  }
+  g_autofree gchar* existing_mime =
+      g_key_file_get_string(key_file, "Desktop Entry", "MimeType", nullptr);
+  if (existing_mime == nullptr ||
+      g_strstr_len(existing_mime, -1, "x-scheme-handler/theaver;") == nullptr) {
+    g_key_file_set_string(key_file, "Desktop Entry", "MimeType",
+                          "x-scheme-handler/theaver;");
+    needs_save = TRUE;
+  }
+  if (needs_save) {
+    g_key_file_save_to_file(key_file, desktop_path, nullptr);
+  }
+}
+
+static void deep_links_method_call_cb(FlMethodChannel* channel,
+                                      FlMethodCall* method_call,
+                                      gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gchar* method = fl_method_call_get_name(method_call);
+  g_autoptr(FlMethodResponse) response = nullptr;
+
+  if (g_strcmp0(method, "getInitialLink") == 0) {
+    if (self->initial_deep_link != nullptr && self->initial_deep_link[0] != '\0') {
+      g_autoptr(FlValue) result = fl_value_new_string(self->initial_deep_link);
+      g_clear_pointer(&self->initial_deep_link, g_free);
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+    } else {
+      g_autoptr(FlValue) result = fl_value_new_null();
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+    }
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+
+  fl_method_call_respond(method_call, response, nullptr);
+}
 
 // Updates user-level Freedesktop hicolor icon and .desktop entry so Wayland
 // compositors (GNOME Shell / Ubuntu Dock / KDE Plasma) reflect the chosen icon.
@@ -171,6 +250,11 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
+  if (windows != nullptr && windows->data != nullptr) {
+    gtk_window_present(GTK_WINDOW(windows->data));
+    return;
+  }
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
 
@@ -235,35 +319,62 @@ static void my_application_activate(GApplication* application) {
   g_object_set_data_full(G_OBJECT(window), "app_icon_channel",
                          app_icon_channel, g_object_unref);
 
+  g_autoptr(FlStandardMethodCodec) deep_links_codec =
+      fl_standard_method_codec_new();
+  g_clear_object(&self->deep_links_channel);
+  self->deep_links_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "app.theaver.messenger/deep_links",
+      FL_METHOD_CODEC(deep_links_codec));
+  fl_method_channel_set_method_call_handler(
+      self->deep_links_channel, deep_links_method_call_cb, self, nullptr);
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
-// Implements GApplication::local_command_line.
-static gboolean my_application_local_command_line(GApplication* application,
-                                                  gchar*** arguments,
-                                                  int* exit_status) {
+// Implements GApplication::command_line.
+static int my_application_command_line(GApplication* application,
+                                       GApplicationCommandLine* command_line) {
   MyApplication* self = MY_APPLICATION(application);
-  // Strip out the first argument as it is the binary name.
-  self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
+  gint argc = 0;
+  gchar** argv = g_application_command_line_get_arguments(command_line, &argc);
 
-  g_autoptr(GError) error = nullptr;
-  if (!g_application_register(application, nullptr, &error)) {
-    g_warning("Failed to register: %s", error->message);
-    *exit_status = 1;
-    return TRUE;
+  const gchar* found_link = nullptr;
+  for (gint i = 1; i < argc; ++i) {
+    if (argv[i] != nullptr &&
+        g_ascii_strncasecmp(argv[i], "theaver://", 10) == 0) {
+      found_link = argv[i];
+      break;
+    }
   }
 
-  g_application_activate(application);
-  *exit_status = 0;
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
+  if (windows != nullptr && windows->data != nullptr) {
+    gtk_window_present(GTK_WINDOW(windows->data));
+    if (found_link != nullptr && self->deep_links_channel != nullptr) {
+      g_autoptr(FlValue) link_val = fl_value_new_string(found_link);
+      fl_method_channel_invoke_method(self->deep_links_channel, "onDeepLink",
+                                      link_val, nullptr, nullptr, nullptr);
+    }
+  } else {
+    g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+    if (argc > 1) {
+      self->dart_entrypoint_arguments = g_strdupv(argv + 1);
+    }
+    if (found_link != nullptr) {
+      g_clear_pointer(&self->initial_deep_link, g_free);
+      self->initial_deep_link = g_strdup(found_link);
+    }
+    g_application_activate(application);
+  }
 
-  return TRUE;
+  g_strfreev(argv);
+  return 0;
 }
 
 // Implements GApplication::startup.
 static void my_application_startup(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application startup.
+  ensure_linux_scheme_handler_desktop_entry();
 
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
 }
@@ -281,13 +392,14 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_pointer(&self->initial_deep_link, g_free);
+  g_clear_object(&self->deep_links_channel);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 
 static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
-  G_APPLICATION_CLASS(klass)->local_command_line =
-      my_application_local_command_line;
+  G_APPLICATION_CLASS(klass)->command_line = my_application_command_line;
   G_APPLICATION_CLASS(klass)->startup = my_application_startup;
   G_APPLICATION_CLASS(klass)->shutdown = my_application_shutdown;
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
@@ -304,5 +416,5 @@ MyApplication* my_application_new() {
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+                                     G_APPLICATION_HANDLES_COMMAND_LINE, nullptr));
 }

@@ -21,6 +21,7 @@ import '../../utils/entity_parser.dart';
 import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
 import '../message/spoiler_text_widget.dart';
+import 'chat_snow_shelf.dart';
 import 'rich_text_editing_controller.dart';
 export 'rich_text_editing_controller.dart';
 
@@ -374,6 +375,12 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       _lastShowItalic = showItalic;
       _lastHasSpoilers = hasSpoilers;
       _lastHasQuotes = hasQuotes;
+      if (textChanged && widget.controller.text.isNotEmpty) {
+        ChatSnowShelfScope.maybeOf(context)?.notifyWarmth(
+          'chat_input_pill',
+          amount: 0.18,
+        );
+      }
       if (mounted) setState(() {});
     }
   }
@@ -568,14 +575,20 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         horizontal: _kInputHorizontalPadding,
         vertical: _kInputVerticalPadding,
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(_kInputFillBorderRadius),
-        child: blurEnabled
-            ? BackdropFilter.grouped(
-                filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
-                child: container,
-              )
-            : container,
+      child: ChatSnowShelf(
+        shelfId: 'chat_input_pill',
+        cornerRadius: _kInputFillBorderRadius,
+        zIndex: 1,
+        shakeOnPointerDown: false,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(_kInputFillBorderRadius),
+          child: blurEnabled
+              ? BackdropFilter.grouped(
+                  filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
+                  child: container,
+                )
+              : container,
+        ),
       ),
     );
   }
@@ -599,14 +612,20 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         horizontal: _kInputHorizontalPadding,
         vertical: _kInputVerticalPadding,
       ),
-      child: LiquidGlassLens(
-        style: style,
-        child: RepaintBoundary(
-          child: AnimatedSize(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.bottomCenter,
-            child: _buildInputRow(context),
+      child: ChatSnowShelf(
+        shelfId: 'chat_input_pill',
+        cornerRadius: _kInputFillBorderRadius,
+        zIndex: 1,
+        shakeOnPointerDown: false,
+        child: LiquidGlassLens(
+          style: style,
+          child: RepaintBoundary(
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.bottomCenter,
+              child: _buildInputRow(context),
+            ),
           ),
         ),
       ),

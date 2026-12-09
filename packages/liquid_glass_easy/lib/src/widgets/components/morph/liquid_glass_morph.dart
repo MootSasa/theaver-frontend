@@ -280,6 +280,7 @@ class LiquidGlassMorph extends StatefulWidget {
     this.style = const LiquidGlassStyle(),
     this.smoothness = 40,
     this.onEnd,
+    this.onMorphFrame,
     this.opacity = 1,
     this.touch,
     this.debugClipBounds = false,
@@ -329,6 +330,16 @@ class LiquidGlassMorph extends StatefulWidget {
 
   /// Called once the springs settle, the way `AnimatedContainer.onEnd` is.
   final VoidCallback? onEnd;
+
+  /// Optional callback invoked on every morph spring frame (and when settled)
+  /// with the live destination blob [primaryBlob], optional blended source
+  /// blob [secondaryBlob], and whether the morph is [isSettled], in this
+  /// widget's local coordinate box.
+  final void Function(
+    RRect primaryBlob,
+    RRect? secondaryBlob,
+    bool isSettled,
+  )? onMorphFrame;
 
   /// How much of the morph is drawn, from `0` to `1` (the default): the
   /// glass by `LiquidGlassLens.opacity` (it keeps refracting as it fades,
@@ -625,6 +636,7 @@ class _LiquidGlassMorphState extends State<LiquidGlassMorph>
       _srcFrom = 0;
       _dstFrom = 1;
       _elapsed = 1e9;
+      _emitMorphFrame(isSettled: true);
       return;
     }
 
@@ -684,6 +696,7 @@ class _LiquidGlassMorphState extends State<LiquidGlassMorph>
       _src.copyFrom(_dst);
       if (swap) _elapsed = 0;
       _wake();
+      _emitMorphFrame(isSettled: false);
       return;
     }
 
@@ -741,6 +754,26 @@ class _LiquidGlassMorphState extends State<LiquidGlassMorph>
 
     if (swap) _elapsed = 0;
     _wake();
+    _emitMorphFrame(isSettled: false);
+  }
+
+  void _emitMorphFrame({required bool isSettled}) {
+    final cb = widget.onMorphFrame;
+    if (cb == null || !_seeded) return;
+    final Rect dstRect = _dst.rect;
+    final double dstRadius = math.max(0.0, _shapeFor(_dst, dstRect).cornerRadius);
+    final RRect primary =
+        RRect.fromRectAndRadius(dstRect, Radius.circular(dstRadius));
+    RRect? secondary;
+    if (_m.blended && !isSettled) {
+      final Rect srcRect = _src.rect;
+      if (srcRect.width > 2.5 && srcRect.height > 2.5) {
+        final double srcRadius =
+            math.max(0.0, _shapeFor(_src, srcRect).cornerRadius);
+        secondary = RRect.fromRectAndRadius(srcRect, Radius.circular(srcRadius));
+      }
+    }
+    cb(primary, secondary, isSettled);
   }
 
   /// Reported by the render object, one frame after the child's natural size
@@ -851,6 +884,7 @@ class _LiquidGlassMorphState extends State<LiquidGlassMorph>
         _dst.moving ||
         _elapsed < _m.duration ||
         _flights.isNotEmpty) {
+      _emitMorphFrame(isSettled: false);
       setState(() {});
       return;
     }
@@ -861,6 +895,7 @@ class _LiquidGlassMorphState extends State<LiquidGlassMorph>
     _src.copyFrom(_dst);
     _srcChild = null;
     _ticker.stop();
+    _emitMorphFrame(isSettled: true);
     setState(() {});
     widget.onEnd?.call();
   }
@@ -971,6 +1006,7 @@ class _LiquidGlassMorphState extends State<LiquidGlassMorph>
               _dst.aim(to);
               if (_src.w.target > 2) _src.aim(to);
             }
+            _emitMorphFrame(isSettled: _idle);
           }
         }
 

@@ -8,6 +8,7 @@ import '../../l10n/app_localizations.dart';
 import '../../models/app_icon_variant.dart';
 import '../../models/theav_theme.dart';
 import '../../services/app_icon_service.dart';
+import '../../services/chat_effects_provider.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../services/theav_theme_service.dart';
@@ -222,6 +223,9 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
 
           // 6. Compact Liquid Glass Mode selector (Off | Lite | Full)
           if (hasGlassProvider) const _LiquidGlassSection(),
+
+          // 6b. Seasonal & event chat animations toggle
+          const _SeasonalEffectsSection(),
 
           // 7. Advanced Appearance Settings entry
           TheavInsetGroup(
@@ -979,6 +983,68 @@ class _LiquidGlassSection extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _SeasonalEffectsSection extends StatelessWidget {
+  const _SeasonalEffectsSection();
+
+  ChatEffectsProvider? _maybeEffectsProvider(BuildContext context) {
+    try {
+      return Provider.of<ChatEffectsProvider>(context);
+    } on ProviderNotFoundException {
+      return ChatEffectsProvider.activeInstance;
+    } catch (_) {
+      return ChatEffectsProvider.activeInstance;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final palette = context.theav;
+    final provider = _maybeEffectsProvider(context);
+    if (provider == null) return const SizedBox.shrink();
+
+    return AnimatedBuilder(
+      animation: provider,
+      builder: (context, _) {
+        final enabled = provider.userEnabled;
+        return TheavInsetGroup(
+          header: l10n.trOr('settings_seasonal_effects_section', 'Эффекты и события'),
+          children: [
+            TheavListRow(
+              key: const ValueKey<String>('appearance_seasonal_effects_tile'),
+              leading: iconoir.Sparks(
+                width: 22,
+                height: 22,
+                color: palette.primary,
+              ),
+              title: l10n.trOr(
+                'settings_seasonal_effects_title',
+                'Сезонные эффекты в чатах',
+              ),
+              subtitle: l10n.trOr(
+                'settings_seasonal_effects_subtitle',
+                'Праздничные фоны и события. Автоматически отключаются при энергосбережении.',
+              ),
+              trailing: AdaptiveSwitch(
+                key: const ValueKey<String>('appearance_seasonal_effects_switch'),
+                value: enabled,
+                onChanged: (next) {
+                  HapticUtils.selection();
+                  provider.setUserEnabled(next);
+                },
+              ),
+              onTap: () {
+                HapticUtils.selection();
+                provider.setUserEnabled(!enabled);
+              },
+            ),
+          ],
+        );
+      },
     );
   }
 }

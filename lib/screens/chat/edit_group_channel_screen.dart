@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
+import '../../config/app_config.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/avatar_editor_models.dart';
 import '../../services/account_manager.dart';
@@ -83,7 +84,7 @@ class EditGroupChannelScreen extends StatefulWidget {
 }
 
 class _EditGroupChannelScreenState extends State<EditGroupChannelScreen> {
-  static final RegExp _usernameRegex = RegExp(r'^[a-zA-Z][a-zA-Z0-9_]{2,63}$');
+  static final RegExp _usernameRegex = RegExp(r'^[a-zA-Z][a-zA-Z0-9_]{2,31}$');
 
   late final TextEditingController _nameController;
   late final TextEditingController _descriptionController;
@@ -333,16 +334,21 @@ class _EditGroupChannelScreenState extends State<EditGroupChannelScreen> {
     if (clean.isEmpty) {
       return 'Введите публичное @username (например, my_channel) или оставьте пустым';
     }
-    if (!_usernameRegex.hasMatch(clean)) {
-      return 'От 3 до 64 символов: латинские буквы, цифры и _, начинается с буквы';
+    if (!_usernameRegex.hasMatch(clean) ||
+        clean.contains('__') ||
+        clean.endsWith('_')) {
+      return 'От 3 до 32 символов: латинские буквы, цифры и _, без __ и _ на конце';
     }
-    return null;
+    return 'Ссылка: ${AppConfig.getHandleUrl(clean)}';
   }
 
   bool get _isUsernameValid {
     if (!_isPublic) return true;
     final clean = _cleanUsername;
-    return clean.isEmpty || _usernameRegex.hasMatch(clean);
+    return clean.isEmpty ||
+        (_usernameRegex.hasMatch(clean) &&
+            !clean.contains('__') &&
+            !clean.endsWith('_'));
   }
 
   int get _adminsCount {

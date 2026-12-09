@@ -253,6 +253,9 @@ class AvatarDecorationPreset {
   final String primaryColorHex;
   final String secondaryColorHex;
   final bool isAnimated;
+  final bool isEventReward;
+  final bool isUnlocked;
+  final String localizedName;
 
   const AvatarDecorationPreset({
     required this.id,
@@ -265,6 +268,9 @@ class AvatarDecorationPreset {
     this.primaryColorHex = '#7C4DFF',
     this.secondaryColorHex = '#00E5FF',
     this.isAnimated = true,
+    this.isEventReward = false,
+    this.isUnlocked = true,
+    this.localizedName = '',
   });
 
   Color get primaryColor => parseHexColor(primaryColorHex, const Color(0xFF7C4DFF));
@@ -272,6 +278,7 @@ class AvatarDecorationPreset {
   bool get isMedia => renderMode == 'media' && mediaUrl.isNotEmpty;
 
   factory AvatarDecorationPreset.fromJson(Map<String, dynamic> json) {
+    final isEvent = json['is_event_reward'] == true;
     return AvatarDecorationPreset(
       id: (json['id'] ?? '').toString(),
       nameKey: (json['name_key'] ?? '').toString(),
@@ -283,6 +290,9 @@ class AvatarDecorationPreset {
       primaryColorHex: (json['primary_color'] ?? '#7C4DFF').toString(),
       secondaryColorHex: (json['secondary_color'] ?? '#00E5FF').toString(),
       isAnimated: json['is_animated'] == null ? true : json['is_animated'] == true,
+      isEventReward: isEvent,
+      isUnlocked: json['unlocked'] == null ? !isEvent : json['unlocked'] == true,
+      localizedName: (json['localized_name'] ?? '').toString(),
     );
   }
 
@@ -297,6 +307,9 @@ class AvatarDecorationPreset {
         'primary_color': primaryColorHex,
         'secondary_color': secondaryColorHex,
         'is_animated': isAnimated,
+        'is_event_reward': isEventReward,
+        'unlocked': isUnlocked,
+        if (localizedName.isNotEmpty) 'localized_name': localizedName,
       };
 
   static const List<AvatarDecorationPreset> builtInDefaults = [
@@ -544,6 +557,10 @@ class UserBadge {
   final bool isAssignableByCreator;
   final int? autoGrantLimit;
   final int autoGrantedCount;
+  final bool isEventReward;
+  final bool isUnlocked;
+  final String localizedName;
+  final String localizedDesc;
 
   const UserBadge({
     required this.id,
@@ -556,6 +573,10 @@ class UserBadge {
     this.isAssignableByCreator = true,
     this.autoGrantLimit,
     this.autoGrantedCount = 0,
+    this.isEventReward = false,
+    this.isUnlocked = false,
+    this.localizedName = '',
+    this.localizedDesc = '',
   });
 
   Color get accentColor => parseHexColor(accentColorHex, const Color(0xFF7C4DFF));
@@ -574,6 +595,10 @@ class UserBadge {
           : json['is_assignable_by_creator'] == true,
       autoGrantLimit: _tryParseInt(json['auto_grant_limit']),
       autoGrantedCount: _tryParseInt(json['auto_granted_count']) ?? 0,
+      isEventReward: json['is_event_reward'] == true,
+      isUnlocked: json['unlocked'] == true,
+      localizedName: (json['localized_name'] ?? '').toString(),
+      localizedDesc: (json['localized_desc'] ?? '').toString(),
     );
   }
 
@@ -588,6 +613,10 @@ class UserBadge {
         'is_assignable_by_creator': isAssignableByCreator,
         if (autoGrantLimit != null) 'auto_grant_limit': autoGrantLimit,
         'auto_granted_count': autoGrantedCount,
+        'is_event_reward': isEventReward,
+        'unlocked': isUnlocked,
+        if (localizedName.isNotEmpty) 'localized_name': localizedName,
+        if (localizedDesc.isNotEmpty) 'localized_desc': localizedDesc,
       };
 
   static const List<UserBadge> builtInDefaults = [

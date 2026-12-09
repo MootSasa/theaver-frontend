@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import '../../config/app_config.dart';
 import '../../services/sticker_service.dart';
 import '../../theme/theav_theme.dart';
 import '../../widgets/chat/sticker_item_widget.dart';
@@ -181,7 +182,9 @@ class _StickerPackDetailSheetState extends State<StickerPackDetailSheet>
   void _copyLink() {
     final pack = _pack;
     if (pack == null) return;
-    final link = 'https://theaver.app/addstickers/${pack.shortName}';
+    final link = pack.isCustomEmoji
+        ? AppConfig.getEmojiPackUrl(pack.shortName)
+        : AppConfig.getStickerPackUrl(pack.shortName);
     Clipboard.setData(ClipboardData(text: link));
     HapticFeedback.lightImpact();
     ScaffoldMessenger.of(context).showSnackBar(

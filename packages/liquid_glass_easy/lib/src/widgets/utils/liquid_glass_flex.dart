@@ -1151,6 +1151,37 @@ double _tanh(double x) {
 
 double _lerp(double a, double b, double t) => a + (b - a) * t;
 
+/// Signature for observing live [LiquidGlassFlexDeform] updates emitted by a
+/// descendant [LiquidGlassLens] along with its rest box [Size].
+typedef LiquidGlassDeformCallback = void Function(
+  LiquidGlassFlexDeform deform,
+  Size restSize,
+);
+
+/// Ambient scope that receives live [LiquidGlassFlexDeform] updates from any
+/// descendant [LiquidGlassLens] without registering an inherited dependency
+/// (so frame ticks never rebuild subtrees).
+class LiquidGlassDeformObserver extends InheritedWidget {
+  const LiquidGlassDeformObserver({
+    super.key,
+    required this.onDeform,
+    required super.child,
+  });
+
+  final LiquidGlassDeformCallback onDeform;
+
+  /// Returns the nearest enclosing [LiquidGlassDeformObserver] without creating
+  /// a rebuild dependency.
+  static LiquidGlassDeformObserver? maybeOf(BuildContext context) {
+    final Element? el =
+        context.getElementForInheritedWidgetOfExactType<LiquidGlassDeformObserver>();
+    return el?.widget as LiquidGlassDeformObserver?;
+  }
+
+  @override
+  bool updateShouldNotify(LiquidGlassDeformObserver oldWidget) => false;
+}
+
 /// Signed elongation for one axis: `+` stretches, `-` compresses.
 ///
 /// [u] is the saturated pull on this axis and [g] the grab point on it

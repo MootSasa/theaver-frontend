@@ -6260,6 +6260,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         final bool isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
 
         return ChatScaffold(
+          effectChatType: 'private',
           customBackground: buildChatAppearanceBackgroundWidget(_chatAppearance),
           swipeBackBlocked: _isSelectionMode ||
               _isVoiceRecording ||

@@ -5,119 +5,199 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('DeepLinkService URI Parsing', () {
-    test('parses web production profile URLs', () {
-      final parsed = DeepLinkService.parseUri(Uri.parse('https://theaver.app/u/user_prod_123'));
-      expect(parsed, isNotNull);
-      expect(parsed!.type, equals(DeepLinkType.userProfile));
-      expect(parsed.identifier, equals('user_prod_123'));
+    test('parses public @handle URLs and percent-encoded %40', () {
+      final alice = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/@alice'),
+      );
+      expect(alice, isNotNull);
+      expect(alice!.type, equals(DeepLinkType.handle));
+      expect(alice.identifier, equals('alice'));
+      expect(alice.messageId, isNull);
+
+      final encoded = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/%40theaver_news'),
+      );
+      expect(encoded, isNotNull);
+      expect(encoded!.type, equals(DeepLinkType.handle));
+      expect(encoded.identifier, equals('theaver_news'));
     });
 
-    test('parses web production group invite URLs', () {
-      final parsed = DeepLinkService.parseUri(Uri.parse('https://theaver.app/join/inv_code_456'));
-      expect(parsed, isNotNull);
-      expect(parsed!.type, equals(DeepLinkType.groupInvite));
-      expect(parsed.identifier, equals('inv_code_456'));
+    test('parses public post/message permalinks /@handle/<msgId>', () {
+      final post = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/@theaver_news/142'),
+      );
+      expect(post, isNotNull);
+      expect(post!.type, equals(DeepLinkType.handle));
+      expect(post.identifier, equals('theaver_news'));
+      expect(post.messageId, equals('142'));
     });
 
-    test('parses web production channel URLs', () {
-      final parsed = DeepLinkService.parseUri(Uri.parse('https://theaver.app/c/general_channel'));
-      expect(parsed, isNotNull);
-      expect(parsed!.type, equals(DeepLinkType.channel));
-      expect(parsed.identifier, equals('general_channel'));
+    test('parses bot start and Mini App URLs under /@bot', () {
+      final startBot = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/@shop_bot?start=ref_42'),
+      );
+      expect(startBot, isNotNull);
+      expect(startBot!.type, equals(DeepLinkType.handle));
+      expect(startBot.identifier, equals('shop_bot'));
+      expect(startBot.startChatParam, equals('ref_42'));
+
+      final mainMiniApp = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/@walt?startapp=pay_1'),
+      );
+      expect(mainMiniApp, isNotNull);
+      expect(mainMiniApp!.type, equals(DeepLinkType.miniApp));
+      expect(mainMiniApp.botUsername, equals('walt'));
+      expect(mainMiniApp.startParam, equals('pay_1'));
+
+      final namedMiniApp = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/@shop_bot/orders?startapp=9'),
+      );
+      expect(namedMiniApp, isNotNull);
+      expect(namedMiniApp!.type, equals(DeepLinkType.miniApp));
+      expect(namedMiniApp.botUsername, equals('shop_bot'));
+      expect(namedMiniApp.appShortName, equals('orders'));
+      expect(namedMiniApp.startParam, equals('9'));
     });
 
-    test('parses custom LAN IP and port web links', () {
-      final profile = DeepLinkService.parseUri(Uri.parse('http://192.168.1.50:3000/u/lan_user_99'));
-      expect(profile, isNotNull);
-      expect(profile!.type, equals(DeepLinkType.userProfile));
-      expect(profile.identifier, equals('lan_user_99'));
-
-      final invite = DeepLinkService.parseUri(Uri.parse('http://192.168.1.50:3000/join/lan_invite_88'));
+    test('parses compact private invite URLs /+code', () {
+      final invite = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/+invCode123'),
+      );
       expect(invite, isNotNull);
-      expect(invite!.type, equals(DeepLinkType.groupInvite));
-      expect(invite.identifier, equals('lan_invite_88'));
+      expect(invite!.type, equals(DeepLinkType.invite));
+      expect(invite.identifier, equals('invCode123'));
 
-      final channel = DeepLinkService.parseUri(Uri.parse('http://192.168.1.50:3000/c/lan_news'));
-      expect(channel, isNotNull);
-      expect(channel!.type, equals(DeepLinkType.channel));
-      expect(channel.identifier, equals('lan_news'));
+      final lanInvite = DeepLinkService.parseUri(
+        Uri.parse('http://192.168.1.50:3000/+lan_invite_88'),
+      );
+      expect(lanInvite, isNotNull);
+      expect(lanInvite!.type, equals(DeepLinkType.invite));
+      expect(lanInvite.identifier, equals('lan_invite_88'));
+
+      final emptyPlus = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/+'),
+      );
+      expect(emptyPlus, isNull);
+    });
+
+    test('parses web hash routing fragments on trusted hosts', () {
+      final hashHandle = DeepLinkService.parseUri(
+        Uri.parse('http://localhost:3000/#/@hash_user'),
+      );
+      expect(hashHandle, isNotNull);
+      expect(hashHandle!.type, equals(DeepLinkType.handle));
+      expect(hashHandle.identifier, equals('hash_user'));
+
+      final hashInvite = DeepLinkService.parseUri(
+        Uri.parse('http://localhost:3000/#/+hash_invite'),
+      );
+      expect(hashInvite, isNotNull);
+      expect(hashInvite!.type, equals(DeepLinkType.invite));
+      expect(hashInvite.identifier, equals('hash_invite'));
+
+      final hashTheme = DeepLinkService.parseUri(
+        Uri.parse('http://localhost:3000/#/addtheme/hashTheme456'),
+      );
+      expect(hashTheme, isNotNull);
+      expect(hashTheme!.type, equals(DeepLinkType.addTheme));
+      expect(hashTheme.identifier, equals('hashTheme456'));
+    });
+
+    test('parses theme, sticker/emoji pack, invoice, campaign, and qr-login URLs', () {
+      final theme = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/addtheme/cKQjOAcSGnlLUJMb'),
+      );
+      expect(theme?.type, equals(DeepLinkType.addTheme));
+      expect(theme?.identifier, equals('cKQjOAcSGnlLUJMb'));
+
+      final stickers = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/addstickers/cute_cats'),
+      );
+      expect(stickers?.type, equals(DeepLinkType.addStickers));
+      expect(stickers?.identifier, equals('cute_cats'));
+
+      final emoji = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/addemoji/react_pack'),
+      );
+      expect(emoji?.type, equals(DeepLinkType.addEmoji));
+      expect(emoji?.identifier, equals('react_pack'));
+
+      final invoice = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/invoice/inv_slug_1'),
+      );
+      expect(invoice?.type, equals(DeepLinkType.invoice));
+      expect(invoice?.invoiceSlug, equals('inv_slug_1'));
+
+      final campaign = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/campaign/Spring_Promo'),
+      );
+      expect(campaign?.type, equals(DeepLinkType.campaign));
+      expect(campaign?.identifier, equals('spring_promo'));
+
+      final qr = DeepLinkService.parseUri(
+        Uri.parse('https://theaver.app/qr-login?token=tok_abc'),
+      );
+      expect(qr?.type, equals(DeepLinkType.qrLogin));
+      expect(qr?.identifier, equals('tok_abc'));
     });
 
     test('parses custom scheme theaver:// URLs', () {
-      final profile = DeepLinkService.parseUri(Uri.parse('theaver://u/custom_user_1'));
-      expect(profile, isNotNull);
-      expect(profile!.type, equals(DeepLinkType.userProfile));
-      expect(profile.identifier, equals('custom_user_1'));
+      final resolvePost = DeepLinkService.parseUri(
+        Uri.parse('theaver://resolve?domain=alice&post=12'),
+      );
+      expect(resolvePost?.type, equals(DeepLinkType.handle));
+      expect(resolvePost?.identifier, equals('alice'));
+      expect(resolvePost?.messageId, equals('12'));
 
-      final invite = DeepLinkService.parseUri(Uri.parse('theaver://join/custom_invite_2'));
-      expect(invite, isNotNull);
-      expect(invite!.type, equals(DeepLinkType.groupInvite));
-      expect(invite.identifier, equals('custom_invite_2'));
+      final joinQuery = DeepLinkService.parseUri(
+        Uri.parse('theaver://join?invite=abc123'),
+      );
+      expect(joinQuery?.type, equals(DeepLinkType.invite));
+      expect(joinQuery?.identifier, equals('abc123'));
 
-      final channel = DeepLinkService.parseUri(Uri.parse('theaver://c/custom_channel_3'));
-      expect(channel, isNotNull);
-      expect(channel!.type, equals(DeepLinkType.channel));
-      expect(channel.identifier, equals('custom_channel_3'));
+      final joinPath = DeepLinkService.parseUri(
+        Uri.parse('theaver://join/+abc123'),
+      );
+      expect(joinPath?.type, equals(DeepLinkType.invite));
+      expect(joinPath?.identifier, equals('abc123'));
+
+      final theme = DeepLinkService.parseUri(
+        Uri.parse('theaver://addtheme/customTheme123'),
+      );
+      expect(theme?.type, equals(DeepLinkType.addTheme));
+      expect(theme?.identifier, equals('customTheme123'));
+
+      final stickers = DeepLinkService.parseUri(
+        Uri.parse('theaver://addstickers/pack_slug'),
+      );
+      expect(stickers?.type, equals(DeepLinkType.addStickers));
+      expect(stickers?.identifier, equals('pack_slug'));
+
+      final emoji = DeepLinkService.parseUri(
+        Uri.parse('theaver://addemoji/emoji_slug'),
+      );
+      expect(emoji?.type, equals(DeepLinkType.addEmoji));
+      expect(emoji?.identifier, equals('emoji_slug'));
     });
 
-    test('parses custom scheme theaver:/// with leading slash path segments', () {
-      final profile = DeepLinkService.parseUri(Uri.parse('theaver:///u/custom_user_4'));
-      expect(profile, isNotNull);
-      expect(profile!.type, equals(DeepLinkType.userProfile));
-      expect(profile.identifier, equals('custom_user_4'));
+    test('rejects legacy /u/, /c/, /join/, bare paths, and untrusted external hosts', () {
+      // Legacy paths rejected
+      expect(DeepLinkService.parseUri(Uri.parse('https://theaver.app/u/123')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('https://theaver.app/c/news')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('https://theaver.app/join/abc')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('theaver://u/123')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('theaver://c/news')), isNull);
 
-      final invite = DeepLinkService.parseUri(Uri.parse('theaver:///join/custom_invite_5'));
-      expect(invite, isNotNull);
-      expect(invite!.type, equals(DeepLinkType.groupInvite));
-      expect(invite.identifier, equals('custom_invite_5'));
+      // Bare marketing or unprefixed paths rejected
+      expect(DeepLinkService.parseUri(Uri.parse('https://theaver.app/pricing')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('https://theaver.app/walt?startapp=x')), isNull);
 
-      final channel = DeepLinkService.parseUri(Uri.parse('theaver:///c/custom_channel_6'));
-      expect(channel, isNotNull);
-      expect(channel!.type, equals(DeepLinkType.channel));
-      expect(channel.identifier, equals('custom_channel_6'));
-    });
-
-    test('parses web hash routing fragments (#/u/..., #/join/..., #/c/...)', () {
-      final profile = DeepLinkService.parseUri(Uri.parse('http://localhost:3000/#/u/hash_user'));
-      expect(profile, isNotNull);
-      expect(profile!.type, equals(DeepLinkType.userProfile));
-      expect(profile.identifier, equals('hash_user'));
-
-      final invite = DeepLinkService.parseUri(Uri.parse('http://localhost:3000/#/join/hash_invite'));
-      expect(invite, isNotNull);
-      expect(invite!.type, equals(DeepLinkType.groupInvite));
-      expect(invite.identifier, equals('hash_invite'));
-
-      final channel = DeepLinkService.parseUri(Uri.parse('http://localhost:3000/#/c/hash_channel'));
-      expect(channel, isNotNull);
-      expect(channel!.type, equals(DeepLinkType.channel));
-      expect(channel.identifier, equals('hash_channel'));
-    });
-
-    test('parses web production addtheme URLs', () {
-      final parsed = DeepLinkService.parseUri(Uri.parse('https://theaver.app/addtheme/cKQjOAcSGnlLUJMb'));
-      expect(parsed, isNotNull);
-      expect(parsed!.type, equals(DeepLinkType.addTheme));
-      expect(parsed.identifier, equals('cKQjOAcSGnlLUJMb'));
-    });
-
-    test('parses custom scheme theaver://addtheme URLs', () {
-      final parsed = DeepLinkService.parseUri(Uri.parse('theaver://addtheme/customTheme123'));
-      expect(parsed, isNotNull);
-      expect(parsed!.type, equals(DeepLinkType.addTheme));
-      expect(parsed.identifier, equals('customTheme123'));
-    });
-
-    test('parses web hash routing fragments for addtheme', () {
-      final parsed = DeepLinkService.parseUri(Uri.parse('http://localhost:3000/#/addtheme/hashTheme456'));
-      expect(parsed, isNotNull);
-      expect(parsed!.type, equals(DeepLinkType.addTheme));
-      expect(parsed.identifier, equals('hashTheme456'));
-    });
-
-    test('returns null for unrecognized paths', () {
-      final result = DeepLinkService.parseUri(Uri.parse('https://example.com/other/path'));
-      expect(result, isNull);
+      // Untrusted third-party domains strictly rejected
+      expect(DeepLinkService.parseUri(Uri.parse('https://reddit.com/@alice')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('https://youtube.com/@mkbhd')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('https://example.com/+code')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('https://example.com/#/@alice')), isNull);
+      expect(DeepLinkService.parseUri(Uri.parse('https://evil.com/addtheme/abc')), isNull);
     });
   });
 }

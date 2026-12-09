@@ -13,6 +13,7 @@ import '../../utils/blur_utils.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import 'chat_input_bar.dart';
+import 'chat_snow_shelf.dart';
 
 /// Bottom action bar for channel screens supporting three Theaver-accurate states:
 /// 1. Guest (`!isMember || myRole == 'guest'`): 44dp stadium capsule «Подписаться».
@@ -370,49 +371,54 @@ class _ChannelBottomCapsuleBarState extends State<ChannelBottomCapsuleBar> {
         widget.linkedChatId != null && widget.linkedChatId!.isNotEmpty;
 
     final Widget barBody = isGuest
-        ? _buildCapsuleSurface(
-            context: context,
-            glassProvider: glassProvider,
-            isDark: isDark,
-            themeExt: themeExt,
-            onTap: _handleSubscribe,
-            child: SizedBox(
-              height: _kCapsuleHeight,
-              child: Center(
-                child: AnimatedSwitcher(
-                  duration: animDuration,
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  child: _isJoining
-                      ? SizedBox(
-                          key: const ValueKey('channel_sub_loading'),
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: accentTextColor,
-                          ),
-                        )
-                      : Row(
-                          key: const ValueKey('channel_sub_label'),
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            iconoir.Megaphone(
-                              width: 18,
-                              height: 18,
+        ? ChatSnowShelf(
+            shelfId: 'channel_main_capsule',
+            cornerRadius: _kCapsuleRadius,
+            zIndex: 1,
+            child: _buildCapsuleSurface(
+              context: context,
+              glassProvider: glassProvider,
+              isDark: isDark,
+              themeExt: themeExt,
+              onTap: _handleSubscribe,
+              child: SizedBox(
+                height: _kCapsuleHeight,
+                child: Center(
+                  child: AnimatedSwitcher(
+                    duration: animDuration,
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    child: _isJoining
+                        ? SizedBox(
+                            key: const ValueKey('channel_sub_loading'),
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
                               color: accentTextColor,
                             ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Подписаться',
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w600,
+                          )
+                        : Row(
+                            key: const ValueKey('channel_sub_label'),
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              iconoir.Megaphone(
+                                width: 18,
+                                height: 18,
                                 color: accentTextColor,
                               ),
-                            ),
-                          ],
-                        ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Подписаться',
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: accentTextColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
                 ),
               ),
             ),
@@ -420,46 +426,51 @@ class _ChannelBottomCapsuleBarState extends State<ChannelBottomCapsuleBar> {
         : Row(
             children: [
               Expanded(
-                child: _buildCapsuleSurface(
-                  context: context,
-                  glassProvider: glassProvider,
-                  isDark: isDark,
-                  themeExt: themeExt,
-                  onTap: _handleToggleMute,
-                  child: SizedBox(
-                    height: _kCapsuleHeight,
-                    child: Center(
-                      child: AnimatedSwitcher(
-                        duration: animDuration,
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        child: Row(
-                          key: ValueKey<bool>(_effectiveMuted),
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _effectiveMuted
-                                ? iconoir.Bell(
-                                    width: 18,
-                                    height: 18,
-                                    color: foregroundColor,
-                                  )
-                                : iconoir.BellOff(
-                                    width: 18,
-                                    height: 18,
-                                    color: foregroundColor,
-                                  ),
-                            const SizedBox(width: 8),
-                            Text(
+                child: ChatSnowShelf(
+                  shelfId: 'channel_main_capsule',
+                  cornerRadius: _kCapsuleRadius,
+                  zIndex: 1,
+                  child: _buildCapsuleSurface(
+                    context: context,
+                    glassProvider: glassProvider,
+                    isDark: isDark,
+                    themeExt: themeExt,
+                    onTap: _handleToggleMute,
+                    child: SizedBox(
+                      height: _kCapsuleHeight,
+                      child: Center(
+                        child: AnimatedSwitcher(
+                          duration: animDuration,
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          child: Row(
+                            key: ValueKey<bool>(_effectiveMuted),
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
                               _effectiveMuted
-                                  ? 'Включить звук'
-                                  : 'Выключить звук',
-                              style: TextStyle(
-                                fontSize: 15.0,
-                                fontWeight: FontWeight.w600,
-                                color: foregroundColor,
+                                  ? iconoir.Bell(
+                                      width: 18,
+                                      height: 18,
+                                      color: foregroundColor,
+                                    )
+                                  : iconoir.BellOff(
+                                      width: 18,
+                                      height: 18,
+                                      color: foregroundColor,
+                                    ),
+                              const SizedBox(width: 8),
+                              Text(
+                                _effectiveMuted
+                                    ? 'Включить звук'
+                                    : 'Выключить звук',
+                                style: TextStyle(
+                                  fontSize: 15.0,
+                                  fontWeight: FontWeight.w600,
+                                  color: foregroundColor,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -473,20 +484,25 @@ class _ChannelBottomCapsuleBarState extends State<ChannelBottomCapsuleBar> {
                   label: 'Обсуждение канала',
                   child: Tooltip(
                     message: 'Обсуждение',
-                    child: SizedBox(
-                      width: _kCapsuleHeight,
-                      height: _kCapsuleHeight,
-                      child: _buildCapsuleSurface(
-                        context: context,
-                        glassProvider: glassProvider,
-                        isDark: isDark,
-                        themeExt: themeExt,
-                        onTap: _handleOpenDiscussion,
-                        child: Center(
-                          child: iconoir.ChatLines(
-                            width: 20,
-                            height: 20,
-                            color: foregroundColor,
+                    child: ChatSnowShelf(
+                      shelfId: 'channel_discussion_pill',
+                      cornerRadius: _kCapsuleRadius,
+                      zIndex: 1,
+                      child: SizedBox(
+                        width: _kCapsuleHeight,
+                        height: _kCapsuleHeight,
+                        child: _buildCapsuleSurface(
+                          context: context,
+                          glassProvider: glassProvider,
+                          isDark: isDark,
+                          themeExt: themeExt,
+                          onTap: _handleOpenDiscussion,
+                          child: Center(
+                            child: iconoir.ChatLines(
+                              width: 20,
+                              height: 20,
+                              color: foregroundColor,
+                            ),
                           ),
                         ),
                       ),

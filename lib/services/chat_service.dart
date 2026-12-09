@@ -1449,6 +1449,7 @@ class InviteLinkItem {
   final DateTime? createdAt;
   final bool isRevoked;
   final bool requiresApproval;
+  final bool isPrimary;
 
   const InviteLinkItem({
     required this.id,
@@ -1460,6 +1461,7 @@ class InviteLinkItem {
     this.createdAt,
     this.isRevoked = false,
     this.requiresApproval = false,
+    this.isPrimary = false,
   });
 
   bool get isExpired =>
@@ -1480,6 +1482,7 @@ class InviteLinkItem {
       createdAt: DateTimeUtils.parseUtcDateTime(json['created_at']),
       isRevoked: _parseBoolFlag(json['is_revoked']),
       requiresApproval: _parseBoolFlag(json['requires_approval']),
+      isPrimary: _parseBoolFlag(json['is_primary']),
     );
   }
 
@@ -1495,6 +1498,7 @@ class InviteLinkItem {
           'created_at': createdAt!.toUtc().toIso8601String(),
         'is_revoked': isRevoked,
         'requires_approval': requiresApproval,
+        'is_primary': isPrimary,
       };
 
   InviteLinkItem copyWith({
@@ -1508,6 +1512,7 @@ class InviteLinkItem {
     DateTime? createdAt,
     bool? isRevoked,
     bool? requiresApproval,
+    bool? isPrimary,
   }) {
     return InviteLinkItem(
       id: id ?? this.id,
@@ -1519,6 +1524,7 @@ class InviteLinkItem {
       createdAt: createdAt ?? this.createdAt,
       isRevoked: isRevoked ?? this.isRevoked,
       requiresApproval: requiresApproval ?? this.requiresApproval,
+      isPrimary: isPrimary ?? this.isPrimary,
     );
   }
 
@@ -1535,7 +1541,8 @@ class InviteLinkItem {
           expiresAt == other.expiresAt &&
           createdAt == other.createdAt &&
           isRevoked == other.isRevoked &&
-          requiresApproval == other.requiresApproval;
+          requiresApproval == other.requiresApproval &&
+          isPrimary == other.isPrimary;
 
   @override
   int get hashCode => Object.hash(
@@ -1548,7 +1555,25 @@ class InviteLinkItem {
         createdAt,
         isRevoked,
         requiresApproval,
+        isPrimary,
       );
+}
+
+/// Aggregated invite/public-link details returned by `GET /api/chats/:id/invite-links`.
+class InviteLinksDetails {
+  final bool isPublic;
+  final String username;
+  final String publicLink;
+  final String primaryInviteLink;
+  final List<InviteLinkItem> links;
+
+  const InviteLinksDetails({
+    this.isPublic = false,
+    this.username = '',
+    this.publicLink = '',
+    this.primaryInviteLink = '',
+    this.links = const [],
+  });
 }
 
 /// Scheduled message or send-when-online queue item.
@@ -7104,6 +7129,53 @@ class ChatService {
     return ok;
   }
 
+  /// Resolves a public `@handle` and optional post ID (`GET /api/resolve/:handle`).
+  static Future<Map<String, dynamic>> resolveHandle(
+    String handle, {
+    String? postId,
+  }) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null) {
+        return {'success': false, 'message': 'Not authenticated'};
+      }
+      final cleanHandle = handle.trim().replaceFirst(RegExp(r'^@+'), '');
+      if (cleanHandle.isEmpty) {
+        return {'success': false, 'message': 'Handle is empty'};
+      }
+
+      var url =
+          '${AppConfig.baseUrl}/api/resolve/${Uri.encodeComponent(cleanHandle)}';
+      if (postId != null && postId.trim().isNotEmpty) {
+        url += '?post_id=${Uri.encodeQueryComponent(postId.trim())}';
+      }
+
+      final response = await http.get(
+        Uri.parse(url),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      );
+
+      final data = _tryDecodeJson(response.body);
+      if (response.statusCode == 200 && data is Map) {
+        return {
+          'success': true,
+          ...Map<String, dynamic>.from(data),
+        };
+      }
+      return {
+        'success': false,
+        'statusCode': response.statusCode,
+        'message': _extractErrorMessage(data, 'Пользователь или чат не найден'),
+      };
+    } catch (e) {
+      debugPrint('Resolve handle error: $e');
+      return {'success': false, 'message': 'Network error: ${e.toString()}'};
+    }
+  }
+
   /// Preview an invite link code without joining (GET /api/chats/invite/:code)
   static Future<Map<String, dynamic>> checkInviteLink(String code) async {
     try {
@@ -7111,9 +7183,10 @@ class ChatService {
       if (token == null) {
         return {'success': false, 'message': 'Not authenticated'};
       }
+      final cleanCode = code.trim().replaceFirst(RegExp(r'^\++'), '');
 
       final response = await http.get(
-        Uri.parse('${AppConfig.baseUrl}/api/chats/invite/${Uri.encodeComponent(code)}'),
+        Uri.parse('${AppConfig.baseUrl}/api/chats/invite/${Uri.encodeComponent(cleanCode)}'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
@@ -7142,9 +7215,10 @@ class ChatService {
       if (token == null) {
         return {'success': false, 'message': 'Not authenticated'};
       }
+      final cleanCode = code.trim().replaceFirst(RegExp(r'^\++'), '');
 
       final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/api/chats/join/${Uri.encodeComponent(code)}'),
+        Uri.parse('${AppConfig.baseUrl}/api/chats/join/${Uri.encodeComponent(cleanCode)}'),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
@@ -8260,11 +8334,11 @@ class ChatService {
     }
   }
 
-  /// Returns all invite links for a group or channel (`GET /api/chats/:id/invite-links`).
-  static Future<List<InviteLinkItem>> getInviteLinks(String chatId) async {
+  /// Returns invite links and public/primary link metadata (`GET /api/chats/:id/invite-links`).
+  static Future<InviteLinksDetails> getInviteLinksDetails(String chatId) async {
     try {
       final headers = await _authHeaders();
-      if (headers == null) return [];
+      if (headers == null) return const InviteLinksDetails();
       final response = await http.get(
         Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/invite-links'),
         headers: headers,
@@ -8272,17 +8346,64 @@ class ChatService {
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 && data is Map) {
         final rawList = data['links'] ?? data['invite_links'];
-        if (rawList is List) {
-          return rawList
-              .whereType<Map>()
-              .map((m) => InviteLinkItem.fromJson(Map<String, dynamic>.from(m)))
-              .toList();
+        final links = rawList is List
+            ? rawList
+                .whereType<Map>()
+                .map((m) => InviteLinkItem.fromJson(Map<String, dynamic>.from(m)))
+                .toList()
+            : <InviteLinkItem>[];
+        return InviteLinksDetails(
+          isPublic: _parseBoolFlag(data['is_public']),
+          username: (data['username'] ?? '').toString(),
+          publicLink: (data['public_link'] ?? '').toString(),
+          primaryInviteLink: (data['primary_invite_link'] ?? '').toString(),
+          links: links,
+        );
+      }
+      return const InviteLinksDetails();
+    } catch (e) {
+      debugPrint('Get invite links details error: $e');
+      return const InviteLinksDetails();
+    }
+  }
+
+  /// Returns all invite links for a group or channel (`GET /api/chats/:id/invite-links`).
+  static Future<List<InviteLinkItem>> getInviteLinks(String chatId) async {
+    final details = await getInviteLinksDetails(chatId);
+    return details.links;
+  }
+
+  /// Rotates/resets the primary private invite link (`POST /api/chats/:id/invite-links/reset-primary`).
+  static Future<InviteLinkItem?> resetPrimaryInviteLink(String chatId) async {
+    try {
+      final headers = await _authHeaders();
+      if (headers == null) return null;
+      final response = await http.post(
+        Uri.parse(
+          '${AppConfig.baseUrl}/api/chats/$chatId/invite-links/reset-primary',
+        ),
+        headers: headers,
+      );
+      final data = _tryDecodeJson(response.body);
+      if ((response.statusCode == 200 || response.statusCode == 201) &&
+          data is Map &&
+          data['success'] != false) {
+        final raw = data['invite_link'] is Map
+            ? Map<String, dynamic>.from(data['invite_link'] as Map)
+            : null;
+        if (raw != null) {
+          final parsed = InviteLinkItem.fromJson(raw);
+          if (parsed.link.isNotEmpty) return parsed;
+        }
+        final linkStr = (data['link'] ?? '').toString();
+        if (linkStr.isNotEmpty) {
+          return InviteLinkItem(id: 0, link: linkStr, isPrimary: true);
         }
       }
-      return [];
+      return null;
     } catch (e) {
-      debugPrint('Get invite links error: $e');
-      return [];
+      debugPrint('Reset primary invite link error: $e');
+      return null;
     }
   }
 

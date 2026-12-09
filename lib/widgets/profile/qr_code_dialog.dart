@@ -107,6 +107,7 @@ class QrCodeDialog extends StatefulWidget {
   final String userId;
   final String displayName;
   final String username;
+  final String? linkUrl;
   final String? avatarUrl;
   final String scanHintLabel;
 
@@ -115,6 +116,7 @@ class QrCodeDialog extends StatefulWidget {
     required this.userId,
     required this.displayName,
     required this.username,
+    this.linkUrl,
     this.avatarUrl,
     this.scanHintLabel = 'Отсканируйте QR-код, чтобы открыть профиль',
   }) : super(key: key);
@@ -124,6 +126,7 @@ class QrCodeDialog extends StatefulWidget {
     required String userId,
     required String displayName,
     required String username,
+    String? linkUrl,
     String? avatarUrl,
     String scanHintLabel = 'Отсканируйте QR-код, чтобы открыть профиль',
   }) {
@@ -133,6 +136,7 @@ class QrCodeDialog extends StatefulWidget {
         userId: userId,
         displayName: displayName,
         username: username,
+        linkUrl: linkUrl,
         avatarUrl: avatarUrl,
         scanHintLabel: scanHintLabel,
       ),
@@ -362,10 +366,24 @@ class _QrCodeDialogState extends State<QrCodeDialog> {
     }
   }
 
-  String get _profileUrl => AppConfig.getProfileUrl(widget.userId);
+  String get _profileUrl {
+    final explicit = widget.linkUrl?.trim() ?? '';
+    if (explicit.isNotEmpty) return explicit;
+    final cleanUsername = widget.username.trim();
+    if (cleanUsername.startsWith('http://') ||
+        cleanUsername.startsWith('https://')) {
+      return cleanUsername;
+    }
+    return AppConfig.getHandleUrl(
+      cleanUsername.isNotEmpty ? cleanUsername : widget.userId,
+    );
+  }
 
   String get _formattedUsername {
     final raw = widget.username.trim();
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      return raw.replaceFirst(RegExp(r'^https?://'), '');
+    }
     if (raw.startsWith('@')) return raw;
     return '@$raw';
   }

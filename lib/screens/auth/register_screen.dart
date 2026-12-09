@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../l10n/app_localizations.dart';
 import '../../models/avatar_editor_models.dart';
 import '../../services/auth_service.dart';
+import '../../services/deep_link_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../services/websocket_service.dart';
@@ -552,6 +553,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
         (route) => false,
       );
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(DeepLinkService().consumePendingLink());
+    });
   }
 
   void _goToStep(int next) {

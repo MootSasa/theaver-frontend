@@ -15,6 +15,7 @@ import '../../lens/liquid_glass_lens.dart';
 import '../../lens/liquid_glass_lens_scope.dart';
 import '../../utils/liquid_glass_adaptivity.dart';
 import '../../utils/liquid_glass_adaptivity_driver.dart';
+import '../../utils/liquid_glass_flex.dart';
 import '../../liquid_glass.dart';
 import '../../utils/liquid_glass_light.dart';
 import '../../liquid_glass_config.dart';
@@ -239,6 +240,9 @@ class LiquidGlassAnimatedNavBar extends StatefulWidget {
   /// pills and items, as one scale. `null` keeps the bar its size.
   final LiquidGlassTabBarSwell? barSwell;
 
+  /// Optional live edge deformation callback driven by [barSwell].
+  final ValueChanged<LiquidGlassFlexDeform>? onBarDeformChanged;
+
   /// Whether the bar capsule joins an enclosing batch, such as the host's
   /// chrome. Off, it takes a read of its own.
   final bool capsuleJoinsBatch;
@@ -433,6 +437,7 @@ class LiquidGlassAnimatedNavBar extends StatefulWidget {
     this.barAppearance,
     this.barLiteGlass = false,
     this.barSwell,
+    this.onBarDeformChanged,
     this.capsuleJoinsBatch = false,
     this.barShadow,
     this.pillShadow,
@@ -783,6 +788,10 @@ class _LiquidGlassAnimatedNavBarState extends State<LiquidGlassAnimatedNavBar>
 
   @override
   void dispose() {
+    if (_lastBarDeform != LiquidGlassFlexDeform.none) {
+      _lastBarDeform = LiquidGlassFlexDeform.none;
+      widget.onBarDeformChanged?.call(LiquidGlassFlexDeform.none);
+    }
     // (Sampler unregistration is owned by the registrar widget inside
     // the inner view — it unmounts with this subtree.)
     _adaptDriver.dispose();
@@ -1193,7 +1202,38 @@ class _LiquidGlassAnimatedNavBarState extends State<LiquidGlassAnimatedNavBar>
     if (!_lifted && _press.abs() < 0.0005 && _pressVel.abs() < 0.005) {
       _press = _pressVel = 0;
     }
+    _reportBarDeform(press);
     return _press == 0 && _pressVel == 0;
+  }
+
+  LiquidGlassFlexDeform _lastBarDeform = LiquidGlassFlexDeform.none;
+
+  void _reportBarDeform(LiquidGlassTabBarSwell press) {
+    final cb = widget.onBarDeformChanged;
+    if (cb == null) return;
+    final LiquidGlassFlexDeform next;
+    if (_press == 0) {
+      next = LiquidGlassFlexDeform.none;
+    } else {
+      final double dLeft = _layout.width * _pressAnchorX * _press;
+      final double dRight = _layout.width * (1.0 - _pressAnchorX) * _press;
+      final double dVert = _layout.height * 0.5 * _press;
+      next = LiquidGlassFlexDeform(
+        left: dLeft,
+        right: dRight,
+        top: dVert,
+        bottom: dVert,
+        childScaleX: 1 + _press,
+        childScaleY: 1 + _press,
+        childTranslateX: 0,
+        childTranslateY: 0,
+        pressAmount: press.scale > 0 ? (_press / press.scale).clamp(0.0, 1.5) : 0.0,
+      );
+    }
+    if (next != _lastBarDeform) {
+      _lastBarDeform = next;
+      cb(next);
+    }
   }
 
   /// The direction key for a travel of [span] cells. A travel with no

@@ -362,6 +362,17 @@ class _ProfileCustomizationScreenState
   }
 
   Future<void> _selectDecoration(AvatarDecorationPreset? preset) async {
+    if (preset != null && preset.isEventReward && !preset.isUnlocked) {
+      HapticUtils.selection();
+      _showToast(
+        translateOrFallback(
+          context,
+          'rewardLockedHint',
+          'Откройте эту награду в разделе «События и итоги»',
+        ),
+      );
+      return;
+    }
     final provider = context.read<ProfileThemeProvider>();
     final currentId = provider.currentAvatarDecoration?.id;
     if ((preset == null && (currentId == null || currentId.isEmpty)) ||
@@ -373,6 +384,23 @@ class _ProfileCustomizationScreenState
       avatarDecorationId: preset?.id,
       optimisticDecoration: preset,
       clearAvatarDecoration: preset == null,
+    );
+    if (!ok && mounted) {
+      _showToast(
+        translateOrFallback(context, 'error', 'Failed to update'),
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _selectUnlockedBadge(UserBadge badge) async {
+    final provider = context.read<ProfileThemeProvider>();
+    if (provider.currentOwnBadge?.id == badge.id) return;
+    HapticUtils.selection();
+    final ok = await provider.updateCustomization(
+      badgeId: badge.id,
+      optimisticBadge: badge,
+      badgeIsDisplayed: true,
     );
     if (!ok && mounted) {
       _showToast(
@@ -932,28 +960,73 @@ class _ProfileCustomizationScreenState
                             horizontal: 14,
                             vertical: 10,
                           ),
+                          onTap: (badge.isUnlocked || ownBadge?.id == badge.id)
+                              ? () async {
+                                  await _selectUnlockedBadge(badge);
+                                  if (sheetCtx.mounted) {
+                                    Navigator.of(sheetCtx).maybePop();
+                                  }
+                                }
+                              : () {
+                                  final msg = badge.isEventReward
+                                      ? translateOrFallback(
+                                          sheetCtx,
+                                          'rewardLockedHint',
+                                          'Откройте эту награду в разделе «События и итоги»',
+                                        )
+                                      : (badge.localizedDesc.isNotEmpty
+                                          ? badge.localizedDesc
+                                          : translateOrFallback(
+                                              sheetCtx,
+                                              badge.descKey,
+                                              badge.shortTag,
+                                            ));
+                                  _showToast(msg);
+                                },
                           leading: PeerBadgesRow.buildCapsule(
                             label: badge.shortTag,
                             color: badge.accentColor,
                             isDark: isDark,
                           ),
-                          title: translateOrFallback(
-                            sheetCtx,
-                            badge.nameKey,
-                            badge.shortTag,
-                          ),
-                          subtitle: translateOrFallback(
-                            sheetCtx,
-                            badge.descKey,
-                            '',
-                          ),
+                          title: badge.localizedName.isNotEmpty
+                              ? badge.localizedName
+                              : translateOrFallback(
+                                  sheetCtx,
+                                  badge.nameKey,
+                                  badge.shortTag,
+                                ),
+                          subtitle: badge.localizedDesc.isNotEmpty
+                              ? badge.localizedDesc
+                              : translateOrFallback(
+                                  sheetCtx,
+                                  badge.descKey,
+                                  '',
+                                ),
                           trailing: ownBadge?.id == badge.id
                               ? iconoir.Check(
                                   width: 20,
                                   height: 20,
                                   color: badge.accentColor,
                                 )
-                              : null,
+                              : (badge.isUnlocked
+                                  ? Text(
+                                      translateOrFallback(
+                                        sheetCtx,
+                                        'rewardEquipLabel',
+                                        'Надеть',
+                                      ),
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: badge.accentColor,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    )
+                                  : (badge.isEventReward
+                                      ? iconoir.Lock(
+                                          width: 16,
+                                          height: 16,
+                                          color: theav.textSecondary,
+                                        )
+                                      : null)),
                         ),
                     ],
                   ),
@@ -1322,7 +1395,12 @@ class _ProfileCustomizationScreenState
                         : currentDecorationId == preset!.id;
                     final label = isNone
                         ? translateOrFallback(ctx, 'decoNone', 'None')
-                        : translateOrFallback(ctx, preset!.nameKey, preset.id);
+                        : (preset!.localizedName.isNotEmpty
+                            ? preset.localizedName
+                            : translateOrFallback(ctx, preset.nameKey, preset.id));
+                    final isLocked = preset != null &&
+                        preset.isEventReward &&
+                        !preset.isUnlocked;
 
                     return Material(
                       color: Colors.transparent,
@@ -1348,14 +1426,41 @@ class _ProfileCustomizationScreenState
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              AvatarWithStatus(
-                                avatarUrl: avatarUrl,
-                                name: displayName,
-                                radius: 24,
-                                isOnline: false,
-                                decorationOverride: preset,
-                                showDecoration: preset != null,
-                                animateDecoration: isSelected,
+                              Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  Opacity(
+                                    opacity: isLocked ? 0.55 : 1.0,
+                                    child: AvatarWithStatus(
+                                      avatarUrl: avatarUrl,
+                                      name: displayName,
+                                      radius: 24,
+                                      isOnline: false,
+                                      decorationOverride: preset,
+                                      showDecoration: preset != null,
+                                      animateDecoration: isSelected,
+                                    ),
+                                  ),
+                                  if (isLocked)
+                                    Positioned(
+                                      right: -2,
+                                      bottom: -2,
+                                      child: Container(
+                                        width: 18,
+                                        height: 18,
+                                        decoration: BoxDecoration(
+                                          color: Theme.of(ctx).colorScheme.surface,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: iconoir.Lock(
+                                          width: 11,
+                                          height: 11,
+                                          color: secondaryForeground,
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                               const SizedBox(height: 8),
                               Text(
