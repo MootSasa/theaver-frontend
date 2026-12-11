@@ -268,7 +268,7 @@ class CallParticipant {
       serverMuted:
           json['server_mute'] == true || json['server_muted'] == true,
       serverDeafened:
-          json['server_deaf'] == true || json['server_muted'] == true,
+          json['server_deaf'] == true || json['server_deafened'] == true,
       volume: (json['volume'] as num?)?.toInt() ?? 100,
     );
   }
@@ -381,6 +381,7 @@ class CallStream {
             json['content_hint'] ??
             'motion')
         .toString();
+    final degPrefLower = degPref.toLowerCase();
     return CallStream(
       id: (json['id'] ?? json['stream_id'] ?? '').toString(),
       callId: (json['call_id'] ?? '').toString(),
@@ -409,7 +410,10 @@ class CallStream {
       codec: (json['video_codec'] ?? enc['video_codec'] ?? json['codec'] ?? 'VP9')
           .toString()
           .toUpperCase(),
-      contentHint: degPref.contains('resolution') ? 'detail' : 'motion',
+      contentHint:
+          (degPrefLower == 'detail' || degPrefLower.contains('resolution'))
+              ? 'detail'
+              : 'motion',
       hasSystemAudio: json['has_system_audio'] != false,
       thumbnailUrl:
           (rawThumb != null && rawThumb.isNotEmpty) ? rawThumb : null,

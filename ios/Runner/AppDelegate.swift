@@ -62,6 +62,15 @@ private final class WebViewPullToRefreshHandler: NSObject {
   )
   private var proximityEventSink: FlutterEventSink?
   private var mediaSessionChannel: FlutterMethodChannel?
+  private var screenSecurityChannel: FlutterMethodChannel?
+  private var screenSecurityObserversRegistered = false
+  private var isScreenProtectionEnabled = false
+  private var secureProtectionField: UITextField?
+  private var secureLayerAttached = false
+  private weak var originalWindowSuperlayer: CALayer?
+  private var originalWindowLayerIndex: Int?
+  private weak var securedWindow: UIWindow?
+  private var privacyCurtainView: UIView?
   private var remoteCommandsConfigured = false
   private var blockAllCookiesRuleList: WKContentRuleList?
   private var blockThirdPartyCookiesRuleList: WKContentRuleList?
@@ -89,6 +98,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
       setupDisplayCutoutChannel(messenger: messenger)
       setupAppIconChannel(messenger: messenger)
       setupDeviceSystemChannels(messenger: messenger)
+      setupScreenSecurityChannel(messenger: messenger)
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -104,6 +114,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
     setupDisplayCutoutChannel(messenger: messenger)
     setupAppIconChannel(messenger: messenger)
     setupDeviceSystemChannels(messenger: messenger)
+    setupScreenSecurityChannel(messenger: messenger)
   }
 
   private func setupProximityAndMediaSession(messenger: FlutterBinaryMessenger) {
@@ -1836,6 +1847,268 @@ private final class WebViewPullToRefreshHandler: NSObject {
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+  }
+
+  // MARK: - Screen Security & Screenshot Detection
+
+  private func setupScreenSecurityChannel(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "app.theaver.messenger/screen_security",
+      binaryMessenger: messenger
+    )
+    self.screenSecurityChannel = channel
+    channel.setMethodCallHandler { [weak self] (call, result) in
+      switch call.method {
+      case "setSecureFlag":
+        let args = call.arguments as? [String: Any]
+        let enabled = args?["enabled"] as? Bool ?? false
+        DispatchQueue.main.async {
+          self?.applyScreenProtection(enabled: enabled)
+          result(true)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
+    if !screenSecurityObserversRegistered {
+      screenSecurityObserversRegistered = true
+      NotificationCenter.default.addObserver(
+        self,
+        selector: #selector(handleUserDidTakeScreenshot),
+        name: UIApplication.userDidTakeScreenshotNotification,
+        object: nil
+      )
+      NotificationCenter.default.addObserver(
+        self,
+        selector: #selector(handleScreenCapturedDidChange),
+        name: UIScreen.capturedDidChangeNotification,
+        object: nil
+      )
+      NotificationCenter.default.addObserver(
+        self,
+        selector: #selector(handleAppWillResignActive),
+        name: UIApplication.willResignActiveNotification,
+        object: nil
+      )
+      NotificationCenter.default.addObserver(
+        self,
+        selector: #selector(handleAppDidBecomeActive),
+        name: UIApplication.didBecomeActiveNotification,
+        object: nil
+      )
+    }
+  }
+
+  private func activeFlutterWindow() -> UIWindow? {
+    if let w = self.window { return w }
+    if #available(iOS 13.0, *) {
+      let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      let windows = scenes.flatMap { $0.windows }
+      if let flutterWin = windows.first(where: { $0.rootViewController is FlutterViewController }) {
+        return flutterWin
+      }
+      if let keyWin = windows.first(where: { $0.isKeyWindow }) {
+        return keyWin
+      }
+      return windows.first
+    }
+    return UIApplication.shared.keyWindow
+  }
+
+  private func applyScreenProtection(enabled: Bool) {
+    isScreenProtectionEnabled = enabled
+    if enabled {
+      guard let targetWindow = activeFlutterWindow() else {
+        return
+      }
+      attachSecureLayerIfNeeded(to: targetWindow)
+    } else {
+      detachSecureLayer()
+    }
+    updatePrivacyCurtain(forceVisible: false)
+  }
+
+  private func attachSecureLayerIfNeeded(to targetWindow: UIWindow) {
+    if secureLayerAttached {
+      if securedWindow === targetWindow {
+        return
+      }
+      detachSecureLayer()
+    }
+
+    guard let origSuperlayer = targetWindow.layer.superlayer else {
+      return
+    }
+
+    let field = UITextField(frame: targetWindow.bounds)
+    field.borderStyle = .none
+    field.isSecureTextEntry = true
+    field.isUserInteractionEnabled = false
+    field.backgroundColor = .clear
+    field.contentVerticalAlignment = .top
+    field.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    field.clipsToBounds = false
+    field.layer.masksToBounds = false
+
+    targetWindow.addSubview(field)
+    field.layoutIfNeeded()
+
+    let canvasView = field.subviews.first(where: {
+      let name = String(describing: type(of: $0))
+      return name.contains("Canvas") || name.contains("TextLayout")
+    })
+    let canvasSublayer: CALayer?
+    if let canvasView = canvasView {
+      canvasSublayer = canvasView.layer
+    } else if #available(iOS 17.0, *) {
+      canvasSublayer = field.layer.sublayers?.last
+    } else {
+      canvasSublayer = field.layer.sublayers?.first
+    }
+
+    guard let secureCanvasLayer = canvasSublayer,
+          secureCanvasLayer !== targetWindow.layer,
+          secureCanvasLayer !== field.layer,
+          origSuperlayer !== secureCanvasLayer else {
+      field.removeFromSuperview()
+      return
+    }
+
+    canvasView?.clipsToBounds = false
+    secureCanvasLayer.masksToBounds = false
+    secureCanvasLayer.frame = targetWindow.bounds
+
+    originalWindowLayerIndex = origSuperlayer.sublayers?.firstIndex(of: targetWindow.layer)
+    originalWindowSuperlayer = origSuperlayer
+    securedWindow = targetWindow
+    secureProtectionField = field
+
+    if let idx = originalWindowLayerIndex {
+      let clamped = min(max(idx, 0), origSuperlayer.sublayers?.count ?? 0)
+      origSuperlayer.insertSublayer(field.layer, at: UInt32(clamped))
+    } else {
+      origSuperlayer.addSublayer(field.layer)
+    }
+    secureCanvasLayer.addSublayer(targetWindow.layer)
+    secureLayerAttached = true
+  }
+
+  private func detachSecureLayer() {
+    let targetWin = securedWindow ?? activeFlutterWindow()
+    let origSuperlayer = originalWindowSuperlayer
+    let field = secureProtectionField
+
+    // Restore targetWindow.layer back to its original superlayer BEFORE tearing
+    // down the UITextField (never toggle isSecureTextEntry while reparented).
+    if secureLayerAttached,
+       let targetWin = targetWin,
+       let origSuperlayer = origSuperlayer {
+      targetWin.layer.removeFromSuperlayer()
+      if let idx = originalWindowLayerIndex {
+        let clamped = min(max(idx, 0), origSuperlayer.sublayers?.count ?? 0)
+        origSuperlayer.insertSublayer(targetWin.layer, at: UInt32(clamped))
+      } else {
+        origSuperlayer.addSublayer(targetWin.layer)
+      }
+    }
+
+    field?.removeFromSuperview()
+    if field?.layer.superlayer != nil {
+      field?.layer.removeFromSuperlayer()
+    }
+
+    secureProtectionField = nil
+    securedWindow = nil
+    originalWindowSuperlayer = nil
+    originalWindowLayerIndex = nil
+    secureLayerAttached = false
+  }
+
+  private func updatePrivacyCurtain(forceVisible: Bool) {
+    guard let targetWindow = activeFlutterWindow() else { return }
+    let shouldShow = isScreenProtectionEnabled && (forceVisible || UIScreen.main.isCaptured)
+    if shouldShow {
+      let curtain: UIView
+      if let existing = privacyCurtainView {
+        curtain = existing
+      } else {
+        let overlay = UIView(frame: targetWindow.bounds)
+        overlay.backgroundColor = .black
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlay.isUserInteractionEnabled = false
+        if #available(iOS 13.0, *) {
+          let config = UIImage.SymbolConfiguration(pointSize: 48, weight: .regular)
+          let shieldView = UIImageView(
+            image: UIImage(systemName: "lock.shield.fill", withConfiguration: config)
+          )
+          shieldView.tintColor = UIColor.white.withAlphaComponent(0.75)
+          shieldView.translatesAutoresizingMaskIntoConstraints = false
+          overlay.addSubview(shieldView)
+          NSLayoutConstraint.activate([
+            shieldView.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            shieldView.centerYAnchor.constraint(equalTo: overlay.centerYAnchor)
+          ])
+        }
+        privacyCurtainView = overlay
+        curtain = overlay
+      }
+      curtain.frame = targetWindow.bounds
+      if curtain.superview !== targetWindow {
+        targetWindow.addSubview(curtain)
+      }
+      targetWindow.bringSubviewToFront(curtain)
+      curtain.isHidden = false
+      curtain.layoutIfNeeded()
+    } else {
+      privacyCurtainView?.isHidden = true
+      privacyCurtainView?.removeFromSuperview()
+    }
+  }
+
+  @objc private func handleUserDidTakeScreenshot() {
+    DispatchQueue.main.async { [weak self] in
+      self?.screenSecurityChannel?.invokeMethod("onScreenshotTaken", arguments: nil)
+    }
+  }
+
+  @objc private func handleScreenCapturedDidChange() {
+    let apply = { [weak self] in
+      self?.updatePrivacyCurtain(forceVisible: false)
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
+    }
+  }
+
+  @objc private func handleAppWillResignActive() {
+    let apply = { [weak self] in
+      guard let self = self, self.isScreenProtectionEnabled else { return }
+      self.updatePrivacyCurtain(forceVisible: true)
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
+    }
+  }
+
+  @objc private func handleAppDidBecomeActive() {
+    let apply = { [weak self] in
+      guard let self = self else { return }
+      if self.isScreenProtectionEnabled && !self.secureLayerAttached {
+        self.applyScreenProtection(enabled: true)
+      } else {
+        self.updatePrivacyCurtain(forceVisible: false)
+      }
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
     }
   }
 }

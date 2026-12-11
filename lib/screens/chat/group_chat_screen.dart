@@ -886,10 +886,39 @@ class _GroupChatScreenState extends State<GroupChatScreen>
 
   UnreadCountProvider? _unreadCountProvider;
   String? _registeredTileId;
+  late final String? _ownerAccountId;
+  late final int _ownerCacheEpoch;
+
+  bool get _isSameAccountSession {
+    if (_ownerCacheEpoch != ChatInstantCache.instance.accountEpoch) {
+      return false;
+    }
+    final activeDbUid = AppDatabase.activeUserId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        activeDbUid.isNotEmpty &&
+        activeDbUid != _ownerAccountId) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        currentAccUid != _ownerAccountId) {
+      return false;
+    }
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
+    final activeDbUid = AppDatabase.activeUserId;
+    _ownerAccountId = activeDbUid.isNotEmpty
+        ? activeDbUid
+        : AccountManager().currentAccount?.userId;
+    _ownerCacheEpoch = ChatInstantCache.instance.accountEpoch;
     WidgetsBinding.instance.addObserver(this);
     _currentUserId = AccountManager().currentAccount?.userId;
     _unreadCountProvider = UnreadCountProvider.activeInstance;
@@ -1350,7 +1379,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     int? overrideTopicId,
     bool isScopeSwitch = false,
   }) {
-    if (_isGuestViewer) {
+    if (!_isSameAccountSession || _isGuestViewer) {
       _markReadTimer?.cancel();
       return;
     }
@@ -1452,6 +1481,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   }
 
   void _applyServerUnreadToGlobalState(int serverUnread) {
+    if (!_isSameAccountSession) return;
     if (CommunityService.isCommunityChannelId(widget.chatId)) {
       CommunityService.incrementChannelUnread(
         widget.chatId,
@@ -1477,7 +1507,12 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   Future<void> _autoUnmarkManualUnreadIfNeeded({
     bool forceFromServer = false,
   }) async {
-    if (_isGuestViewer || !_isTileVisible || !_isAppResumed) return;
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
+        !_isTileVisible ||
+        !_isAppResumed) {
+      return;
+    }
     final providerMarked =
         _unreadCountProvider?.isMarkedUnread(widget.chatId) ?? false;
     if (!forceFromServer && !providerMarked && _unreadCount != -1) return;
@@ -1489,6 +1524,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     try {
       await AppDatabase().updateUnreadCount(widget.chatId, 0);
     } catch (_) {}
+    if (!_isSameAccountSession) return;
     if (mounted && _unreadCount == -1) {
       setState(() => _unreadCount = 0);
     }
@@ -2913,7 +2949,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     int? overrideTopicId,
     bool isScopeSwitch = false,
   }) async {
-    if (_isGuestViewer ||
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
         (!force && (!_isTileVisible || !_isAppResumed)) ||
         _pendingMarkMentionsRead.isEmpty) {
       return;
@@ -2948,6 +2985,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         messageIds: idsToMark,
         topicId: targetTopicId,
       );
+      if (!_isSameAccountSession) return;
       if (remaining != null) {
         succeeded = true;
         if (mounted && _activeTopicId == targetTopicId) {
@@ -2960,14 +2998,16 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _pendingMarkMentionsRead.addAll(idsToMark);
       }
     } catch (_) {
-      if (_activeTopicId == targetTopicId) {
+      if (_isSameAccountSession && _activeTopicId == targetTopicId) {
         _pendingMarkMentionsRead.addAll(idsToMark);
       }
     } finally {
       _isMarkingMentionsRead = false;
       final drainForced = _forceFlushMentionsReadAfterCurrent;
       _forceFlushMentionsReadAfterCurrent = false;
-      if ((succeeded || _activeTopicId != targetTopicId) &&
+      if (!_isSameAccountSession) {
+        _pendingMarkMentionsRead.clear();
+      } else if ((succeeded || _activeTopicId != targetTopicId) &&
           _pendingMarkMentionsRead.isNotEmpty &&
           !_isGuestViewer) {
         if (mounted && ((_isTileVisible && _isAppResumed) || drainForced)) {
@@ -2980,7 +3020,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               () => unawaited(_flushMarkMentionsRead()),
             );
           }
-        } else if (!mounted) {
+        } else if (!mounted && _isSameAccountSession) {
           final remIds = _pendingMarkMentionsRead.toList();
           _pendingMarkMentionsRead.clear();
           unawaited(
@@ -3094,7 +3134,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     int? overrideTopicId,
     bool isScopeSwitch = false,
   }) async {
-    if (_isGuestViewer ||
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
         (!force && (!_isTileVisible || !_isAppResumed)) ||
         _pendingMarkReactionsRead.isEmpty) {
       return;
@@ -3129,6 +3170,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         messageIds: idsToMark,
         topicId: targetTopicId,
       );
+      if (!_isSameAccountSession) return;
       if (remaining != null) {
         succeeded = true;
         if (mounted && _activeTopicId == targetTopicId) {
@@ -3141,14 +3183,16 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _pendingMarkReactionsRead.addAll(idsToMark);
       }
     } catch (_) {
-      if (_activeTopicId == targetTopicId) {
+      if (_isSameAccountSession && _activeTopicId == targetTopicId) {
         _pendingMarkReactionsRead.addAll(idsToMark);
       }
     } finally {
       _isMarkingReactionsRead = false;
       final drainForced = _forceFlushReactionsReadAfterCurrent;
       _forceFlushReactionsReadAfterCurrent = false;
-      if ((succeeded || _activeTopicId != targetTopicId) &&
+      if (!_isSameAccountSession) {
+        _pendingMarkReactionsRead.clear();
+      } else if ((succeeded || _activeTopicId != targetTopicId) &&
           _pendingMarkReactionsRead.isNotEmpty &&
           !_isGuestViewer) {
         if (mounted && ((_isTileVisible && _isAppResumed) || drainForced)) {
@@ -3161,7 +3205,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               () => unawaited(_flushMarkReactionsRead()),
             );
           }
-        } else if (!mounted) {
+        } else if (!mounted && _isSameAccountSession) {
           final remIds = _pendingMarkReactionsRead.toList();
           _pendingMarkReactionsRead.clear();
           unawaited(
@@ -4744,7 +4788,12 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   }
 
   Future<void> _markMessagesAsRead() async {
-    if (_isGuestViewer || !_isTileVisible || !_isAppResumed) return;
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
+        !_isTileVisible ||
+        !_isAppResumed) {
+      return;
+    }
     final topicId = _activeTopicId;
     final bool isFlatForumMode = _isForum && topicId == null;
 
@@ -4770,11 +4819,13 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       int? latestServerUnread;
       final Map<int?, int> succeededMaxByTopic = <int?, int>{};
       for (final entry in maxIdByTopic.entries) {
+        if (!_isSameAccountSession) return;
         final result = await ChatService.markMessagesReadUpTo(
           chatId: widget.chatId,
           messageId: entry.value.toString(),
           topicId: entry.key,
         );
+        if (!_isSameAccountSession) return;
         final markedCount = result['marked_count'] as int? ?? 0;
         if (result['success'] == true || markedCount > 0) {
           succeededMaxByTopic[entry.key] = entry.value;
@@ -4787,7 +4838,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           }
         }
       }
-      if (succeededMaxByTopic.isEmpty) return;
+      if (!_isSameAccountSession || succeededMaxByTopic.isEmpty) return;
 
       if (mounted && _activeTopicId == null) {
         setState(() {
@@ -4832,6 +4883,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         topicId: topicId,
       );
     }
+    if (!_isSameAccountSession) return;
     final markedCount = result['marked_count'] as int? ?? 0;
     if (result['success'] == true || markedCount > 0) {
       final rawServerUnread = result['unread_count'];
@@ -5081,6 +5133,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         return m;
       }).toList();
 
+      if (!mounted || !_isSameAccountSession) return;
       final parsedLocal =
           fixedMessages.map((m) => Message.fromDbMessage(m)).toList();
       _sortMessagesDescending(parsedLocal);
@@ -5222,6 +5275,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             }
           }
 
+          if (!mounted || !_isSameAccountSession) return;
           final mergedList = mergedById.values.toList();
           _sortMessagesDescending(mergedList);
           if (_activeTopicId == null) {
@@ -5413,7 +5467,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     return msg.toCompanion(fallbackChatId: widget.chatId);
   }
 
-  Future<void> _sendMessage({
+  Future<bool> _sendMessage({
     String? cleanText,
     List<MessageEntity>? entities,
     LinkPreviewOptions? linkPreviewOptions,
@@ -5439,7 +5493,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             !hasIncomingFiles &&
             _stagedForward == null) ||
         (!hasIncomingFiles && _isSending)) {
-      return;
+      return false;
     }
 
     if (!_isEditing && _stagedForward != null && _canSendMessages) {
@@ -5468,7 +5522,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         );
       }
       if (text.trim().isEmpty && !hasIncomingFiles) {
-        return;
+        return fwdRes['success'] == true;
       }
     }
     if (!_isEditing && !_canSendMessages) {
@@ -5483,7 +5537,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           ),
         );
       }
-      return;
+      return false;
     }
     if ((!_isEditing || filesOverride != null) &&
         hasIncomingFiles &&
@@ -5499,7 +5553,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           ),
         );
       }
-      return;
+      return false;
     }
 
     if (_isEditing && _editingMessageId != null && filesOverride == null) {
@@ -5544,7 +5598,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       } catch (e) {
         debugPrint('Error editing group message: $e');
       }
-      return;
+      return false;
     }
 
     final filesToSend = filesOverride != null
@@ -5681,7 +5735,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           GlassToastService().show(context, 'Failed to send: $e');
         }
       }
-      return;
+      return true;
     }
 
     try {
@@ -5995,6 +6049,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         });
       }
     }
+    return true;
   }
 
   String _getMessageTypeFromMimeType(String mimeType) {
@@ -7346,27 +7401,39 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       HardwareKeyboard.instance.removeHandler(_handleGlobalDesktopKeyEvent);
     }
 
+    final sameAccount = _isSameAccountSession;
     // Persist latest messages snapshot first, then sweep & flush any visible
     // unread messages so the ACK handler can update ChatInstantCache with isRead=true.
-    if (_activeTopicId == null &&
-        !_isDetachedHistoryWindow &&
-        _messages.isNotEmpty) {
-      ChatInstantCache.instance.putMessages(widget.chatId, _messages);
-    }
-    _flushVisibleUnreadOnExitOrPause();
+    _markReadTimer?.cancel();
     _markReactionsReadTimer?.cancel();
-    unawaited(_flushMarkReactionsRead(force: true));
     _markMentionsReadTimer?.cancel();
-    unawaited(_flushMarkMentionsRead(force: true));
-    if (!_isEditing) {
-      DraftService().flushDraft(_draftKey);
+    if (sameAccount) {
+      if (_activeTopicId == null &&
+          !_isDetachedHistoryWindow &&
+          _messages.isNotEmpty) {
+        ChatInstantCache.instance.putMessages(widget.chatId, _messages);
+      }
+      _flushVisibleUnreadOnExitOrPause();
+      unawaited(_flushMarkReactionsRead(force: true));
+      unawaited(_flushMarkMentionsRead(force: true));
+      if (!_isEditing) {
+        DraftService().flushDraft(_draftKey);
+      }
     }
     _draftRemoteSub?.cancel();
 
     _showScrollDownFabNotifier.dispose();
     _uploadProgressNotifier.dispose();
-    _stopMyTyping();
-    _stopRecordingActionBroadcast();
+    if (sameAccount) {
+      _stopMyTyping();
+      _stopRecordingActionBroadcast();
+    } else {
+      _typingKeepAliveTimer?.cancel();
+      _typingKeepAliveTimer = null;
+      _amITyping = false;
+      _recordingActionTimer?.cancel();
+      _recordingActionTimer = null;
+    }
     _messageController.dispose();
     _inlineQueryController.dispose();
     _scrollController.dispose();
@@ -10483,7 +10550,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           onChanged: _onInputTextChanged,
           onSend: _sendMessage,
           onSendDetailed: (cleanText, entities, linkPreviewOptions, invertMedia) {
-            _sendMessage(
+            return _sendMessage(
               cleanText: cleanText,
               entities: entities,
               linkPreviewOptions: linkPreviewOptions,
@@ -12334,7 +12401,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     int? overrideTopicId,
     bool isScopeSwitch = false,
   }) async {
-    if (_isGuestViewer ||
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
         (!force && !_canActivelyRead) ||
         _pendingMarkRead.isEmpty) {
       return;
@@ -12435,6 +12503,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       final Map<int?, int> succeededMaxByTopic = <int?, int>{};
 
       for (final entry in maxIdByTopic.entries) {
+        if (!_isSameAccountSession) return;
         final callTopicId = entry.key;
         final maxServerId = entry.value;
         final topicBatch = batchByTopic[callTopicId] ?? const <String>{};
@@ -12444,6 +12513,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             messageId: maxServerId.toString(),
             topicId: callTopicId,
           );
+          if (!_isSameAccountSession) return;
 
           if (result['success'] == true) {
             anySucceeded = true;
@@ -12475,7 +12545,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             }
           }
         } catch (_) {
-          if (_activeTopicId == targetTopicId) {
+          if (_isSameAccountSession && _activeTopicId == targetTopicId) {
             _pendingMarkRead.addAll(topicBatch);
             if (isFlatForumMode) {
               for (final id in topicBatch) {
@@ -12486,6 +12556,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         }
       }
 
+      if (!_isSameAccountSession) return;
       if (latestServerUnread != null) {
         _applyServerUnreadToGlobalState(latestServerUnread);
       }
@@ -12551,7 +12622,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       _isMarkingRead = false;
       final drainForced = _forceFlushReadAfterCurrent;
       _forceFlushReadAfterCurrent = false;
-      if ((anySucceeded || _activeTopicId != targetTopicId) &&
+      if (!_isSameAccountSession) {
+        _pendingMarkRead.clear();
+        _pendingMarkReadTopicById.clear();
+      } else if ((anySucceeded || _activeTopicId != targetTopicId) &&
           _pendingMarkRead.isNotEmpty) {
         if (mounted && (_canActivelyRead || drainForced)) {
           _markReadTimer?.cancel();
@@ -12562,7 +12636,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               unawaited(_flushMarkRead());
             });
           }
-        } else if (!mounted) {
+        } else if (!mounted && _isSameAccountSession) {
           final flushTopicId = _activeTopicId;
           final bool flushFlatForum = _isForum && flushTopicId == null;
           final Map<int?, int> remByTopic = <int?, int>{};

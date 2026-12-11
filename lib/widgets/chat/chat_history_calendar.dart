@@ -55,12 +55,18 @@ class ChatHistoryCalendar extends StatefulWidget {
       if (dt == null) continue;
       final key = formatDayKey(dt);
       String? previewUrl;
-      final thumbUrl = msg.mediaPayload?['thumb_url']?.toString() ??
-          msg.mediaPayload?['thumbnail_url']?.toString();
-      final blurhash = msg.mediaPayload?['blurhash']?.toString();
-      if (msg.messageType == 'image' ||
-          msg.messageType == 'video' ||
-          msg.messageType == 'video_note') {
+      String? blurhash;
+      final isSensitiveMedia = msg.isViewOnce ||
+          msg.isBurned ||
+          msg.ttlSeconds > 0 ||
+          msg.hasMediaSpoiler;
+      if (!isSensitiveMedia &&
+          (msg.messageType == 'image' ||
+              msg.messageType == 'video' ||
+              msg.messageType == 'video_note')) {
+        final thumbUrl = msg.mediaPayload?['thumb_url']?.toString() ??
+            msg.mediaPayload?['thumbnail_url']?.toString();
+        blurhash = msg.mediaPayload?['blurhash']?.toString();
         previewUrl = (thumbUrl != null && thumbUrl.isNotEmpty)
             ? thumbUrl
             : (msg.messageType == 'image' ? msg.fileUrl : null);

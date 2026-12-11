@@ -53,6 +53,7 @@
 <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
 <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
 <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+<uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE"/>
 
 <!-- Hardware camera & microphone features (optional so app installs on all devices) -->
 <uses-feature android:name="android.hardware.camera" android:required="false"/>

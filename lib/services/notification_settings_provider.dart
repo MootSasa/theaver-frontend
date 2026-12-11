@@ -38,7 +38,10 @@ class NotificationSettingsProvider extends ChangeNotifier {
   bool _isLoadingExceptions = false;
   bool _hasLoadedExceptions = false;
   int _exceptionsSeq = 0;
+  int _accountEpoch = 0;
   StreamSubscription<WebSocketEvent>? _wsSub;
+
+  String? get _currentUserId => AccountManager().currentAccount?.userId;
 
   GlobalNotificationSettings get globalSettings => _globalSettings;
   Map<String, ChatNotificationSettings> get chatSettings => _chatSettings;
@@ -131,12 +134,16 @@ class NotificationSettingsProvider extends ChangeNotifier {
 
   /// Перезагрузить настройки при смене аккаунта
   Future<void> reloadForUser() async {
+    _accountEpoch++;
+    _loadSettingsInFlight = null;
     _exceptionsSeq++;
     _globalSettings = _settingsService.notificationSettings;
     _chatSettings = Map<String, ChatNotificationSettings>.from(
       _settingsService.allChatNotificationSettings,
     );
     _exceptions = [];
+    _isLoadingSettings = false;
+    _isLoadingExceptions = false;
     _hasLoadedSettings = false;
     _hasLoadedExceptions = false;
     notifyListeners();
@@ -166,22 +173,27 @@ class NotificationSettingsProvider extends ChangeNotifier {
   }
 
   Future<void> _doLoadSettingsFromServer() async {
+    final epoch = _accountEpoch;
+    final reqUserId = _currentUserId;
     _isLoadingSettings = true;
     notifyListeners();
     try {
       final token = await AuthService.getToken();
+      if (epoch != _accountEpoch || _currentUserId != reqUserId) return;
       if (token == null || token.isEmpty) return;
 
       final res = await _dio.get(
         '${AppConfig.baseUrl}/api/settings/notifications',
         options: Options(headers: await _authHeaders()),
       );
+      if (epoch != _accountEpoch || _currentUserId != reqUserId) return;
 
       if (res.statusCode == 200 && res.data != null) {
         final prev = _globalSettings;
         final serverSettings = GlobalNotificationSettings.fromJson(res.data);
         _globalSettings = serverSettings;
         await _settingsService.saveNotificationSettings(serverSettings);
+        if (epoch != _accountEpoch || _currentUserId != reqUserId) return;
         final clientStateRelevantChanged = !_hasLoadedSettings ||
             prev.foregroundNotifications != serverSettings.foregroundNotifications ||
             prev.badgeEnabled != serverSettings.badgeEnabled ||
@@ -206,19 +218,28 @@ class NotificationSettingsProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('NotificationSettingsProvider: loadSettingsFromServer error: $e');
     } finally {
-      _isLoadingSettings = false;
-      _hasLoadedSettings = true;
-      notifyListeners();
+      if (epoch == _accountEpoch && _currentUserId == reqUserId) {
+        _isLoadingSettings = false;
+        _hasLoadedSettings = true;
+        notifyListeners();
+      }
     }
   }
 
   /// Загрузить список исключений чатов с сервера
   Future<void> loadExceptionsFromServer() async {
+    final epoch = _accountEpoch;
+    final reqUserId = _currentUserId;
     final reqSeq = ++_exceptionsSeq;
     _isLoadingExceptions = true;
     notifyListeners();
     try {
       final token = await AuthService.getToken();
+      if (reqSeq != _exceptionsSeq ||
+          epoch != _accountEpoch ||
+          _currentUserId != reqUserId) {
+        return;
+      }
       if (token == null || token.isEmpty) return;
 
       final res = await _dio.get(
@@ -226,8 +247,12 @@ class NotificationSettingsProvider extends ChangeNotifier {
         options: Options(headers: await _authHeaders()),
       );
 
-      // Ignore stale responses if a newer local save/remove occurred while in flight.
-      if (reqSeq != _exceptionsSeq) return;
+      // Ignore stale responses if account switched or a newer local save/remove occurred while in flight.
+      if (reqSeq != _exceptionsSeq ||
+          epoch != _accountEpoch ||
+          _currentUserId != reqUserId) {
+        return;
+      }
 
       if (res.statusCode == 200 && res.data is List) {
         final list = (res.data as List)
@@ -240,14 +265,34 @@ class NotificationSettingsProvider extends ChangeNotifier {
         }
         _chatSettings = nextMap;
         await _settingsService.resetAllChatNotificationSettings();
+        if (reqSeq != _exceptionsSeq ||
+            epoch != _accountEpoch ||
+            _currentUserId != reqUserId) {
+          return;
+        }
         for (final ex in list) {
-          await _settingsService.saveChatNotificationSettings(ex.settings.chatId, ex.settings);
+          if (reqSeq != _exceptionsSeq ||
+              epoch != _accountEpoch ||
+              _currentUserId != reqUserId) {
+            return;
+          }
+          await _settingsService.saveChatNotificationSettings(
+            ex.settings.chatId,
+            ex.settings,
+          );
+        }
+        if (reqSeq != _exceptionsSeq ||
+            epoch != _accountEpoch ||
+            _currentUserId != reqUserId) {
+          return;
         }
       }
     } catch (e) {
       debugPrint('NotificationSettingsProvider: loadExceptionsFromServer error: $e');
     } finally {
-      if (reqSeq == _exceptionsSeq) {
+      if (reqSeq == _exceptionsSeq &&
+          epoch == _accountEpoch &&
+          _currentUserId == reqUserId) {
         _isLoadingExceptions = false;
         _hasLoadedExceptions = true;
         notifyListeners();

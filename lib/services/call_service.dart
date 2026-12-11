@@ -7,6 +7,69 @@ import 'auth_service.dart';
 
 /// REST client for Theaver Calls, Group Voice/Stage Rooms, and High-FPS Streams.
 class CallService {
+  static String? lastStartErrorCode;
+  static String? lastStartErrorMessage;
+  static int? lastStartStatusCode;
+
+  static void _resetLastStartError() {
+    lastStartErrorCode = null;
+    lastStartErrorMessage = null;
+    lastStartStatusCode = null;
+  }
+
+  static bool _isMachineErrorCode(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return false;
+    // Reject pure numeric HTTP status codes such as "409" or "403".
+    if (RegExp(r'^\d+$').hasMatch(trimmed)) return false;
+    return RegExp(r'^[A-Za-z][A-Za-z0-9_]*$').hasMatch(trimmed);
+  }
+
+  static void _captureErrorResponse(http.Response response) {
+    lastStartStatusCode = response.statusCode;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        final rawError = decoded['error'];
+        final rawCode = decoded['code'];
+        final rawErrorCode = decoded['error_code'];
+
+        // Backend `respondAPIError` returns `{"error_code": 409, "error": "CALL_BUSY", "description": "..."}`.
+        // Extract the machine-readable string error code before falling back to numeric status codes.
+        if (rawError is String &&
+            RegExp(r'^[A-Z0-9_]+$').hasMatch(rawError.trim()) &&
+            !RegExp(r'^\d+$').hasMatch(rawError.trim())) {
+          lastStartErrorCode = rawError.trim();
+        } else if (rawError is Map &&
+            rawError['code'] is String &&
+            _isMachineErrorCode(rawError['code'] as String)) {
+          lastStartErrorCode = (rawError['code'] as String).trim().toUpperCase();
+        } else if (rawCode is String && _isMachineErrorCode(rawCode)) {
+          lastStartErrorCode = rawCode.trim().toUpperCase();
+        } else if (rawErrorCode is String && _isMachineErrorCode(rawErrorCode)) {
+          lastStartErrorCode = rawErrorCode.trim().toUpperCase();
+        } else if (rawError is String && _isMachineErrorCode(rawError)) {
+          lastStartErrorCode = rawError.trim().toUpperCase();
+        } else if (rawCode != null && rawCode.toString().trim().isNotEmpty) {
+          lastStartErrorCode = rawCode.toString().trim().toUpperCase();
+        } else if (rawErrorCode != null &&
+            rawErrorCode.toString().trim().isNotEmpty) {
+          lastStartErrorCode = rawErrorCode.toString().trim().toUpperCase();
+        }
+
+        final rawMessage =
+            decoded['description'] ?? decoded['message'] ?? decoded['detail'];
+        if (rawMessage != null && rawMessage.toString().trim().isNotEmpty) {
+          lastStartErrorMessage = rawMessage.toString().trim();
+        } else if (rawError is String && rawError.trim().isNotEmpty) {
+          lastStartErrorMessage = rawError.trim();
+        } else if (rawError is Map && rawError['message'] != null) {
+          lastStartErrorMessage = rawError['message'].toString().trim();
+        }
+      }
+    } catch (_) {}
+  }
+
   static Future<Map<String, String>> _headers() async {
     final token = await AuthService.getToken();
     return {
@@ -23,10 +86,15 @@ class CallService {
     String? title,
     bool forceTransfer = false,
   }) async {
+    _resetLastStartError();
     try {
       final numericChatId =
           int.tryParse(chatId.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-      if (numericChatId <= 0) return null;
+      if (numericChatId <= 0) {
+        lastStartErrorCode = 'INVALID_CHAT';
+        lastStartErrorMessage = 'Неверный идентификатор чата';
+        return null;
+      }
 
       final apiCallType = callType == 'group'
           ? (isVideo ? 'video' : 'voice')
@@ -48,6 +116,8 @@ class CallService {
         final data = jsonDecode(response.body);
         if (data is Map<String, dynamic>) {
           if (data['active_on_other_device'] == true) {
+            lastStartErrorCode = 'ACTIVE_ON_OTHER_DEVICE';
+            lastStartErrorMessage = 'Звонок уже активен на другом устройстве';
             return CallSession(
               id: (data['call_id'] ?? '').toString(),
               chatId: (data['chat_id'] as num?)?.toString() ?? chatId,
@@ -72,9 +142,13 @@ class CallService {
               ? parsed.copyWith(callType: 'group')
               : parsed;
         }
+      } else {
+        _captureErrorResponse(response);
       }
     } catch (e) {
       debugPrint('[CallService] startCall error: $e');
+      lastStartErrorCode ??= 'NETWORK_ERROR';
+      lastStartErrorMessage ??= 'Нет подключения к серверу';
     }
     return null;
   }
@@ -135,6 +209,7 @@ class CallService {
     bool isVideo = false,
     bool forceTransfer = false,
   }) async {
+    _resetLastStartError();
     try {
       final response = await http.post(
         Uri.parse('${AppConfig.baseUrl}/api/calls/$callId/accept'),
@@ -148,6 +223,8 @@ class CallService {
         final data = jsonDecode(response.body);
         if (data is Map<String, dynamic>) {
           if (data['active_on_other_device'] == true) {
+            lastStartErrorCode = 'ACTIVE_ON_OTHER_DEVICE';
+            lastStartErrorMessage = 'Звонок уже активен на другом устройстве';
             return CallSession(
               id: callId,
               chatId: (data['chat_id'] as num?)?.toString() ?? '',
@@ -169,9 +246,13 @@ class CallService {
           if (data['room_name'] != null) callMap['room_name'] = data['room_name'];
           return CallSession.fromJson(callMap);
         }
+      } else {
+        _captureErrorResponse(response);
       }
     } catch (e) {
       debugPrint('[CallService] acceptCall error: $e');
+      lastStartErrorCode ??= 'NETWORK_ERROR';
+      lastStartErrorMessage ??= 'Нет подключения к серверу';
     }
     return null;
   }
@@ -226,12 +307,15 @@ class CallService {
   }
 
   /// Declines an incoming call (`POST /api/calls/:callId/decline`).
-  static Future<bool> declineCall(String callId) async {
+  static Future<bool> declineCall(
+    String callId, {
+    String reason = 'declined',
+  }) async {
     try {
       final response = await http.post(
         Uri.parse('${AppConfig.baseUrl}/api/calls/$callId/decline'),
         headers: await _headers(),
-        body: jsonEncode({'reason': 'declined'}),
+        body: jsonEncode({'reason': reason}),
       );
       return response.statusCode == 200;
     } catch (e) {
@@ -241,12 +325,18 @@ class CallService {
   }
 
   /// Leaves or ends a call (`POST /api/calls/:callId/leave`).
-  static Future<bool> leaveCall(String callId) async {
+  static Future<bool> leaveCall(
+    String callId, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
     try {
-      final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/api/calls/$callId/leave'),
-        headers: await _headers(),
-      );
+      final headers = await _headers().timeout(timeout);
+      final response = await http
+          .post(
+            Uri.parse('${AppConfig.baseUrl}/api/calls/$callId/leave'),
+            headers: headers,
+          )
+          .timeout(timeout);
       return response.statusCode == 200;
     } catch (e) {
       debugPrint('[CallService] leaveCall error: $e');
@@ -413,14 +503,21 @@ class CallService {
   }
 
   /// Stops an active stream (`POST /api/calls/:callId/streams/:streamId/stop`).
-  static Future<bool> stopStream(String callId, String streamId) async {
+  static Future<bool> stopStream(
+    String callId,
+    String streamId, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
     try {
-      final response = await http.post(
-        Uri.parse(
-          '${AppConfig.baseUrl}/api/calls/$callId/streams/$streamId/stop',
-        ),
-        headers: await _headers(),
-      );
+      final headers = await _headers().timeout(timeout);
+      final response = await http
+          .post(
+            Uri.parse(
+              '${AppConfig.baseUrl}/api/calls/$callId/streams/$streamId/stop',
+            ),
+            headers: headers,
+          )
+          .timeout(timeout);
       return response.statusCode == 200;
     } catch (e) {
       debugPrint('[CallService] stopStream error: $e');

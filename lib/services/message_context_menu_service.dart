@@ -180,9 +180,9 @@ class MessageContextMenuService {
             ? currentUserId
             : (isMe ? message.senderId : null);
 
-    VoidCallback? onViewPollResults;
-    VoidCallback? onRetractVote;
-    VoidCallback? onStopPoll;
+    VoidCallback? effectiveOnViewPollResults = onViewPollResults;
+    VoidCallback? effectiveOnRetractVote = onRetractVote;
+    VoidCallback? effectiveOnStopPoll = onStopPoll;
 
     if (isPoll && pollData != null && pollId != null) {
       final bool isClosed = pollData['is_closed'] == true;
@@ -193,8 +193,9 @@ class MessageContextMenuService {
               (createdBy == effectiveUserId ||
                   message.senderId == effectiveUserId));
 
-      if (PollMessageWidget.canViewResults(pollData, effectiveUserId)) {
-        onViewPollResults = () {
+      if (effectiveOnViewPollResults == null &&
+          PollMessageWidget.canViewResults(pollData, effectiveUserId)) {
+        effectiveOnViewPollResults = () {
           if (!context.mounted) return;
           PollMessageWidget.showResultsSheet(
             context,
@@ -207,8 +208,9 @@ class MessageContextMenuService {
         };
       }
 
-      if (PollMessageWidget.canRetractVote(pollData, effectiveUserId)) {
-        onRetractVote = () async {
+      if (effectiveOnRetractVote == null &&
+          PollMessageWidget.canRetractVote(pollData, effectiveUserId)) {
+        effectiveOnRetractVote = () async {
           final updated = await PollMessageWidget.retractVote(
             chatId: message.chatId,
             messageId: message.id,
@@ -221,8 +223,10 @@ class MessageContextMenuService {
         };
       }
 
-      if (!isClosed && (isPollCreator || canManagePoll)) {
-        onStopPoll = () {
+      if (effectiveOnStopPoll == null &&
+          !isClosed &&
+          (isPollCreator || canManagePoll)) {
+        effectiveOnStopPoll = () {
           if (!context.mounted) return;
           _showStopPollConfirmation(
             context: context,
@@ -278,9 +282,9 @@ class MessageContextMenuService {
         onForward: onForward,
         onEdit: (isPoll || isDice) ? null : onEdit,
         onSelect: onSelect,
-        onViewPollResults: onViewPollResults,
-        onRetractVote: onRetractVote,
-        onStopPoll: onStopPoll,
+        onViewPollResults: effectiveOnViewPollResults,
+        onRetractVote: effectiveOnRetractVote,
+        onStopPoll: effectiveOnStopPoll,
         onTranslate: onTranslate,
         isTranslated: isTranslated,
         onReport: onReport,

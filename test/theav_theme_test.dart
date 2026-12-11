@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/models/app_icon_variant.dart';
 import 'package:theaver/models/theav_theme.dart';
@@ -558,6 +562,306 @@ void main() {
             .toARGB32(),
       );
     });
+  });
+
+  group('TheavThemeService R32 Pre-Notify, Hydration & Token Isolation Tests', () {
+    Account makeAccount(String userId, String token) => Account(
+          userId: userId,
+          token: token,
+          username: 'user_$userId',
+          displayName: 'User $userId',
+          lastLogin: DateTime.utc(2026, 12, 11, 12, 0),
+        );
+
+    http.Response jsonResp(Map<String, dynamic> body, [int statusCode = 200]) =>
+        http.Response.bytes(
+          utf8.encode(jsonEncode(body)),
+          statusCode,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+
+    Future<void> settleAsync() async {
+      for (int i = 0; i < 8; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    setUp(() async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      final accountManager = AccountManager();
+      await accountManager.init();
+      await accountManager.clearAll();
+      await TheavThemeService().switchUser(null, force: true, syncCloud: false);
+    });
+
+    tearDown(() async {
+      final accountManager = AccountManager();
+      await accountManager.clearAll();
+      await TheavThemeService().switchUser(null, force: true, syncCloud: false);
+    });
+
+    test(
+      'pre-notify switchUser aborts cleanly without migrating legacy keys, mutating themes, notifying listeners, or calling cloud sync',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'device_active_light_theme_id': 'warm_romance',
+          'user_user_B_active_light_theme_id': 'emerald_nature',
+        });
+        final accountManager = AccountManager();
+        await accountManager.init();
+        await accountManager.clearAll();
+        await accountManager.addAccount(makeAccount('user_A', 'token_A'));
+        await accountManager.addAccount(makeAccount('user_B', 'token_B'));
+        await accountManager.setCurrentAccount('user_B');
+
+        final service = TheavThemeService();
+        await service.switchUser('user_B', force: true, syncCloud: false);
+        expect(service.activeLightThemeId, equals('emerald_nature'));
+
+        // Move AccountManager to user_A without switching TheavThemeService yet.
+        await service.runWithoutAccountListener(
+          () => accountManager.setCurrentAccount('user_A'),
+        );
+        expect(accountManager.currentAccount?.userId, equals('user_A'));
+        expect(service.activeLightThemeId, equals('emerald_nature'));
+
+        final requests = <({String method, String path, String? auth})>[];
+        final mockClient = MockClient((req) async {
+          requests.add((
+            method: req.method,
+            path: req.url.path,
+            auth: req.headers['Authorization'],
+          ));
+          return jsonResp({'success': true, 'themes': []});
+        });
+
+        var notifications = 0;
+        void onThemeChange() => notifications++;
+        service.addListener(onThemeChange);
+        addTearDown(() => service.removeListener(onThemeChange));
+
+        await http.runWithClient(() async {
+          // Start switchUser('user_A') — suspends on await SharedPreferences.getInstance()
+          // with _accountUidAtSwitch == 'user_A'.
+          final staleSwitchA = service.switchUser(
+            'user_A',
+            force: true,
+            syncCloud: true,
+          );
+
+          // Immediately enter pre-notify switch to user_B without bumping _switchEpoch
+          // before switchUser('user_A') resumes.
+          final switchToB = service.runWithoutAccountListener(
+            () => accountManager.setCurrentAccount('user_B'),
+          );
+          expect(accountManager.currentAccount?.userId, equals('user_B'));
+          expect(service.currentUserId, equals('user_A'));
+
+          await Future.wait([staleSwitchA, switchToB]);
+          await settleAsync();
+
+          expect(notifications, equals(0));
+          expect(service.activeLightThemeId, equals('emerald_nature'));
+          expect(requests, isEmpty);
+
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.getString('user_user_A_active_light_theme_id'), isNull);
+          expect(prefs.getBool('device_themes_legacy_migrated'), isNull);
+        }, () => mockClient);
+      },
+    );
+
+    test(
+      'late AccountManager hydration syncs _accountUidAtSwitch so subsequent pre-notify logout blocks stale writes and cloud sync',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'user_user_A_active_light_theme_id': 'arctic_frost',
+        });
+        final accountManager = AccountManager();
+        await accountManager.init();
+        await accountManager.clearAll();
+
+        final service = TheavThemeService();
+        await service.init();
+
+        // Simulate startup where TheavThemeService switches to user_A BEFORE
+        // AccountManager has hydrated currentAccount (so _accountUidAtSwitch is null).
+        await service.switchUser('user_A', force: true, syncCloud: false);
+        expect(service.currentUserId, equals('user_A'));
+        expect(accountManager.currentAccount, isNull);
+        expect(service.activeLightThemeId, equals('arctic_frost'));
+
+        // Late AccountManager hydration for the same user_A must bind _accountUidAtSwitch.
+        await accountManager.addAccount(makeAccount('user_A', 'token_A'));
+        await settleAsync();
+        expect(accountManager.currentAccount?.userId, equals('user_A'));
+        expect(service.currentUserId, equals('user_A'));
+
+        final requests = <({String method, String path, String? auth})>[];
+        final mockClient = MockClient((req) async {
+          requests.add((
+            method: req.method,
+            path: req.url.path,
+            auth: req.headers['Authorization'],
+          ));
+          return jsonResp({'success': true, 'themes': []});
+        });
+
+        final emerald = TheavThemeService.builtInThemes
+            .firstWhere((t) => t.id == 'emerald_nature');
+        final staleCustom = emerald.copyWith(
+          id: 'stale_pre_notify_logout_theme',
+          name: 'Stale Logout Theme',
+          isBuiltIn: false,
+        );
+
+        await http.runWithClient(() async {
+          // Enter pre-notify logout window: AccountManager.currentAccount is null
+          // while TheavThemeService._currentUserId is still 'user_A'.
+          final logoutFuture = accountManager.clearCurrentAccount();
+          expect(accountManager.currentAccount, isNull);
+          expect(service.currentUserId, equals('user_A'));
+
+          final staleSetActive = service.setActiveTheme(emerald);
+          final staleSave = service.saveTheme(staleCustom, saveToCloud: true);
+          final staleDelete = service.deleteTheme('arctic_frost');
+          final staleSync = service.syncCloudThemes();
+
+          await Future.wait([
+            logoutFuture,
+            staleSetActive,
+            staleSave,
+            staleDelete,
+            staleSync,
+          ]);
+          await settleAsync();
+
+          expect(await staleSave, isFalse);
+          expect(requests, isEmpty);
+          expect(service.currentUserId, isNull);
+
+          final prefs = await SharedPreferences.getInstance();
+          expect(
+            prefs.getString('user_user_A_active_light_theme_id'),
+            equals('arctic_frost'),
+          );
+          expect(
+            prefs.getString('user_user_A_cached_custom_themes'),
+            isNull,
+          );
+        }, () => mockClient);
+      },
+    );
+
+    test(
+      'unscoped targetUid == null never falls back to AccountManager currentAccount token for cloud sync, save, wallpaper upload, or delete',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('theme_r32_test_');
+        addTearDown(() async {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        final localWpFile = File('${tempDir.path}/wp.png')
+          ..writeAsBytesSync([137, 80, 78, 71]);
+
+        final accountManager = AccountManager();
+        await accountManager.init();
+        await accountManager.clearAll();
+        await accountManager.addAccount(makeAccount('user_A', 'token_A'));
+
+        final service = TheavThemeService();
+        // Force unscoped (null) user while AccountManager().currentAccount is user_A.
+        await service.switchUser(null, force: true, syncCloud: false);
+        expect(service.currentUserId, isNull);
+        expect(accountManager.currentAccount?.userId, equals('user_A'));
+
+        final requests = <({String method, String path, String? auth})>[];
+        final mockClient = MockClient.streaming((req, _) async {
+          requests.add((
+            method: req.method,
+            path: req.url.path,
+            auth: req.headers['Authorization'],
+          ));
+          final resp = jsonResp({
+            'success': true,
+            'wallpaper_url': 'https://cdn.example/leaked.png',
+            'themes': [
+              {
+                'theme_id': 'cloud_a_theme',
+                'name': 'Account A Cloud Theme',
+                'is_dark': false,
+                'theme_data': TheavThemeService.builtInThemes.first.toJson(),
+              },
+            ],
+          });
+          return http.StreamedResponse(
+            Stream.value(resp.bodyBytes),
+            resp.statusCode,
+            headers: resp.headers,
+          );
+        });
+
+        final customWithLocalWp = TheavThemeService.builtInThemes.first.copyWith(
+          id: 'unscoped_custom_theme',
+          name: 'Unscoped Custom',
+          isBuiltIn: false,
+          wallpaper: TheavWallpaper(
+            type: 'image',
+            imagePath: localWpFile.path,
+          ),
+        );
+
+        await http.runWithClient(() async {
+          await service.syncCloudThemes();
+          await service.saveTheme(customWithLocalWp, saveToCloud: true);
+          await service.deleteTheme('cloud_a_theme');
+          final sharedUrl = await service.sharePublicTheme(customWithLocalWp);
+          await settleAsync();
+
+          expect(sharedUrl, isNull);
+          expect(requests, isEmpty);
+          expect(
+            service.customThemes.any((t) => t.id == 'cloud_a_theme'),
+            isFalse,
+          );
+
+          final prefs = await SharedPreferences.getInstance();
+          final deviceCached = prefs.getString('device_cached_custom_themes');
+          expect(deviceCached, isNot(contains('cloud_a_theme')));
+
+          // Also verify bound Account A saveTheme passes explicit token: ownerToken
+          // to AuthService.uploadWallpaper and POST /api/user/themes.
+          await service.switchUser('user_A', force: true, syncCloud: false);
+          final savedBound = await service.saveTheme(
+            customWithLocalWp.copyWith(id: 'bound_a_theme'),
+            saveToCloud: true,
+          );
+          await settleAsync();
+
+          expect(savedBound, isTrue);
+          expect(
+            requests.any(
+              (r) =>
+                  r.method == 'POST' &&
+                  r.path.endsWith('/api/user/wallpaper') &&
+                  r.auth == 'Bearer token_A',
+            ),
+            isTrue,
+          );
+          expect(
+            requests.any(
+              (r) =>
+                  r.method == 'POST' &&
+                  r.path.endsWith('/api/user/themes') &&
+                  r.auth == 'Bearer token_A',
+            ),
+            isTrue,
+          );
+        }, () => mockClient);
+      },
+    );
   });
 }
 

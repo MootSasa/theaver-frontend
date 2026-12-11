@@ -305,6 +305,9 @@ class DmParityService {
         'viewed_at': body['viewed_at']?.toString(),
         'expires_at': body['expires_at']?.toString(),
         'ttl_seconds': _parseDmInt(body['ttl_seconds']),
+        if (body['view_url'] != null) 'view_url': body['view_url']?.toString(),
+        if (body['view_token_ttl'] != null)
+          'view_token_ttl': _parseDmInt(body['view_token_ttl']),
         if (body['message'] != null) 'message': body['message'],
       };
     } catch (e) {

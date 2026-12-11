@@ -205,7 +205,8 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
   Future<void> _addExceptions(String exceptionType) async {
     final l10n = context.l10n;
     final provider = context.read<PrivacySettingsProvider>();
-    final existingIds = provider.exceptions
+    final existingIds = provider
+        .exceptionsFor(widget.ruleType)
         .where((e) => e.exceptionType == exceptionType)
         .map((e) => e.targetUserId)
         .toSet();
@@ -292,10 +293,11 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
       body: Consumer<PrivacySettingsProvider>(
         builder: (context, provider, _) {
           final current = _currentValue(provider.privacy);
-          final alwaysList = provider.exceptions
+          final ruleExceptions = provider.exceptionsFor(widget.ruleType);
+          final alwaysList = ruleExceptions
               .where((e) => e.exceptionType == 'always')
               .toList();
-          final neverList = provider.exceptions
+          final neverList = ruleExceptions
               .where((e) => e.exceptionType == 'never')
               .toList();
 
@@ -405,7 +407,7 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
                         exceptionType: 'always',
                         tone: PrivacyTone.mint,
                         loading: provider.isLoadingExceptions &&
-                            provider.exceptions.isEmpty,
+                            ruleExceptions.isEmpty,
                       )
                     : const SizedBox.shrink(),
               ),
@@ -421,7 +423,7 @@ class _PrivacyDetailScreenState extends State<PrivacyDetailScreen> {
                         exceptionType: 'never',
                         tone: PrivacyTone.rose,
                         loading: provider.isLoadingExceptions &&
-                            provider.exceptions.isEmpty,
+                            ruleExceptions.isEmpty,
                       )
                     : const SizedBox.shrink(),
               ),

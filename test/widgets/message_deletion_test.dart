@@ -144,6 +144,7 @@ void main() {
                         messageOffset: const Offset(50, 100),
                         messageSize: const Size(200, 50),
                         isMe: true,
+                        messageContent: 'Test message',
                         onReply: () => replyCalled = true,
                         onCopy: () => copyCalled = true,
                         onPin: () {},

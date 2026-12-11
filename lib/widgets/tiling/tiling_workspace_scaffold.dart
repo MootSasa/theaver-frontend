@@ -483,14 +483,17 @@ class _TilingWorkspaceScaffoldState extends State<TilingWorkspaceScaffold>
                 isBot: isBot,
               )
             : descriptor.avatarUrl;
+        final effectiveLastSeenStatus = snap?.chat?.lastSeenStatus;
         return PrivateChatScreen(
           chatId: descriptor.chatId,
           otherUserName: effectiveOtherName,
           otherUserAvatar: effectiveOtherAvatar,
           otherUserOnline: descriptor.isOnline,
           otherUserLastSeen: descriptor.lastSeen,
+          otherUserLastSeenStatus: effectiveLastSeenStatus,
           otherUserId: descriptor.otherUserId,
           initialMessageId: descriptor.initialMessageId,
+          initialChatType: descriptor.chatType == 'saved' ? 'saved' : 'private',
         );
     }
   }

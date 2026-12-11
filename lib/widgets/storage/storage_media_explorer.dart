@@ -63,8 +63,37 @@ class StorageMediaActions {
   static bool canShowInChat(CachedFileEntry entry) =>
       entry.chatId != null && entry.chatId!.trim().isNotEmpty;
 
-  static bool canForward(CachedFileEntry entry) {
+  static bool isEntryProtected(
+    CachedFileEntry entry, {
+    Map<String, DbChat>? dbChatsById,
+  }) {
+    final chatId = entry.chatId?.trim() ?? '';
+    if (chatId.isEmpty) return false;
+    if (dbChatsById?[chatId]?.hasProtectedContent == true) {
+      return true;
+    }
+    final instant = ChatInstantCache.instance.getSync(chatId)?.chat;
+    if (instant?.hasProtectedContent == true) {
+      return true;
+    }
+    return false;
+  }
+
+  static void _showProtectedContentToast(BuildContext context) {
+    if (!context.mounted) return;
+    GlassToastService().show(
+      context,
+      'Сохранение и пересылка запрещены в этом чате',
+      icon: Icons.lock_outline_rounded,
+    );
+  }
+
+  static bool canForward(
+    CachedFileEntry entry, {
+    Map<String, DbChat>? dbChatsById,
+  }) {
     if (!canShowInChat(entry)) return false;
+    if (isEntryProtected(entry, dbChatsById: dbChatsById)) return false;
     final mid = entry.messageId?.trim() ?? '';
     return mid.isNotEmpty && !mid.startsWith('local_');
   }
@@ -235,9 +264,14 @@ class StorageMediaActions {
   /// configured downloads directory.
   static Future<void> saveEntryToDevice(
     BuildContext context,
-    CachedFileEntry entry,
-  ) async {
+    CachedFileEntry entry, {
+    Map<String, DbChat>? dbChatsById,
+  }) async {
     if (kIsWeb) return;
+    if (isEntryProtected(entry, dbChatsById: dbChatsById)) {
+      _showProtectedContentToast(context);
+      return;
+    }
     final l10n = context.l10n;
     final file = File(entry.path);
     if (!await file.exists()) {
@@ -324,9 +358,14 @@ class StorageMediaActions {
   /// Reveals a cached file inside the desktop OS file manager.
   static Future<void> revealEntryInFolder(
     BuildContext context,
-    CachedFileEntry entry,
-  ) async {
+    CachedFileEntry entry, {
+    Map<String, DbChat>? dbChatsById,
+  }) async {
     if (!isDesktopPlatform) return;
+    if (isEntryProtected(entry, dbChatsById: dbChatsById)) {
+      _showProtectedContentToast(context);
+      return;
+    }
     final file = File(entry.path);
     if (!await file.exists()) {
       if (!context.mounted) return;
@@ -359,9 +398,14 @@ class StorageMediaActions {
   /// Opens the native share sheet for a cached file.
   static Future<void> shareEntry(
     BuildContext context,
-    CachedFileEntry entry,
-  ) async {
+    CachedFileEntry entry, {
+    Map<String, DbChat>? dbChatsById,
+  }) async {
     if (kIsWeb) return;
+    if (isEntryProtected(entry, dbChatsById: dbChatsById)) {
+      _showProtectedContentToast(context);
+      return;
+    }
     final file = File(entry.path);
     if (!await file.exists()) {
       if (!context.mounted) return;
@@ -384,9 +428,14 @@ class StorageMediaActions {
   /// Opens the in-app forward chat picker for a cached message file.
   static Future<void> forwardEntry(
     BuildContext context,
-    CachedFileEntry entry,
-  ) async {
-    if (!canForward(entry)) return;
+    CachedFileEntry entry, {
+    Map<String, DbChat>? dbChatsById,
+  }) async {
+    if (isEntryProtected(entry, dbChatsById: dbChatsById)) {
+      _showProtectedContentToast(context);
+      return;
+    }
+    if (!canForward(entry, dbChatsById: dbChatsById)) return;
     await ForwardChatPickerSheet.show(
       context,
       fromChatId: entry.chatId!,
@@ -407,6 +456,7 @@ class StorageMediaActions {
     String? fallbackChatTitle,
   }) async {
     final l10n = context.l10n;
+    final isProtected = isEntryProtected(entry, dbChatsById: dbChatsById);
     final isMedia = entry.category == 'photos' || entry.category == 'videos';
     final isAudio = entry.category == 'audio';
     final voiceSvc = VoicePlaybackService();
@@ -439,34 +489,35 @@ class StorageMediaActions {
           label: l10n.trOr('storage_menu_show_in_chat', 'Показать в чате'),
           icon: const iconoir.ChatLines(width: 18, height: 18),
         ),
-      TheavContextMenuItem(
-        value: StorageMediaMenuAction.open,
-        label: openLabel,
-        icon: isAudio
-            ? (isPlayingAudio
-                ? const iconoir.Pause(width: 18, height: 18)
-                : const iconoir.Play(width: 18, height: 18))
-            : const iconoir.Eye(width: 18, height: 18),
-      ),
-      if (!kIsWeb)
+      if (!isProtected || isMedia || isAudio)
+        TheavContextMenuItem(
+          value: StorageMediaMenuAction.open,
+          label: openLabel,
+          icon: isAudio
+              ? (isPlayingAudio
+                  ? const iconoir.Pause(width: 18, height: 18)
+                  : const iconoir.Play(width: 18, height: 18))
+              : const iconoir.Eye(width: 18, height: 18),
+        ),
+      if (!kIsWeb && !isProtected)
         TheavContextMenuItem(
           value: StorageMediaMenuAction.save,
           label: saveLabel,
           icon: const iconoir.Download(width: 18, height: 18),
         ),
-      if (isDesktopPlatform)
+      if (isDesktopPlatform && !isProtected)
         TheavContextMenuItem(
           value: StorageMediaMenuAction.showInFolder,
           label: l10n.trOr('storage_menu_show_in_folder', 'Показать в папке'),
           icon: const iconoir.Folder(width: 18, height: 18),
         ),
-      if (canForward(entry))
+      if (!isProtected && canForward(entry, dbChatsById: dbChatsById))
         TheavContextMenuItem(
           value: StorageMediaMenuAction.forward,
           label: l10n.trOr('forward', 'Переслать'),
           icon: const iconoir.ForwardMessage(width: 18, height: 18),
         ),
-      if (!kIsWeb)
+      if (!kIsWeb && !isProtected)
         TheavContextMenuItem(
           value: StorageMediaMenuAction.share,
           label: l10n.trOr('share', 'Поделиться'),
@@ -512,13 +563,13 @@ class StorageMediaActions {
       case StorageMediaMenuAction.open:
         onOpen();
       case StorageMediaMenuAction.save:
-        await saveEntryToDevice(context, entry);
+        await saveEntryToDevice(context, entry, dbChatsById: dbChatsById);
       case StorageMediaMenuAction.showInFolder:
-        await revealEntryInFolder(context, entry);
+        await revealEntryInFolder(context, entry, dbChatsById: dbChatsById);
       case StorageMediaMenuAction.forward:
-        await forwardEntry(context, entry);
+        await forwardEntry(context, entry, dbChatsById: dbChatsById);
       case StorageMediaMenuAction.share:
-        await shareEntry(context, entry);
+        await shareEntry(context, entry, dbChatsById: dbChatsById);
       case StorageMediaMenuAction.toggleSelect:
         onToggleSelect();
       case StorageMediaMenuAction.delete:
@@ -559,10 +610,15 @@ class StorageMediaActions {
             timestamp: entry.modifiedAt,
             messageId: entry.messageId,
             chatId: entry.chatId,
+            hasProtectedContent: isEntryProtected(
+              entry,
+              dbChatsById: dbChatsById,
+            ),
           ),
         )
         .toList(growable: false);
 
+    final allProtected = items.every((item) => item.hasProtectedContent);
     final l10n = context.l10n;
     final config = TheavMediaViewerConfig(
       onJumpToMessage: (viewerCtx, item) async {
@@ -580,18 +636,23 @@ class StorageMediaActions {
           dbChatsById: dbChatsById,
         );
       },
-      onForwardItem: (viewerCtx, item) async {
-        final chatId = item.chatId?.trim() ?? '';
-        final msgId = item.messageId?.trim() ?? '';
-        if (chatId.isEmpty || msgId.isEmpty || msgId.startsWith('local_')) {
-          return;
-        }
-        await ForwardChatPickerSheet.show(
-          viewerCtx,
-          fromChatId: chatId,
-          messageIds: <String>[msgId],
-        );
-      },
+      onForwardItem: allProtected
+          ? null
+          : (viewerCtx, item) async {
+              if (item.hasProtectedContent) return;
+              final chatId = item.chatId?.trim() ?? '';
+              final msgId = item.messageId?.trim() ?? '';
+              if (chatId.isEmpty ||
+                  msgId.isEmpty ||
+                  msgId.startsWith('local_')) {
+                return;
+              }
+              await ForwardChatPickerSheet.show(
+                viewerCtx,
+                fromChatId: chatId,
+                messageIds: <String>[msgId],
+              );
+            },
       extraActionsBuilder: (item, _) {
         final chatId = item.chatId?.trim() ?? '';
         final hasMsgId =
@@ -643,10 +704,15 @@ class StorageMediaActions {
   /// Opens a cached document/file natively via [FileService.openFile].
   static Future<void> openCachedDocument(
     BuildContext context,
-    CachedFileEntry entry,
-  ) async {
+    CachedFileEntry entry, {
+    Map<String, DbChat>? dbChatsById,
+  }) async {
     HapticUtils.tap();
     if (kIsWeb) return;
+    if (isEntryProtected(entry, dbChatsById: dbChatsById)) {
+      _showProtectedContentToast(context);
+      return;
+    }
     try {
       final file = File(entry.path);
       if (!file.existsSync()) {
@@ -1186,7 +1252,11 @@ class CachedFilesListSection extends StatelessWidget {
                   fallbackChatTitle: fallbackChatTitle,
                 );
               } else {
-                StorageMediaActions.openCachedDocument(context, entry);
+                StorageMediaActions.openCachedDocument(
+                  context,
+                  entry,
+                  dbChatsById: dbChatsById,
+                );
               }
             },
             onShowContextMenu: (anchorPos) {
@@ -1207,7 +1277,11 @@ class CachedFilesListSection extends StatelessWidget {
                     fallbackChatTitle: fallbackChatTitle,
                   );
                 } else {
-                  StorageMediaActions.openCachedDocument(context, entry);
+                  StorageMediaActions.openCachedDocument(
+                    context,
+                    entry,
+                    dbChatsById: dbChatsById,
+                  );
                 }
               }
 

@@ -35,6 +35,7 @@ class DraftService {
 
   bool _initialized = false;
   String? _activeUserId;
+  int _accountEpoch = 0;
   Future<void>? _pendingPersist;
 
   /// ValueNotifier exposing published main-chat drafts for reactive UI updates (e.g. chat list badge).
@@ -132,6 +133,7 @@ class DraftService {
   /// Switches active account draft storage, canceling any pending debounced syncs
   /// from the previous account and reloading the incoming account's drafts.
   Future<void> switchAccount(String? newUserId) async {
+    _accountEpoch++;
     if (_pendingPersist != null) await _pendingPersist;
     for (final key in _debounceTimers.keys.toList()) {
       _bumpGeneration(key);
@@ -152,14 +154,16 @@ class DraftService {
   Future<void> clearAllLocalDrafts({String? userId}) async {
     if (_pendingPersist != null) await _pendingPersist;
     final targetUser = userId?.trim();
-    for (final key in _debounceTimers.keys.toList()) {
-      _bumpGeneration(key);
-      _debounceTimers[key]?.cancel();
-    }
-    _debounceTimers.clear();
-    if (targetUser == null ||
+    final isClearingActive = targetUser == null ||
         targetUser.isEmpty ||
-        targetUser == _activeUserId) {
+        targetUser == _activeUserId;
+    if (isClearingActive) {
+      _accountEpoch++;
+      for (final key in _debounceTimers.keys.toList()) {
+        _bumpGeneration(key);
+        _debounceTimers[key]?.cancel();
+      }
+      _debounceTimers.clear();
       _inFlightSyncCount.clear();
       _recentClears.clear();
       _drafts.clear();
@@ -370,8 +374,13 @@ class DraftService {
     }
 
     // Debounce chat list publication and server synchronization while actively typing
+    final scheduledUserId = _activeUserId;
+    final scheduledEpoch = _accountEpoch;
     _debounceTimers[chatId] = Timer(kPublishDebounceDuration, () {
       _debounceTimers.remove(chatId);
+      if (scheduledEpoch != _accountEpoch || _activeUserId != scheduledUserId) {
+        return;
+      }
       if ((_opGenerations[chatId] ?? 0) != gen) return;
       _publishedDrafts[chatId] = draft;
       draftsNotifier.value = Map.unmodifiable(_publishedDrafts);
@@ -402,6 +411,11 @@ class DraftService {
   /// Alias to cancel any pending publish and clear local state without a server HTTP round-trip.
   void cancelPendingPublish(String scopeKey) => clearLocalDraftOnSend(scopeKey);
 
+  /// Clears local draft state for a deleted/cleared chat without firing a server HTTP call.
+  Future<void> clearDraft(String chatId) async {
+    clearLocalDraftOnSend(chatId);
+  }
+
   /// Flushes any pending debounced draft to the chat list and server immediately
   /// (e.g. on screen exit, tile switch, or input blur).
   Future<void> flushDraft(String chatId) async {
@@ -428,6 +442,8 @@ class DraftService {
 
   /// Deletes draft locally and (for main chat keys) on server.
   Future<void> deleteDraft(String chatId) async {
+    final targetUserId = _activeUserId;
+    final epoch = _accountEpoch;
     final previousText = _drafts[chatId]?.text;
     final gen = _bumpGeneration(chatId);
     _recentClears[chatId] = (
@@ -447,6 +463,7 @@ class DraftService {
     }
 
     if (isLocalOnlyScopeKey(chatId)) return;
+    if (epoch != _accountEpoch || _activeUserId != targetUserId) return;
 
     try {
       await ChatService.deleteDraft(chatId: chatId);
@@ -493,10 +510,14 @@ class DraftService {
     ChatDraft draft,
     int expectedGeneration,
   ) async {
+    final targetUserId = _activeUserId;
+    final epoch = _accountEpoch;
     if (isLocalOnlyScopeKey(chatId)) return;
+    if (epoch != _accountEpoch || _activeUserId != targetUserId) return;
     if ((_opGenerations[chatId] ?? 0) != expectedGeneration) return;
     _inFlightSyncCount[chatId] = (_inFlightSyncCount[chatId] ?? 0) + 1;
     try {
+      if (epoch != _accountEpoch || _activeUserId != targetUserId) return;
       await ChatService.saveDraft(
         chatId: chatId,
         text: draft.text,
@@ -510,18 +531,22 @@ class DraftService {
     } catch (e) {
       debugPrint('DraftService: Error syncing draft to server: $e');
     } finally {
-      final remaining = (_inFlightSyncCount[chatId] ?? 1) - 1;
-      if (remaining <= 0) {
-        _inFlightSyncCount.remove(chatId);
-      } else {
-        _inFlightSyncCount[chatId] = remaining;
+      if (epoch == _accountEpoch && _activeUserId == targetUserId) {
+        final remaining = (_inFlightSyncCount[chatId] ?? 1) - 1;
+        if (remaining <= 0) {
+          _inFlightSyncCount.remove(chatId);
+        } else {
+          _inFlightSyncCount[chatId] = remaining;
+        }
       }
     }
+    if (epoch != _accountEpoch || _activeUserId != targetUserId) return;
     // If the draft was cleared/sent while PUT /draft was in flight and no new
     // local draft replaced it, clean up the stale server draft immediately.
     if ((_opGenerations[chatId] ?? 0) != expectedGeneration &&
         _drafts[chatId] == null &&
         !_debounceTimers.containsKey(chatId)) {
+      if (epoch != _accountEpoch || _activeUserId != targetUserId) return;
       try {
         await ChatService.deleteDraft(chatId: chatId);
       } catch (_) {}

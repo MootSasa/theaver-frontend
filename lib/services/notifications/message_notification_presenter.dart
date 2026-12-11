@@ -165,6 +165,7 @@ class MessageNotificationPresenter {
   Future<void> present(
     ChatMessageNotification m, {
     MessagePresentationOptions options = const MessagePresentationOptions(),
+    String? authToken,
   }) async {
     final hiddenText = _isEn ? 'New message' : 'Новое сообщение';
     final text = options.showPreview ? m.text : hiddenText;
@@ -172,15 +173,20 @@ class MessageNotificationPresenter {
       m.chatId,
       NotificationHistoryEntry(
         text: text,
-        senderName: m.isGroup ? (options.showPreview ? m.senderName : '') : m.chatName,
-        senderKey: m.senderId.isNotEmpty ? m.senderId : m.senderName,
+        senderName: options.showPreview
+            ? (m.isGroup ? m.senderName : m.chatName)
+            : '',
+        senderKey: options.showPreview
+            ? (m.senderId.isNotEmpty ? m.senderId : m.senderName)
+            : 'hidden',
         timestampMs: DateTime.now().millisecondsSinceEpoch,
         messageId: m.messageId,
       ),
+      userId: m.targetUserId,
     );
 
     try {
-      await _show(m, history, options);
+      await _show(m, history, options, authToken: authToken);
     } catch (e, st) {
       debugPrint('MessageNotificationPresenter: rich notification failed: $e\n$st');
       // Fallback: plain notification without images/styles so the user still gets it.
@@ -197,11 +203,23 @@ class MessageNotificationPresenter {
   Future<void> appendOwnReply({
     required Map<String, dynamic> tapPayload,
     required String text,
+    String? authToken,
+    String? userId,
   }) async {
     final m = ChatMessageNotification.fromPush(tapPayload);
     if (m == null) return;
+    final explicitUserId = userId?.trim();
+    final effectiveUserId =
+        (explicitUserId != null && explicitUserId.isNotEmpty)
+            ? explicitUserId
+            : m.targetUserId;
+    final resolvedMessage = (effectiveUserId != null &&
+            effectiveUserId.isNotEmpty &&
+            (m.targetUserId == null || m.targetUserId!.isEmpty))
+        ? m.copyWith(targetUserId: effectiveUserId)
+        : m;
     final history = await NotificationHistoryStore.append(
-      m.chatId,
+      resolvedMessage.chatId,
       NotificationHistoryEntry(
         text: text,
         senderName: _isEn ? 'You' : 'Вы',
@@ -209,9 +227,16 @@ class MessageNotificationPresenter {
         timestampMs: DateTime.now().millisecondsSinceEpoch,
         isOwn: true,
       ),
+      userId: resolvedMessage.targetUserId,
     );
     try {
-      await _show(m, history, const MessagePresentationOptions(), silentUpdate: true);
+      await _show(
+        resolvedMessage,
+        history,
+        const MessagePresentationOptions(),
+        silentUpdate: true,
+        authToken: authToken,
+      );
     } catch (e) {
       debugPrint('MessageNotificationPresenter: reply update failed: $e');
     }
@@ -222,17 +247,31 @@ class MessageNotificationPresenter {
     List<NotificationHistoryEntry> history,
     MessagePresentationOptions options, {
     bool silentUpdate = false,
+    String? authToken,
   }) async {
     final payload = jsonEncode(m.toTapPayload());
-    final last = history.isNotEmpty ? history.last.text : m.text;
-    final title = m.chatName.isNotEmpty ? m.chatName : 'Theaver';
-    final body = (m.isGroup && history.isNotEmpty && history.last.senderName.isNotEmpty && !history.last.isOwn)
+    final last = history.isNotEmpty
+        ? history.last.text
+        : (options.showPreview ? m.text : (_isEn ? 'New message' : 'Новое сообщение'));
+    final title =
+        options.showPreview && m.chatName.isNotEmpty ? m.chatName : 'Theaver';
+    final body = (options.showPreview &&
+            m.isGroup &&
+            history.isNotEmpty &&
+            history.last.senderName.isNotEmpty &&
+            !history.last.isOwn)
         ? '${history.last.senderName}: $last'
         : last;
 
     AndroidNotificationDetails? android;
     if (_isAndroid) {
-      android = await _androidDetails(m, history, options, silentUpdate: silentUpdate);
+      android = await _androidDetails(
+        m,
+        history,
+        options,
+        silentUpdate: silentUpdate,
+        authToken: authToken,
+      );
     }
     DarwinNotificationDetails? darwin;
     if (_isDarwin) {
@@ -274,7 +313,10 @@ class MessageNotificationPresenter {
     );
 
     if (_isAndroid) {
-      await _updateAndroidSummary();
+      await _updateAndroidSummary(
+        hideNames: !options.showPreview,
+        userId: m.targetUserId,
+      );
     }
   }
 
@@ -283,6 +325,7 @@ class MessageNotificationPresenter {
     List<NotificationHistoryEntry> history,
     MessagePresentationOptions options, {
     bool silentUpdate = false,
+    String? authToken,
   }) async {
     final customChannel =
         m.isSilent ? null : await NotificationChannels.customChannelFor(m.chatId);
@@ -297,16 +340,26 @@ class MessageNotificationPresenter {
               soundEnabled: options.soundEnabled,
             ));
 
-    final chatAvatarPath = await downloadOrGetCachedAvatar(m.avatarUrl);
-    final senderAvatarPath = m.isGroup
-        ? await downloadOrGetCachedAvatar(m.senderAvatarUrl)
-        : chatAvatarPath;
+    final chatAvatarPath = options.showPreview
+        ? await downloadOrGetCachedAvatar(m.avatarUrl, authToken: authToken)
+        : null;
+    final senderAvatarPath = options.showPreview
+        ? (m.isGroup
+            ? await downloadOrGetCachedAvatar(
+                m.senderAvatarUrl,
+                authToken: authToken,
+              )
+            : chatAvatarPath)
+        : null;
 
     final isEn = _isEn;
     final me = Person(name: isEn ? 'You' : 'Вы', key: 'me');
     final people = <String, Person>{};
     Person personFor(NotificationHistoryEntry e) {
       if (e.isOwn) return me;
+      if (!options.showPreview) {
+        return const Person(name: 'Theaver', key: 'hidden');
+      }
       final key = e.senderKey.isNotEmpty ? e.senderKey : e.senderName;
       return people.putIfAbsent(key, () {
         final isLatestSender = key == (m.senderId.isNotEmpty ? m.senderId : m.senderName);
@@ -325,8 +378,9 @@ class MessageNotificationPresenter {
 
     final style = MessagingStyleInformation(
       me,
-      conversationTitle: (m.isGroup || m.isChannel) ? m.chatName : null,
-      groupConversation: m.isGroup || m.isChannel,
+      conversationTitle:
+          options.showPreview && (m.isGroup || m.isChannel) ? m.chatName : null,
+      groupConversation: options.showPreview && (m.isGroup || m.isChannel),
       messages: messages,
     );
 
@@ -340,13 +394,15 @@ class MessageNotificationPresenter {
 
     return AndroidNotificationDetails(
       channelId,
-      customChannel != null ? m.chatName : NotificationChannels.label(channelId),
+      (customChannel != null && options.showPreview)
+          ? m.chatName
+          : NotificationChannels.label(channelId),
       channelDescription: NotificationChannels.description(channelId),
       importance: Importance.high,
       priority: Priority.high,
       icon: '@drawable/ic_notification',
       color: _accent,
-      largeIcon: (m.isGroup || m.isChannel) && chatAvatarPath != null
+      largeIcon: options.showPreview && (m.isGroup || m.isChannel) && chatAvatarPath != null
           ? FilePathAndroidBitmap(chatAvatarPath)
           : null,
       category: AndroidNotificationCategory.message,
@@ -398,7 +454,11 @@ class MessageNotificationPresenter {
       isChannel: m.isChannel,
       soundEnabled: options.soundEnabled,
     );
-    final body = m.isGroup && m.senderName.isNotEmpty ? '${m.senderName}: $text' : text;
+    final title =
+        options.showPreview && m.chatName.isNotEmpty ? m.chatName : 'Theaver';
+    final body = (options.showPreview && m.isGroup && m.senderName.isNotEmpty)
+        ? '${m.senderName}: $text'
+        : text;
     final notifId = _isDarwin ? idForMessage(m) : idFor(m.chatId);
     if (_isDarwin) {
       (_darwinIdsByChat[m.chatId] ??= <int>{}).add(notifId);
@@ -406,7 +466,7 @@ class MessageNotificationPresenter {
     final darwinThread = threadIdFor(m);
     await plugin.show(
       notifId,
-      m.chatName.isNotEmpty ? m.chatName : 'Theaver',
+      title,
       body,
       NotificationDetails(
         android: _isAndroid
@@ -441,8 +501,11 @@ class MessageNotificationPresenter {
     );
   }
 
-  Future<void> _updateAndroidSummary() async {
-    final chats = await NotificationHistoryStore.activeChats();
+  Future<void> _updateAndroidSummary({
+    bool hideNames = false,
+    String? userId,
+  }) async {
+    final chats = await NotificationHistoryStore.activeChats(userId: userId);
     if (chats.length < 2) {
       try {
         await plugin.cancel(_summaryId, tag: _summaryTag);
@@ -451,10 +514,14 @@ class MessageNotificationPresenter {
     }
     final lines = <String>[];
     for (final chatId in chats.reversed.take(6)) {
-      final h = await NotificationHistoryStore.read(chatId);
+      final h = await NotificationHistoryStore.read(chatId, userId: userId);
       if (h.isEmpty) continue;
       final e = h.last;
-      lines.add(e.senderName.isNotEmpty ? '${e.senderName}: ${e.text}' : e.text);
+      if (hideNames || e.senderName.isEmpty) {
+        lines.add(e.text);
+      } else {
+        lines.add('${e.senderName}: ${e.text}');
+      }
     }
     final summary = _isEn
         ? 'New messages in ${chats.length} chats'
@@ -482,14 +549,40 @@ class MessageNotificationPresenter {
     );
   }
 
+  /// Cancels individual Darwin notifications corresponding to deleted [messageIds].
+  Future<void> cancelMessagesOnDarwin(
+    String chatId,
+    Iterable<String> messageIds,
+  ) async {
+    if (!_isDarwin || chatId.isEmpty) return;
+    final tracked = _darwinIdsByChat[chatId];
+    for (final rawId in messageIds) {
+      final mid = rawId.trim();
+      if (mid.isEmpty) continue;
+      final nid = _stableId('chat_${chatId}_m_$mid');
+      tracked?.remove(nid);
+      try {
+        await plugin.cancel(nid);
+      } catch (e) {
+        debugPrint('MessageNotificationPresenter: darwin cancel msg $mid failed: $e');
+      }
+    }
+    if (tracked != null && tracked.isEmpty) {
+      _darwinIdsByChat.remove(chatId);
+    }
+  }
+
   /// Removes the chat notification (any source: local, FCM-rendered) and its history.
-  Future<void> cancelChat(String chatId) async {
+  Future<void> cancelChat(String chatId, {String? userId}) async {
     final darwinIds = <int>{
       idFor(chatId),
       ...?_darwinIdsByChat.remove(chatId),
     };
     if (_isDarwin) {
-      final stored = await NotificationHistoryStore.read(chatId);
+      final stored = await NotificationHistoryStore.read(
+        chatId,
+        userId: userId,
+      );
       for (final entry in stored) {
         final mid = entry.messageId?.trim() ?? '';
         if (mid.isNotEmpty) {
@@ -497,11 +590,11 @@ class MessageNotificationPresenter {
         }
       }
     }
-    await NotificationHistoryStore.clear(chatId);
+    await NotificationHistoryStore.clear(chatId, userId: userId);
     try {
       if (_isAndroid) {
         await plugin.cancel(0, tag: tagFor(chatId));
-        await _updateAndroidSummary();
+        await _updateAndroidSummary(userId: userId);
       } else {
         for (final nid in darwinIds) {
           await plugin.cancel(nid);
@@ -512,9 +605,9 @@ class MessageNotificationPresenter {
     }
   }
 
-  Future<void> cancelAll() async {
+  Future<void> cancelAll({String? userId}) async {
     _darwinIdsByChat.clear();
-    await NotificationHistoryStore.clearAll();
+    await NotificationHistoryStore.clearAll(userId: userId);
     try {
       await plugin.cancelAll();
     } catch (_) {}

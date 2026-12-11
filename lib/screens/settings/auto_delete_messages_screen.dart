@@ -17,9 +17,30 @@ class AutoDeleteMessagesScreen extends StatelessWidget {
     86400, // 24 hours
     604800, // 7 days
     2592000, // 30 days
+    31536000, // 1 year
   ];
 
+  static String _formatCustomDuration(AppLocalizations l10n, int seconds) {
+    final isEn = l10n.locale.languageCode.toLowerCase().startsWith('en');
+    if (seconds >= 86400) {
+      final days = (seconds / 86400).round();
+      return isEn ? '$days d' : '$days дн.';
+    }
+    if (seconds >= 3600) {
+      final hours = (seconds / 3600).round();
+      return isEn ? '$hours h' : '$hours ч.';
+    }
+    if (seconds >= 60) {
+      final mins = (seconds / 60).round();
+      return isEn ? '$mins min' : '$mins мин.';
+    }
+    return isEn ? '$seconds s' : '$seconds сек.';
+  }
+
   static String formatLabel(AppLocalizations l10n, int seconds) {
+    if (seconds <= 0) {
+      return l10n.translate('privacy_auto_delete_off');
+    }
     switch (seconds) {
       case 86400:
         return l10n.translate('privacy_auto_delete_24h');
@@ -27,12 +48,22 @@ class AutoDeleteMessagesScreen extends StatelessWidget {
         return l10n.translate('privacy_auto_delete_7d');
       case 2592000:
         return l10n.translate('privacy_auto_delete_30d');
+      case 31536000:
+        final translated = l10n.translate('privacy_auto_delete_1y');
+        if (translated.isNotEmpty && translated != 'privacy_auto_delete_1y') {
+          return translated;
+        }
+        final isEn = l10n.locale.languageCode.toLowerCase().startsWith('en');
+        return isEn ? 'After 1 year' : 'Через 1 год';
       default:
-        return l10n.translate('privacy_auto_delete_off');
+        return _formatCustomDuration(l10n, seconds);
     }
   }
 
   static String formatShortBadge(AppLocalizations l10n, int seconds) {
+    if (seconds <= 0) {
+      return l10n.translate('privacy_off');
+    }
     switch (seconds) {
       case 86400:
         return l10n.translate('privacy_auto_delete_short_24h');
@@ -40,18 +71,25 @@ class AutoDeleteMessagesScreen extends StatelessWidget {
         return l10n.translate('privacy_auto_delete_short_7d');
       case 2592000:
         return l10n.translate('privacy_auto_delete_short_30d');
+      case 31536000:
+        final translated = l10n.translate('privacy_auto_delete_short_1y');
+        if (translated.isNotEmpty &&
+            translated != 'privacy_auto_delete_short_1y') {
+          return translated;
+        }
+        final isEn = l10n.locale.languageCode.toLowerCase().startsWith('en');
+        return isEn ? '1 y' : '1 г.';
       default:
-        return l10n.translate('privacy_off');
+        return _formatCustomDuration(l10n, seconds);
     }
   }
 
   double _progressFor(int seconds) {
-    return switch (seconds) {
-      86400 => 0.34,
-      604800 => 0.67,
-      2592000 => 1.0,
-      _ => 0.0,
-    };
+    if (seconds <= 0) return 0.0;
+    if (seconds <= 86400) return 0.25;
+    if (seconds <= 604800) return 0.5;
+    if (seconds <= 2592000) return 0.75;
+    return 1.0;
   }
 
   Future<void> _select(BuildContext context, int seconds) async {

@@ -55,6 +55,8 @@ class MainActivity : FlutterFragmentActivity() {
     private val lockedWebViews: MutableSet<WebView> =
         Collections.newSetFromMap(WeakHashMap())
     private var cachedFlutterSurfaceViewRef: WeakReference<SurfaceView>? = null
+    private var screenSecurityChannel: MethodChannel? = null
+    private var screenCaptureCallback: Any? = null
     private var targetRefreshRateHz: Float = 0f
     private var targetDisplayModeId: Int = 0
     @Volatile
@@ -87,6 +89,24 @@ class MainActivity : FlutterFragmentActivity() {
         setIntent(intent)
         applyLockScreenFlagsIfNeeded(intent)
         NativeNotificationsChannel.handleIntent(intent, applicationContext)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && screenCaptureCallback == null) {
+            try {
+                val callback = Activity.ScreenCaptureCallback {
+                    runOnUiThread {
+                        try {
+                            screenSecurityChannel?.invokeMethod("onScreenshotTaken", null)
+                        } catch (_: Throwable) {}
+                    }
+                }
+                registerScreenCaptureCallback(mainExecutor, callback)
+                screenCaptureCallback = callback
+            } catch (_: SecurityException) {
+            } catch (_: Throwable) {}
+        }
     }
 
     override fun onResume() {
@@ -127,6 +147,15 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onStop() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val callback = screenCaptureCallback as? Activity.ScreenCaptureCallback
+            if (callback != null) {
+                try {
+                    unregisterScreenCaptureCallback(callback)
+                } catch (_: Throwable) {}
+                screenCaptureCallback = null
+            }
+        }
         super.onStop()
         if (!CallForegroundService.isRunning && !CallNotificationRenderer.hasActiveRingingCall()) {
             enableCallLockScreenWakeup(false)
@@ -137,6 +166,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        screenSecurityChannel = null
         NativeNotificationsChannel.detach()
         super.cleanUpFlutterEngine(flutterEngine)
     }
@@ -163,10 +193,12 @@ class MainActivity : FlutterFragmentActivity() {
         AppIconChannel.register(flutterEngine, applicationContext)
         DeviceSystemChannel.register(flutterEngine, applicationContext)
         MediaMuxerChannel.register(flutterEngine)
-        MethodChannel(
+        val securityChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "app.theaver.messenger/screen_security"
-        ).setMethodCallHandler { call, result ->
+        )
+        screenSecurityChannel = securityChannel
+        securityChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "setSecureFlag" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false

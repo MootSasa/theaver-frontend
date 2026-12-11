@@ -264,7 +264,34 @@ class ContactsService {
   static bool _loadedOnce = false;
   static bool _diskLoaded = false;
   static String? _activeUserId;
+  static int _accountEpoch = 0;
   static Future<void>? _pendingPersist;
+
+  static bool _isStaleAccount(
+    int epoch,
+    String? expectedUserId, {
+    bool checkCurrentAccount = true,
+  }) {
+    if (epoch != _accountEpoch) return true;
+    if (expectedUserId != null && expectedUserId.isNotEmpty) {
+      if (checkCurrentAccount) {
+        final currentUid = _resolveUserId();
+        if (currentUid != null &&
+            currentUid.isNotEmpty &&
+            currentUid != expectedUserId) {
+          return true;
+        }
+        if (_activeUserId != null &&
+            _activeUserId!.isNotEmpty &&
+            _activeUserId != expectedUserId) {
+          return true;
+        }
+      } else if (_activeUserId != expectedUserId) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   static String? _resolveUserId([String? explicitUserId]) {
     if (explicitUserId != null) {
@@ -323,7 +350,10 @@ class ContactsService {
         uid.startsWith('chat:')) {
       return false;
     }
-    final selfUid = _resolveUserId()?.trim();
+    final activeUid = _activeUserId?.trim();
+    final selfUid = (activeUid != null && activeUid.isNotEmpty)
+        ? activeUid
+        : _resolveUserId()?.trim();
     if (selfUid != null && selfUid.isNotEmpty && uid == selfUid) {
       return false;
     }
@@ -471,7 +501,10 @@ class ContactsService {
   }
 
   static void _persistToDisk() {
-    final uid = _resolveUserId();
+    final activeUid = _activeUserId?.trim();
+    final uid = (activeUid != null && activeUid.isNotEmpty)
+        ? activeUid
+        : _resolveUserId();
     final key = _storageKeyForUser(uid);
     if (key == null) return;
     final payload = jsonEncode(_cache.values.map((c) => c.toJson()).toList());
@@ -495,16 +528,31 @@ class ContactsService {
 
   /// Loads cached contacts & overrides for [userId] from `SharedPreferences`.
   static Future<void> init({String? userId}) async {
-    final resolved = _resolveUserId(userId);
+    final explicitUid = userId?.trim();
+    final hasExplicitUserId = explicitUid != null && explicitUid.isNotEmpty;
+    final resolved = hasExplicitUserId ? explicitUid : _resolveUserId();
     if (_diskLoaded && resolved == _activeUserId) return;
+    if (resolved != _activeUserId) {
+      _accountEpoch++;
+    }
+    final epoch = _accountEpoch;
     _activeUserId = resolved;
     _cache.clear();
     _loadedOnce = false;
+    _diskLoaded = false;
 
     final key = _storageKeyForUser(resolved);
+    final loaded = <String, ContactItem>{};
     if (key != null) {
       try {
         final prefs = await SharedPreferences.getInstance();
+        if (_isStaleAccount(
+          epoch,
+          resolved,
+          checkCurrentAccount: !hasExplicitUserId,
+        )) {
+          return;
+        }
         final raw = prefs.getString(key);
         if (raw != null && raw.isNotEmpty) {
           final decoded = jsonDecode(raw);
@@ -515,7 +563,7 @@ class ContactsService {
                   Map<String, dynamic>.from(entry),
                 );
                 if (item.contactUserId.isNotEmpty) {
-                  _cache[item.contactUserId] = item;
+                  loaded[item.contactUserId] = item;
                 }
               }
             }
@@ -525,13 +573,25 @@ class ContactsService {
         debugPrint('ContactsService.init error: $e');
       }
     }
+    if (_isStaleAccount(
+      epoch,
+      resolved,
+      checkCurrentAccount: !hasExplicitUserId,
+    )) {
+      return;
+    }
+    _cache
+      ..clear()
+      ..addAll(loaded);
     _diskLoaded = true;
     _publishCacheUpdate();
   }
 
   /// Switches the active account contact cache and reloads overrides for [userId].
   static Future<void> switchAccount(String? userId) async {
+    _accountEpoch++;
     if (_pendingPersist != null) await _pendingPersist;
+    _accountEpoch++;
     _cache.clear();
     _loadedOnce = false;
     _diskLoaded = false;
@@ -569,17 +629,30 @@ class ContactsService {
     bool clearDisk = false,
     String? userId,
   }) async {
-    final targetUser = _resolveUserId(userId);
-    if (userId == null ||
-        userId.trim().isEmpty ||
-        targetUser == _activeUserId) {
+    final explicitUid = userId?.trim();
+    final activeUid = _activeUserId?.trim();
+    final targetUser = (explicitUid != null && explicitUid.isNotEmpty)
+        ? explicitUid
+        : (activeUid != null && activeUid.isNotEmpty)
+            ? activeUid
+            : _resolveUserId();
+    if (explicitUid == null ||
+        explicitUid.isEmpty ||
+        targetUser == activeUid) {
+      _accountEpoch++;
       _cache.clear();
       _loadedOnce = false;
       _diskLoaded = false;
+      _activeUserId = null;
       contactsNotifier.value = const <ContactItem>[];
       revisionNotifier.value++;
     }
     if (clearDisk) {
+      while (_pendingPersist != null) {
+        final pending = _pendingPersist;
+        await pending?.catchError((_) {});
+        if (identical(_pendingPersist, pending)) break;
+      }
       final key = _storageKeyForUser(targetUser);
       if (key != null) {
         try {
@@ -646,8 +719,20 @@ class ContactsService {
     return null;
   }
 
-  static Future<void> _propagateOverride(ContactItem item) async {
+  static Future<void> _propagateOverride(
+    ContactItem item, {
+    int? expectedEpoch,
+    String? expectedUserId,
+  }) async {
     if (item.contactUserId.isEmpty) return;
+    if (expectedEpoch != null && _isStaleAccount(expectedEpoch, expectedUserId)) {
+      return;
+    }
+    if (expectedUserId != null &&
+        expectedUserId.isNotEmpty &&
+        AppDatabase.activeUserId != expectedUserId) {
+      return;
+    }
     try {
       await AppDatabase().applyContactOverrideInDb(
         item.contactUserId,
@@ -663,8 +748,18 @@ class ContactsService {
     String userId, {
     ContactItem? previous,
     Map<String, dynamic>? eventData,
+    int? expectedEpoch,
+    String? expectedUserId,
   }) async {
     if (userId.isEmpty) return;
+    if (expectedEpoch != null && _isStaleAccount(expectedEpoch, expectedUserId)) {
+      return;
+    }
+    if (expectedUserId != null &&
+        expectedUserId.isNotEmpty &&
+        AppDatabase.activeUserId != expectedUserId) {
+      return;
+    }
     try {
       await AppDatabase().applyContactOverrideInDb(
         userId,
@@ -877,27 +972,35 @@ class ContactsService {
       await init(userId: activeUid);
     }
 
+    final epoch = _accountEpoch;
+    final targetUserId = _activeUserId ?? activeUid;
+
     if (_loadedOnce && !forceRefresh) {
       return getSavedContacts();
     }
 
     try {
       final token = await AuthService.getToken();
+      if (_isStaleAccount(epoch, targetUserId)) return getSavedContacts();
       if (token == null || token.isEmpty) return getSavedContacts();
       final query = includeOverrides ? '?include_overrides=true' : '';
       final response = await http.get(
         Uri.parse('${AppConfig.baseUrl}/api/contacts$query'),
         headers: {'Authorization': 'Bearer $token'},
       );
+      if (_isStaleAccount(epoch, targetUserId)) return getSavedContacts();
       if (response.statusCode == 200) {
         final data = _tryDecodeJson(response.body);
         if (data is Map && data['contacts'] is List) {
+          if (_isStaleAccount(epoch, targetUserId)) return getSavedContacts();
           final prevCache = Map<String, ContactItem>.from(_cache);
           final parsed = (data['contacts'] as List)
               .whereType<Map>()
               .map((m) => ContactItem.fromJson(Map<String, dynamic>.from(m)))
               .where((c) => c.contactUserId.isNotEmpty)
               .toList();
+
+          if (_isStaleAccount(epoch, targetUserId)) return getSavedContacts();
 
           if (parsed.isNotEmpty) {
             PresenceStore.instance.ingestBatch(
@@ -936,13 +1039,26 @@ class ContactsService {
                 : (prev.effectiveName != item.effectiveName ||
                     prev.effectiveAvatarUrl != item.effectiveAvatarUrl);
             if (changed) {
-              unawaited(_propagateOverride(item));
+              unawaited(
+                _propagateOverride(
+                  item,
+                  expectedEpoch: epoch,
+                  expectedUserId: targetUserId,
+                ),
+              );
             }
           }
           for (final entry in prevCache.entries) {
             if (!nextIds.contains(entry.key) &&
                 (entry.value.hasCustomName || entry.value.hasCustomAvatar)) {
-              unawaited(_propagateDeleted(entry.key, previous: entry.value));
+              unawaited(
+                _propagateDeleted(
+                  entry.key,
+                  previous: entry.value,
+                  expectedEpoch: epoch,
+                  expectedUserId: targetUserId,
+                ),
+              );
             }
           }
 
@@ -965,8 +1081,13 @@ class ContactsService {
     String? note,
     bool isContact = true,
   }) async {
+    final epoch = _accountEpoch;
+    final targetUserId = _resolveUserId();
     try {
       final token = await AuthService.getToken();
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       if (token == null || token.isEmpty) {
         return {'success': false, 'message': 'Not authenticated'};
       }
@@ -988,6 +1109,9 @@ class ContactsService {
         },
         body: jsonEncode(body),
       );
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       final data = _tryDecodeJson(response.body);
       if ((response.statusCode == 200 || response.statusCode == 201) &&
           data is Map &&
@@ -1003,7 +1127,13 @@ class ContactsService {
           fallbackUserId: cid,
         );
         _upsertCacheItem(item);
-        unawaited(_propagateOverride(item));
+        unawaited(
+          _propagateOverride(
+            item,
+            expectedEpoch: epoch,
+            expectedUserId: targetUserId,
+          ),
+        );
         return {'success': true, 'contact': item};
       }
       return {
@@ -1035,8 +1165,13 @@ class ContactsService {
     if (uid.isEmpty) {
       return {'success': false, 'message': 'Invalid user ID'};
     }
+    final epoch = _accountEpoch;
+    final targetUserId = _resolveUserId();
     try {
       final token = await AuthService.getToken();
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       if (token == null || token.isEmpty) {
         return {'success': false, 'message': 'Not authenticated'};
       }
@@ -1056,6 +1191,9 @@ class ContactsService {
         },
         body: jsonEncode(body),
       );
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 &&
           data is Map &&
@@ -1067,15 +1205,30 @@ class ContactsService {
             fallbackUserId: uid,
           );
           _upsertCacheItem(merged);
-          unawaited(_propagateOverride(merged));
+          unawaited(
+            _propagateOverride(
+              merged,
+              expectedEpoch: epoch,
+              expectedUserId: targetUserId,
+            ),
+          );
           if (merged.username.isEmpty && merged.displayName.isEmpty) {
             await getContacts(forceRefresh: true);
           }
         } else {
           await getContacts(forceRefresh: true);
+          if (_isStaleAccount(epoch, targetUserId)) {
+            return {'success': false, 'message': 'Account switched'};
+          }
           final refreshed = _cache[uid];
           if (refreshed != null) {
-            unawaited(_propagateOverride(refreshed));
+            unawaited(
+              _propagateOverride(
+                refreshed,
+                expectedEpoch: epoch,
+                expectedUserId: targetUserId,
+              ),
+            );
           }
         }
         return {'success': true, 'contact': _cache[uid]};
@@ -1098,8 +1251,13 @@ class ContactsService {
     if (uid.isEmpty) {
       return {'success': false, 'message': 'Invalid user ID'};
     }
+    final epoch = _accountEpoch;
+    final targetUserId = _resolveUserId();
     try {
       final token = await AuthService.getToken();
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       if (token == null || token.isEmpty) {
         return {'success': false, 'message': 'Not authenticated'};
       }
@@ -1108,6 +1266,9 @@ class ContactsService {
         Uri.parse('${AppConfig.baseUrl}/api/contacts/$uid'),
         headers: {'Authorization': 'Bearer $token'},
       );
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 &&
           data is Map &&
@@ -1119,7 +1280,13 @@ class ContactsService {
             fallbackUserId: uid,
           );
           _upsertCacheItem(remaining);
-          unawaited(_propagateOverride(remaining));
+          unawaited(
+            _propagateOverride(
+              remaining,
+              expectedEpoch: epoch,
+              expectedUserId: targetUserId,
+            ),
+          );
           return {'success': true, 'contact': remaining};
         }
         _cache.remove(uid);
@@ -1130,6 +1297,8 @@ class ContactsService {
             uid,
             previous: previous,
             eventData: Map<String, dynamic>.from(data),
+            expectedEpoch: epoch,
+            expectedUserId: targetUserId,
           ),
         );
         return {'success': true};
@@ -1158,6 +1327,8 @@ class ContactsService {
     if (uid.isEmpty) {
       return {'success': false, 'message': 'Invalid user ID'};
     }
+    final epoch = _accountEpoch;
+    final targetUserId = _resolveUserId();
     final res = await _sendAvatarMultipart(
       '/api/contacts/$uid/avatar',
       file,
@@ -1167,6 +1338,9 @@ class ContactsService {
       fallbackError: 'Failed to set contact photo',
     );
     if (res['success'] != true) return res;
+    if (_isStaleAccount(epoch, targetUserId)) {
+      return {'success': false, 'message': 'Account switched'};
+    }
 
     final data = res['data'] as Map<String, dynamic>;
     final prev = _cache[uid];
@@ -1202,7 +1376,13 @@ class ContactsService {
 
     if (updated != null) {
       _upsertCacheItem(updated);
-      unawaited(_propagateOverride(updated));
+      unawaited(
+        _propagateOverride(
+          updated,
+          expectedEpoch: epoch,
+          expectedUserId: targetUserId,
+        ),
+      );
     }
     return {
       'success': true,
@@ -1219,8 +1399,13 @@ class ContactsService {
     if (uid.isEmpty) {
       return {'success': false, 'message': 'Invalid user ID'};
     }
+    final epoch = _accountEpoch;
+    final targetUserId = _resolveUserId();
     try {
       final token = await AuthService.getToken();
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       if (token == null || token.isEmpty) {
         return {'success': false, 'message': 'Not authenticated'};
       }
@@ -1229,6 +1414,9 @@ class ContactsService {
         Uri.parse('${AppConfig.baseUrl}/api/contacts/$uid/avatar'),
         headers: {'Authorization': 'Bearer $token'},
       );
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 &&
           data is Map &&
@@ -1240,7 +1428,13 @@ class ContactsService {
             fallbackUserId: uid,
           );
           _upsertCacheItem(updated);
-          unawaited(_propagateOverride(updated));
+          unawaited(
+            _propagateOverride(
+              updated,
+              expectedEpoch: epoch,
+              expectedUserId: targetUserId,
+            ),
+          );
           return {
             'success': true,
             'contact': updated,
@@ -1260,6 +1454,8 @@ class ContactsService {
                 uid,
                 previous: prev,
                 eventData: Map<String, dynamic>.from(data),
+                expectedEpoch: epoch,
+                expectedUserId: targetUserId,
               ),
             );
             return {
@@ -1278,7 +1474,13 @@ class ContactsService {
             clearOriginalAvatarUrl: restoredAvatar.isEmpty,
           );
           _upsertCacheItem(updated);
-          unawaited(_propagateOverride(updated));
+          unawaited(
+            _propagateOverride(
+              updated,
+              expectedEpoch: epoch,
+              expectedUserId: targetUserId,
+            ),
+          );
           return {
             'success': true,
             'contact': updated,
@@ -1290,6 +1492,8 @@ class ContactsService {
           _propagateDeleted(
             uid,
             eventData: Map<String, dynamic>.from(data),
+            expectedEpoch: epoch,
+            expectedUserId: targetUserId,
           ),
         );
         return {
@@ -1349,8 +1553,13 @@ class ContactsService {
   static Future<Map<String, dynamic>> applySuggestedAvatar(
     String photoUrl,
   ) async {
+    final epoch = _accountEpoch;
+    final targetUserId = _resolveUserId();
     try {
       final token = await AuthService.getToken();
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       if (token == null || token.isEmpty) {
         return {'success': false, 'message': 'Not authenticated'};
       }
@@ -1362,6 +1571,9 @@ class ContactsService {
         },
         body: jsonEncode({'photo_url': photoUrl}),
       );
+      if (_isStaleAccount(epoch, targetUserId)) {
+        return {'success': false, 'message': 'Account switched'};
+      }
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 &&
           data is Map &&
@@ -1370,7 +1582,9 @@ class ContactsService {
             _optNonEmptyString(data['avatar_url'] ?? data['photo_url']) ??
                 photoUrl;
         final accountManager = AccountManager();
-        if (accountManager.currentAccount != null) {
+        if (accountManager.currentAccount != null &&
+            (targetUserId == null ||
+                accountManager.currentAccount!.userId == targetUserId)) {
           await accountManager.updateAccountProfile(
             accountManager.currentAccount!.userId,
             avatarUrl: newAvatarUrl,
@@ -1401,6 +1615,8 @@ class ContactsService {
     WebSocketEventType type,
     Map<String, dynamic> data,
   ) async {
+    final epoch = _accountEpoch;
+    final targetUserId = _resolveUserId();
     if (type == WebSocketEventType.contactUpdated) {
       final rawMap = data['contact'] is Map
           ? Map<String, dynamic>.from(data['contact'] as Map)
@@ -1418,7 +1634,11 @@ class ContactsService {
         fallbackUserId: cid,
       );
       _upsertCacheItem(merged);
-      await _propagateOverride(merged);
+      await _propagateOverride(
+        merged,
+        expectedEpoch: epoch,
+        expectedUserId: targetUserId,
+      );
       return;
     }
 
@@ -1440,14 +1660,24 @@ class ContactsService {
           fallbackUserId: uid,
         );
         _upsertCacheItem(remaining);
-        await _propagateOverride(remaining);
+        await _propagateOverride(
+          remaining,
+          expectedEpoch: epoch,
+          expectedUserId: targetUserId,
+        );
         return;
       }
 
       _cache.remove(uid);
       _publishCacheUpdate();
       _persistToDisk();
-      await _propagateDeleted(uid, previous: previous, eventData: data);
+      await _propagateDeleted(
+        uid,
+        previous: previous,
+        eventData: data,
+        expectedEpoch: epoch,
+        expectedUserId: targetUserId,
+      );
     }
   }
 }

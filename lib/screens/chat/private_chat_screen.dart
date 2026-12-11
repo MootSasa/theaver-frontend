@@ -103,6 +103,9 @@ import '../../services/deep_link_service.dart';
 import '../../services/dm_parity_service.dart';
 import '../../services/account_manager.dart';
 import '../../services/notification_settings_provider.dart';
+import '../../services/privacy_settings_provider.dart';
+import '../../services/screen_protection_service.dart';
+import '../../services/search_service.dart';
 import '../../services/settings_service.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/presence_store.dart';
@@ -120,6 +123,20 @@ import '../../widgets/chat/mention_and_bot_popup.dart';
 import '../../widgets/chat/reply_keyboard_panel.dart';
 import '../../widgets/bot/inline_results_popup.dart';
 import '../../widgets/bot/mini_app_webview_sheet.dart';
+
+class _PendingCrossChatReply {
+  final Message message;
+  final String fromChatId;
+  final String fromChatName;
+  final String? ownerUserId;
+
+  const _PendingCrossChatReply({
+    required this.message,
+    required this.fromChatId,
+    required this.fromChatName,
+    required this.ownerUserId,
+  });
+}
 
 class PrivateChatScreen extends StatefulWidget {
   final String chatId;
@@ -168,6 +185,45 @@ class PrivateChatScreen extends StatefulWidget {
     return raw;
   }
 
+  /// Cross-chat reply handoff used when opening a target private/saved chat inside
+  /// the desktop tiling workspace (`TilingLayoutController`).
+  static final Map<String, _PendingCrossChatReply> _pendingCrossChatReplies = {};
+  static final ValueNotifier<int> _pendingCrossChatReplyRevision =
+      ValueNotifier<int>(0);
+
+  /// Clears any pending cross-chat reply handoffs across account switches or logout
+  /// so a queued reply from an outgoing account can never leak into another account.
+  static void clearPendingCrossChatReplies() =>
+      _pendingCrossChatReplies.clear();
+
+  static String? _resolveActiveCrossChatOwnerUserId() {
+    final activeDbUid = AppDatabase.activeUserId;
+    if (activeDbUid.isNotEmpty) return activeDbUid;
+    final accUid = AccountManager().currentAccount?.userId;
+    return (accUid != null && accUid.isNotEmpty) ? accUid : null;
+  }
+
+  static _PendingCrossChatReply? _takePendingCrossChatReply(
+    String chatId, {
+    String? expectedOwnerUserId,
+  }) {
+    final pending = _pendingCrossChatReplies.remove(chatId);
+    if (pending == null) return null;
+    final activeUid = _resolveActiveCrossChatOwnerUserId();
+    final effectiveUid =
+        (expectedOwnerUserId != null && expectedOwnerUserId.isNotEmpty)
+            ? expectedOwnerUserId
+            : activeUid;
+    final entryOwner = (pending.ownerUserId != null &&
+            pending.ownerUserId!.isNotEmpty)
+        ? pending.ownerUserId
+        : null;
+    if (entryOwner != activeUid || entryOwner != effectiveUid) {
+      return null;
+    }
+    return pending;
+  }
+
   @override
   State<PrivateChatScreen> createState() => _PrivateChatScreenState();
 }
@@ -181,6 +237,38 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   bool _isLoading = true;
   bool _isSending = false;
   bool _isSyncing = false;
+  int _chatSessionEpoch = 0;
+  late final String? _ownerAccountId;
+  late final int _ownerCacheEpoch;
+
+  bool get _isSameAccountSession {
+    if (_ownerCacheEpoch != ChatInstantCache.instance.accountEpoch) {
+      return false;
+    }
+    final activeDbUid = AppDatabase.activeUserId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        activeDbUid.isNotEmpty &&
+        activeDbUid != _ownerAccountId) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        currentAccUid != _ownerAccountId) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _isStaleChatSession(String targetChatId, int epoch) =>
+      !mounted ||
+      !_isSameAccountSession ||
+      widget.chatId != targetChatId ||
+      _chatSessionEpoch != epoch;
+
   Timer? _syncDebounceTimer;
   Timer? _entrySettleTimer;
   late final String _stableHeroTag;
@@ -245,6 +333,230 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   List<Message> _pinnedMessages = [];
   int _currentPinnedIndex = 0;
   bool _hasProtectedContent = false;
+  bool _isBlockedByMe = false;
+  bool _isPeerDeleted = false;
+  bool _canSendMessages = true;
+  bool _isUnblocking = false;
+  StreamSubscription<void>? _screenshotSub;
+  PrivacySettingsProvider? _boundPrivacyProvider;
+
+  String _screenProtectionKeyFor(String chatId) =>
+      'private_chat_${chatId}_${identityHashCode(this)}';
+
+  String get _screenProtectionKey => _screenProtectionKeyFor(widget.chatId);
+
+  bool get _canCallPeer =>
+      !_isSavedChat &&
+      !_isSystemChat &&
+      !_isReadOnlySystemChat &&
+      !_isBot &&
+      !_isPeerDeleted &&
+      !_isBlockedByMe &&
+      _canSendMessages;
+
+  bool get _isComposerBlockedByPeerState =>
+      _isReadOnlySystemChat ||
+      _isPeerDeleted ||
+      _isBlockedByMe ||
+      !_canSendMessages;
+
+  bool _isEphemeralMessage(Message m) =>
+      m.isViewOnce || m.isBurned || m.ttlSeconds > 0;
+
+  void _syncScreenProtection() {
+    unawaited(
+      ScreenProtectionService.instance.sync(
+        _screenProtectionKey,
+        _hasProtectedContent,
+      ),
+    );
+  }
+
+  void _consumePendingCrossChatReply() {
+    if (!mounted || !_isSameAccountSession) return;
+    final pending = PrivateChatScreen._takePendingCrossChatReply(
+      widget.chatId,
+      expectedOwnerUserId: _ownerAccountId,
+    );
+    if (pending == null) return;
+    setState(() {
+      _replyToMessage = pending.message;
+      _replyToChatId = pending.fromChatId;
+      _replyToChatName = pending.fromChatName;
+      _isQuote = false;
+      _quoteText = null;
+      _quoteOffset = 0;
+      _quoteLength = 0;
+    });
+    _inputFocusNode.requestFocus();
+  }
+
+  void _onNotificationSettingsChanged() {
+    if (!mounted) return;
+    final muted = NotificationSettingsProvider.instance.isChatMuted(
+      widget.chatId,
+      chatType: _chatType,
+    );
+    if (muted != _isMuted) {
+      setState(() => _isMuted = muted);
+    }
+  }
+
+  void _onPrivacyProviderChanged() {
+    if (!mounted || !_isSameAccountSession) return;
+    final peerId = _otherUserId ?? widget.otherUserId;
+    if (peerId == null || peerId.isEmpty || _isSavedChat || _isSystemChat) {
+      return;
+    }
+    final provider = _boundPrivacyProvider;
+    if (provider == null || !provider.hasLoadedBlocked) return;
+    final blocked = provider.blockedUsers.any((u) => u.userId == peerId);
+    if (blocked != _isBlockedByMe) {
+      ProfileInstantCache.instance.setUserBlocked(peerId, blocked);
+      setState(() {
+        _isBlockedByMe = blocked;
+        if (!blocked) {
+          _canSendMessages = !_isPeerDeleted;
+        }
+      });
+      if (blocked) {
+        _stopMyTyping();
+        _stopRecordingActionBroadcast();
+      } else {
+        final targetChatId = widget.chatId;
+        final epoch = _chatSessionEpoch;
+        unawaited(
+          ChatService.getChat(targetChatId)
+              .then((res) {
+                if (_isStaleChatSession(targetChatId, epoch)) return;
+                _applyChatDetailsResult(res);
+              })
+              .catchError((_) {}),
+        );
+      }
+    }
+  }
+
+  void _onGlobalBlockEvent(WebSocketEvent event) {
+    if (!mounted || !_isSameAccountSession) return;
+    final isBlockEvent = event.type == WebSocketEventType.userBlocked ||
+        event.rawType.toLowerCase() == 'user_blocked';
+    final isUnblockEvent = event.type == WebSocketEventType.userUnblocked ||
+        event.rawType.toLowerCase() == 'user_unblocked';
+    if (!isBlockEvent && !isUnblockEvent) return;
+    final peerId = _otherUserId ?? widget.otherUserId;
+    if (peerId == null || peerId.isEmpty || _isSavedChat || _isSystemChat) {
+      return;
+    }
+    final targetId = (event.data['blocked_user_id'] ??
+            event.data['target_user_id'] ??
+            event.data['user_id'])
+        ?.toString();
+    final actorId = (event.data['blocker_id'] ??
+            event.data['actor_id'] ??
+            event.data['by_user_id'])
+        ?.toString();
+    // Honor Telegram plausible deniability: only reflect our own block/unblock state.
+    if (actorId != null &&
+        actorId.isNotEmpty &&
+        _currentUserId != null &&
+        actorId != _currentUserId) {
+      return;
+    }
+    if (targetId == peerId) {
+      final nextBlocked = isBlockEvent;
+      ProfileInstantCache.instance.setUserBlocked(peerId, nextBlocked);
+      if (_isBlockedByMe != nextBlocked) {
+        setState(() {
+          _isBlockedByMe = nextBlocked;
+          if (!nextBlocked) {
+            _canSendMessages = !_isPeerDeleted;
+          }
+        });
+        if (nextBlocked) {
+          _stopMyTyping();
+          _stopRecordingActionBroadcast();
+        } else {
+          final targetChatId = widget.chatId;
+          final epoch = _chatSessionEpoch;
+          unawaited(
+            ChatService.getChat(targetChatId)
+                .then((res) {
+                  if (_isStaleChatSession(targetChatId, epoch)) return;
+                  _applyChatDetailsResult(res);
+                })
+                .catchError((_) {}),
+          );
+        }
+      }
+    }
+  }
+
+  void _onPeerProfileUpdated(WebSocketEvent event) {
+    if (!mounted || !_isSameAccountSession || _isSavedChat || _isSystemChat) {
+      return;
+    }
+    final peerId = _otherUserId ?? widget.otherUserId;
+    final userId = event.data['user_id']?.toString();
+    if (peerId == null ||
+        peerId.isEmpty ||
+        userId == null ||
+        userId != peerId) {
+      return;
+    }
+    final hasDeletedKey = event.data.containsKey('is_deleted');
+    final nextDeleted = event.data['is_deleted'] == true;
+    final nextDisplayName = event.data['display_name']?.toString().trim();
+    final nextUsername = event.data['username']?.toString().trim();
+    final hasAvatarKey = event.data.containsKey('avatar_url');
+    final rawAvatar = event.data['avatar_url']?.toString();
+
+    setState(() {
+      if (hasDeletedKey) {
+        _isPeerDeleted = nextDeleted;
+        if (nextDeleted) {
+          _canSendMessages = false;
+          _isOtherUserOnline = false;
+          _otherUserLastSeen = null;
+          _otherUserLastSeenStatus =
+              event.data['last_seen_status']?.toString() ?? 'long_time_ago';
+        } else {
+          _canSendMessages = !_isBlockedByMe;
+        }
+      }
+      if (nextDisplayName != null && nextDisplayName.isNotEmpty) {
+        _chatName = nextDisplayName;
+      }
+      if (event.data.containsKey('username')) {
+        _otherUsername =
+            (nextUsername != null && nextUsername.isNotEmpty)
+                ? nextUsername
+                : null;
+      }
+      if (hasAvatarKey) {
+        _chatAvatar = (rawAvatar != null && rawAvatar.isNotEmpty)
+            ? (getValidAvatarUrl(rawAvatar) ?? rawAvatar)
+            : null;
+      }
+    });
+    if (_isComposerBlockedByPeerState) {
+      _stopMyTyping();
+      _stopRecordingActionBroadcast();
+    }
+    if (hasDeletedKey) {
+      final targetChatId = widget.chatId;
+      final epoch = _chatSessionEpoch;
+      unawaited(
+        ChatService.getChat(targetChatId)
+            .then((res) {
+              if (_isStaleChatSession(targetChatId, epoch)) return;
+              _applyChatDetailsResult(res);
+            })
+            .catchError((_) {}),
+      );
+    }
+  }
+
   int _scheduledCount = 0;
   StagedForwardPayload? _stagedForward;
   int _slowmodeRemainingSeconds = 0;
@@ -257,7 +569,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   Timer? _transitionTimer;
   late final AnimationController _emojiPanelController;
   late final Animation<double> _emojiPanelAnimation;
-  late final ChatStickerInputTarget _stickerInputTarget;
+  late ChatStickerInputTarget _stickerInputTarget;
   final List<MessageEntity> _pendingCustomEmojiEntities = [];
   final Map<String, Map<String, int>> _messageReactions = {}; // msgId → {emoji → count}
   final Map<String, Set<String>> _myReactions = {}; // msgId → Set<emoji>
@@ -538,6 +850,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   @override
   void initState() {
     super.initState();
+    final activeDbUid = AppDatabase.activeUserId;
+    _ownerAccountId = activeDbUid.isNotEmpty
+        ? activeDbUid
+        : AccountManager().currentAccount?.userId;
+    _ownerCacheEpoch = ChatInstantCache.instance.accountEpoch;
     _emojiPanelController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 220),
@@ -562,7 +879,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _replyToMessage = widget.initialReplyMessage;
       _replyToChatId = widget.initialReplyChatId;
       _replyToChatName = widget.initialReplyChatName;
+    } else {
+      final pendingCrossReply = PrivateChatScreen._takePendingCrossChatReply(
+        widget.chatId,
+        expectedOwnerUserId: _ownerAccountId,
+      );
+      if (pendingCrossReply != null) {
+        _replyToMessage = pendingCrossReply.message;
+        _replyToChatId = pendingCrossReply.fromChatId;
+        _replyToChatName = pendingCrossReply.fromChatName;
+      }
     }
+    PrivateChatScreen._pendingCrossChatReplyRevision
+        .addListener(_consumePendingCrossChatReply);
 
     _currentUserId = AccountManager().currentAccount?.userId;
     _unreadCountProvider = UnreadCountProvider.activeInstance;
@@ -571,7 +900,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         instant?.chatDetails?.chatType == 'system' ||
         instant?.chat?.chatType == 'system';
     final bool inferredSavedFromArgs = !inferredSystemFromArgs &&
-        (widget.chatId.startsWith('saved_') ||
+        (widget.initialChatType == 'saved' ||
+            widget.chatId.startsWith('saved_') ||
             instant?.chat?.chatType == 'saved' ||
             instant?.chatDetails?.chatType == 'saved' ||
             (widget.otherUserId == null &&
@@ -624,6 +954,39 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             ? null
             : instant.appearance;
     _hasProtectedContent = instant?.hasProtectedContent ?? false;
+    _isPeerDeleted = instant?.chatDetails?.otherUserIsDeleted ??
+        instant?.chat?.otherUserIsDeleted ??
+        instant?.otherUserIsDeleted ??
+        false;
+    final bool? cachedBlockedByMe = instant?.chatDetails?.isBlockedByMe ??
+        instant?.chat?.isBlockedByMe ??
+        instant?.isBlockedByMe;
+    _isBlockedByMe = cachedBlockedByMe ??
+        (!_isSavedChat &&
+            !_isSystemChat &&
+            _otherUserId != null &&
+            _otherUserId!.isNotEmpty &&
+            ProfileInstantCache.instance.isUserBlockedSync(_otherUserId!));
+    _canSendMessages = instant?.chatDetails?.canSendMessages ??
+        instant?.chat?.canSendMessages ??
+        instant?.canSendMessages ??
+        true;
+    _syncScreenProtection();
+    _screenshotSub = ScreenProtectionService.instance.onScreenshotTaken.listen((_) {
+      if (!mounted) return;
+      if (_isSavedChat || _isSystemChat || widget.chatId.isEmpty) return;
+      if (!_isAppResumed || !_isTileVisible) return;
+      if (ModalRoute.of(context)?.isCurrent == false) return;
+      unawaited(DmParityService.reportScreenshot(widget.chatId));
+    });
+    _wsService.subscribe(WebSocketEventType.userBlocked, _onGlobalBlockEvent);
+    _wsService.subscribe(WebSocketEventType.userUnblocked, _onGlobalBlockEvent);
+    _wsService.subscribe(
+      WebSocketEventType.userProfileUpdated,
+      _onPeerProfileUpdated,
+    );
+    NotificationSettingsProvider.instance
+        .addListener(_onNotificationSettingsChanged);
     _autoDeleteSeconds = instant?.messageAutoDeleteTime ?? 0;
     final instantPinned = instant?.effectivePinnedMessage;
     if (instantPinned != null) {
@@ -754,24 +1117,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     // Connect continuous media playback (voice + video notes) with coordinator
     MediaPlaybackCoordinator.instance.registerChat(
       widget.chatId,
-      ChatPlaybackCallbacks(
-        onScrollToMessage: (id) => _scrollToMessage(id),
-        onPlayNext: _playNextMediaNote,
-        onBuildPlaylist: (id) => _buildPlaylistFrom(id),
-        onMessageListenedLocally: (messageId, listenedAt) {
-          if (!mounted) return;
-          setState(() {
-            final idx = _messages.indexWhere((m) => m.id == messageId);
-            if (idx != -1) {
-              _messages[idx] = _messages[idx].copyWith(
-                isListened: true,
-                listenedAt: _messages[idx].listenedAt ?? listenedAt,
-              );
-              _updateFeedItems();
-            }
-          });
-        },
-      ),
+      _buildChatPlaybackCallbacks(widget.chatId, _chatSessionEpoch),
     );
     ProximityAudioService.instance.registerOpenChat(
       widget.chatId,
@@ -809,6 +1155,30 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         }
       }
     });
+  }
+
+  ChatPlaybackCallbacks _buildChatPlaybackCallbacks(
+    String targetChatId,
+    int epoch,
+  ) {
+    return ChatPlaybackCallbacks(
+      onScrollToMessage: (id) => _scrollToMessage(id),
+      onPlayNext: _playNextMediaNote,
+      onBuildPlaylist: (id) => _buildPlaylistFrom(id),
+      onMessageListenedLocally: (messageId, listenedAt) {
+        if (_isStaleChatSession(targetChatId, epoch)) return;
+        setState(() {
+          final idx = _messages.indexWhere((m) => m.id == messageId);
+          if (idx != -1) {
+            _messages[idx] = _messages[idx].copyWith(
+              isListened: true,
+              listenedAt: _messages[idx].listenedAt ?? listenedAt,
+            );
+            _updateFeedItems();
+          }
+        });
+      },
+    );
   }
 
   bool _isTileVisible = true;
@@ -970,6 +1340,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _flushVisibleUnreadOnExitOrPause() {
+    if (!_isSameAccountSession) {
+      _markReadTimer?.cancel();
+      return;
+    }
     if (mounted && _scrollController.hasClients) {
       final live = _captureViewportVisibleUnreadIds(queueIfReady: false);
       if (live.isNotEmpty) {
@@ -1053,44 +1427,50 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   Future<void> _autoUnmarkManualUnreadIfNeeded({
     bool forceFromServer = false,
   }) async {
-    if (!_isTileVisible || !_isAppResumed) return;
+    if (!_isSameAccountSession || !_isTileVisible || !_isAppResumed) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final providerMarked =
-        _unreadCountProvider?.isMarkedUnread(widget.chatId) ?? false;
+        _unreadCountProvider?.isMarkedUnread(targetChatId) ?? false;
     if (!forceFromServer && !providerMarked && _unreadCount != -1) return;
-    _unreadCountProvider?.clear(widget.chatId);
+    _unreadCountProvider?.clear(targetChatId);
     try {
-      await AppDatabase().updateUnreadCount(widget.chatId, 0);
+      await AppDatabase().updateUnreadCount(targetChatId, 0);
     } catch (_) {}
-    if (mounted && _unreadCount == -1) {
+    if (!_isSameAccountSession) return;
+    if (!_isStaleChatSession(targetChatId, epoch) && _unreadCount == -1) {
       setState(() => _unreadCount = 0);
     }
-    unawaited(ChatService.unmarkChatUnread(widget.chatId));
+    unawaited(ChatService.unmarkChatUnread(targetChatId));
   }
 
-  void _setChatActiveInNotifications(bool active) {
-    if (active == _isRegisteredAsActive) return;
+  void _setChatActiveInNotifications(bool active, {String? chatIdOverride}) {
+    final targetChatId = chatIdOverride ?? widget.chatId;
+    if (active == _isRegisteredAsActive && chatIdOverride == null) return;
     _isRegisteredAsActive = active;
     if (active) {
       if (_unreadCountProvider != null) {
-        _unreadCountProvider!.openChat(widget.chatId);
+        _unreadCountProvider!.openChat(targetChatId);
       } else {
-        NotificationService().addActiveChat(widget.chatId);
+        NotificationService().addActiveChat(targetChatId);
       }
     } else {
       if (_unreadCountProvider != null) {
-        _unreadCountProvider!.closeChat(widget.chatId);
+        _unreadCountProvider!.closeChat(targetChatId);
       } else {
-        NotificationService().removeActiveChat(widget.chatId);
+        NotificationService().removeActiveChat(targetChatId);
       }
     }
   }
 
   Future<void> _refreshUnreadReactionIds() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
       final res = await GroupsChannelsParityService.getUnreadReactions(
-        widget.chatId,
+        targetChatId,
       );
-      if (!mounted || !res.success) return;
+      if (_isStaleChatSession(targetChatId, epoch) || !res.success) return;
       final nextIds = res.messageIds
           .where((id) => !_pendingMarkReactionsRead.contains(id))
           .toSet();
@@ -1122,7 +1502,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _flushMarkReactionsRead({bool force = false}) async {
-    if ((!force && (!_isTileVisible || !_isAppResumed)) ||
+    if (!_isSameAccountSession ||
+        (!force && (!_isTileVisible || !_isAppResumed)) ||
         _pendingMarkReactionsRead.isEmpty) {
       return;
     }
@@ -1132,6 +1513,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
       return;
     }
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _isMarkingReactionsRead = true;
     _forceFlushReactionsReadAfterCurrent = false;
     final idsToMark = _pendingMarkReactionsRead.toList();
@@ -1139,49 +1522,63 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     bool succeeded = false;
     try {
       final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
-        widget.chatId,
+        targetChatId,
         messageIds: idsToMark,
       );
+      if (!_isSameAccountSession) return;
       if (remaining != null) {
         succeeded = true;
-        if (mounted) {
+        if (!_isStaleChatSession(targetChatId, epoch)) {
           setState(() {
             _unreadReactionMessageIds.removeAll(idsToMark);
             _unreadReactionsCount = remaining;
           });
         }
-      } else {
+      } else if (!_isStaleChatSession(targetChatId, epoch)) {
         // Re-queue failed reaction reads so they retry on next reconnect/resume/scroll
         _pendingMarkReactionsRead.addAll(idsToMark);
       }
     } catch (_) {
-      _pendingMarkReactionsRead.addAll(idsToMark);
+      if (_isSameAccountSession && !_isStaleChatSession(targetChatId, epoch)) {
+        _pendingMarkReactionsRead.addAll(idsToMark);
+      }
     } finally {
-      _isMarkingReactionsRead = false;
-      final drainForced = _forceFlushReactionsReadAfterCurrent;
-      _forceFlushReactionsReadAfterCurrent = false;
-      // Only auto-drain IDs queued during this flight when the request succeeded
-      // (avoid infinite retry storm while offline or unauthorized).
-      if (succeeded && _pendingMarkReactionsRead.isNotEmpty) {
-        if (mounted && ((_isTileVisible && _isAppResumed) || drainForced)) {
-          _markReactionsReadTimer?.cancel();
-          if (drainForced && !(_isTileVisible && _isAppResumed)) {
-            unawaited(_flushMarkReactionsRead(force: true));
-          } else {
-            _markReactionsReadTimer = Timer(
-              const Duration(milliseconds: 400),
-              _flushMarkReactionsRead,
+      if (_chatSessionEpoch == epoch) {
+        _isMarkingReactionsRead = false;
+        final drainForced = _forceFlushReactionsReadAfterCurrent;
+        _forceFlushReactionsReadAfterCurrent = false;
+        // Only auto-drain IDs queued during this flight when the request succeeded
+        // (avoid infinite retry storm while offline or unauthorized).
+        if (!_isSameAccountSession) {
+          _pendingMarkReactionsRead.clear();
+        } else if (succeeded && _pendingMarkReactionsRead.isNotEmpty) {
+          if (!_isStaleChatSession(targetChatId, epoch) &&
+              ((_isTileVisible && _isAppResumed) || drainForced)) {
+            _markReactionsReadTimer?.cancel();
+            if (drainForced && !(_isTileVisible && _isAppResumed)) {
+              unawaited(_flushMarkReactionsRead(force: true));
+            } else {
+              _markReactionsReadTimer = Timer(
+                const Duration(milliseconds: 400),
+                () {
+                  if (!_isStaleChatSession(targetChatId, epoch)) {
+                    unawaited(_flushMarkReactionsRead());
+                  }
+                },
+              );
+            }
+          } else if (!mounted &&
+              _isSameAccountSession &&
+              widget.chatId == targetChatId) {
+            final remIds = _pendingMarkReactionsRead.toList();
+            _pendingMarkReactionsRead.clear();
+            unawaited(
+              GroupsChannelsParityService.markUnreadReactionsRead(
+                targetChatId,
+                messageIds: remIds,
+              ),
             );
           }
-        } else if (!mounted) {
-          final remIds = _pendingMarkReactionsRead.toList();
-          _pendingMarkReactionsRead.clear();
-          unawaited(
-            GroupsChannelsParityService.markUnreadReactionsRead(
-              widget.chatId,
-              messageIds: remIds,
-            ),
-          );
         }
       }
     }
@@ -1220,12 +1617,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   Future<void> _jumpToNextUnreadReaction() async {
     if (_isJumpingToReaction) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _isJumpingToReaction = true;
     try {
       final res = await GroupsChannelsParityService.getUnreadReactions(
-        widget.chatId,
+        targetChatId,
       );
-      if (!mounted || !res.success) return;
+      if (_isStaleChatSession(targetChatId, epoch) || !res.success) return;
       if (res.messageIds.isEmpty) {
         setState(() {
           _unreadReactionsCount = res.count;
@@ -1235,15 +1634,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
       final targetId = res.messageIds.first;
       await _scrollToMessage(targetId);
-      if (!mounted) return;
+      if (_isStaleChatSession(targetChatId, epoch)) return;
       final loadedTarget = _messages.any((m) => m.id == targetId);
       if (!loadedTarget) return;
       final remaining =
           await GroupsChannelsParityService.markUnreadReactionsRead(
-        widget.chatId,
+        targetChatId,
         messageIds: [targetId],
       );
-      if (mounted && remaining != null) {
+      if (!_isStaleChatSession(targetChatId, epoch) && remaining != null) {
         setState(() {
           _unreadReactionMessageIds.remove(targetId);
           _pendingMarkReactionsRead.remove(targetId);
@@ -1251,17 +1650,21 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         });
       }
     } finally {
-      _isJumpingToReaction = false;
+      if (_chatSessionEpoch == epoch) {
+        _isJumpingToReaction = false;
+      }
     }
   }
 
   Future<void> _markAllReactionsRead() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _pendingMarkReactionsRead.clear();
     _markReactionsReadTimer?.cancel();
     final remaining = await GroupsChannelsParityService.markUnreadReactionsRead(
-      widget.chatId,
+      targetChatId,
     );
-    if (mounted && remaining != null) {
+    if (!_isStaleChatSession(targetChatId, epoch) && remaining != null) {
       setState(() {
         _unreadReactionMessageIds.clear();
         _unreadReactionsCount = remaining;
@@ -1335,11 +1738,331 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         );
       }
     }
+    PrivacySettingsProvider? privacyProvider;
+    try {
+      privacyProvider = context.read<PrivacySettingsProvider>();
+    } catch (_) {}
+    if (privacyProvider != _boundPrivacyProvider) {
+      _boundPrivacyProvider?.removeListener(_onPrivacyProviderChanged);
+      _boundPrivacyProvider = privacyProvider;
+      _boundPrivacyProvider?.addListener(_onPrivacyProviderChanged);
+      _onPrivacyProviderChanged();
+    }
   }
 
   @override
   void didUpdateWidget(covariant PrivateChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.chatId != oldWidget.chatId) {
+      // Invalidate any in-flight async work belonging to the previous chat session.
+      _chatSessionEpoch++;
+      // Safely transition all chat-scoped subscriptions, caches, and protection locks
+      final wasActiveInNotifications = _isRegisteredAsActive;
+      if (wasActiveInNotifications) {
+        _setChatActiveInNotifications(false, chatIdOverride: oldWidget.chatId);
+      }
+      unawaited(
+        ScreenProtectionService.instance
+            .release(_screenProtectionKeyFor(oldWidget.chatId)),
+      );
+      if (!_isEditing && _isSameAccountSession) {
+        DraftService().flushDraft(oldWidget.chatId);
+      }
+      _stopMyTyping(chatIdOverride: oldWidget.chatId);
+      _stopRecordingActionBroadcast(chatIdOverride: oldWidget.chatId);
+      if (_isVoiceRecording) {
+        unawaited(_voiceRecorderService.cancelRecording());
+      }
+      if (_isVideoRecording) {
+        unawaited(_videoRecorderService.cancelRecording());
+      }
+      _isVoiceRecording = false;
+      _isVideoRecording = false;
+      _isVoicePointerDown = false;
+      _isVideoPointerDown = false;
+      _typingTimer?.cancel();
+      _typingTimer = null;
+      _watchingEmojiTimer?.cancel();
+      _watchingEmojiTimer = null;
+      _slowmodeTimer?.cancel();
+      _slowmodeTimer = null;
+      _syncDebounceTimer?.cancel();
+      _syncDebounceTimer = null;
+      _entrySettleTimer?.cancel();
+      _entrySettleTimer = null;
+      _liveLocationTimer?.cancel();
+      _liveLocationTimer = null;
+      _activeLiveLocationMessageId = null;
+      _liveLocationExpiresAt = null;
+      _markReadTimer?.cancel();
+      _markReadTimer = null;
+      _pendingMarkRead.clear();
+      _isMarkingRead = false;
+      _forceFlushReadAfterCurrent = false;
+      _markReactionsReadTimer?.cancel();
+      _markReactionsReadTimer = null;
+      _pendingMarkReactionsRead.clear();
+      _isMarkingReactionsRead = false;
+      _forceFlushReactionsReadAfterCurrent = false;
+      _isJumpingToReaction = false;
+      _hasScrolledToUnread = false;
+      _isProgrammaticJump = false;
+      _highlightTimer?.cancel();
+      _highlightTimer = null;
+      _highlightMessageId = null;
+      _isInitialPositionReady = false;
+      _hasObservedForegroundViewport = false;
+      _observedVisibleUnreadIds.clear();
+      _messageKeys.clear();
+      _isLoadingMore = false;
+      _isLoadingNewer = false;
+      _isSyncing = false;
+      _isSending = false;
+      _isUploading = false;
+      _uploadProgressNotifier.value = 0.0;
+      _inlineQueryController.clear();
+      _chatSubscription?.cancel();
+      _chatSubscription = null;
+      StickerService.instance.unregisterInputTarget(_stickerInputTarget);
+      MediaPlaybackCoordinator.instance.unregisterChat(oldWidget.chatId);
+      ProximityAudioService.instance.unregisterOpenChat(oldWidget.chatId);
+      if (_registeredTileId != null) {
+        TilingLayoutController.instance.registerTileJumpToMessageHandler(
+          _registeredTileId!,
+          widget.chatId,
+          _handleTileJumpToMessage,
+        );
+      }
+
+      final instant = ChatInstantCache.instance.getSync(widget.chatId);
+      final nextDraft = DraftService().getDraft(widget.chatId);
+      _suppressDraftSave = true;
+      try {
+        _textController.clear();
+        _lastControllerDraftText = '';
+        _lastControllerDraftEntities = const [];
+        _lastSyncedRemoteDraftText = null;
+        _pendingDraftReplyId = null;
+        _stashedDraftBeforeEdit = null;
+        _pendingCustomEmojiEntities.clear();
+
+        bool restoredIsQuote = false;
+        String? restoredQuoteText;
+        int restoredQuoteOffset = 0;
+        int restoredQuoteLength = 0;
+        if (nextDraft != null && nextDraft.isNotEmpty) {
+          _textController.loadMessage(nextDraft.text, nextDraft.entities);
+          _lastControllerDraftText = _textController.cleanText;
+          _lastControllerDraftEntities =
+              List<MessageEntity>.from(_textController.entities);
+          _lastSyncedRemoteDraftText = nextDraft.text;
+          if (nextDraft.replyToMessageId != null &&
+              nextDraft.replyToMessageId!.isNotEmpty) {
+            _pendingDraftReplyId = nextDraft.replyToMessageId;
+          }
+          if (nextDraft.quoteText != null && nextDraft.quoteText!.isNotEmpty) {
+            restoredIsQuote = nextDraft.isQuote;
+            restoredQuoteText = nextDraft.quoteText;
+            restoredQuoteOffset = nextDraft.quoteOffset;
+            restoredQuoteLength = nextDraft.quoteLength;
+          }
+        }
+
+        final nextPinned = instant?.effectivePinnedMessage;
+        setState(() {
+          _messages.clear();
+          _messageReactions.clear();
+          _myReactions.clear();
+          _messageReactionUsers.clear();
+          _messageReactionCustomMeta.clear();
+          _detachedLatestBackup = [];
+          _isDetachedHistoryWindow = false;
+          _hasMoreNewerMessages = false;
+          _hasMoreMessages = instant == null ||
+              !instant.hasMessages ||
+              instant.messages!.length >= 35;
+          _pinnedMessage = nextPinned;
+          _pinnedMessages = nextPinned != null
+              ? (instant?.pinnedMessages != null &&
+                      instant!.pinnedMessages!.isNotEmpty
+                  ? List<Message>.from(instant.pinnedMessages!)
+                  : [nextPinned])
+              : [];
+          _currentPinnedIndex = 0;
+          _selectedMessageIds.clear();
+          _replyToMessage = null;
+          _replyToChatId = null;
+          _replyToChatName = null;
+          _isQuote = restoredIsQuote;
+          _quoteText = restoredQuoteText;
+          _quoteOffset = restoredQuoteOffset;
+          _quoteLength = restoredQuoteLength;
+          _isEditing = false;
+          _editingMessageId = null;
+          _editingHasMedia = false;
+          _attachedFiles.clear();
+          _attachedFileNames.clear();
+          _stagedForward = null;
+          _activeMentionQuery = null;
+          _isBotCommandsOpen = false;
+          _isReplyKeyboardOpen = false;
+          _isTyping = false;
+          _typingAction = 'typing';
+          _typingUserId = null;
+          _watchingEmoji = null;
+          _isUnblocking = false;
+          _scheduledCount = 0;
+          _slowmodeRemainingSeconds = 0;
+          _selectedSavedTag = null;
+          _selectedSavedPeerKey = null;
+          _selectedSavedPeerName = null;
+          _isSavedPeersMode = false;
+          _savedTags = [];
+          _savedPeers = [];
+          _unreadCount = 0;
+          _clearUnreadDividerState();
+          _unreadReactionsCount = 0;
+          _unreadReactionMessageIds.clear();
+          _translationsByMsgId.clear();
+          _translatingMsgIds.clear();
+          _jumpHistory.clear();
+          _chatName = instant?.chatDetails?.name ??
+              instant?.chat?.name ??
+              widget.otherUserName ??
+              '';
+          _chatAvatar = instant?.chatDetails?.avatarUrl ??
+              instant?.chat?.avatarUrl ??
+              widget.otherUserAvatar;
+          _otherUserId = widget.otherUserId ?? instant?.chat?.otherUserId;
+          _otherUsername = instant?.username ?? instant?.chat?.username;
+          final livePresence = PresenceStore.instance.get(_otherUserId);
+          _isOtherUserOnline =
+              livePresence?.isOnline ?? widget.otherUserOnline ?? false;
+          _otherUserLastSeen =
+              livePresence?.lastSeenUtc ?? widget.otherUserLastSeen;
+          _otherUserLastSeenStatus = livePresence?.lastSeenStatus ??
+              widget.otherUserLastSeenStatus ??
+              instant?.chat?.lastSeenStatus;
+          _chatType = widget.initialChatType ??
+              instant?.chatDetails?.chatType ??
+              instant?.chat?.chatType ??
+              'private';
+          _isMuted = NotificationSettingsProvider.instance.isChatMuted(
+                widget.chatId,
+                chatType: _chatType,
+              ) ||
+              ProfileInstantCache.instance.isChatMutedSync(widget.chatId);
+          final unameLower = (_otherUsername ?? '').toLowerCase();
+          final dnameLower = _chatName.toLowerCase();
+          _isBot = (instant?.isBot ?? false) ||
+              (instant?.chat?.isBot ?? false) ||
+              unameLower == 'botmother' ||
+              dnameLower == 'botmother' ||
+              unameLower == 'walt' ||
+              dnameLower == 'walt' ||
+              unameLower.endsWith('bot');
+          _isVerified = _isSystemChat ||
+              (instant?.isVerified ?? false) ||
+              (instant?.chat?.isVerified ?? false) ||
+              unameLower == 'botmother' ||
+              unameLower == 'walt';
+          _botInfo = null;
+          if (_otherUserId != null && _otherUserId!.isNotEmpty) {
+            final cachedBot = BotService.getCachedBotInfo(
+              _otherUserId!,
+              chatId: widget.chatId,
+            );
+            if (cachedBot != null) {
+              _botInfo = cachedBot;
+              _isBot = true;
+              if (cachedBot.isVerified) {
+                _isVerified = true;
+              }
+            }
+          }
+          _hasProtectedContent = instant?.hasProtectedContent ?? false;
+          _isPeerDeleted = instant?.chatDetails?.otherUserIsDeleted ??
+              instant?.chat?.otherUserIsDeleted ??
+              instant?.otherUserIsDeleted ??
+              false;
+          final bool? cachedBlockedByMe = instant?.chatDetails?.isBlockedByMe ??
+              instant?.chat?.isBlockedByMe ??
+              instant?.isBlockedByMe;
+          _isBlockedByMe = cachedBlockedByMe ??
+              (!_isSavedChat &&
+                  !_isSystemChat &&
+                  _otherUserId != null &&
+                  _otherUserId!.isNotEmpty &&
+                  ProfileInstantCache.instance
+                      .isUserBlockedSync(_otherUserId!));
+          _canSendMessages = instant?.chatDetails?.canSendMessages ??
+              instant?.chat?.canSendMessages ??
+              instant?.canSendMessages ??
+              true;
+          _chatAppearance =
+              (instant?.appearance == null || instant!.appearance!.isEmpty)
+                  ? null
+                  : instant.appearance;
+          _autoDeleteSeconds = instant?.messageAutoDeleteTime ?? 0;
+          _isLoading = instant == null || !instant.hasMessages;
+          if (instant != null && instant.hasMessages) {
+            _messages.addAll(instant.messages!);
+            for (final m in _messages) {
+              if (m.reactions.isNotEmpty) {
+                _messageReactions[m.id] = Map<String, int>.from(m.reactions);
+              }
+              if (m.myReactions.isNotEmpty) {
+                _myReactions[m.id] = Set<String>.from(m.myReactions);
+              }
+            }
+          }
+          _updateFeedItems();
+        });
+      } finally {
+        _suppressDraftSave = false;
+      }
+      _lastScrollOffset = 0;
+      _accumulatedScrollDown = 0;
+      _accumulatedScrollUp = 0;
+      if (_scrollController.hasClients) {
+        _isProgrammaticJump = true;
+        try {
+          _scrollController.jumpTo(0);
+        } finally {
+          _isProgrammaticJump = false;
+        }
+      }
+      _showScrollDownFabNotifier.value = false;
+      _stickyDateStateNotifier.value = StickyDateState.empty;
+      _resolvePendingDraftReply();
+      if (wasActiveInNotifications || _isTileVisible) {
+        _setChatActiveInNotifications(true, chatIdOverride: widget.chatId);
+      }
+      _syncScreenProtection();
+      _initWebSocket();
+      MediaPlaybackCoordinator.instance.registerChat(
+        widget.chatId,
+        _buildChatPlaybackCallbacks(widget.chatId, _chatSessionEpoch),
+      );
+      ProximityAudioService.instance.registerOpenChat(
+        widget.chatId,
+        onRaiseToListenFirstUnplayed: _onRaiseToListenFirstUnplayed,
+      );
+      _stickerInputTarget = ChatStickerInputTarget(
+        chatId: widget.chatId,
+        chatTitle: _chatName.isNotEmpty ? _chatName : widget.otherUserName,
+        avatarUrl: _chatAvatar ?? widget.otherUserAvatar,
+        onInsertEmoji: _insertEmojiText,
+        onBackspace: _handleBackspace,
+        onInsertCustomEmoji: _insertCustomEmojiItem,
+        onSendSticker: _sendStickerMessage,
+        onSendGif: _sendGifMessage,
+      );
+      StickerService.instance.registerInputTarget(_stickerInputTarget);
+      _consumePendingCrossChatReply();
+      unawaited(_loadData());
+      return;
+    }
     final nextId = widget.initialMessageId?.trim();
     final prevId = oldWidget.initialMessageId?.trim();
     if (nextId != null && nextId.isNotEmpty && nextId != prevId) {
@@ -1416,8 +2139,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         (event.logicalKey == LogicalKeyboardKey.keyV ||
             event.physicalKey == PhysicalKeyboardKey.keyV)) {
       _inputFocusNode.requestFocus();
+      final targetChatId = widget.chatId;
+      final epoch = _chatSessionEpoch;
       Clipboard.getData(Clipboard.kTextPlain).then((data) {
-        if (!mounted || data?.text == null || data!.text!.isEmpty) return;
+        if (_isStaleChatSession(targetChatId, epoch) ||
+            data?.text == null ||
+            data!.text!.isEmpty) {
+          return;
+        }
         final text = _textController.text;
         final sel = _textController.selection;
         final start = sel.isValid ? sel.start : text.length;
@@ -1544,8 +2273,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   void _triggerSilentSync() {
     _syncDebounceTimer?.cancel();
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _syncDebounceTimer = Timer(const Duration(milliseconds: 400), () {
-      if (mounted) {
+      if (!_isStaleChatSession(targetChatId, epoch)) {
         _syncLatestMessages();
       }
     });
@@ -1555,11 +2286,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   /// or interrupting the user's scroll position.
   Future<void> _syncLatestMessages() async {
     if (_isSyncing || !mounted) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _isSyncing = true;
 
     try {
-      final result = await ChatService.getMessages(chatId: widget.chatId, limit: 50);
-      if (result['success'] == true && mounted) {
+      final result =
+          await ChatService.getMessages(chatId: targetChatId, limit: 50);
+      if (_isStaleChatSession(targetChatId, epoch)) return;
+      if (result['success'] == true) {
         final serverMessages = result['messages'] as List<Message>;
         final db = AppDatabase();
 
@@ -1651,16 +2386,22 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         if (_canActivelyRead) {
           if (_pendingMarkRead.isNotEmpty) {
             await _flushMarkRead();
+            if (_isStaleChatSession(targetChatId, epoch)) return;
           }
           if (_pendingMarkReactionsRead.isNotEmpty) {
             await _flushMarkReactionsRead();
+            if (_isStaleChatSession(targetChatId, epoch)) return;
           }
         }
 
         // Update unread count
         try {
-          final unreadInfo = await ChatService.getUnreadInfo(chatId: widget.chatId);
-          if (unreadInfo['success'] == true && mounted) {
+          final unreadInfo =
+              await ChatService.getUnreadInfo(chatId: targetChatId);
+          if (!mounted || _isStaleChatSession(targetChatId, epoch)) {
+            return;
+          }
+          if (unreadInfo['success'] == true) {
             final serverUnreadCount = unreadInfo['unread_count'] as int? ?? 0;
             final isMarkedUnread = unreadInfo['is_marked_unread'] == true;
             final firstUnreadId =
@@ -1694,7 +2435,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             } else {
               try {
                 context.read<UnreadCountProvider>().setCount(
-                      widget.chatId,
+                      targetChatId,
                       (serverUnreadCount == 0 && isMarkedUnread)
                           ? -1
                           : serverUnreadCount,
@@ -1706,8 +2447,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
         // Refresh partner online status
         try {
-          final chatResult = await ChatService.getChat(widget.chatId);
-          if (chatResult['success'] == true && mounted) {
+          final chatResult = await ChatService.getChat(targetChatId);
+          if (_isStaleChatSession(targetChatId, epoch)) return;
+          if (chatResult['success'] == true) {
             final chat = chatResult['chat'] as ChatDetails;
             if (chat.unreadReactionsCount != _unreadReactionsCount) {
               setState(() {
@@ -1731,12 +2473,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     participant.lastSeen?.toUtc().toIso8601String();
                 try {
                   await db.updateChatPresence(
-                    widget.chatId,
+                    targetChatId,
                     otherUserId: participant.id,
                     isOnline: participant.isOnline,
                     lastSeen: lastSeenIso,
                     lastSeenStatus: participant.lastSeenStatus,
                   );
+                  if (_isStaleChatSession(targetChatId, epoch)) return;
                   await db.updateUserStatus(
                     participant.id,
                     isOnline: participant.isOnline,
@@ -1744,6 +2487,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     lastSeenStatus: participant.lastSeenStatus,
                     clearLastSeen: participant.lastSeen == null,
                   );
+                  if (_isStaleChatSession(targetChatId, epoch)) return;
                 } catch (_) {}
                 break;
               }
@@ -1754,7 +2498,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     } catch (e) {
       debugPrint('PrivateChatScreen: _syncLatestMessages error: $e');
     } finally {
-      _isSyncing = false;
+      if (_chatSessionEpoch == epoch) {
+        _isSyncing = false;
+      }
     }
   }
 
@@ -1762,13 +2508,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (_inputFocusNode.hasFocus) {
       StickerService.instance.registerInputTarget(_stickerInputTarget);
     }
-    if (!_inputFocusNode.hasFocus && !_showEmojiPanel && !_isEditing) {
+    if (!_inputFocusNode.hasFocus &&
+        !_showEmojiPanel &&
+        !_isEditing &&
+        _isSameAccountSession) {
       DraftService().flushDraft(_draftKey);
     }
   }
 
   void _onContactsRevisionChanged() {
     if (!mounted) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final uid = _otherUserId;
     if (uid != null && uid.isNotEmpty) {
       final contact = ContactsService.getCached(uid);
@@ -1796,8 +2547,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       } else {
         unawaited(() async {
           try {
-            final dbChat = await AppDatabase().getChat(widget.chatId);
-            if (!mounted || dbChat == null) return;
+            final dbChat = await AppDatabase().getChat(targetChatId);
+            if (_isStaleChatSession(targetChatId, epoch) || dbChat == null) {
+              return;
+            }
             setState(() {
               if (dbChat.name.trim().isNotEmpty) {
                 _chatName = dbChat.name;
@@ -1868,7 +2621,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       onChatSettingsUpdated: (e) {
         if (mounted && e.data.containsKey('has_protected_content')) {
           final val = e.data['has_protected_content'];
-          setState(() => _hasProtectedContent = val == true || val == 1 || val == 'true');
+          final nextProtected = val == true || val == 1 || val == 'true';
+          setState(() => _hasProtectedContent = nextProtected);
+          _syncScreenProtection();
         }
       },
       onChatHistoryCleared: (_) => _resetStateForClearedHistory(),
@@ -1880,14 +2635,25 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       onUserAvatarUpdated: (event) {
         final userId = event.data['user_id']?.toString();
         final rawAvatarUrl = event.data['avatar_url']?.toString();
-        if (userId == null || !mounted) return;
+        if (userId == null || !mounted || !_isSameAccountSession) return;
         final avatarUrl = (rawAvatarUrl != null && rawAvatarUrl.isNotEmpty)
             ? (getValidAvatarUrl(rawAvatarUrl) ?? rawAvatarUrl)
             : rawAvatarUrl;
         ProfileInstantCache.instance.updateUserAvatar(userId, avatarUrl);
         if (userId == widget.otherUserId || userId == _otherUserId) {
-          PaintingBinding.instance.imageCache.clear();
-          PaintingBinding.instance.imageCache.clearLiveImages();
+          final urlsToEvict = <String>{
+            if (_chatAvatar != null && _chatAvatar!.isNotEmpty) _chatAvatar!,
+            if (widget.otherUserAvatar != null &&
+                widget.otherUserAvatar!.isNotEmpty)
+              widget.otherUserAvatar!,
+            if (avatarUrl != null && avatarUrl.isNotEmpty) avatarUrl,
+          };
+          for (final url in urlsToEvict) {
+            final provider = avatarImageProvider(url);
+            if (provider != null) {
+              unawaited(provider.evict());
+            }
+          }
           final effectiveAvatar =
               ContactsService.resolveAvatarUrl(userId, avatarUrl);
           setState(() {
@@ -1906,19 +2672,46 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _loadPinnedMessagesList() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
-      final list = await ChatService.getPinnedMessages(chatId: widget.chatId);
-      if (!mounted) return;
-      ChatInstantCache.instance.putPinnedMessages(widget.chatId, list);
+      final res = await ChatService.getPinnedMessagesResult(targetChatId);
+      if (_isStaleChatSession(targetChatId, epoch) || res['success'] != true) {
+        return;
+      }
+      final rawMessages = res['messages'];
+      final list = rawMessages is List<Message>
+          ? rawMessages
+          : (rawMessages is List
+              ? rawMessages.whereType<Message>().toList()
+              : const <Message>[]);
+      ChatInstantCache.instance.putPinnedMessages(targetChatId, list);
       final nextIndex =
           list.isNotEmpty ? _currentPinnedIndex.clamp(0, list.length - 1) : 0;
       final nextPinned = list.isNotEmpty ? list[nextIndex] : null;
-      final unchanged = _pinnedMessages.length == list.length &&
+      bool listUnchanged = _pinnedMessages.length == list.length;
+      if (listUnchanged) {
+        for (int i = 0; i < list.length; i++) {
+          final current = _pinnedMessages[i];
+          final incoming = list[i];
+          if (current.id != incoming.id ||
+              current.content != incoming.content ||
+              current.isBurned != incoming.isBurned ||
+              current.fileUrl != incoming.fileUrl) {
+            listUnchanged = false;
+            break;
+          }
+        }
+      }
+      final unchanged = listUnchanged &&
+          _currentPinnedIndex == nextIndex &&
           _pinnedMessage?.id == nextPinned?.id &&
-          _currentPinnedIndex == nextIndex;
+          _pinnedMessage?.content == nextPinned?.content &&
+          _pinnedMessage?.isBurned == nextPinned?.isBurned &&
+          _pinnedMessage?.fileUrl == nextPinned?.fileUrl;
       if (unchanged) return;
       setState(() {
-        _pinnedMessages = list;
+        _pinnedMessages = List<Message>.from(list);
         if (list.isNotEmpty) {
           _currentPinnedIndex = nextIndex;
           _pinnedMessage = nextPinned;
@@ -1931,9 +2724,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _loadScheduledCount() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
-      final items = await ChatService.getScheduledMessages(widget.chatId);
-      if (mounted && _scheduledCount != items.length) {
+      final items = await ChatService.getScheduledMessages(targetChatId);
+      if (!_isStaleChatSession(targetChatId, epoch) &&
+          _scheduledCount != items.length) {
         setState(() => _scheduledCount = items.length);
       }
     } catch (_) {}
@@ -1966,43 +2762,106 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   void _onMessageUnpinned(WebSocketEvent event) {
     if (!mounted) return;
-    final msgId = event.data['message_id']?.toString() ??
-        event.data['pinned_message_id']?.toString();
+    final rawPinnedIds = event.data['pinned_message_ids'];
+    final bool unpinnedAll = event.data['unpinned_all'] == true;
+    final String? msgId = event.data['message_id']?.toString();
     setState(() {
-      if (msgId != null && msgId.isNotEmpty) {
-        _pinnedMessages.removeWhere((m) => m.id == msgId);
-        if (_pinnedMessages.isEmpty) {
-          _pinnedMessage = null;
-          _currentPinnedIndex = 0;
-        } else {
-          _currentPinnedIndex = _currentPinnedIndex.clamp(0, _pinnedMessages.length - 1);
-          _pinnedMessage = _pinnedMessages[_currentPinnedIndex];
-        }
-      } else {
+      if (rawPinnedIds is List) {
+        final allowedIds = rawPinnedIds
+            .map((e) => e?.toString() ?? '')
+            .where((id) => id.isNotEmpty)
+            .toSet();
+        _pinnedMessages.removeWhere((m) => !allowedIds.contains(m.id));
+      } else if (unpinnedAll) {
         _pinnedMessages.clear();
+      } else if (msgId != null && msgId.isNotEmpty) {
+        _pinnedMessages.removeWhere((m) => m.id == msgId);
+      }
+
+      if (_pinnedMessages.isEmpty) {
         _pinnedMessage = null;
         _currentPinnedIndex = 0;
+      } else {
+        _currentPinnedIndex =
+            _currentPinnedIndex.clamp(0, _pinnedMessages.length - 1);
+        _pinnedMessage = _pinnedMessages[_currentPinnedIndex];
       }
     });
     unawaited(_loadPinnedMessagesList());
   }
 
+  Message _burnMessagePayload(
+    Message message, {
+    String? viewedAt,
+    String? expiresAt,
+  }) {
+    return message.copyWith(
+      isBurned: true,
+      viewedAt: viewedAt ?? message.viewedAt,
+      expiresAt: expiresAt ?? message.expiresAt,
+      fileUrl: '',
+      mediaPayload: const <String, dynamic>{},
+    );
+  }
+
   void _onMessageBurned(WebSocketEvent event) {
-    if (!mounted) return;
+    if (!_isSameAccountSession) return;
     final messageId =
         (event.data['message_id'] ?? event.data['id'])?.toString();
     if (messageId == null || messageId.isEmpty) return;
+    final bool isBurned = event.data['is_burned'] == true;
     final viewedAt = event.data['viewed_at']?.toString();
-    setState(() {
+    final expiresAt = event.data['expires_at']?.toString();
+
+    unawaited(
+      AppDatabase().markMessageBurned(
+        messageId,
+        isBurned: isBurned,
+        viewedAt: viewedAt,
+        expiresAt: expiresAt,
+      ),
+    );
+
+    Message applyBurnOrCountdown(Message msg) {
+      if (isBurned) {
+        return _burnMessagePayload(
+          msg,
+          viewedAt: viewedAt,
+          expiresAt: expiresAt,
+        );
+      }
+      return msg.copyWith(
+        viewedAt: viewedAt ?? msg.viewedAt,
+        expiresAt: expiresAt ?? msg.expiresAt,
+      );
+    }
+
+    bool backupUpdated = false;
+    final backupIdx =
+        _detachedLatestBackup.indexWhere((m) => m.id == messageId);
+    if (backupIdx != -1) {
+      _detachedLatestBackup[backupIdx] =
+          applyBurnOrCountdown(_detachedLatestBackup[backupIdx]);
+      backupUpdated = true;
+    }
+
+    if (mounted) {
       final idx = _messages.indexWhere((m) => m.id == messageId);
       if (idx != -1) {
-        _messages[idx] = _messages[idx].copyWith(
-          isBurned: true,
-          viewedAt: viewedAt ?? _messages[idx].viewedAt,
-        );
-        _updateFeedItems();
+        setState(() {
+          _messages[idx] = applyBurnOrCountdown(_messages[idx]);
+          _updateFeedItems();
+        });
       }
-    });
+    }
+
+    final latestSnapshot =
+        _isDetachedHistoryWindow && _detachedLatestBackup.isNotEmpty
+            ? _detachedLatestBackup
+            : _messages;
+    if (latestSnapshot.isNotEmpty || backupUpdated) {
+      ChatInstantCache.instance.putMessages(widget.chatId, latestSnapshot);
+    }
   }
 
   void _onChatAutoDeleteUpdated(WebSocketEvent event) {
@@ -2014,15 +2873,26 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onChatAppearanceUpdated(WebSocketEvent event) {
-    if (!mounted) return;
+    if (!_isSameAccountSession) return;
     final raw = event.data['appearance'];
     if (raw is Map) {
       final cfg = ChatAppearanceConfig.fromJson(
         Map<String, dynamic>.from(raw),
       );
-      setState(() => _chatAppearance = cfg.isEmpty ? null : cfg);
+      final nextCfg = cfg.isEmpty ? null : cfg;
+      if (nextCfg != null) {
+        ChatInstantCache.instance.putAppearance(widget.chatId, nextCfg);
+      } else {
+        unawaited(ChatInstantCache.instance.clearAppearance(widget.chatId));
+      }
+      if (mounted) {
+        setState(() => _chatAppearance = nextCfg);
+      }
     } else if (event.data['cleared'] == true || raw == null) {
-      setState(() => _chatAppearance = null);
+      unawaited(ChatInstantCache.instance.clearAppearance(widget.chatId));
+      if (mounted) {
+        setState(() => _chatAppearance = null);
+      }
     }
   }
 
@@ -2061,7 +2931,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _saveKeyboardHeight(double height) async {
-    ChatInstantCache.instance.setKeyboardHeight(height, chatId: widget.chatId);
+    if (_isSameAccountSession) {
+      ChatInstantCache.instance.setKeyboardHeight(height, chatId: widget.chatId);
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble('keyboard_height', height);
@@ -2074,7 +2946,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final userId = event.data['user_id']?.toString();
     final nameColorPresetId = event.data['name_color_preset_id']?.toString();
     final replyStripStyle = event.data['reply_strip_style']?.toString();
-    if (userId == null || !mounted) return;
+    if (userId == null || !mounted || !_isSameAccountSession) return;
     PeerCustomizationCache.instance.mergeFromJson(userId, event.data);
     final updatedCust = PeerCustomizationCache.instance.getSync(userId);
 
@@ -2130,6 +3002,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onMessageReactionUpdated(WebSocketEvent event) {
+    if (!_isSameAccountSession) return;
     final messageId = event.data['message_id']?.toString();
     if (messageId == null || messageId.isEmpty) return;
 
@@ -2143,6 +3016,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onMessageDeleted(WebSocketEvent event) {
+    if (!_isSameAccountSession) return;
     final rawIds = event.data['message_ids'];
     final deletedIds = <String>{
       if (event.data['message_id'] != null) event.data['message_id'].toString(),
@@ -2200,6 +3074,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onMessageEdited(WebSocketEvent event) {
+    if (!_isSameAccountSession) return;
     final messageId = event.data['message_id']?.toString();
     final newContent = event.data['content']?.toString();
     if (messageId == null) return;
@@ -2326,7 +3201,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onMediaSendEvent(MediaSendEvent event) {
-    if (!mounted) return;
+    if (!mounted || !_isSameAccountSession) return;
     if (event.chatId != widget.chatId) return;
     if (event.threadRootMessageId != null &&
         event.threadRootMessageId!.isNotEmpty) {
@@ -2480,6 +3355,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onNewMessage(WebSocketEvent event) {
+    if (!_isSameAccountSession) return;
     final messageData = (event.data['message'] as Map<String, dynamic>?) ??
         (event.data.containsKey('content') && event.data.containsKey('id')
             ? event.data
@@ -2589,7 +3465,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   void _onNewAlbum(WebSocketEvent event) {
     final rawList = event.data['messages'];
-    if (rawList is! List || rawList.isEmpty || !mounted) return;
+    if (rawList is! List || rawList.isEmpty || !mounted || !_isSameAccountSession) {
+      return;
+    }
 
     final incoming = <Message>[];
     for (final raw in rawList) {
@@ -3012,6 +3890,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _sendStickerMessage(StickerItem item) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final replyTo = _replyToMessage;
     _cancelReply();
     final fallback = item.emojis.isNotEmpty ? item.emojis.first : '😀';
@@ -3030,7 +3910,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final optimistic = Message(
       id: localId,
       localId: localId,
-      chatId: widget.chatId,
+      chatId: targetChatId,
       senderId: _currentUserId ?? '',
       content: fallback,
       messageType: 'sticker',
@@ -3053,7 +3933,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
     try {
       final res = await ChatService.sendMessage(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         content: fallback,
         messageType: 'sticker',
         fileUrl: item.fileUrl,
@@ -3064,7 +3944,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
       if (res['success'] == true && res['message'] is Message) {
         final sent = res['message'] as Message;
-        if (mounted) {
+        if (!_isStaleChatSession(targetChatId, epoch)) {
           setState(() {
             final idx = _messages.indexWhere(
               (m) => m.localId == localId || m.id == localId || m.id == sent.id,
@@ -3078,9 +3958,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           });
           _scrollToBottom();
         }
-        await AppDatabase().saveMessage(_messageToCompanion(sent));
+        if (_isSameAccountSession) {
+          await AppDatabase().saveMessage(
+            _messageToCompanion(sent, chatIdOverride: targetChatId),
+          );
+        }
       } else {
-        if (mounted) {
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
           setState(() {
             _messages.removeWhere((m) => m.localId == localId || m.id == localId);
             _updateFeedItems();
@@ -3092,17 +3976,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
     } catch (e) {
       debugPrint('Error sending sticker: $e');
-      if (mounted) {
+      if (!_isStaleChatSession(targetChatId, epoch)) {
         setState(() {
           _messages.removeWhere((m) => m.localId == localId || m.id == localId);
           _updateFeedItems();
         });
+        _resolvePendingDraftReply();
       }
-      _resolvePendingDraftReply();
     }
   }
 
   Future<void> _sendGifMessage(GifItemModel gif) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final replyTo = _replyToMessage;
     _cancelReply();
     final localId = 'local_gif_${DateTime.now().microsecondsSinceEpoch}';
@@ -3116,7 +4002,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final optimistic = Message(
       id: localId,
       localId: localId,
-      chatId: widget.chatId,
+      chatId: targetChatId,
       senderId: _currentUserId ?? '',
       content: 'GIF',
       messageType: 'gif',
@@ -3139,7 +4025,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
     try {
       final res = await ChatService.sendMessage(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         content: 'GIF',
         messageType: 'gif',
         fileUrl: gif.url,
@@ -3150,7 +4036,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
       if (res['success'] == true && res['message'] is Message) {
         final sent = res['message'] as Message;
-        if (mounted) {
+        if (!_isStaleChatSession(targetChatId, epoch)) {
           setState(() {
             final idx = _messages.indexWhere(
               (m) => m.localId == localId || m.id == localId || m.id == sent.id,
@@ -3164,9 +4050,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           });
           _scrollToBottom();
         }
-        await AppDatabase().saveMessage(_messageToCompanion(sent));
+        if (_isSameAccountSession) {
+          await AppDatabase().saveMessage(
+            _messageToCompanion(sent, chatIdOverride: targetChatId),
+          );
+        }
       } else {
-        if (mounted) {
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
           setState(() {
             _messages.removeWhere((m) => m.localId == localId || m.id == localId);
             _updateFeedItems();
@@ -3179,13 +4069,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
     } catch (e) {
       debugPrint('Error sending gif: $e');
-      if (mounted) {
+      if (!_isStaleChatSession(targetChatId, epoch)) {
         setState(() {
           _messages.removeWhere((m) => m.localId == localId || m.id == localId);
           _updateFeedItems();
         });
+        _resolvePendingDraftReply();
       }
-      _resolvePendingDraftReply();
     }
   }
 
@@ -3300,7 +4190,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _saveCurrentDraft({bool immediate = false}) {
-    if (_suppressDraftSave || _isEditing) return;
+    if (_suppressDraftSave || _isEditing || !_isSameAccountSession) return;
     DraftService().saveDraft(
       _draftKey,
       text: _textController.cleanText,
@@ -3451,13 +4341,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     _updateMentionAutocompleteState();
 
     final bool hasText = text.trim().isNotEmpty;
-    if (hasText) {
+    if (hasText && !_isComposerBlockedByPeerState && !_isSavedChat) {
       if (!_amITyping) {
         _amITyping = true;
         _wsService.sendTypingIndicator(widget.chatId, isTyping: true);
       }
       _typingKeepAliveTimer ??= Timer.periodic(const Duration(milliseconds: 2000), (_) {
-        if (_textController.text.trim().isNotEmpty) {
+        if (!_isComposerBlockedByPeerState &&
+            !_isSavedChat &&
+            _textController.text.trim().isNotEmpty) {
           _wsService.sendTypingIndicator(widget.chatId, isTyping: true);
         } else {
           _stopMyTyping();
@@ -3468,21 +4360,27 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
   }
 
-  void _stopMyTyping() {
+  void _stopMyTyping({String? chatIdOverride}) {
     _typingKeepAliveTimer?.cancel();
     _typingKeepAliveTimer = null;
     if (_amITyping) {
       _amITyping = false;
-      _wsService.sendTypingIndicator(widget.chatId, isTyping: false);
+      _wsService.sendTypingIndicator(
+        chatIdOverride ?? widget.chatId,
+        isTyping: false,
+      );
     }
   }
 
   void _startRecordingActionBroadcast(String action) {
+    if (_isComposerBlockedByPeerState || _isSavedChat) return;
     _recordingActionTimer?.cancel();
     _wsService.sendTypingIndicator(widget.chatId, isTyping: true, action: action);
     _recordingActionTimer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if ((_isVoiceRecording && !_voiceRecorderService.isPreview) ||
-          (_isVideoRecording && !_videoRecorderService.isPreview)) {
+      if (!_isComposerBlockedByPeerState &&
+          !_isSavedChat &&
+          ((_isVoiceRecording && !_voiceRecorderService.isPreview) ||
+              (_isVideoRecording && !_videoRecorderService.isPreview))) {
         _wsService.sendTypingIndicator(widget.chatId, isTyping: true, action: action);
       } else {
         _stopRecordingActionBroadcast();
@@ -3490,15 +4388,20 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     });
   }
 
-  void _stopRecordingActionBroadcast() {
+  void _stopRecordingActionBroadcast({String? chatIdOverride}) {
     if (_recordingActionTimer != null) {
       _recordingActionTimer?.cancel();
       _recordingActionTimer = null;
-      _wsService.sendTypingIndicator(widget.chatId, isTyping: false, action: 'stop');
+      _wsService.sendTypingIndicator(
+        chatIdOverride ?? widget.chatId,
+        isTyping: false,
+        action: 'stop',
+      );
     }
   }
 
   void _onMessageRead(WebSocketEvent event) {
+    if (!_isSameAccountSession) return;
     // Handle read status update - mark our sent messages up to up_to_message_id as read
     final readerId = event.data['reader_id']?.toString();
     if (readerId == _currentUserId) return; // We are the reader, not the sender
@@ -3569,7 +4472,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final messageId = event.data['message_id']?.toString();
     final listenedAt = event.data['listened_at']?.toString() ??
         DateTime.now().toUtc().toIso8601String();
-    if (messageId == null || !mounted) return;
+    if (messageId == null || !mounted || !_isSameAccountSession) return;
 
     setState(() {
       final idx = _messages.indexWhere((m) => m.id == messageId);
@@ -3614,7 +4517,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   /// When [force] is true (e.g. on pause/dispose), flushes already-queued seen messages even if
   /// the screen is leaving or another flush is in flight so seen messages are never dropped.
   Future<void> _flushMarkRead({bool force = false}) async {
-    if ((!force && !_canActivelyRead) || _pendingMarkRead.isEmpty) return;
+    if (!_isSameAccountSession ||
+        (!force && !_canActivelyRead) ||
+        _pendingMarkRead.isEmpty) {
+      return;
+    }
 
     int maxServerId = 0;
     for (final id in _pendingMarkRead) {
@@ -3636,6 +4543,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       return;
     }
 
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _isMarkingRead = true;
     _forceFlushReadAfterCurrent = false;
     final batch = Set<String>.from(_pendingMarkRead);
@@ -3644,9 +4553,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     try {
       final result = await ChatService.markMessagesReadUpTo(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         messageId: maxServerId.toString(),
       );
+      if (!_isSameAccountSession) return;
 
       if (result['success'] == true) {
         succeeded = true;
@@ -3671,7 +4581,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           }
         }
 
-        if (mounted) {
+        if (serverUnread != null) {
+          try {
+            (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
+                ?.setCount(targetChatId, serverUnread);
+          } catch (_) {}
+        }
+
+        if (!_isStaleChatSession(targetChatId, epoch)) {
           setState(() {
             applyReadUpTo(_messages);
             applyReadUpTo(_detachedLatestBackup);
@@ -3680,60 +4597,76 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             }
             _updateFeedItems();
           });
-        } else {
+          if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
+            ChatInstantCache.instance.putMessages(
+              targetChatId,
+              List<Message>.from(_messages),
+            );
+          }
+          _resolvePendingDraftReply();
+        } else if (!mounted &&
+            _isSameAccountSession &&
+            widget.chatId == targetChatId &&
+            _chatSessionEpoch == epoch) {
           applyReadUpTo(_messages);
+          if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
+            ChatInstantCache.instance.putMessages(
+              targetChatId,
+              List<Message>.from(_messages),
+            );
+          }
         }
-        if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
-          ChatInstantCache.instance.putMessages(
-            widget.chatId,
-            List<Message>.from(_messages),
-          );
-        }
-        _resolvePendingDraftReply();
-
-        if (serverUnread != null) {
-          try {
-            (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
-                ?.setCount(widget.chatId, serverUnread);
-          } catch (_) {}
-        }
-      } else if (result['permanent_error'] != true) {
+      } else if (result['permanent_error'] != true &&
+          !_isStaleChatSession(targetChatId, epoch)) {
         // Transient network/server failure — re-queue batch without poisoning local isRead
         _pendingMarkRead.addAll(batch);
       }
     } catch (_) {
-      _pendingMarkRead.addAll(batch);
+      if (_isSameAccountSession && !_isStaleChatSession(targetChatId, epoch)) {
+        _pendingMarkRead.addAll(batch);
+      }
     } finally {
-      _isMarkingRead = false;
-      final drainForced = _forceFlushReadAfterCurrent;
-      _forceFlushReadAfterCurrent = false;
-      if (succeeded && _pendingMarkRead.isNotEmpty) {
-        if (mounted && (_canActivelyRead || drainForced)) {
-          _markReadTimer?.cancel();
-          if (drainForced && !_canActivelyRead) {
-            unawaited(_flushMarkRead(force: true));
-          } else {
-            _markReadTimer = Timer(
-              const Duration(milliseconds: 400),
-              () => unawaited(_flushMarkRead()),
-            );
-          }
-        } else if (!mounted) {
-          int remainingMax = 0;
-          for (final id in _pendingMarkRead) {
-            final parsed = int.tryParse(id);
-            if (parsed != null && parsed > remainingMax) {
-              remainingMax = parsed;
-            }
-          }
+      if (_chatSessionEpoch == epoch) {
+        _isMarkingRead = false;
+        final drainForced = _forceFlushReadAfterCurrent;
+        _forceFlushReadAfterCurrent = false;
+        if (!_isSameAccountSession) {
           _pendingMarkRead.clear();
-          if (remainingMax > 0) {
-            unawaited(
-              ChatService.markMessagesReadUpTo(
-                chatId: widget.chatId,
-                messageId: remainingMax.toString(),
-              ),
-            );
+        } else if (succeeded && _pendingMarkRead.isNotEmpty) {
+          if (!_isStaleChatSession(targetChatId, epoch) &&
+              (_canActivelyRead || drainForced)) {
+            _markReadTimer?.cancel();
+            if (drainForced && !_canActivelyRead) {
+              unawaited(_flushMarkRead(force: true));
+            } else {
+              _markReadTimer = Timer(
+                const Duration(milliseconds: 400),
+                () {
+                  if (!_isStaleChatSession(targetChatId, epoch)) {
+                    unawaited(_flushMarkRead());
+                  }
+                },
+              );
+            }
+          } else if (!mounted &&
+              _isSameAccountSession &&
+              widget.chatId == targetChatId) {
+            int remainingMax = 0;
+            for (final id in _pendingMarkRead) {
+              final parsed = int.tryParse(id);
+              if (parsed != null && parsed > remainingMax) {
+                remainingMax = parsed;
+              }
+            }
+            _pendingMarkRead.clear();
+            if (remainingMax > 0) {
+              unawaited(
+                ChatService.markMessagesReadUpTo(
+                  chatId: targetChatId,
+                  messageId: remainingMax.toString(),
+                ),
+              );
+            }
           }
         }
       }
@@ -3742,21 +4675,25 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Mark all unread messages in this chat as read (fallback when no unread anchor exists)
   Future<void> _markAllMessagesAsRead() async {
-    if (!_isTileVisible || !_isAppResumed) return;
+    if (!_isSameAccountSession || !_isTileVisible || !_isAppResumed) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final targetTitle = widget.otherUserName;
     // Prefer read-up-to newest numeric message so unseen unread reactions are NOT wiped
     final newestId = _findNewestNumericMessageId();
     final Map<String, dynamic> result;
     if (newestId != null) {
       result = await ChatService.markMessagesReadUpTo(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         messageId: newestId,
       );
     } else {
       result = await ChatService.markMessagesAsRead(
-        chatId: widget.chatId,
-        chatTitle: widget.otherUserName,
+        chatId: targetChatId,
+        chatTitle: targetTitle,
       );
     }
+    if (!_isSameAccountSession) return;
     final markedCount = result['marked_count'] as int? ?? 0;
 
     if (result['success'] == true || markedCount > 0) {
@@ -3764,34 +4701,33 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       final serverUnread = rawServerUnread is num
           ? rawServerUnread.toInt()
           : (int.tryParse(rawServerUnread?.toString() ?? '') ?? 0);
+      try {
+        _unreadCountProvider?.setCount(targetChatId, serverUnread);
+      } catch (_) {}
+
       // Optimistically clear unread count, but KEEP the divider
       // (_showUnreadDivider and _firstUnreadMessageId persist until user leaves chat)
-      if (mounted) {
-        setState(() {
-          _unreadCount = serverUnread;
-          if (newestId != null) {
-            final maxId = int.tryParse(newestId) ?? 0;
-            for (int i = 0; i < _messages.length; i++) {
-              final m = _messages[i];
-              final isIncoming =
-                  _isReadOnlySystemChat || m.senderId != _currentUserId;
-              final msgId = int.tryParse(m.id);
-              if (isIncoming &&
-                  !m.isRead &&
-                  msgId != null &&
-                  msgId > 0 &&
-                  msgId <= maxId) {
-                _messages[i] = m.copyWith(isRead: true);
-              }
+      if (_isStaleChatSession(targetChatId, epoch)) return;
+      setState(() {
+        _unreadCount = serverUnread;
+        if (newestId != null) {
+          final maxId = int.tryParse(newestId) ?? 0;
+          for (int i = 0; i < _messages.length; i++) {
+            final m = _messages[i];
+            final isIncoming =
+                _isReadOnlySystemChat || m.senderId != _currentUserId;
+            final msgId = int.tryParse(m.id);
+            if (isIncoming &&
+                !m.isRead &&
+                msgId != null &&
+                msgId > 0 &&
+                msgId <= maxId) {
+              _messages[i] = m.copyWith(isRead: true);
             }
-            _updateFeedItems();
           }
-        });
-      }
-
-      try {
-        _unreadCountProvider?.setCount(widget.chatId, serverUnread);
-      } catch (_) {}
+          _updateFeedItems();
+        }
+      });
     }
   }
 
@@ -3995,12 +4931,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   Future<bool> _fetchMessagesAround(String targetMessageId) async {
     final targetInt = int.tryParse(targetMessageId);
     if (targetInt == null) return false;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
 
     // 1. Check if target is in the backed-up latest tail
     if (_isDetachedHistoryWindow &&
         _detachedLatestBackup.any((m) => m.id == targetMessageId)) {
       await _restoreLatestMessagesTail();
       await WidgetsBinding.instance.endOfFrame;
+      if (_isStaleChatSession(targetChatId, epoch)) return false;
       return _findFeedIndexForMessage(targetMessageId) != -1;
     }
 
@@ -4020,20 +4959,23 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         targetInt < oldestServerId &&
         (oldestServerId - targetInt) <= 160) {
       final bridgeRes = await ChatService.getMessages(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         beforeMessageId: oldestServerId.toString(),
         untilMessageId: targetMessageId,
         limit: 170,
       );
-      if (bridgeRes['success'] == true && mounted) {
+      if (_isStaleChatSession(targetChatId, epoch)) return false;
+      if (bridgeRes['success'] == true) {
         final bridgeMsgs = bridgeRes['messages'] as List<Message>? ?? [];
         if (bridgeMsgs.any((m) => m.id == targetMessageId)) {
           try {
             await AppDatabase().saveMessages(
-              bridgeMsgs.map((m) => _messageToCompanion(m)).toList(),
+              bridgeMsgs
+                  .map((m) => _messageToCompanion(m, chatIdOverride: targetChatId))
+                  .toList(),
             );
           } catch (_) {}
-          if (!mounted) return false;
+          if (_isStaleChatSession(targetChatId, epoch)) return false;
           setState(() {
             final existingIds = <String>{
               for (final m in _messages) m.id,
@@ -4058,6 +5000,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             _updateFeedItems();
           });
           await WidgetsBinding.instance.endOfFrame;
+          if (_isStaleChatSession(targetChatId, epoch)) return false;
           return _findFeedIndexForMessage(targetMessageId) != -1;
         }
       }
@@ -4065,11 +5008,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     // 3. Fetch focused window around targetMessageId
     final res = await ChatService.getMessages(
-      chatId: widget.chatId,
+      chatId: targetChatId,
       aroundMessageId: targetMessageId,
       limit: 80,
     );
-    if (res['success'] != true || !mounted) return false;
+    if (res['success'] != true || _isStaleChatSession(targetChatId, epoch)) {
+      return false;
+    }
     final fetched = res['messages'] as List<Message>? ?? [];
     if (fetched.isEmpty) return false;
 
@@ -4078,15 +5023,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final bool overlapsCurrent =
         fetched.any((m) => existingIds.contains(m.id));
 
-    if (!mounted) return false;
+    if (_isStaleChatSession(targetChatId, epoch)) return false;
 
     if (!_isDetachedHistoryWindow && (!hasMoreNewer || overlapsCurrent)) {
       // Window connects contiguously with our current messages — merge without gap
       try {
-        await AppDatabase()
-            .saveMessages(fetched.map((m) => _messageToCompanion(m)).toList());
+        await AppDatabase().saveMessages(
+          fetched
+              .map((m) => _messageToCompanion(m, chatIdOverride: targetChatId))
+              .toList(),
+        );
       } catch (_) {}
-      if (!mounted) return false;
+      if (_isStaleChatSession(targetChatId, epoch)) return false;
       setState(() {
         for (final m in fetched) {
           if (!existingIds.contains(m.id)) {
@@ -4135,6 +5083,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
 
     await WidgetsBinding.instance.endOfFrame;
+    if (_isStaleChatSession(targetChatId, epoch)) return false;
     return _findFeedIndexForMessage(targetMessageId) != -1;
   }
 
@@ -4156,6 +5105,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
     if (afterServerId == null) return;
 
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _isLoadingNewer = true;
 
     // Capture a currently mounted anchor item and its viewport offset before prepending
@@ -4179,11 +5130,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     try {
       final res = await ChatService.getMessages(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         afterMessageId: afterServerId,
         limit: 50,
       );
-      if (res['success'] != true || !mounted) return;
+      if (res['success'] != true || _isStaleChatSession(targetChatId, epoch)) {
+        return;
+      }
 
       final newerMsgs = res['messages'] as List<Message>? ?? [];
       final bool moreNewer = res['has_more_newer'] as bool? ?? false;
@@ -4225,7 +5178,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       // Maintain visual position of the anchor item after prepending at index 0
       if (anchorItemId != null && anchorDeltaFromScroll != null) {
         await WidgetsBinding.instance.endOfFrame;
-        if (mounted &&
+        if (!_isStaleChatSession(targetChatId, epoch) &&
             _scrollController.hasClients &&
             _scrollController.position.hasContentDimensions) {
           final key = _messageKeys[anchorItemId];
@@ -4244,7 +5197,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     } catch (e) {
       debugPrint('PrivateChatScreen: _loadNewerMessages error: $e');
     } finally {
-      _isLoadingNewer = false;
+      if (_chatSessionEpoch == epoch) {
+        _isLoadingNewer = false;
+      }
     }
   }
 
@@ -4256,6 +5211,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     bool highlight = true,
   }) async {
     if (!mounted) return false;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
 
     _isProgrammaticJump = true;
     try {
@@ -4265,27 +5222,35 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             (m) => m.id == messageId || m.localId == messageId,
           )) {
         await _restoreLatestMessagesTail();
-        if (!mounted) return false;
+        if (_isStaleChatSession(targetChatId, epoch)) return false;
       }
 
       int index = _findFeedIndexForMessage(messageId);
       if (index == -1) {
         await _fetchMessagesAround(messageId);
-        if (!mounted) return false;
+        if (_isStaleChatSession(targetChatId, epoch)) return false;
         index = _findFeedIndexForMessage(messageId);
         int loadRetries = 0;
-        while (index == -1 && _hasMoreMessages && loadRetries < 3 && mounted) {
+        while (index == -1 &&
+            _hasMoreMessages &&
+            loadRetries < 3 &&
+            !_isStaleChatSession(targetChatId, epoch)) {
           await _loadMoreMessages();
+          if (_isStaleChatSession(targetChatId, epoch)) return false;
           loadRetries++;
           index = _findFeedIndexForMessage(messageId);
         }
-        if (index == -1 || !mounted) return false;
+        if (index == -1 || _isStaleChatSession(targetChatId, epoch)) {
+          return false;
+        }
       }
 
       final highlightId = _resolveCanonicalHighlightId(messageId, index);
       bool highlighted = false;
       void triggerHighlightOnce() {
-        if (highlight && !highlighted && mounted) {
+        if (highlight &&
+            !highlighted &&
+            !_isStaleChatSession(targetChatId, epoch)) {
           highlighted = true;
           _setHighlight(highlightId);
         }
@@ -4293,10 +5258,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
       if (!_scrollController.hasClients) {
         await WidgetsBinding.instance.endOfFrame;
-        if (!mounted) return false;
+        if (_isStaleChatSession(targetChatId, epoch)) return false;
       }
 
       Future<bool> attemptScroll() {
+        if (_isStaleChatSession(targetChatId, epoch)) {
+          return Future<bool>.value(false);
+        }
         final liveIndex = _findFeedIndexForMessage(messageId);
         if (liveIndex == -1) return Future<bool>.value(false);
         return ChatScrollNavigator.scrollToTarget(
@@ -4307,18 +5275,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           keyForIndex: (idx) => idx >= 0 && idx < _feedItems.length
               ? _messageKeys[_feedItems[idx].id]
               : null,
-          isMounted: () => mounted,
+          isMounted: () => !_isStaleChatSession(targetChatId, epoch),
           alignment: alignment,
           onTargetMounted: triggerHighlightOnce,
         );
       }
 
       bool reached = await attemptScroll();
-      if (!reached && mounted) {
+      if (_isStaleChatSession(targetChatId, epoch)) return false;
+      if (!reached) {
         await WidgetsBinding.instance.endOfFrame;
-        if (mounted) {
-          reached = await attemptScroll();
-        }
+        if (_isStaleChatSession(targetChatId, epoch)) return false;
+        reached = await attemptScroll();
+        if (_isStaleChatSession(targetChatId, epoch)) return false;
       }
 
       if (reached) {
@@ -4326,17 +5295,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
       return reached;
     } finally {
-      _isProgrammaticJump = false;
-      if (mounted) {
-        setState(() {});
-        if (_scrollController.hasClients) {
-          final shouldShowFab = _isDetachedHistoryWindow ||
-              _jumpHistory.isNotEmpty ||
-              _scrollController.offset > _newestMessageHeight;
-          if (_showScrollDownFabNotifier.value != shouldShowFab) {
-            _showScrollDownFabNotifier.value = shouldShowFab;
+      if (_chatSessionEpoch == epoch) {
+        _isProgrammaticJump = false;
+        if (!_isStaleChatSession(targetChatId, epoch)) {
+          setState(() {});
+          if (_scrollController.hasClients) {
+            final shouldShowFab = _isDetachedHistoryWindow ||
+                _jumpHistory.isNotEmpty ||
+                _scrollController.offset > _newestMessageHeight;
+            if (_showScrollDownFabNotifier.value != shouldShowFab) {
+              _showScrollDownFabNotifier.value = shouldShowFab;
+            }
+            _scheduleStickyDateUpdate();
           }
-          _scheduleStickyDateUpdate();
         }
       }
     }
@@ -4344,13 +5315,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   void _setHighlight(String messageId) {
     if (!mounted) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     setState(() {
       _highlightMessageId = messageId;
     });
 
     _highlightTimer?.cancel();
     _highlightTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) {
+      if (!_isStaleChatSession(targetChatId, epoch)) {
         setState(() {
           _highlightMessageId = null;
         });
@@ -4360,19 +5333,23 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Handles tapping on a reply/forward header: scrolls locally or navigates to another chat
   Future<void> _handleReplyTap(String messageId, String? originalChatId, {String? fromMessageId}) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     // If original message is in this chat, just scroll to it
-    if (originalChatId == null || originalChatId == widget.chatId) {
+    if (originalChatId == null || originalChatId == targetChatId) {
       if (fromMessageId != null && (_jumpHistory.isEmpty || _jumpHistory.last != fromMessageId)) {
         _jumpHistory.add(fromMessageId);
         _showScrollDownFabNotifier.value = true;
       }
       await _scrollToMessage(messageId);
+      if (_isStaleChatSession(targetChatId, epoch)) return;
       return;
     }
 
     // Original message is in a DIFFERENT chat.
     // 1. Check if we have access and get chat details
     final result = await ChatService.getChat(originalChatId);
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     if (result['success'] == true) {
       final chat = result['chat'] as ChatDetails;
       
@@ -4391,21 +5368,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         );
       }
 
-      if (mounted) {
-        Navigator.push(
-          context,
-          SwipeBackPageRoute(builder: (_) => targetScreen),
-        );
-      }
+      Navigator.push(
+        context,
+        SwipeBackPageRoute(builder: (_) => targetScreen),
+      );
     } else {
       // User doesn't have access or network error
-      if (mounted) {
-        GlassToastService().show(
-          context,
-          result['message'] ?? 'У вас нет доступа к этому сообщению',
-          isError: true,
-        );
-      }
+      GlassToastService().show(
+        context,
+        result['message'] ?? 'У вас нет доступа к этому сообщению',
+        isError: true,
+      );
     }
   }
 
@@ -4636,16 +5609,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Opens the Theaver chat media calendar at [initialDate] and jumps to the selected day.
   Future<void> _openCalendarForDate(DateTime initialDate) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _dismissKeyboardAndEmoji();
     final selectedDay = await ChatHistoryCalendar.show(
       context: context,
-      chatId: widget.chatId,
+      chatId: targetChatId,
       initialDate: initialDate,
       currentMessages: _messages,
     );
     if (selectedDay == null ||
         selectedDay.firstMessageId.isEmpty ||
-        !mounted) {
+        _isStaleChatSession(targetChatId, epoch)) {
       return;
     }
     await _jumpToCalendarDay(selectedDay);
@@ -4679,24 +5654,57 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _applyChatDetailsResult(Map<String, dynamic> chatResult) {
+    if (!_isSameAccountSession) return;
     if (chatResult['success'] != true || !mounted) return;
     final chat = chatResult['chat'] as ChatDetails;
+    if (chat.id != widget.chatId) return;
     ChatInstantCache.instance.putChatDetails(chat);
     final chatPinned = chat.pinnedMessage;
+    final bool serverHasPins = chatPinned != null ||
+        (chat.pinnedMessageId != null && chat.pinnedMessageId! > 0) ||
+        chat.pinnedMessageIds.isNotEmpty;
     final prevChatType = _chatType;
+    final prevProtected = _hasProtectedContent;
+    final peerIdForBlock = _otherUserId ??
+        widget.otherUserId ??
+        chat.participants
+            .where((p) => p.id != _currentUserId)
+            .map((p) => p.id)
+            .firstOrNull;
+    final bool nextBlockedByMe =
+        chat.chatType == 'private' && chat.isBlockedByMe;
+    if (chat.chatType == 'private' &&
+        peerIdForBlock != null &&
+        peerIdForBlock.isNotEmpty) {
+      ProfileInstantCache.instance.setUserBlocked(
+        peerIdForBlock,
+        chat.isBlockedByMe,
+      );
+    }
+    final bool nextPeerDeleted =
+        chat.chatType == 'private' && chat.otherUserIsDeleted;
+    final bool nextCanSend = chat.canSendMessages;
     final bool chatMetaChanged = _chatType != chat.chatType ||
         _hasProtectedContent != chat.hasProtectedContent ||
         _autoDeleteSeconds != chat.messageAutoDeleteTime ||
+        _isBlockedByMe != nextBlockedByMe ||
+        _isPeerDeleted != nextPeerDeleted ||
+        _canSendMessages != nextCanSend ||
         (chat.chatType == 'system' &&
             ((chat.name.isNotEmpty && _chatName != chat.name) ||
                 _chatAvatar != chat.avatarUrl ||
                 !_isVerified)) ||
+        (!serverHasPins &&
+            (_pinnedMessage != null || _pinnedMessages.isNotEmpty)) ||
         (chatPinned != null && _pinnedMessage?.id != chatPinned.id);
     if (chatMetaChanged) {
       setState(() {
         _chatType = chat.chatType;
         _hasProtectedContent = chat.hasProtectedContent;
         _autoDeleteSeconds = chat.messageAutoDeleteTime;
+        _isBlockedByMe = nextBlockedByMe;
+        _isPeerDeleted = nextPeerDeleted;
+        _canSendMessages = nextCanSend;
         if (chat.chatType == 'system') {
           if (chat.name.isNotEmpty) {
             _chatName = chat.name;
@@ -4706,11 +5714,28 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           }
           _isVerified = true;
         }
-        if (chatPinned != null) {
+        if (!serverHasPins) {
+          _pinnedMessage = null;
+          _pinnedMessages = [];
+          _currentPinnedIndex = 0;
+        } else if (chatPinned != null) {
           _pinnedMessage = chatPinned;
-          _pinnedMessages = [chatPinned];
+          if (_pinnedMessages.isEmpty) {
+            _pinnedMessages = [chatPinned];
+            _currentPinnedIndex = 0;
+          } else {
+            _currentPinnedIndex =
+                _currentPinnedIndex.clamp(0, _pinnedMessages.length - 1);
+          }
         }
       });
+      if (prevProtected != _hasProtectedContent) {
+        _syncScreenProtection();
+      }
+      if (_isComposerBlockedByPeerState) {
+        _stopMyTyping();
+        _stopRecordingActionBroadcast();
+      }
       if (prevChatType != _chatType && _chatType == 'system') {
         _scheduleViewportUnreadCapture(queueIfReady: _canActivelyRead);
       }
@@ -4719,9 +5744,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (chat.chatType == 'saved') {
       unawaited(_loadSavedTags());
     }
-    if (chat.pinnedMessage != null ||
-        chat.pinnedMessageId != null ||
-        chat.pinnedMessageIds.isNotEmpty) {
+    if (serverHasPins) {
       unawaited(_loadPinnedMessagesList());
     }
     unawaited(_loadScheduledCount());
@@ -4772,13 +5795,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           });
         }
         if (isBotPeer && participant.id.isNotEmpty) {
+          final targetChatId = widget.chatId;
+          final epoch = _chatSessionEpoch;
           unawaited(
             BotService.getBotInfo(
               participant.id,
-              chatId: widget.chatId,
+              chatId: targetChatId,
               forceRefresh: true,
             ).then((info) {
-              if (!mounted || info == null) return;
+              if (_isStaleChatSession(targetChatId, epoch) || info == null) {
+                return;
+              }
               final prevJson =
                   _botInfo != null ? jsonEncode(_botInfo!.toJson()) : null;
               final nextJson = jsonEncode(info.toJson());
@@ -4816,12 +5843,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _loadSavedKeyboardHeight() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedHeight = prefs.getDouble('keyboard_height');
-      if (savedHeight != null && savedHeight > 100 && mounted) {
+      if (savedHeight != null &&
+          savedHeight > 100 &&
+          !_isStaleChatSession(targetChatId, epoch)) {
         ChatInstantCache.instance
-            .setKeyboardHeight(savedHeight, chatId: widget.chatId);
+            .setKeyboardHeight(savedHeight, chatId: targetChatId);
         if ((savedHeight - _keyboardHeight).abs() > 0.5) {
           setState(() {
             _keyboardHeight = savedHeight;
@@ -4834,12 +5865,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _loadData() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     // Launch messages, user ID, chat details, and unread info in parallel so
     // unread divider & read tracking never block on chat metadata.
     final loadMessagesFuture = _loadMessages();
     final userIdFuture = AuthService.getUserId();
-    final unreadFuture = ChatService.getUnreadInfo(chatId: widget.chatId);
-    final chatFuture = ChatService.getChat(widget.chatId);
+    final unreadFuture = ChatService.getUnreadInfo(chatId: targetChatId);
+    final chatFuture = ChatService.getChat(targetChatId);
     unawaited(_loadSavedKeyboardHeight());
 
     final initialMsgId = widget.initialMessageId?.trim();
@@ -4848,10 +5881,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         initialMsgId.isNotEmpty &&
         _findFeedIndexForMessage(initialMsgId) != -1) {
       reachedInitialMessage = await _scrollToMessage(initialMsgId);
+      if (_isStaleChatSession(targetChatId, epoch)) return;
     }
 
     final userId = await userIdFuture;
-    if (mounted && userId != _currentUserId) {
+    if (_isStaleChatSession(targetChatId, epoch)) return;
+    if (userId != _currentUserId) {
       setState(() {
         _currentUserId = userId;
         if (_seedLocalUnreadDividerIfNeeded()) {
@@ -4861,17 +5896,23 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
 
     // Apply chat details as soon as available without blocking unread positioning
-    unawaited(chatFuture.then(_applyChatDetailsResult).catchError((_) {}));
+    unawaited(
+      chatFuture.then((res) {
+        if (_isStaleChatSession(targetChatId, epoch)) return;
+        _applyChatDetailsResult(res);
+      }).catchError((_) {}),
+    );
 
     // Get unread info
     try {
       try {
         final unreadInfo = await unreadFuture;
-        if (unreadInfo['success'] == true && mounted) {
+        if (_isStaleChatSession(targetChatId, epoch)) return;
+        if (unreadInfo['success'] == true) {
           final serverUnread = unreadInfo['unread_count'] as int? ?? 0;
           final isMarkedUnread = unreadInfo['is_marked_unread'] == true ||
               ((_unreadCountProvider ?? UnreadCountProvider.activeInstance)
-                      ?.isMarkedUnread(widget.chatId) ??
+                      ?.isMarkedUnread(targetChatId) ??
                   false);
           final serverReactions =
               unreadInfo['unread_reactions_count'] as int? ??
@@ -4903,16 +5944,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           }
           if (serverUnread == 0 && isMarkedUnread && _isTileVisible && _isAppResumed) {
             (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
-                ?.clear(widget.chatId);
+                ?.clear(targetChatId);
             try {
-              await AppDatabase().updateUnreadCount(widget.chatId, 0);
+              await AppDatabase().updateUnreadCount(targetChatId, 0);
             } catch (_) {}
-            unawaited(ChatService.unmarkChatUnread(widget.chatId));
+            if (_isStaleChatSession(targetChatId, epoch)) return;
+            unawaited(ChatService.unmarkChatUnread(targetChatId));
           } else {
             try {
               (_unreadCountProvider ?? UnreadCountProvider.activeInstance)
                   ?.setCount(
-                widget.chatId,
+                targetChatId,
                 keepManualMarkHidden ? -1 : serverUnread,
               );
             } catch (_) {}
@@ -4922,33 +5964,37 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
       // Ensure message loading has completed
       await loadMessagesFuture;
-      if (!mounted) return;
+      if (_isStaleChatSession(targetChatId, epoch)) return;
 
       // Scroll to initial message if specified (e.g. from cross-chat or storage navigation)
       if (initialMsgId != null && initialMsgId.isNotEmpty) {
         if (!reachedInitialMessage) {
           await _scrollToMessage(initialMsgId);
+          if (_isStaleChatSession(targetChatId, epoch)) return;
         }
       } else if (_firstUnreadMessageId != null) {
         // Scroll to first unread message if exists (before marking as read,
         // so user can see where they left off)
         await _scrollToFirstUnread();
+        if (_isStaleChatSession(targetChatId, epoch)) return;
       } else if (_unreadCount > 0 && _isTileVisible && _isAppResumed) {
         // If user opened chat without an unread divider anchor, mark messages as read
         await _markAllMessagesAsRead();
+        if (_isStaleChatSession(targetChatId, epoch)) return;
       }
     } finally {
-      if (!_isInitialPositionReady) {
+      if (!_isStaleChatSession(targetChatId, epoch) &&
+          !_isInitialPositionReady) {
         _isInitialPositionReady = true;
-        if (mounted) {
-          setState(() {});
-          _scheduleViewportUnreadCapture(queueIfReady: true);
-        }
+        setState(() {});
+        _scheduleViewportUnreadCapture(queueIfReady: true);
       }
     }
   }
 
   Future<void> _loadMessages() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final bool hadInitialMessages = _messages.isNotEmpty;
     if (_messages.isEmpty && !_isLoading) {
       setState(() => _isLoading = true);
@@ -4961,25 +6007,24 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     if (hasSavedFilter) {
       final result = await ChatService.getMessages(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         limit: 50,
         tag: _selectedSavedTag,
         savedPeerKey: _selectedSavedPeerKey,
       );
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          if (result['success'] == true) {
-            final serverMessages = result['messages'] as List<Message>;
-            _hasMoreMessages = false;
-            _messages
-              ..clear()
-              ..addAll(serverMessages);
-            _sortMessagesDescending(_messages);
-            _updateFeedItems();
-          }
-        });
-      }
+      if (_isStaleChatSession(targetChatId, epoch)) return;
+      setState(() {
+        _isLoading = false;
+        if (result['success'] == true) {
+          final serverMessages = result['messages'] as List<Message>;
+          _hasMoreMessages = false;
+          _messages
+            ..clear()
+            ..addAll(serverMessages);
+          _sortMessagesDescending(_messages);
+          _updateFeedItems();
+        }
+      });
       return;
     }
 
@@ -4987,12 +6032,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final db = AppDatabase();
     List<DbMessage> localMessages = [];
     try {
-      localMessages = await db.getMessages(widget.chatId, limit: 50);
+      localMessages = await db.getMessages(targetChatId, limit: 50);
     } catch (e) {
       debugPrint('Drift getMessages error: $e');
     }
+    if (_isStaleChatSession(targetChatId, epoch)) return;
 
-    if (localMessages.isNotEmpty && mounted) {
+    if (localMessages.isNotEmpty) {
       // Обработать "зависшие" sending-сообщения:
       // - Если serverId уже установлен → сообщение было подтверждено, исправить на sent
       // - Если localId активно загружается в MediaSendCoordinator → оставить sending
@@ -5022,7 +6068,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       final parsedLocal =
           fixedMessages.map((m) => Message.fromDbMessage(m)).toList();
       _sortMessagesDescending(parsedLocal);
-      ChatInstantCache.instance.putMessages(widget.chatId, parsedLocal);
+      ChatInstantCache.instance.putMessages(targetChatId, parsedLocal);
 
       final bool needsLocalUiUpdate = _isLoading ||
           !ChatInstantCache.messagesEqual(_messages, parsedLocal) ||
@@ -5063,297 +6109,313 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     // 2. Затем загрузить с сервера (обновление)
     final result =
-        await ChatService.getMessages(chatId: widget.chatId, limit: 50);
+        await ChatService.getMessages(chatId: targetChatId, limit: 50);
+    if (_isStaleChatSession(targetChatId, epoch)) return;
 
-    if (mounted) {
-      if (result['success'] == true) {
-        final serverMessages = result['messages'] as List<Message>;
-        final nextHasMore =
-            result['has_more'] as bool? ?? (serverMessages.length >= 50);
+    if (result['success'] == true) {
+      final serverMessages = result['messages'] as List<Message>;
+      final nextHasMore =
+          result['has_more'] as bool? ?? (serverMessages.length >= 50);
 
-        // Сохранить pending/failed сообщения из текущего списка и Drift (их нет на сервере)
-        final activeLocalIds = MediaSendCoordinator.instance.activeLocalIds;
-        final Map<String, Message> pendingByKey = {};
-        try {
-          final dbRows = await db.getMessages(widget.chatId, limit: 50);
-          for (final row in dbRows) {
-            if (row.sendStatus == 0 || row.sendStatus == 2) {
-              if (row.sendStatus == 0 &&
-                  row.serverId == null &&
-                  !activeLocalIds.contains(row.localId) &&
-                  !(_isSending &&
-                      _messages.any((em) =>
-                          em.localId == row.localId && em.sendStatus == 0))) {
-                await db.updateMessageStatus(
-                    row.localId, MessageSendStatus.failed.index);
-                final failedMsg = Message.fromDbMessage(
-                    row.copyWith(sendStatus: MessageSendStatus.failed.index));
-                pendingByKey[failedMsg.localId ?? failedMsg.id] = failedMsg;
-              } else {
-                final pendingMsg = Message.fromDbMessage(row);
-                pendingByKey[pendingMsg.localId ?? pendingMsg.id] = pendingMsg;
-              }
+      // Сохранить pending/failed сообщения из текущего списка и Drift (их нет на сервере)
+      final activeLocalIds = MediaSendCoordinator.instance.activeLocalIds;
+      final Map<String, Message> pendingByKey = {};
+      try {
+        final dbRows = await db.getMessages(targetChatId, limit: 50);
+        if (_isStaleChatSession(targetChatId, epoch)) return;
+        for (final row in dbRows) {
+          if (row.sendStatus == 0 || row.sendStatus == 2) {
+            if (row.sendStatus == 0 &&
+                row.serverId == null &&
+                !activeLocalIds.contains(row.localId) &&
+                !(_isSending &&
+                    _messages.any((em) =>
+                        em.localId == row.localId && em.sendStatus == 0))) {
+              await db.updateMessageStatus(
+                  row.localId, MessageSendStatus.failed.index);
+              if (_isStaleChatSession(targetChatId, epoch)) return;
+              final failedMsg = Message.fromDbMessage(
+                  row.copyWith(sendStatus: MessageSendStatus.failed.index));
+              pendingByKey[failedMsg.localId ?? failedMsg.id] = failedMsg;
+            } else {
+              final pendingMsg = Message.fromDbMessage(row);
+              pendingByKey[pendingMsg.localId ?? pendingMsg.id] = pendingMsg;
             }
           }
-        } catch (e) {
-          debugPrint('Drift unsent messages merge error: $e');
         }
-        if (!mounted) return;
-        for (final m in _messages) {
-          if (m.sendStatus != 1 && m.localId != null) {
-            pendingByKey.putIfAbsent(m.localId!, () => m);
-          }
+      } catch (e) {
+        debugPrint('Drift unsent messages merge error: $e');
+      }
+      if (_isStaleChatSession(targetChatId, epoch)) return;
+      for (final m in _messages) {
+        if (m.sendStatus != 1 && m.localId != null) {
+          pendingByKey.putIfAbsent(m.localId!, () => m);
         }
-        final pendingMessages = pendingByKey.values.toList();
+      }
+      final pendingMessages = pendingByKey.values.toList();
 
-        // Merge server messages without truncating older messages already loaded into _messages
-        final Map<String, Message> mergedById = {};
-        final Map<String, Message> existingByLocalId = {};
-        for (final m in _messages) {
+      // Merge server messages without truncating older messages already loaded into _messages
+      final Map<String, Message> mergedById = {};
+      final Map<String, Message> existingByLocalId = {};
+      for (final m in _messages) {
+        mergedById[m.id] = m;
+        if (m.localId != null && m.localId!.isNotEmpty) {
+          existingByLocalId[m.localId!] = m;
+        }
+      }
+      final Set<String> serverLocalIds = {};
+      for (final m in serverMessages) {
+        if (m.localId != null && m.localId!.isNotEmpty) {
+          serverLocalIds.add(m.localId!);
+        }
+        final existing = mergedById[m.id] ??
+            (m.localId != null && m.localId!.isNotEmpty
+                ? existingByLocalId[m.localId!]
+                : null);
+        if (existing != null) {
+          if (existing.id != m.id) {
+            mergedById.remove(existing.id);
+          }
+          mergedById[m.id] = m.copyWith(
+            localId: m.localId ?? existing.localId,
+            isQuote: m.isQuote || existing.isQuote,
+            quoteText: m.quoteText ?? existing.quoteText,
+            quoteOffset:
+                m.quoteOffset != 0 ? m.quoteOffset : existing.quoteOffset,
+            quoteLength:
+                m.quoteLength != 0 ? m.quoteLength : existing.quoteLength,
+          );
+        } else {
           mergedById[m.id] = m;
-          if (m.localId != null && m.localId!.isNotEmpty) {
-            existingByLocalId[m.localId!] = m;
-          }
         }
-        final Set<String> serverLocalIds = {};
-        for (final m in serverMessages) {
-          if (m.localId != null && m.localId!.isNotEmpty) {
-            serverLocalIds.add(m.localId!);
-          }
-          final existing = mergedById[m.id] ??
-              (m.localId != null && m.localId!.isNotEmpty
-                  ? existingByLocalId[m.localId!]
-                  : null);
-          if (existing != null) {
-            if (existing.id != m.id) {
-              mergedById.remove(existing.id);
-            }
-            mergedById[m.id] = m.copyWith(
-              localId: m.localId ?? existing.localId,
-              isQuote: m.isQuote || existing.isQuote,
-              quoteText: m.quoteText ?? existing.quoteText,
-              quoteOffset:
-                  m.quoteOffset != 0 ? m.quoteOffset : existing.quoteOffset,
-              quoteLength:
-                  m.quoteLength != 0 ? m.quoteLength : existing.quoteLength,
-            );
-          } else {
-            mergedById[m.id] = m;
-          }
-        }
-        for (final pending in pendingMessages) {
-          final lId = pending.localId;
-          final alreadyPresentByLocal = lId != null &&
-              lId.isNotEmpty &&
-              (serverLocalIds.contains(lId) ||
-                  mergedById.values.any((m) => m.localId == lId));
-          if (!mergedById.containsKey(pending.id) && !alreadyPresentByLocal) {
-            mergedById[pending.id] = pending;
-          }
-        }
-
-        final mergedList = mergedById.values.toList();
-        _sortMessagesDescending(mergedList);
-        ChatInstantCache.instance.putMessages(widget.chatId, mergedList);
-
-        final bool needsUiUpdate = _isLoading ||
-            _hasMoreMessages != nextHasMore ||
-            !ChatInstantCache.messagesEqual(_messages, mergedList) ||
-            (_showUnreadDivider &&
-                _firstUnreadMessageId != null &&
-                _firstUnreadFeedIndex == -1);
-
-        if (needsUiUpdate) {
-          setState(() {
-            _isLoading = false;
-            _hasMoreMessages = nextHasMore;
-            _messages.clear();
-            _messageReactions.clear();
-            _myReactions.clear();
-            _messageReactionUsers.clear();
-            _messageReactionCustomMeta.clear();
-            _messages.addAll(mergedList);
-
-            for (final m in _messages) {
-              if (m.reactions.isNotEmpty) {
-                _messageReactions[m.id] = Map.from(m.reactions);
-              }
-              if (m.myReactions.isNotEmpty) {
-                _myReactions[m.id] = Set.from(m.myReactions);
-              }
-              if (m.reactionUsers.isNotEmpty) {
-                _messageReactionUsers[m.id] = {
-                  for (final e in m.reactionUsers.entries)
-                    e.key: List<ReactionUser>.from(e.value),
-                };
-              }
-              if (m.reactionCustomMeta.isNotEmpty) {
-                _messageReactionCustomMeta[m.id] =
-                    Map<String, ReactionCustomMeta>.from(m.reactionCustomMeta);
-              }
-            }
-            _seedLocalUnreadDividerIfNeeded();
-            _updateFeedItems();
-          });
-        } else if (_seedLocalUnreadDividerIfNeeded()) {
-          setState(() {
-            _updateFeedItems();
-          });
-        }
-        _scheduleViewportUnreadCapture(queueIfReady: _canActivelyRead);
-        _resolvePendingDraftReply(serverLoaded: true);
-
-        // Сохранить в Drift для оффлайн-доступа
-        try {
-          db.saveMessages(
-              serverMessages.map((m) => _messageToCompanion(m)).toList());
-          if (serverMessages.isNotEmpty) {
-            final latest = serverMessages.first;
-            db.updateChatLastMessage(
-              chatId: widget.chatId,
-              content: latest.content,
-              createdAt: latest.createdAt,
-              messageType: latest.messageType,
-              isRound: latest.isRound,
-              fileUrl: latest.fileUrl,
-              groupedId: latest.groupedId,
-            );
-          }
-        } catch (e) {
-          debugPrint('Drift saveMessages error: $e');
-        }
-      } else if (_isLoading) {
-        setState(() => _isLoading = false);
       }
-
-      if (!hadInitialMessages &&
-          widget.initialMessageId == null &&
-          (_firstUnreadMessageId == null || _unreadCount == 0)) {
-        _scrollToBottom();
-      }
-    }
-  }
-
-  /// Загрузить старые сообщения (пагинация вверх)
-  Future<void> _loadMoreMessages() async {
-    if (_isLoadingMore || !_hasMoreMessages) return;
-
-    setState(() => _isLoadingMore = true);
-
-    final lastMessage = _messages.isNotEmpty ? _messages.last : null;
-    final db = AppDatabase();
-
-    String? beforeServerId;
-    for (int i = _messages.length - 1; i >= 0; i--) {
-      if (int.tryParse(_messages[i].id) != null) {
-        beforeServerId = _messages[i].id;
-        break;
-      }
-    }
-
-    final result = await ChatService.getMessages(
-      chatId: widget.chatId,
-      beforeMessageId: beforeServerId,
-      beforeCreatedAt: lastMessage?.createdAt,
-      limit: 50,
-    );
-
-    if (result['success'] == true && mounted) {
-      final newMessages = result['messages'] as List<Message>;
-      _hasMoreMessages =
-          result['has_more'] as bool? ?? (newMessages.length >= 50);
-
-      if (!_isDetachedHistoryWindow && newMessages.isNotEmpty) {
-        try {
-          db.saveMessages(
-              newMessages.map((m) => _messageToCompanion(m)).toList());
-        } catch (e) {
-          debugPrint('Drift saveMessages error: $e');
+      for (final pending in pendingMessages) {
+        final lId = pending.localId;
+        final alreadyPresentByLocal = lId != null &&
+            lId.isNotEmpty &&
+            (serverLocalIds.contains(lId) ||
+                mergedById.values.any((m) => m.localId == lId));
+        if (!mergedById.containsKey(pending.id) && !alreadyPresentByLocal) {
+          mergedById[pending.id] = pending;
         }
       }
 
-      setState(() {
-        final existingIds = <String>{
-          for (final m in _messages) m.id,
-          for (final m in _messages)
-            if (m.localId != null && m.localId!.isNotEmpty) m.localId!,
-        };
-        for (final m in newMessages) {
-          if (!existingIds.contains(m.id) &&
-              (m.localId == null || !existingIds.contains(m.localId))) {
-            _messages.add(m);
-            existingIds.add(m.id);
-            if (m.localId != null && m.localId!.isNotEmpty) {
-              existingIds.add(m.localId!);
-            }
+      final mergedList = mergedById.values.toList();
+      _sortMessagesDescending(mergedList);
+      ChatInstantCache.instance.putMessages(targetChatId, mergedList);
+
+      final bool needsUiUpdate = _isLoading ||
+          _hasMoreMessages != nextHasMore ||
+          !ChatInstantCache.messagesEqual(_messages, mergedList) ||
+          (_showUnreadDivider &&
+              _firstUnreadMessageId != null &&
+              _firstUnreadFeedIndex == -1);
+
+      if (needsUiUpdate) {
+        setState(() {
+          _isLoading = false;
+          _hasMoreMessages = nextHasMore;
+          _messages.clear();
+          _messageReactions.clear();
+          _myReactions.clear();
+          _messageReactionUsers.clear();
+          _messageReactionCustomMeta.clear();
+          _messages.addAll(mergedList);
+
+          for (final m in _messages) {
             if (m.reactions.isNotEmpty) {
               _messageReactions[m.id] = Map.from(m.reactions);
             }
             if (m.myReactions.isNotEmpty) {
               _myReactions[m.id] = Set.from(m.myReactions);
             }
-          }
-        }
-        _sortMessagesDescending(_messages);
-        _updateFeedItems();
-        _isLoadingMore = false;
-      });
-      return;
-    }
-
-    // Offline fallback: load from local SQLite only when not in a detached history window
-    if (!_isDetachedHistoryWindow) {
-      try {
-        final localMessages = await db.getMessages(
-          widget.chatId,
-          beforeCreatedAt: lastMessage?.createdAt,
-          limit: 50,
-        );
-
-        if (localMessages.isNotEmpty && mounted) {
-          setState(() {
-            final existingIds = <String>{
-              for (final m in _messages) m.id,
-              for (final m in _messages)
-                if (m.localId != null && m.localId!.isNotEmpty) m.localId!,
-            };
-            for (final m in localMessages.map((m) => Message.fromDbMessage(m))) {
-              if (!existingIds.contains(m.id) &&
-                  (m.localId == null || !existingIds.contains(m.localId))) {
-                _messages.add(m);
-                existingIds.add(m.id);
-                if (m.localId != null && m.localId!.isNotEmpty) {
-                  existingIds.add(m.localId!);
-                }
-                if (m.reactions.isNotEmpty) {
-                  _messageReactions[m.id] = Map.from(m.reactions);
-                }
-                if (m.myReactions.isNotEmpty) {
-                  _myReactions[m.id] = Set.from(m.myReactions);
-                }
-              }
+            if (m.reactionUsers.isNotEmpty) {
+              _messageReactionUsers[m.id] = {
+                for (final e in m.reactionUsers.entries)
+                  e.key: List<ReactionUser>.from(e.value),
+              };
             }
-            _sortMessagesDescending(_messages);
-            _hasMoreMessages = localMessages.length >= 50;
-            _updateFeedItems();
-            _isLoadingMore = false;
-          });
-          return;
+            if (m.reactionCustomMeta.isNotEmpty) {
+              _messageReactionCustomMeta[m.id] =
+                  Map<String, ReactionCustomMeta>.from(m.reactionCustomMeta);
+            }
+          }
+          _seedLocalUnreadDividerIfNeeded();
+          _updateFeedItems();
+        });
+      } else if (_seedLocalUnreadDividerIfNeeded()) {
+        setState(() {
+          _updateFeedItems();
+        });
+      }
+      _scheduleViewportUnreadCapture(queueIfReady: _canActivelyRead);
+      _resolvePendingDraftReply(serverLoaded: true);
+
+      // Сохранить в Drift для оффлайн-доступа
+      try {
+        db.saveMessages(
+            serverMessages.map((m) => _messageToCompanion(m)).toList());
+        if (serverMessages.isNotEmpty) {
+          final latest = serverMessages.first;
+          db.updateChatLastMessage(
+            chatId: targetChatId,
+            content: latest.content,
+            createdAt: latest.createdAt,
+            messageType: latest.messageType,
+            isRound: latest.isRound,
+            fileUrl: latest.fileUrl,
+            groupedId: latest.groupedId,
+          );
         }
       } catch (e) {
-        debugPrint('Drift loadMore fallback error: $e');
+        debugPrint('Drift saveMessages error: $e');
       }
+    } else if (_isLoading) {
+      setState(() => _isLoading = false);
     }
 
-    if (mounted) {
-      setState(() => _isLoadingMore = false);
+    if (!hadInitialMessages &&
+        widget.initialMessageId == null &&
+        (_firstUnreadMessageId == null || _unreadCount == 0)) {
+      _scrollToBottom();
+    }
+  }
+
+  /// Загрузить старые сообщения (пагинация вверх)
+  Future<void> _loadMoreMessages() async {
+    if (_isLoadingMore || !_hasMoreMessages) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+
+    setState(() => _isLoadingMore = true);
+
+    try {
+      final lastMessage = _messages.isNotEmpty ? _messages.last : null;
+      final db = AppDatabase();
+
+      String? beforeServerId;
+      for (int i = _messages.length - 1; i >= 0; i--) {
+        if (int.tryParse(_messages[i].id) != null) {
+          beforeServerId = _messages[i].id;
+          break;
+        }
+      }
+
+      final result = await ChatService.getMessages(
+        chatId: targetChatId,
+        beforeMessageId: beforeServerId,
+        beforeCreatedAt: lastMessage?.createdAt,
+        limit: 50,
+      );
+      if (_isStaleChatSession(targetChatId, epoch)) return;
+
+      if (result['success'] == true) {
+        final newMessages = result['messages'] as List<Message>;
+        _hasMoreMessages =
+            result['has_more'] as bool? ?? (newMessages.length >= 50);
+
+        if (!_isDetachedHistoryWindow && newMessages.isNotEmpty) {
+          try {
+            db.saveMessages(
+                newMessages.map((m) => _messageToCompanion(m)).toList());
+          } catch (e) {
+            debugPrint('Drift saveMessages error: $e');
+          }
+        }
+
+        setState(() {
+          final existingIds = <String>{
+            for (final m in _messages) m.id,
+            for (final m in _messages)
+              if (m.localId != null && m.localId!.isNotEmpty) m.localId!,
+          };
+          for (final m in newMessages) {
+            if (!existingIds.contains(m.id) &&
+                (m.localId == null || !existingIds.contains(m.localId))) {
+              _messages.add(m);
+              existingIds.add(m.id);
+              if (m.localId != null && m.localId!.isNotEmpty) {
+                existingIds.add(m.localId!);
+              }
+              if (m.reactions.isNotEmpty) {
+                _messageReactions[m.id] = Map.from(m.reactions);
+              }
+              if (m.myReactions.isNotEmpty) {
+                _myReactions[m.id] = Set.from(m.myReactions);
+              }
+            }
+          }
+          _sortMessagesDescending(_messages);
+          _updateFeedItems();
+          _isLoadingMore = false;
+        });
+        return;
+      }
+
+      // Offline fallback: load from local SQLite only when not in a detached history window
+      if (!_isDetachedHistoryWindow) {
+        try {
+          final localMessages = await db.getMessages(
+            targetChatId,
+            beforeCreatedAt: lastMessage?.createdAt,
+            limit: 50,
+          );
+          if (_isStaleChatSession(targetChatId, epoch)) return;
+
+          if (localMessages.isNotEmpty) {
+            setState(() {
+              final existingIds = <String>{
+                for (final m in _messages) m.id,
+                for (final m in _messages)
+                  if (m.localId != null && m.localId!.isNotEmpty) m.localId!,
+              };
+              for (final m
+                  in localMessages.map((m) => Message.fromDbMessage(m))) {
+                if (!existingIds.contains(m.id) &&
+                    (m.localId == null || !existingIds.contains(m.localId))) {
+                  _messages.add(m);
+                  existingIds.add(m.id);
+                  if (m.localId != null && m.localId!.isNotEmpty) {
+                    existingIds.add(m.localId!);
+                  }
+                  if (m.reactions.isNotEmpty) {
+                    _messageReactions[m.id] = Map.from(m.reactions);
+                  }
+                  if (m.myReactions.isNotEmpty) {
+                    _myReactions[m.id] = Set.from(m.myReactions);
+                  }
+                }
+              }
+              _sortMessagesDescending(_messages);
+              _hasMoreMessages = localMessages.length >= 50;
+              _updateFeedItems();
+              _isLoadingMore = false;
+            });
+            return;
+          }
+        } catch (e) {
+          debugPrint('Drift loadMore fallback error: $e');
+        }
+      }
+    } finally {
+      if (_chatSessionEpoch == epoch) {
+        if (mounted && _isLoadingMore) {
+          setState(() => _isLoadingMore = false);
+        } else {
+          _isLoadingMore = false;
+        }
+      }
     }
   }
 
   /// Конвертация Message → MessagesCompanion для Drift
-  MessagesCompanion _messageToCompanion(Message msg) {
+  MessagesCompanion _messageToCompanion(
+    Message msg, {
+    String? chatIdOverride,
+  }) {
     final hasServerId = msg.sendStatus == 1 && msg.id.isNotEmpty;
-    final effectiveChatId = msg.chatId.isNotEmpty ? msg.chatId : widget.chatId;
+    final effectiveChatId =
+        msg.chatId.isNotEmpty ? msg.chatId : (chatIdOverride ?? widget.chatId);
     return MessagesCompanion(
       serverId: hasServerId ? Value(msg.id) : const Value.absent(),
       localId: Value(msg.localId ?? msg.id),
@@ -5428,10 +6490,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   /// Scroll to the first unread message with mounted-anchor navigation
   Future<void> _scrollToFirstUnread() async {
     if (_firstUnreadMessageId == null || _hasScrolledToUnread) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final targetUnreadMessageId = _firstUnreadMessageId!;
     _hasScrolledToUnread = true;
 
     await ensureEndOfFrame();
-    if (!mounted || !_scrollController.hasClients) return;
+    if (_isStaleChatSession(targetChatId, epoch) ||
+        !_scrollController.hasClients) {
+      return;
+    }
 
     const double topReadingAlignment = 0.82;
     _isProgrammaticJump = true;
@@ -5443,6 +6511,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           curve: Curves.easeOutCubic,
           alignment: topReadingAlignment,
         );
+        if (_isStaleChatSession(targetChatId, epoch)) return;
         return;
       }
 
@@ -5453,12 +6522,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
       if (targetFeedIndex == -1 && _firstUnreadMessageId != null) {
         final found = await _fetchMessagesAround(_firstUnreadMessageId!);
-        if (found && mounted) {
+        if (_isStaleChatSession(targetChatId, epoch)) return;
+        if (found && _firstUnreadMessageId != null) {
           targetFeedIndex = _findFeedIndexForMessage(_firstUnreadMessageId!);
         }
       }
 
-      if (!mounted || !_scrollController.hasClients || targetFeedIndex == -1) {
+      if (_isStaleChatSession(targetChatId, epoch) ||
+          !_scrollController.hasClients ||
+          targetFeedIndex == -1) {
         return;
       }
 
@@ -5468,23 +6540,28 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         itemCount: _feedItems.length,
         resolveTargetKey: () => _unreadSeparatorKey.currentContext != null
             ? _unreadSeparatorKey
-            : _resolveFeedMessageKey(_firstUnreadMessageId),
+            : _resolveFeedMessageKey(
+                _firstUnreadMessageId ?? targetUnreadMessageId,
+              ),
         keyForIndex: (idx) => idx >= 0 && idx < _feedItems.length
             ? _messageKeys[_feedItems[idx].id]
             : null,
-        isMounted: () => mounted,
+        isMounted: () => !_isStaleChatSession(targetChatId, epoch),
         alignment: topReadingAlignment,
       );
+      if (_isStaleChatSession(targetChatId, epoch)) return;
     } finally {
-      _isProgrammaticJump = false;
-      if (mounted) {
-        setState(() {});
-        _scheduleStickyDateUpdate();
+      if (_chatSessionEpoch == epoch) {
+        _isProgrammaticJump = false;
+        if (!_isStaleChatSession(targetChatId, epoch)) {
+          setState(() {});
+          _scheduleStickyDateUpdate();
+        }
       }
     }
   }
 
-  Future<void> _sendMessage({
+  Future<bool> _sendMessage({
     String? cleanText,
     List<MessageEntity>? entities,
     LinkPreviewOptions? linkPreviewOptions,
@@ -5501,6 +6578,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     List<File>? overrideFiles,
     Map<String, String>? captionsByPath,
   }) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final String controllerCleanText = _textController.cleanText.trimRight();
     final List<MessageEntity> controllerEntities = _textController.entities;
     final String text = (cleanText ?? controllerCleanText).trimRight();
@@ -5508,37 +6587,43 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final bool hasOverrideFiles =
         overrideFiles != null && overrideFiles.isNotEmpty;
     final bool hasFilesToSend = hasOverrideFiles || _attachedFiles.isNotEmpty;
+    if (_isComposerBlockedByPeerState) {
+      return false;
+    }
     if ((text.trim().isEmpty &&
             !(_isEditing && _editingHasMedia) &&
             !hasFilesToSend &&
             _stagedForward == null) ||
         (!hasFilesToSend && _isSending)) {
-      return;
+      return false;
     }
 
     if (!_isEditing && _stagedForward != null) {
       final staged = _stagedForward!;
       setState(() => _stagedForward = null);
       final fwdRes = await ChatService.forwardMessages(
-        toChatId: widget.chatId,
+        toChatId: targetChatId,
         fromChatId: staged.fromChatId,
         messageIds: staged.messages.map((m) => m.id).toList(),
         hideSender: staged.hideSender,
         hideCaption: staged.hideCaption,
       );
-      if (fwdRes['success'] == true) {
-        if (mounted) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+        if (fwdRes['success'] == true) {
           setState(() => _clearUnreadDividerState());
+          _triggerSilentSync();
+        } else {
+          GlassToastService().showError(
+            context,
+            fwdRes['message']?.toString() ?? 'Ошибка пересылки',
+          );
         }
-        _triggerSilentSync();
-      } else if (mounted) {
-        GlassToastService().showError(
-          context,
-          fwdRes['message']?.toString() ?? 'Ошибка пересылки',
-        );
+      }
+      if (_isStaleChatSession(targetChatId, epoch)) {
+        return false;
       }
       if (text.trim().isEmpty && !hasFilesToSend) {
-        return;
+        return fwdRes['success'] == true;
       }
     }
 
@@ -5571,10 +6656,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               ? 'video'
               : (isImg ? 'image' : _getMessageTypeFromMimeType(up.mimeType));
           repPayload = up.toMediaPayload();
+          if (!_isSameAccountSession) return false;
         }
 
         final res = await ChatService.editMessage(
-          chatId: widget.chatId,
+          chatId: targetChatId,
           messageId: messageId,
           content: effectiveText,
           entities: effectiveEntities,
@@ -5584,7 +6670,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           mediaPayload: repPayload,
         );
         if (res['success'] == true) {
-          if (mounted) {
+          if (!_isStaleChatSession(targetChatId, epoch)) {
             setState(() {
               final idx = _messages.indexWhere((m) => m.id == messageId);
               if (idx != -1) {
@@ -5601,28 +6687,40 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               }
             });
           }
-          await AppDatabase().updateMessageContent(
-            messageId,
-            effectiveText,
-            effectiveEntities != null && effectiveEntities.isNotEmpty
-                ? jsonEncode(effectiveEntities.map((e) => e.toJson()).toList())
-                : null,
-            repPayload != null ? jsonEncode(repPayload) : null,
-            true,
-            null,
-            repFileUrl,
-            repFileName,
-            repMsgType,
-          );
+          if (_isSameAccountSession) {
+            await AppDatabase().updateMessageContent(
+              messageId,
+              effectiveText,
+              effectiveEntities != null && effectiveEntities.isNotEmpty
+                  ? jsonEncode(effectiveEntities.map((e) => e.toJson()).toList())
+                  : null,
+              repPayload != null ? jsonEncode(repPayload) : null,
+              true,
+              null,
+              repFileUrl,
+              repFileName,
+              repMsgType,
+            );
+          }
         } else {
-          if (mounted) {
-            GlassToastService().show(context, res['message'] ?? context.l10n.translate('chat_edit_error'));
+          if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+            GlassToastService().showError(
+              context,
+              res['message']?.toString() ??
+                  context.l10n.translate('chat_edit_error'),
+            );
           }
         }
       } catch (e) {
         debugPrint('Error editing message: $e');
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+          GlassToastService().showError(
+            context,
+            context.l10n.translate('chat_edit_error'),
+          );
+        }
       }
-      return;
+      return false;
     }
 
     // Capture reply/quote state and files before clearing
@@ -5655,7 +6753,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final List<MessageEntity>? effectiveEntities =
         mergedEntities.isNotEmpty ? mergedEntities : null;
 
-    _stopMyTyping();
+    _stopMyTyping(chatIdOverride: targetChatId);
     _suppressDraftSave = true;
     try {
       setState(() {
@@ -5700,7 +6798,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
     if (!preserveComposerDraft) {
       DraftService().clearLocalDraftOnSend(
-        _draftKey,
+        targetChatId,
         sentText: effectiveContentText,
       );
     } else if (replyTo != null) {
@@ -5711,7 +6809,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (isMediaSend) {
       try {
         await MediaSendCoordinator.instance.enqueueMediaOrFiles(
-          chatId: widget.chatId,
+          chatId: targetChatId,
           files: filesToSend,
           asDocument: asDocument,
           groupItems: groupItems,
@@ -5740,11 +6838,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         );
       } catch (e) {
         debugPrint('Enqueue media send error: $e');
-        if (mounted) {
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
           GlassToastService().show(context, 'Failed to send: $e');
         }
       }
-      return;
+      return true;
     }
 
     try {
@@ -5760,7 +6858,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       DbMessage? pendingMsg;
       try {
         pendingMsg = await syncService.createPendingMessage(
-          chatId: widget.chatId,
+          chatId: targetChatId,
           senderId: _currentUserId ?? '',
           content: content,
           messageType: messageType,
@@ -5784,45 +6882,47 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       } catch (e) {
         debugPrint('SyncService createPendingMessage error: $e');
       }
+      if (!_isSameAccountSession) return false;
 
-      // 2. Мгновенно добавить в UI со статусом "sending"
-      if (pendingMsg != null && mounted) {
+      // 2. Мгновенно добавить в UI со статусом "sending" (API-отправка и confirm/fail
+      // выполняются всегда при наличии pendingMsg, даже если виджет размонтировался!)
+      if (pendingMsg != null) {
         pendingLocalId = pendingMsg.localId; // non-null capture для замыканий
-        final profileTheme = context.read<ProfileThemeProvider>();
-        var message = Message.fromDbMessage(pendingMsg).copyWith(
-          isViewOnce: isViewOnce,
-          ttlSeconds: ttlSeconds,
-          effectId: effectId,
-          replyToChatId: replyChatId,
-          replyToChatName: replyChatName,
-        );
-        if (replyTo != null) {
-          final isReplyToMe = replyTo.senderId == _currentUserId;
-          message = message.copyWith(
-            replyInfo: ReplyInfo(
-              messageId: replyTo.id,
-              senderId: replyTo.senderId,
-              senderName: replyTo.senderName,
-              senderChatId: replyTo.senderChatId,
-              isFromAnonymousAdmin: replyTo.isFromAnonymousAdmin,
-              content: replyTo.content,
-              messageType: replyTo.messageType,
-              entities: replyTo.entities,
-              nameColorPresetId: isReplyToMe
-                  ? profileTheme.currentNameColorPreset.id
-                  : (replyTo.senderNameColorId ?? 'name_red'),
-              replyStripStyle: isReplyToMe
-                  ? profileTheme.currentStripStyle.name
-                  : (replyTo.senderReplyStripStyle ?? 'solid'),
-              replyEmoji: isReplyToMe
-                  ? profileTheme.currentReplyEmoji
-                  : PeerCustomizationCache.instance
-                      .getSync(replyTo.senderId)
-                      ?.replyEmoji,
-            ),
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+          final profileTheme = context.read<ProfileThemeProvider>();
+          var message = Message.fromDbMessage(pendingMsg).copyWith(
+            isViewOnce: isViewOnce,
+            ttlSeconds: ttlSeconds,
+            effectId: effectId,
+            replyToChatId: replyChatId,
+            replyToChatName: replyChatName,
           );
-        }
-        if (mounted) {
+          if (replyTo != null) {
+            final isReplyToMe = replyTo.senderId == _currentUserId;
+            message = message.copyWith(
+              replyInfo: ReplyInfo(
+                messageId: replyTo.id,
+                senderId: replyTo.senderId,
+                senderName: replyTo.senderName,
+                senderChatId: replyTo.senderChatId,
+                isFromAnonymousAdmin: replyTo.isFromAnonymousAdmin,
+                content: replyTo.content,
+                messageType: replyTo.messageType,
+                entities: replyTo.entities,
+                nameColorPresetId: isReplyToMe
+                    ? profileTheme.currentNameColorPreset.id
+                    : (replyTo.senderNameColorId ?? 'name_red'),
+                replyStripStyle: isReplyToMe
+                    ? profileTheme.currentStripStyle.name
+                    : (replyTo.senderReplyStripStyle ?? 'solid'),
+                replyEmoji: isReplyToMe
+                    ? profileTheme.currentReplyEmoji
+                    : PeerCustomizationCache.instance
+                        .getSync(replyTo.senderId)
+                        ?.replyEmoji,
+              ),
+            );
+          }
           setState(() {
             _messages.insert(0, message);
             _updateFeedItems();
@@ -5834,7 +6934,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         // 3. Отправить на сервер в фоне
         try {
           final result = await ChatService.sendMessage(
-            chatId: widget.chatId,
+            chatId: targetChatId,
             content: content,
             messageType: messageType,
             localId: pendingLocalId,
@@ -5862,21 +6962,32 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             final sentMessage = result['message'];
             final serverId = sentMessage is Message ? sentMessage.id : null;
             if (serverId != null && serverId.isNotEmpty) {
-              await syncService.confirmMessageSent(pendingLocalId, serverId);
-              if (sentMessage is Message) {
-                try {
-                  await AppDatabase().saveMessage(_messageToCompanion(sentMessage.copyWith(
-                    localId: pendingLocalId,
-                    sendStatus: 1,
-                    isQuote: sentMessage.isQuote || replyIsQuote,
-                    quoteText: sentMessage.quoteText ?? replyQuoteText,
-                    quoteOffset: sentMessage.quoteOffset != 0 ? sentMessage.quoteOffset : replyQuoteOffset,
-                    quoteLength: sentMessage.quoteLength != 0 ? sentMessage.quoteLength : replyQuoteLength,
-                  )));
-                } catch (_) {}
+              if (_isSameAccountSession) {
+                await syncService.confirmMessageSent(pendingLocalId, serverId);
+                if (sentMessage is Message && _isSameAccountSession) {
+                  try {
+                    await AppDatabase().saveMessage(
+                      _messageToCompanion(
+                        sentMessage.copyWith(
+                          localId: pendingLocalId,
+                          sendStatus: 1,
+                          isQuote: sentMessage.isQuote || replyIsQuote,
+                          quoteText: sentMessage.quoteText ?? replyQuoteText,
+                          quoteOffset: sentMessage.quoteOffset != 0
+                              ? sentMessage.quoteOffset
+                              : replyQuoteOffset,
+                          quoteLength: sentMessage.quoteLength != 0
+                              ? sentMessage.quoteLength
+                              : replyQuoteLength,
+                        ),
+                        chatIdOverride: targetChatId,
+                      ),
+                    );
+                  } catch (_) {}
+                }
               }
               // Обновить в UI
-              if (mounted) {
+              if (!_isStaleChatSession(targetChatId, epoch)) {
                 setState(() {
                   final idx =
                       _messages.indexWhere((m) => m.localId == pendingLocalId);
@@ -5911,12 +7022,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             // 5. Пометить как failed
             final errMsg = result['message']?.toString() ?? 'Failed to send message';
             final retryAfter = result['retry_after'];
-            if (retryAfter is int && retryAfter > 0) {
+            if (retryAfter is int &&
+                retryAfter > 0 &&
+                !_isStaleChatSession(targetChatId, epoch)) {
               _startSlowmodeCountdown(retryAfter);
             }
             debugPrint('ChatService.sendMessage returned false: $errMsg');
-            await syncService.markMessageFailed(pendingLocalId);
-            if (mounted) {
+            if (_isSameAccountSession) {
+              await syncService.markMessageFailed(pendingLocalId);
+            }
+            if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
               setState(() {
                 final idx =
                     _messages.indexWhere((m) => m.localId == pendingLocalId);
@@ -5937,8 +7052,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           }
         } catch (e) {
           debugPrint('ChatService.sendMessage exception: $e');
-          await syncService.markMessageFailed(pendingLocalId);
-          if (mounted) {
+          if (_isSameAccountSession) {
+            await syncService.markMessageFailed(pendingLocalId);
+          }
+          if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
             setState(() {
               final idx =
                   _messages.indexWhere((m) => m.localId == pendingLocalId);
@@ -5954,13 +7071,20 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       } else {
         // Fallback: SyncService недоступен — отправить напрямую через API
         final result = await ChatService.sendMessage(
-          chatId: widget.chatId,
+          chatId: targetChatId,
           content: content,
           messageType: messageType,
           fileUrl: fileUrl,
           fileName: fileName,
           replyToMessageId: replyTo?.id,
           replyToChatId: replyChatId,
+          isQuote: replyIsQuote,
+          quoteText: replyQuoteText,
+          quoteOffset: replyQuoteOffset,
+          quoteLength: replyQuoteLength,
+          entities: effectiveEntities,
+          linkPreviewOptions: linkPreviewOptions,
+          invertMedia: invertMedia,
           mediaPayload: singleMediaPayload,
           isSilent: isSilent,
           hasMediaSpoiler: hasMediaSpoiler,
@@ -5969,7 +7093,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           effectId: effectId,
         );
 
-        if (mounted) {
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
           if (result['success'] == true) {
             final sentMsg = result['message'] as Message;
             setState(() {
@@ -5989,11 +7113,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
     } catch (e) {
       debugPrint('Send message error: $e');
-      if (mounted) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
         GlassToastService().show(context, 'Failed to send: $e');
       }
     } finally {
-      if (mounted) {
+      if (!_isStaleChatSession(targetChatId, epoch)) {
         setState(() {
           _isSending = false;
           _isUploading = false;
@@ -6001,10 +7125,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         });
       }
     }
+    return true;
   }
 
   /// Повторить отправку failed-сообщения
   Future<void> _retryMessage(Message message) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final localId = (message.localId != null && message.localId!.isNotEmpty)
         ? message.localId!
         : message.id;
@@ -6024,12 +7151,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     });
 
     await syncService.retryFailedMessage(localId);
+    if (_isStaleChatSession(targetChatId, epoch)) return;
 
     // Перезагрузить сообщение из БД
     final db = AppDatabase();
     try {
       final updated = await db.getMessageByLocalId(localId);
-      if (updated != null && mounted) {
+      if (updated != null &&
+          updated.chatId == targetChatId &&
+          !_isStaleChatSession(targetChatId, epoch)) {
         setState(() {
           final idx = _messages.indexWhere(
             (m) =>
@@ -6235,6 +7365,184 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
   }
 
+  Widget _buildDisabledPeerBottomBar(
+    BuildContext context, {
+    required Widget icon,
+    required String label,
+  }) {
+    final palette = context.theav;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+      child: SizedBox(
+        height: 48,
+        child: TheavFloatingSurface(
+          borderRadius: 24.0,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            children: [
+              icon,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: palette.subtext,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBlockedByMeBottomBar(BuildContext context) {
+    final palette = context.theav;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+      child: SizedBox(
+        height: 48,
+        child: TheavFloatingSurface(
+          borderRadius: 24.0,
+          padding: const EdgeInsets.fromLTRB(14, 0, 8, 0),
+          child: Row(
+            children: [
+              iconoir.Prohibition(
+                width: 18,
+                height: 18,
+                color: palette.error,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Вы заблокировали этого пользователя',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: palette.subtext,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: _isUnblocking ? null : _handleUnblockPeer,
+                style: TextButton.styleFrom(
+                  foregroundColor: palette.primary,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: const Size(0, 34),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: _isUnblocking
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: palette.primary,
+                        ),
+                      )
+                    : const Text(
+                        'Разблокировать',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleUnblockPeer() async {
+    final peerId = _otherUserId ?? widget.otherUserId;
+    if (peerId == null || peerId.isEmpty || _isUnblocking) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    setState(() => _isUnblocking = true);
+    bool ok = false;
+    try {
+      try {
+        final privacyProvider = context.read<PrivacySettingsProvider>();
+        ok = await privacyProvider.unblockUser(peerId);
+      } catch (_) {
+        final res = await ChatService.unblockUser(userId: peerId);
+        ok = res['success'] == true;
+      }
+      if (!_isSameAccountSession) return;
+      if (ok) {
+        ProfileInstantCache.instance.setUserBlocked(peerId, false);
+      }
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      if (ok) {
+        setState(() {
+          _isBlockedByMe = false;
+          _canSendMessages = !_isPeerDeleted;
+          _isUnblocking = false;
+        });
+        unawaited(
+          ChatService.getChat(targetChatId)
+              .then((res) {
+                if (!_isStaleChatSession(targetChatId, epoch)) {
+                  _applyChatDetailsResult(res);
+                }
+              })
+              .catchError((_) {}),
+        );
+        GlassToastService().show(context, 'Пользователь разблокирован');
+      } else {
+        setState(() => _isUnblocking = false);
+        GlassToastService().showError(
+          context,
+          'Не удалось разблокировать пользователя',
+        );
+      }
+    } catch (_) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+        setState(() => _isUnblocking = false);
+        GlassToastService().showError(
+          context,
+          'Не удалось разблокировать пользователя',
+        );
+      }
+    }
+  }
+
+  Future<void> _openHashtagSearchSheet(String rawTag) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final trimmed = rawTag.trim();
+    final initialQuery =
+        trimmed.isEmpty ? '' : (trimmed.startsWith('#') ? trimmed : '#$trimmed');
+    if (initialQuery.isEmpty) {
+      _searchMessages();
+      return;
+    }
+    final pickedMsgId = await showTheavModalSheet<String>(
+      context: context,
+      title: initialQuery,
+      showCloseButton: true,
+      builder: (ctx) => _HashtagSearchSheetBody(
+        chatId: targetChatId,
+        initialQuery: initialQuery,
+      ),
+    );
+    if (!_isStaleChatSession(targetChatId, epoch) &&
+        pickedMsgId != null &&
+        pickedMsgId.isNotEmpty) {
+      unawaited(_scrollToMessage(pickedMsgId));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     _updateInputHeight();
@@ -6352,30 +7660,28 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                             isSavedChat ? null : _otherUserLastSeenStatus,
                         chatId: widget.chatId,
                         heroTag: heroTag,
-                        onVoiceCall: isSavedChat ? null : _startVoiceCall,
-                        onVideoCall: isSavedChat ? null : _startVideoCall,
+                        onVoiceCall: _canCallPeer ? _startVoiceCall : null,
+                        onVideoCall: _canCallPeer ? _startVideoCall : null,
                         onSearchInChat: _searchMessages,
                         onJumpToMessageId: _scrollToMessage,
                       ),
-                onVoiceCall: (isSavedChat || isSystemChat || _isBot)
-                    ? null
-                    : _startVoiceCall,
-                onVideoCall: (isSavedChat || isSystemChat || _isBot)
-                    ? null
-                    : _startVideoCall,
+                onVoiceCall: _canCallPeer ? _startVoiceCall : null,
+                onVideoCall: _canCallPeer ? _startVideoCall : null,
                 onSearch: _searchMessages,
                 onToggleMute: _toggleMuteNotifications,
                 onClearHistory: _showClearHistoryDialog,
                 onReport:
                     (isSavedChat || isSystemChat) ? null : _openChatAbuseReportSheet,
-                onAutoDelete: isSavedChat ? null : _openAutoDeleteSheet,
+                onAutoDelete:
+                    (isSavedChat || _isReadOnlySystemChat) ? null : _openAutoDeleteSheet,
                 onChatAppearance: _openChatAppearanceSheet,
                 onToggleSavedViewMode: isSavedChat ? _toggleSavedPeersMode : null,
                 isSelectionMode: _isSelectionMode,
                 selectedCount: _selectedMessageIds.length,
                 hasProtectedContent: _hasProtectedContent,
                 onCancelSelection: _clearSelection,
-                onReplySelected: (!_isReadOnlySystemChat && _selectedMessageIds.length == 1)
+                onReplySelected: (!_isComposerBlockedByPeerState &&
+                        _selectedMessageIds.length == 1)
                     ? () {
                         final id = _selectedMessageIds.first;
                         final msg = _messages.where((m) => m.id == id).firstOrNull;
@@ -6384,14 +7690,21 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                       }
                     : null,
                 onCopySelected: _copySelectedMessages,
-                onPinSelected: _selectedMessageIds.length == 1
-                    ? () {
-                        final id = _selectedMessageIds.first;
-                        final msg = _messages.where((m) => m.id == id).firstOrNull;
-                        _clearSelection();
-                        if (msg != null) _togglePinMessage(msg);
-                      }
-                    : null,
+                onPinSelected: (() {
+                  if (_isReadOnlySystemChat ||
+                      _selectedMessageIds.length != 1) {
+                    return null;
+                  }
+                  final id = _selectedMessageIds.first;
+                  final msg = _messages.where((m) => m.id == id).firstOrNull;
+                  if (msg == null || _isEphemeralMessage(msg)) {
+                    return null;
+                  }
+                  return () {
+                    _clearSelection();
+                    _togglePinMessage(msg);
+                  };
+                })(),
                 onForwardSelected: _forwardSelectedMessages,
                 onDeleteSelected: _deleteSelectedMessages,
               );
@@ -6518,7 +7831,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           listContent = KeyedSubtree(
             key: const ValueKey('private_chat_bot_welcome'),
             child: BotWelcomeCard(
-              botName: widget.otherUserName ?? _chatName,
+              botName: _resolvedPeerTitle.isNotEmpty
+                  ? _resolvedPeerTitle
+                  : (widget.otherUserName ?? _chatName),
               botUsername: _otherUsername,
               botInfo: _botInfo,
               onCommandTap: (cmd) => _sendMessage(cleanText: cmd),
@@ -6645,10 +7960,6 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         );
       }
 
-      if (!_isLoading) {
-        return listContent;
-      }
-
       return AnimatedSwitcher(
         duration: const Duration(milliseconds: 220),
         switchInCurve: Curves.easeOutCubic,
@@ -6725,10 +8036,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                           }
                         },
                         onOpenPinnedList: () async {
+                          final targetChatId = widget.chatId;
+                          final epoch = _chatSessionEpoch;
                           final jumpId = await Navigator.of(context).push<String>(
                             SwipeBackPageRoute(
                               builder: (_) => PinnedMessagesScreen(
-                                chatId: widget.chatId,
+                                chatId: targetChatId,
                                 chatTitle: _isSavedChat
                                     ? context.l10n
                                         .translate('chat_saved_messages')
@@ -6740,21 +8053,23 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                                         : (_resolvedPeerTitle.isNotEmpty
                                             ? _resolvedPeerTitle
                                             : 'Чат')),
-                                canPinMessages: true,
+                                canPinMessages: !_isReadOnlySystemChat,
                                 initialPinnedMessages: _pinnedMessages,
                               ),
                             ),
                           );
-                          if (!mounted) return;
+                          if (_isStaleChatSession(targetChatId, epoch)) return;
                           unawaited(_loadPinnedMessagesList());
                           if (jumpId != null && jumpId.isNotEmpty) {
                             _scrollToMessage(jumpId);
                           }
                         },
-                        onUnpin: () {
-                          final msg = _pinnedMessage;
-                          if (msg != null) _togglePinMessage(msg);
-                        },
+                        onUnpin: _isReadOnlySystemChat
+                            ? null
+                            : () {
+                                final msg = _pinnedMessage;
+                                if (msg != null) _togglePinMessage(msg);
+                              },
                       ),
                     ),
                     if (hasSavedFilterBar)
@@ -6771,7 +8086,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     Positioned(
                       top: MediaQuery.paddingOf(context).top +
                           kFloatingAppBarTotalHeight +
-                          pinnedOffset,
+                          pinnedOffset +
+                          savedBarOffset,
                       left: 0,
                       right: 0,
                       child: MediaNotePlayerHeader(
@@ -6789,7 +8105,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     Positioned(
                       top: MediaQuery.paddingOf(context).top +
                           kFloatingAppBarTotalHeight +
-                          pinnedOffset,
+                          pinnedOffset +
+                          savedBarOffset,
                       left: 0,
                       right: 0,
                       child: Center(
@@ -6975,6 +8292,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     Message targetMessage, {
     String? localFilePath,
   }) {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final bool isStandaloneGif =
         TheavMediaItem.classifyMessageKind(targetMessage) == TheavMediaKind.gif;
     final List<TheavMediaItem> items;
@@ -7019,6 +8338,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       config: TheavMediaViewerConfig(
         onJumpToMessage: (viewerCtx, item) {
           Navigator.of(viewerCtx).pop();
+          if (_isStaleChatSession(targetChatId, epoch)) return;
           final mid = item.messageId;
           if (mid != null && mid.isNotEmpty) {
             unawaited(_scrollToMessage(mid));
@@ -7028,6 +8348,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             ? null
             : (viewerCtx, item) {
                 Navigator.of(viewerCtx).pop();
+                if (_isStaleChatSession(targetChatId, epoch)) return;
                 final mid = item.messageId;
                 if (mid == null || mid.isEmpty) return;
                 final idx = _messages.indexWhere((m) => m.id == mid);
@@ -7038,22 +8359,25 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         onForwardItem: _hasProtectedContent
             ? null
             : (viewerCtx, item) async {
+                if (!_isSameAccountSession) return;
                 final mid = item.messageId;
                 if (mid != null && mid.isNotEmpty) {
                   await ForwardChatPickerSheet.show(
                     viewerCtx,
-                    fromChatId: widget.chatId,
+                    fromChatId: targetChatId,
                     messageIds: <String>[mid],
                   );
                 }
               },
         onDeleteItem: (viewerCtx, item, _) async {
+          if (_isStaleChatSession(targetChatId, epoch)) return false;
           final mid = item.messageId;
           if (mid == null || mid.isEmpty) return false;
           final idx = _messages.indexWhere((m) => m.id == mid);
           if (idx == -1) return false;
           final target = _messages[idx];
           await _deleteMessagesWithSheet([target]);
+          if (_isStaleChatSession(targetChatId, epoch)) return false;
           return !_messages.any((m) => m.id == mid);
         },
       ),
@@ -7515,15 +8839,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           _inputFocusNode.requestFocus();
         }
       },
-      onHashtagTap: (_) {
-        ChatActionsHelper.openSearch(
-          context: context,
-          chatId: widget.chatId,
-          chatName: _resolvedPeerTitle.isNotEmpty
-              ? _resolvedPeerTitle
-              : _chatName,
-          onMessageSelected: (msgId) => _scrollToMessage(msgId),
-        );
+      onHashtagTap: (tag) {
+        unawaited(_openHashtagSearchSheet(tag));
       },
       onEffectTap: message.effectId != null && message.effectId!.isNotEmpty
           ? () => GlassToastService().show(
@@ -7765,6 +9082,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     BuildContext ctx,
     BotInlineResultsButton btn,
   ) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final inlineUsername =
         (_inlineQueryController.activeBotUsername ?? '').trim();
     final respBotId = (_inlineQueryController.response?.botId ?? '').trim();
@@ -7784,7 +9103,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     if (botMeta == null && inlineUsername.isNotEmpty) {
       botMeta = await BotService.resolveBotByUsername(inlineUsername);
     }
-    if (!ctx.mounted) return;
+    if (!ctx.mounted || _isStaleChatSession(targetChatId, epoch)) return;
 
     final effectiveBotId = respBotId.isNotEmpty
         ? respBotId
@@ -7802,7 +9121,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         botUsername: effectiveUsername.isNotEmpty ? effectiveUsername : null,
         isVerified: botMeta?.isVerified,
         url: btn.webAppUrl,
-        chatId: widget.chatId,
+        chatId: targetChatId,
         mode: 'inline',
         buttonText: btn.text,
         onSwitchInlineQuery: _insertInlineQueryText,
@@ -7820,6 +9139,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                   effectiveUsername.toLowerCase() ==
                       (_otherUsername ?? '').toLowerCase()));
       if (isSameBotDm) {
+        if (_isStaleChatSession(targetChatId, epoch)) return;
         _inlineQueryController.clear();
         _textController.clear();
         await _sendMessage(cleanText: startCmd);
@@ -7835,26 +9155,26 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         chatType: 'private',
         participantIds: [targetBotUserId],
       );
-      if (!mounted) return;
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
       if (res['success'] == true) {
         final chat = res['chat'];
-        final targetChatId = chat is Chat
+        final botChatId = chat is Chat
             ? chat.id
             : (res['chat_id']?.toString() ?? '');
-        if (targetChatId.isNotEmpty) {
+        if (botChatId.isNotEmpty) {
           await ChatService.sendMessage(
-            chatId: targetChatId,
+            chatId: botChatId,
             content: startCmd,
           );
+          if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
           _inlineQueryController.clear();
           _textController.clear();
-          if (!mounted) return;
           final botTitle = (botMeta?.displayName.isNotEmpty == true)
               ? botMeta!.displayName
               : (effectiveUsername.isNotEmpty ? '@$effectiveUsername' : 'Бот');
           if (TilingLayoutController.instance.isWorkspaceMounted) {
             TilingLayoutController.instance.openChatInActiveTile(
-              chatId: targetChatId,
+              chatId: botChatId,
               chatType: 'private',
               chatName: botTitle,
               avatarUrl: botMeta?.avatarUrl,
@@ -7864,7 +9184,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             await Navigator.of(context).push(
               SwipeBackPageRoute(
                 builder: (_) => PrivateChatScreen(
-                  chatId: targetChatId,
+                  chatId: botChatId,
                   otherUserId: targetBotUserId,
                   otherUserName: botTitle,
                   otherUserAvatar: botMeta?.avatarUrl,
@@ -7930,14 +9250,37 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _togglePinMessage(Message message) async {
-    final isCurrentlyPinned = _pinnedMessage?.id == message.id;
+    if (_isReadOnlySystemChat) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final isCurrentlyPinned =
+        _pinnedMessages.any((p) => p.id == message.id) ||
+            _pinnedMessage?.id == message.id;
+    if (!isCurrentlyPinned && _isEphemeralMessage(message)) return;
+    final prevPinnedMessages = List<Message>.from(_pinnedMessages);
+    final prevPinnedMessage = _pinnedMessage;
+    final prevPinnedIndex = _currentPinnedIndex;
+
     if (isCurrentlyPinned) {
-      setState(() => _pinnedMessage = null);
+      setState(() {
+        _pinnedMessages.removeWhere((p) => p.id == message.id);
+        if (_pinnedMessages.isEmpty) {
+          _pinnedMessage = null;
+          _currentPinnedIndex = 0;
+        } else {
+          _currentPinnedIndex =
+              _currentPinnedIndex.clamp(0, _pinnedMessages.length - 1);
+          _pinnedMessage = _pinnedMessages[_currentPinnedIndex];
+        }
+      });
       final res = await ChatService.unpinMessage(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         messageId: message.id,
       );
-      if (res['success'] == true && mounted) {
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      if (res['success'] == true) {
+        ChatInstantCache.instance
+            .putPinnedMessages(targetChatId, _pinnedMessages);
         GlassToastService().show(
           context,
           'Сообщение откреплено',
@@ -7946,6 +9289,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             height: 20,
             color: Theme.of(context).colorScheme.onSurface,
           ),
+        );
+      } else {
+        setState(() {
+          _pinnedMessages = prevPinnedMessages;
+          _pinnedMessage = prevPinnedMessage;
+          _currentPinnedIndex = prevPinnedIndex;
+        });
+        GlassToastService().showError(
+          context,
+          res['message']?.toString() ?? 'Не удалось открепить сообщение',
         );
       }
     } else {
@@ -7956,16 +9309,26 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           isPrivateChat: true,
           peerName: _resolvedPeerTitle,
         );
-        if (!mounted || pinChoice == null) return;
+        if (_isStaleChatSession(targetChatId, epoch) || pinChoice == null) {
+          return;
+        }
         onlyForMe = pinChoice.onlyForMe;
       }
-      setState(() => _pinnedMessage = message);
+      setState(() {
+        _pinnedMessages.removeWhere((p) => p.id == message.id);
+        _pinnedMessages.insert(0, message);
+        _currentPinnedIndex = 0;
+        _pinnedMessage = message;
+      });
       final res = await ChatService.pinMessage(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         messageId: message.id,
         onlyForMe: onlyForMe,
       );
-      if (res['success'] == true && mounted) {
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      if (res['success'] == true) {
+        ChatInstantCache.instance
+            .putPinnedMessages(targetChatId, _pinnedMessages);
         GlassToastService().show(
           context,
           'Сообщение закреплено',
@@ -7975,12 +9338,24 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             color: Theme.of(context).colorScheme.onSurface,
           ),
         );
+      } else {
+        setState(() {
+          _pinnedMessages = prevPinnedMessages;
+          _pinnedMessage = prevPinnedMessage;
+          _currentPinnedIndex = prevPinnedIndex;
+        });
+        GlassToastService().showError(
+          context,
+          res['message']?.toString() ?? 'Не удалось закрепить сообщение',
+        );
       }
     }
   }
 
   Future<void> _forwardMessagesToPickedChat(List<String> messageIds) async {
     if (messageIds.isEmpty) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     if (_hasProtectedContent) {
       GlassToastService().show(
         context,
@@ -7988,28 +9363,41 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
       return;
     }
+    final eligibleIds = messageIds.where((id) {
+      final msg = _messages.where((m) => m.id == id).firstOrNull;
+      return msg == null || !_isEphemeralMessage(msg);
+    }).toList();
+    if (eligibleIds.isEmpty) {
+      GlassToastService().show(
+        context,
+        'Пересылка одноразовых и исчезающих сообщений запрещена',
+      );
+      return;
+    }
     await ForwardChatPickerSheet.show(
       context,
-      fromChatId: widget.chatId,
-      messageIds: messageIds,
+      fromChatId: targetChatId,
+      messageIds: eligibleIds,
       onStageInCurrentChat: ({required hideSender, required hideCaption}) {
+        if (_isStaleChatSession(targetChatId, epoch)) return;
         final stagedMsgs = _messages
-            .where((m) => messageIds.contains(m.id))
+            .where((m) => eligibleIds.contains(m.id))
             .toList()
             .reversed
             .toList();
-        if (stagedMsgs.isEmpty || !mounted) return;
+        if (stagedMsgs.isEmpty) return;
         setState(() {
           _stagedForward = StagedForwardPayload(
-            fromChatId: widget.chatId,
+            fromChatId: targetChatId,
             messages: stagedMsgs,
             hideSender: hideSender,
             hideCaption: hideCaption,
           );
         });
       },
-      onForwarded: (targetChatId) {
-        if (targetChatId == widget.chatId) {
+      onForwarded: (forwardedToChatId) {
+        if (!_isStaleChatSession(targetChatId, epoch) &&
+            forwardedToChatId == targetChatId) {
           _triggerSilentSync();
         }
       },
@@ -8019,11 +9407,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   Future<void> _openStagedForwardOptions() async {
     final staged = _stagedForward;
     if (staged == null) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final res = await showForwardOptionsSheet(
       context: context,
       payload: staged,
     );
-    if (!mounted || res == null) return;
+    if (!mounted || res == null || _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
     if (res.cancelForward) {
       setState(() => _stagedForward = null);
       return;
@@ -8038,8 +9430,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         fromChatId: updated.fromChatId,
         messageCount: updated.messages.length,
       );
-      if (!mounted || target == null) return;
-      if (target.chatId == widget.chatId) {
+      if (!mounted ||
+          target == null ||
+          _isStaleChatSession(targetChatId, epoch)) {
+        return;
+      }
+      if (target.chatId == targetChatId) {
         setState(() => _stagedForward = updated);
         return;
       }
@@ -8050,7 +9446,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         hideSender: updated.hideSender,
         hideCaption: updated.hideCaption,
       );
-      if (!mounted) return;
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
       if (fwdRes['success'] == true) {
         setState(() => _stagedForward = null);
         GlassToastService().show(
@@ -8089,6 +9485,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       (_isOtherUserOnline || _otherUserLastSeen != null);
 
   Future<void> _handleSendLongPress() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final parsedText = _textController.cleanText.trimRight();
     if (parsedText.trim().isEmpty && _attachedFiles.isEmpty) return;
     final choice = await showSendOptionsPopup(
@@ -8098,14 +9496,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       canSendWhenOnline: _canSendWhenOnline,
       showEffectOption: true,
     );
-    if (!mounted || choice == null) return;
+    if (!mounted || _isStaleChatSession(targetChatId, epoch) || choice == null) {
+      return;
+    }
     if (choice == SendOptionChoice.sendSilent) {
       await _sendMessage(isSilent: true);
       return;
     }
     if (choice == SendOptionChoice.sendWithEffect) {
       final effectId = await showMessageEffectPickerSheet(context);
-      if (mounted && effectId != null && effectId.isNotEmpty) {
+      if (!_isStaleChatSession(targetChatId, epoch) &&
+          effectId != null &&
+          effectId.isNotEmpty) {
         await _sendMessage(effectId: effectId);
       }
       return;
@@ -8114,18 +9516,28 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     bool sendWhenOnline = false;
     if (choice == SendOptionChoice.schedule) {
       scheduleAt = await showTheavScheduleSheet(context: context);
-      if (!mounted || scheduleAt == null) return;
+      if (!mounted ||
+          _isStaleChatSession(targetChatId, epoch) ||
+          scheduleAt == null) {
+        return;
+      }
     } else if (choice == SendOptionChoice.sendWhenOnline) {
       sendWhenOnline = true;
     }
 
-    final entities = _textController.entities;
+    final entities = List<MessageEntity>.from(_textController.entities);
+    final replyToId = _replyToMessage?.id;
+    final replyIsQuote = _isQuote;
+    final replyQuoteText = _quoteText;
+    final replyQuoteOffset = _quoteOffset;
+    final replyQuoteLength = _quoteLength;
+    final filesToSchedule = List<File>.from(_attachedFiles);
     bool deliveredImmediately = false;
-    if (_attachedFiles.isNotEmpty) {
+    if (filesToSchedule.isNotEmpty) {
       setState(() => _isUploading = true);
       try {
-        for (int i = 0; i < _attachedFiles.length; i++) {
-          final file = _attachedFiles[i];
+        bool captionSent = false;
+        for (final file in filesToSchedule) {
           final isVideo = _isVideoFile(file.path);
           final isImg = _isImageFile(file.path);
           final uploadResult = await _fileService.uploadFileChunked(
@@ -8136,59 +9548,104 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               ? 'video'
               : (isImg ? 'image' : _getMessageTypeFromMimeType(uploadResult.mimeType));
           final res = await ChatService.createScheduledMessage(
-            chatId: widget.chatId,
-            content: i == 0 ? parsedText : '',
+            chatId: targetChatId,
+            content: !captionSent ? parsedText : '',
             messageType: msgType,
             scheduleAt: scheduleAt,
             sendWhenOnline: sendWhenOnline,
             fileUrl: uploadResult.url,
             fileName: uploadResult.fileName,
             mediaPayload: uploadResult.toMediaPayload(),
-            entities: i == 0 && entities.isNotEmpty ? entities : null,
+            replyToMessageId: !captionSent ? replyToId : null,
+            isQuote: !captionSent && replyIsQuote,
+            quoteText: !captionSent ? replyQuoteText : null,
+            quoteOffset: !captionSent ? replyQuoteOffset : 0,
+            quoteLength: !captionSent ? replyQuoteLength : 0,
+            entities: !captionSent && entities.isNotEmpty ? entities : null,
           );
           if (res['success'] != true) {
-            if (mounted) {
-              GlassToastService().show(
+            if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+              GlassToastService().showError(
                 context,
                 res['message']?.toString() ?? 'Не удалось запланировать сообщение',
-                isError: true,
               );
             }
             return;
+          }
+          captionSent = true;
+          if (!_isStaleChatSession(targetChatId, epoch)) {
+            setState(() {
+              final removeIdx = _attachedFiles.indexOf(file);
+              if (removeIdx != -1) {
+                _attachedFiles.removeAt(removeIdx);
+                if (removeIdx < _attachedFileNames.length) {
+                  _attachedFileNames.removeAt(removeIdx);
+                }
+              }
+            });
           }
           if (res['delivered_immediately'] == true) {
             deliveredImmediately = true;
           }
         }
-        _clearAttachedFiles();
+      } catch (e) {
+        debugPrint('Error scheduling attached media: $e');
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+          GlassToastService().showError(
+            context,
+            'Не удалось запланировать сообщение',
+          );
+        }
+        return;
       } finally {
-        if (mounted) setState(() => _isUploading = false);
+        if (!_isStaleChatSession(targetChatId, epoch)) {
+          setState(() => _isUploading = false);
+        }
       }
     } else {
-      final res = await ChatService.createScheduledMessage(
-        chatId: widget.chatId,
-        content: parsedText,
-        scheduleAt: scheduleAt,
-        sendWhenOnline: sendWhenOnline,
-        entities: entities.isNotEmpty ? entities : null,
-      );
-      if (res['success'] != true) {
-        if (mounted) {
-          GlassToastService().show(
+      try {
+        final res = await ChatService.createScheduledMessage(
+          chatId: targetChatId,
+          content: parsedText,
+          scheduleAt: scheduleAt,
+          sendWhenOnline: sendWhenOnline,
+          replyToMessageId: replyToId,
+          isQuote: replyIsQuote,
+          quoteText: replyQuoteText,
+          quoteOffset: replyQuoteOffset,
+          quoteLength: replyQuoteLength,
+          entities: entities.isNotEmpty ? entities : null,
+        );
+        if (res['success'] != true) {
+          if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+            GlassToastService().showError(
+              context,
+              res['message']?.toString() ?? 'Не удалось запланировать сообщение',
+            );
+          }
+          return;
+        }
+        if (res['delivered_immediately'] == true) {
+          deliveredImmediately = true;
+        }
+      } catch (e) {
+        debugPrint('Error scheduling text message: $e');
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+          GlassToastService().showError(
             context,
-            res['message']?.toString() ?? 'Не удалось запланировать сообщение',
-            isError: true,
+            'Не удалось запланировать сообщение',
           );
         }
         return;
       }
-      if (res['delivered_immediately'] == true) {
-        deliveredImmediately = true;
-      }
     }
+    if (_isSameAccountSession) {
+      DraftService().clearLocalDraftOnSend(targetChatId, sentText: parsedText);
+    }
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     _suppressDraftSave = true;
     try {
-      if (_replyToMessage != null && mounted) {
+      if (_replyToMessage != null) {
         setState(() {
           _replyToMessage = null;
           _pendingDraftReplyId = null;
@@ -8207,23 +9664,45 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     } finally {
       _suppressDraftSave = false;
     }
-    DraftService().clearLocalDraftOnSend(_draftKey, sentText: parsedText);
     unawaited(_loadScheduledCount());
-    if (mounted) {
-      GlassToastService().show(
-        context,
-        deliveredImmediately
-            ? 'Собеседник уже в сети — сообщение отправлено'
-            : (sendWhenOnline
-                ? 'Будет отправлено, когда собеседник появится в сети'
-                : 'Сообщение запланировано'),
-      );
-    }
+    GlassToastService().show(
+      context,
+      deliveredImmediately
+          ? 'Собеседник уже в сети — сообщение отправлено'
+          : (sendWhenOnline
+              ? 'Будет отправлено, когда собеседник появится в сети'
+              : 'Сообщение запланировано'),
+    );
   }
 
   Widget _buildMessageInput() {
     if (_isReadOnlySystemChat) {
       return _buildReadOnlySystemBottomBar(context);
+    }
+    if (_isPeerDeleted) {
+      return _buildDisabledPeerBottomBar(
+        context,
+        icon: iconoir.UserXmark(
+          width: 18,
+          height: 18,
+          color: context.theav.subtext,
+        ),
+        label: 'Аккаунт удалён',
+      );
+    }
+    if (_isBlockedByMe) {
+      return _buildBlockedByMeBottomBar(context);
+    }
+    if (!_canSendMessages) {
+      return _buildDisabledPeerBottomBar(
+        context,
+        icon: iconoir.Lock(
+          width: 18,
+          height: 18,
+          color: context.theav.subtext,
+        ),
+        label: 'Пользователь ограничил отправку сообщений',
+      );
     }
 
     final commands = _botInfo?.commands ?? const <BotCommand>[];
@@ -8274,15 +9753,23 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               onTapHeaderButton: (btn) =>
                   _handleInlinePopupHeaderButtonTap(ctx, btn),
               onSelectResult: (item) async {
+                final targetChatId = widget.chatId;
+                final epoch = _chatSessionEpoch;
                 final replyId = _replyToMessage?.id;
+                final sentInlineText = _textController.cleanText;
                 final ok = await _inlineQueryController.sendSelectedResult(
-                  chatId: widget.chatId,
+                  chatId: targetChatId,
                   result: item,
                   replyToMessageId: replyId,
                 );
-                if (!ctx.mounted) return;
                 if (ok) {
-                  final sentInlineText = _textController.cleanText;
+                  if (_isSameAccountSession) {
+                    DraftService().clearLocalDraftOnSend(
+                      targetChatId,
+                      sentText: sentInlineText,
+                    );
+                  }
+                  if (_isStaleChatSession(targetChatId, epoch)) return;
                   _suppressDraftSave = true;
                   try {
                     if (_replyToMessage != null && mounted) {
@@ -8305,11 +9792,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                   } finally {
                     _suppressDraftSave = false;
                   }
-                  DraftService().clearLocalDraftOnSend(
-                    _draftKey,
-                    sentText: sentInlineText,
-                  );
-                } else {
+                } else if (ctx.mounted &&
+                    !_isStaleChatSession(targetChatId, epoch)) {
                   GlassToastService().show(
                     ctx,
                     'Не удалось отправить результат',
@@ -8365,6 +9849,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           controller: _textController,
           focusNode: _inputFocusNode,
           isEditing: _isEditing,
+          allowEmptySend: _isEditing && _editingHasMedia,
           onCancelEditing: _cancelEditing,
           onEditLastMessage: _editLastOwnMessage,
           isEmojiPanelOpen: _showEmojiPanel && !_isKeyboardRising,
@@ -8397,7 +9882,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           onSendLongPress: _handleSendLongPress,
           onSend: _sendMessage,
           onSendDetailed: (cleanText, entities, linkPreviewOptions, invertMedia) {
-            _sendMessage(
+            return _sendMessage(
               cleanText: cleanText,
               entities: entities,
               linkPreviewOptions: linkPreviewOptions,
@@ -8505,73 +9990,79 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   bool _isVoicePointerDown = false;
 
   Future<void> _onStartVideoRecord() async {
+    if (_isComposerBlockedByPeerState) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _isVideoPointerDown = true;
     _dismissKeyboardAndEmoji();
     final hasPerms = await _videoRecorderService.hasPermissions();
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     if (!hasPerms) {
       _isVideoPointerDown = false;
       final permanentlyDenied =
           await _videoRecorderService.isPermanentlyDenied();
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
       if (permanentlyDenied) {
-        if (mounted) {
-          GlassToastService().show(
-            context,
-            context.l10n.translate('chat_video_note_permission_denied'),
-            actionLabel: context.l10n.translate('settings_title'),
-            onAction: () => openAppSettings(),
-          );
-        }
+        GlassToastService().show(
+          context,
+          context.l10n.translate('chat_video_note_permission_denied'),
+          actionLabel: context.l10n.translate('settings_title'),
+          onAction: () => openAppSettings(),
+        );
         return;
       }
 
       final granted = await _videoRecorderService.requestPermissions();
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
       if (!granted) {
-        if (mounted) {
-          GlassToastService().show(
-            context,
-            context.l10n.translate('chat_video_note_permission_denied'),
-            actionLabel: context.l10n.translate('settings_title'),
-            onAction: () => openAppSettings(),
-          );
-        }
+        GlassToastService().show(
+          context,
+          context.l10n.translate('chat_video_note_permission_denied'),
+          actionLabel: context.l10n.translate('settings_title'),
+          onAction: () => openAppSettings(),
+        );
         return;
       }
 
-      if (mounted) {
-        GlassToastService().show(
-          context,
-          context.l10n.translate('chat_video_note_hold_hint'),
-          duration: const Duration(seconds: 3),
-        );
-      }
+      GlassToastService().show(
+        context,
+        context.l10n.translate('chat_video_note_hold_hint'),
+        duration: const Duration(seconds: 3),
+      );
       return;
     }
 
-    if (!_isVideoPointerDown) return;
+    if (!_isVideoPointerDown || _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
 
     HapticFeedback.heavyImpact();
     setState(() => _isVideoRecording = true);
     final ok = await _videoRecorderService.startRecording();
-    if (!_isVideoPointerDown && ok) {
-      await _videoRecorderService.cancelRecording();
-      if (mounted) {
-        _onVideoRecordingTooShort();
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) {
+      if (ok) {
+        unawaited(_videoRecorderService.cancelRecording());
       }
       return;
     }
-    if (ok && mounted) {
+    if (!_isVideoPointerDown && ok) {
+      await _videoRecorderService.cancelRecording();
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      _onVideoRecordingTooShort();
+      return;
+    }
+    if (ok) {
       _startRecordingActionBroadcast('record_round');
-    } else if (!ok && mounted) {
+    } else {
       setState(() => _isVideoRecording = false);
       final isPermDenied =
           _videoRecorderService.errorMessage == 'permission_denied';
       GlassToastService().show(
         context,
         isPermDenied
-                ? context.l10n.translate('chat_video_note_permission_denied')
-                : (_videoRecorderService.errorMessage ??
-                    context.l10n
-                        .translate('chat_video_note_permission_denied')),
+            ? context.l10n.translate('chat_video_note_permission_denied')
+            : (_videoRecorderService.errorMessage ??
+                context.l10n.translate('chat_video_note_permission_denied')),
         actionLabel: context.l10n.translate('settings_title'),
         onAction: () => openAppSettings(),
       );
@@ -8597,17 +10088,22 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final state = _videoOverlayKey.currentState as dynamic;
     if (state?.isLocked == true) return;
     _stopRecordingActionBroadcast();
-    _videoRecorderService.cancelRecording();
-    setState(() => _isVideoRecording = false);
+    unawaited(_videoRecorderService.cancelRecording());
+    if (mounted) {
+      setState(() => _isVideoRecording = false);
+    }
   }
 
   void _onVideoRecordingCancelled() {
     _stopRecordingActionBroadcast();
-    setState(() => _isVideoRecording = false);
+    if (mounted) {
+      setState(() => _isVideoRecording = false);
+    }
   }
 
   void _onVideoRecordingTooShort() {
     _stopRecordingActionBroadcast();
+    if (!mounted) return;
     setState(() => _isVideoRecording = false);
     HapticFeedback.selectionClick();
     GlassToastService().show(
@@ -8619,56 +10115,69 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   Future<void> _onVideoRecordingSend(File file) async {
     _stopRecordingActionBroadcast();
-    setState(() => _isVideoRecording = false);
+    if (mounted) {
+      setState(() => _isVideoRecording = false);
+    }
     await _sendRoundVideoMessage(file);
   }
 
   Future<void> _onStartVoiceRecord() async {
+    if (_isComposerBlockedByPeerState) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _isVoicePointerDown = true;
     _dismissKeyboardAndEmoji();
     final hasPerm = await _voiceRecorderService.hasPermission();
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     if (!hasPerm) {
       _isVoicePointerDown = false;
-      final isPermanentlyDenied = await _voiceRecorderService.isPermanentlyDenied();
+      final isPermanentlyDenied =
+          await _voiceRecorderService.isPermanentlyDenied();
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
       if (isPermanentlyDenied) {
-        if (mounted) {
-          GlassToastService().show(
-            context,
-            context.l10n.translate('chat_voice_permission_denied'),
-            actionLabel: context.l10n.translate('settings_title'),
-            onAction: () => openAppSettings(),
-          );
-        }
+        GlassToastService().show(
+          context,
+          context.l10n.translate('chat_voice_permission_denied'),
+          actionLabel: context.l10n.translate('settings_title'),
+          onAction: () => openAppSettings(),
+        );
         return;
       }
       final granted = await _voiceRecorderService.requestPermissions();
-      if (!granted) return;
-      if (mounted) {
-        GlassToastService().show(
-          context,
-          context.l10n.translate('chat_video_note_hold_hint'),
-          duration: const Duration(seconds: 3),
-        );
+      if (!mounted || _isStaleChatSession(targetChatId, epoch) || !granted) {
+        return;
       }
+      GlassToastService().show(
+        context,
+        context.l10n.translate('chat_video_note_hold_hint'),
+        duration: const Duration(seconds: 3),
+      );
       return;
     }
 
-    if (!_isVoicePointerDown) return;
+    if (!_isVoicePointerDown || _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
 
     VoicePlaybackService().stopVoice();
     VideoNotePlaybackService().stopActivePlayback();
 
     final started = await _voiceRecorderService.startRecording();
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) {
+      if (started) {
+        unawaited(_voiceRecorderService.cancelRecording());
+      }
+      return;
+    }
     if (!_isVoicePointerDown) {
       if (started) {
         await _voiceRecorderService.cancelRecording();
       }
-      if (mounted) {
-        setState(() => _isVoiceRecording = false);
-      }
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      setState(() => _isVoiceRecording = false);
       return;
     }
-    if (started && mounted) {
+    if (started) {
       setState(() => _isVoiceRecording = true);
       _startRecordingActionBroadcast('record_voice');
     }
@@ -8693,16 +10202,21 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final state = _voiceOverlayKey.currentState as dynamic;
     if (state?.isLocked == true) return;
     _stopRecordingActionBroadcast();
-    _voiceRecorderService.cancelRecording();
-    setState(() => _isVoiceRecording = false);
+    unawaited(_voiceRecorderService.cancelRecording());
+    if (mounted) {
+      setState(() => _isVoiceRecording = false);
+    }
   }
 
   Future<void> _sendVoiceMessage(VoiceRecordResult result) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final file = result.file;
     if (!kIsWeb && (!await file.exists() || await file.length() == 0)) {
       debugPrint('Voice file is empty or does not exist');
       return;
     }
+    if (_isStaleChatSession(targetChatId, epoch)) return;
 
     final replyTo = _replyToMessage;
     final replyIsQuote = _isQuote;
@@ -8734,7 +10248,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     try {
       await MediaSendCoordinator.instance.enqueueVoiceNote(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         audioFile: file,
         durationSeconds: result.duration.inSeconds,
         waveform: result.waveform,
@@ -8753,7 +10267,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
     } catch (e) {
       debugPrint('Voice message send error: $e');
-      if (mounted) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
         GlassToastService().show(
           context,
           context.l10n.translate('chat_upload_error'),
@@ -8763,12 +10277,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _sendRoundVideoMessage(File file) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final recordedDurationSec = math.max(1, _videoRecorderService.elapsed.inSeconds);
     if (!kIsWeb && (!await file.exists() || await file.length() == 0)) {
       debugPrint('Video file is empty or does not exist');
       return;
     }
+    if (_isStaleChatSession(targetChatId, epoch)) return;
 
-    final recordedDurationSec = math.max(1, _videoRecorderService.elapsed.inSeconds);
     final replyTo = _replyToMessage;
     final replyIsQuote = _isQuote;
     final replyQuoteText = _quoteText;
@@ -8799,7 +10316,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     try {
       await MediaSendCoordinator.instance.enqueueRoundVideoNote(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         videoFile: file,
         durationSeconds: recordedDurationSec,
         replyToMessageId: replyTo?.id,
@@ -8817,7 +10334,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
     } catch (e) {
       debugPrint('[PrivateChatScreen] Error sending round video message: $e');
-      if (mounted) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
         GlassToastService().show(
           context,
           context.l10n.translate('chat_upload_error'),
@@ -8873,8 +10390,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           lastSeenStatus: isSavedChat ? null : _otherUserLastSeenStatus,
           chatId: widget.chatId,
           heroTag: heroTag,
-          onVoiceCall: isSavedChat ? null : _startVoiceCall,
-          onVideoCall: isSavedChat ? null : _startVideoCall,
+          onVoiceCall: _canCallPeer ? _startVoiceCall : null,
+          onVideoCall: _canCallPeer ? _startVideoCall : null,
           onSearchInChat: _searchMessages,
           onJumpToMessageId: _scrollToMessage,
         ),
@@ -8919,10 +10436,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Show confirmation dialog for clearing chat history
   void _showClearHistoryDialog() {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     ChatActionsHelper.showClearHistoryDialog(
       context: context,
-      chatId: widget.chatId,
+      chatId: targetChatId,
       onHistoryCleared: () {
+        if (_isStaleChatSession(targetChatId, epoch)) return;
         _resetStateForClearedHistory();
         _resolvePendingDraftReply(serverLoaded: true);
       },
@@ -8932,26 +10452,44 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   /// Toggle mute notifications for this chat
   bool _isMuted = false;
 
-  void _toggleMuteNotifications() {
+  Future<void> _toggleMuteNotifications() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final prevMuted = _isMuted;
+    final nextMuted = !prevMuted;
     setState(() {
-      _isMuted = !_isMuted;
+      _isMuted = nextMuted;
     });
 
-    GlassToastService().show(context, _isMuted
-            ? 'Notifications muted for this chat'
-            : 'Notifications enabled for this chat');
-
-    // Persist mute state via NotificationSettingsProvider
-    NotificationSettingsProvider.instance.setMuteState(
-      widget.chatId,
-      _isMuted ? MuteState.muted : MuteState.notMuted,
-    );
+    try {
+      await NotificationSettingsProvider.instance.setMuteState(
+        targetChatId,
+        nextMuted ? MuteState.muted : MuteState.notMuted,
+      );
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      GlassToastService().show(
+        context,
+        nextMuted
+            ? context.trOr('chat_notifications_muted', 'Уведомления отключены')
+            : context.trOr('chat_notifications_enabled', 'Уведомления включены'),
+      );
+    } catch (_) {
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      setState(() => _isMuted = prevMuted);
+      GlassToastService().showError(
+        context,
+        context.trOr(
+          'chat_notifications_toggle_error',
+          'Не удалось обновить уведомления',
+        ),
+      );
+    }
   }
 
   /// Start a video call with the other user
   void _startVideoCall() {
-    if (_chatType == 'saved' || widget.chatId.isEmpty) {
-      GlassToastService().show(context, 'Unable to start call in this chat');
+    if (!_canCallPeer || widget.chatId.isEmpty) {
+      GlassToastService().show(context, 'Звонок недоступен в этом чате');
       return;
     }
     final peerId = _otherUserId ?? widget.otherUserId;
@@ -8977,8 +10515,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Start a voice call with the other user
   void _startVoiceCall() {
-    if (_chatType == 'saved' || widget.chatId.isEmpty) {
-      GlassToastService().show(context, 'Unable to start call in this chat');
+    if (!_canCallPeer || widget.chatId.isEmpty) {
+      GlassToastService().show(context, 'Звонок недоступен в этом чате');
       return;
     }
     final peerId = _otherUserId ?? widget.otherUserId;
@@ -9035,13 +10573,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Show attachment picker bottom sheet
   void _showAttachmentPicker() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _dismissKeyboardAndEmoji();
     final result = await AttachmentPickerBottomSheet.show(
       context,
       allowPoll: true,
       miniAppShortcuts: _buildMiniAppShortcuts(),
     );
-    if (result == null || !mounted) return;
+    if (result == null ||
+        !mounted ||
+        _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
 
     if (result.files != null && result.files!.isNotEmpty) {
       if (result.sendImmediately) {
@@ -9081,7 +10625,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) => PollCreateScreen(chatId: widget.chatId),
+            builder: (_) => PollCreateScreen(chatId: targetChatId),
           ),
         );
         break;
@@ -9100,7 +10644,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               isVerified: shortcut['is_verified'] == true,
               url: shortcut['url']?.toString(),
               appShortName: shortcut['app_short_name']?.toString(),
-              chatId: widget.chatId,
+              chatId: targetChatId,
               mode: (shortcut['mode'] ?? 'attach').toString(),
               buttonText: (shortcut['title'] ?? '').toString(),
               onSwitchInlineQuery: _insertInlineQueryText,
@@ -9114,11 +10658,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _pickAudio() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.audio,
         allowMultiple: true,
       );
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
       if (result != null && result.files.isNotEmpty) {
         final picked = <File>[];
         for (final file in result.files) {
@@ -9126,12 +10673,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             picked.add(File(file.path!));
           }
         }
-        if (picked.isNotEmpty && mounted) {
+        if (picked.isNotEmpty &&
+            mounted &&
+            !_isStaleChatSession(targetChatId, epoch)) {
           await _openMediaSendScreen(picked, initialAsDocument: false);
         }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
         GlassToastService().show(context, 'Failed to pick audio: $e');
       }
     }
@@ -9142,6 +10691,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     bool initialAsDocument = false,
   }) async {
     if (files.isEmpty) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final result = await Navigator.push<MediaSendResult>(
       context,
       MaterialPageRoute(
@@ -9155,9 +10706,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       ),
     );
 
-    if (result == null || result.files.isEmpty || !mounted) return;
+    if (result == null ||
+        result.files.isEmpty ||
+        _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
 
     if (result.scheduleAt != null || result.sendWhenOnline) {
+      final replyToId = _replyToMessage?.id;
+      final replyIsQuote = _isQuote;
+      final replyQuoteText = _quoteText;
+      final replyQuoteOffset = _quoteOffset;
+      final replyQuoteLength = _quoteLength;
       setState(() => _isUploading = true);
       try {
         bool deliveredImmediately = false;
@@ -9223,20 +10783,21 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     })
                 .toList();
             res = await ChatService.createScheduledAlbum(
-              chatId: widget.chatId,
+              chatId: targetChatId,
               items: albumItems,
               groupedId:
                   'sched_album_${DateTime.now().microsecondsSinceEpoch}_$bIdx',
               caption: bIdx == 0 ? result.caption : null,
               scheduleAt: result.scheduleAt,
               sendWhenOnline: result.sendWhenOnline,
+              replyToMessageId: bIdx == 0 ? replyToId : null,
               hasMediaSpoiler: result.hasMediaSpoiler,
               isSilent: result.isSilent,
             );
           } else {
             final single = batch.first;
             res = await ChatService.createScheduledMessage(
-              chatId: widget.chatId,
+              chatId: targetChatId,
               content: single.caption,
               messageType: single.msgType,
               scheduleAt: result.scheduleAt,
@@ -9247,17 +10808,21 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               width: single.upload.width > 0 ? single.upload.width : null,
               height: single.upload.height > 0 ? single.upload.height : null,
               duration: single.upload.duration,
+              replyToMessageId: bIdx == 0 ? replyToId : null,
+              isQuote: bIdx == 0 && replyIsQuote,
+              quoteText: bIdx == 0 ? replyQuoteText : null,
+              quoteOffset: bIdx == 0 ? replyQuoteOffset : 0,
+              quoteLength: bIdx == 0 ? replyQuoteLength : 0,
               hasMediaSpoiler: result.hasMediaSpoiler,
               isSilent: result.isSilent,
               mediaPayload: single.upload.toMediaPayload(),
             );
           }
           if (res['success'] != true) {
-            if (mounted) {
-              GlassToastService().show(
+            if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+              GlassToastService().showError(
                 context,
                 res['message']?.toString() ?? 'Не удалось запланировать медиа',
-                isError: true,
               );
             }
             return;
@@ -9266,8 +10831,20 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             deliveredImmediately = true;
           }
         }
-        unawaited(_loadScheduledCount());
-        if (mounted) {
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+          if (_replyToMessage != null) {
+            setState(() {
+              _replyToMessage = null;
+              _pendingDraftReplyId = null;
+              _isQuote = false;
+              _quoteText = null;
+              _quoteOffset = 0;
+              _quoteLength = 0;
+              _replyToChatId = null;
+              _replyToChatName = null;
+            });
+          }
+          unawaited(_loadScheduledCount());
           GlassToastService().show(
             context,
             deliveredImmediately
@@ -9277,8 +10854,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     : 'Медиа запланировано'),
           );
         }
+      } catch (e) {
+        debugPrint('Error scheduling media from MediaSendScreen: $e');
+        if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+          GlassToastService().showError(
+            context,
+            'Не удалось запланировать медиа',
+          );
+        }
       } finally {
-        if (mounted) setState(() => _isUploading = false);
+        if (!_isStaleChatSession(targetChatId, epoch)) {
+          setState(() => _isUploading = false);
+        }
       }
       return;
     }
@@ -9301,12 +10888,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Pick and send media (image or video)
   Future<void> _pickMedia(String type) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
       if (type == 'video') {
         final result = await FilePicker.platform.pickFiles(
           type: FileType.video,
           allowMultiple: true,
         );
+        if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
         if (result != null && result.files.isNotEmpty) {
           final List<File> picked = [];
           for (final file in result.files) {
@@ -9327,19 +10917,21 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             imageQuality: 95,
           );
         } catch (_) {
+          if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
           pickedMedia = await _imagePicker.pickMultiImage(
             maxWidth: 1920,
             maxHeight: 1920,
             imageQuality: 95,
           );
         }
+        if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
         if (pickedMedia.isNotEmpty) {
           final picked = pickedMedia.map((x) => File(x.path)).toList();
           await _openMediaSendScreen(picked);
         }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
         GlassToastService().show(context, 'Failed to pick $type: $e');
       }
     }
@@ -9347,6 +10939,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Take photo with camera
   Future<void> _takePhoto() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
       final XFile? photo = await _imagePicker.pickImage(
         source: ImageSource.camera,
@@ -9354,12 +10948,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         maxHeight: 1920,
         imageQuality: 95,
       );
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
 
       if (photo != null) {
         await _openMediaSendScreen([File(photo.path)]);
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
         GlassToastService().show(context, 'Failed to take photo: $e');
       }
     }
@@ -9367,11 +10962,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Pick and send documents (always enforced as `asDocument: true`).
   Future<void> _pickDocument() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
       final result = await FilePicker.platform.pickFiles(
         allowMultiple: true,
         type: FileType.any,
       );
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
 
       if (result != null && result.files.isNotEmpty) {
         final picked = <File>[];
@@ -9380,12 +10978,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             picked.add(File(file.path!));
           }
         }
-        if (picked.isNotEmpty && mounted) {
+        if (picked.isNotEmpty &&
+            mounted &&
+            !_isStaleChatSession(targetChatId, epoch)) {
           await _openMediaSendScreen(picked, initialAsDocument: true);
         }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
         GlassToastService().show(context, 'Failed to pick document: $e');
       }
     }
@@ -9409,10 +11009,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Send current / live / venue location via OpenStreetMap picker sheet
   Future<void> _sendLocation() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final picked = await showLocationPickerSheet(context);
-    if (!mounted || picked == null) return;
+    if (!mounted ||
+        picked == null ||
+        _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
     final res = await ChatService.sendMessage(
-      chatId: widget.chatId,
+      chatId: targetChatId,
       content: '',
       messageType: picked.messageType,
       latitude: picked.latitude,
@@ -9423,22 +11029,29 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       placeName: picked.placeName,
       address: picked.address,
     );
-    if (!mounted) return;
     if (res['success'] == true && res['message'] is Message) {
       final sent = res['message'] as Message;
-      setState(() {
-        _clearUnreadDividerState();
-        if (!_messages.any((m) => m.id == sent.id)) {
-          _messages.insert(0, sent);
-        }
-        _updateFeedItems();
-      });
-      await AppDatabase().saveMessage(_messageToCompanion(sent));
-      _scrollToBottom();
-      if (picked.messageType == 'live_location' && (picked.livePeriod ?? 0) > 0) {
+      if (!_isStaleChatSession(targetChatId, epoch)) {
+        setState(() {
+          _clearUnreadDividerState();
+          if (!_messages.any((m) => m.id == sent.id)) {
+            _messages.insert(0, sent);
+          }
+          _updateFeedItems();
+        });
+        _scrollToBottom();
+      }
+      if (_isSameAccountSession) {
+        await AppDatabase().saveMessage(
+          _messageToCompanion(sent, chatIdOverride: targetChatId),
+        );
+      }
+      if (!_isStaleChatSession(targetChatId, epoch) &&
+          picked.messageType == 'live_location' &&
+          (picked.livePeriod ?? 0) > 0) {
         _startLiveLocationUpdater(sent.id, picked.livePeriod ?? 900);
       }
-    } else {
+    } else if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
       GlassToastService().showError(
         context,
         res['message']?.toString() ?? 'Не удалось отправить геопозицию',
@@ -9447,20 +11060,31 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _startLiveLocationUpdater(String messageId, int livePeriodSeconds) {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     _liveLocationTimer?.cancel();
     _activeLiveLocationMessageId = messageId;
     _liveLocationExpiresAt = DateTime.now()
         .toUtc()
         .add(Duration(seconds: livePeriodSeconds));
-    _liveLocationTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
+    _liveLocationTimer =
+        Timer.periodic(const Duration(seconds: 30), (timer) async {
       final targetId = _activeLiveLocationMessageId;
       final expiresAt = _liveLocationExpiresAt;
-      if (!mounted || targetId == null || expiresAt == null) {
-        _liveLocationTimer?.cancel();
+      if (_isStaleChatSession(targetChatId, epoch) ||
+          targetId == null ||
+          expiresAt == null) {
+        timer.cancel();
+        if (_liveLocationTimer == timer) {
+          _liveLocationTimer = null;
+        }
         return;
       }
       if (DateTime.now().toUtc().isAfter(expiresAt)) {
-        _liveLocationTimer?.cancel();
+        timer.cancel();
+        if (_liveLocationTimer == timer) {
+          _liveLocationTimer = null;
+        }
         _activeLiveLocationMessageId = null;
         return;
       }
@@ -9471,8 +11095,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             timeLimit: Duration(seconds: 8),
           ),
         );
+        if (_isStaleChatSession(targetChatId, epoch) ||
+            _activeLiveLocationMessageId != targetId) {
+          timer.cancel();
+          return;
+        }
         await DmParityService.updateLiveLocation(
-          widget.chatId,
+          targetChatId,
           targetId,
           latitude: pos.latitude,
           longitude: pos.longitude,
@@ -9486,6 +11115,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _stopLiveLocation(String messageId) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     if (_activeLiveLocationMessageId == messageId) {
       _liveLocationTimer?.cancel();
       _liveLocationTimer = null;
@@ -9493,11 +11124,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _liveLocationExpiresAt = null;
     }
     final res = await DmParityService.updateLiveLocation(
-      widget.chatId,
+      targetChatId,
       messageId,
       stop: true,
     );
-    if (!mounted) return;
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     if (res['success'] == true) {
       final rawPayload = res['media_payload'];
       setState(() {
@@ -9525,6 +11156,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Share the current authenticated user's own contact (for ReplyKeyboard `request_contact`)
   Future<void> _sendOwnContact() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     var acc = AccountManager().currentAccount;
     String phone = acc?.phone?.trim() ?? '';
     String firstName = acc?.name?.trim() ?? '';
@@ -9536,7 +11169,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     if (phone.isEmpty || (firstName.isEmpty && displayName.isEmpty)) {
       final profileRes = await AuthService.getCurrentUser();
-      if (!mounted) return;
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
       acc = AccountManager().currentAccount;
       final u = profileRes['user'] is Map
           ? Map<String, dynamic>.from(profileRes['user'] as Map)
@@ -9577,7 +11210,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       firstName = username.isNotEmpty ? username : 'Пользователь';
     }
 
-    if (!mounted) return;
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     final confirmed = await showTheavDialog<bool>(
           context: context,
           title: 'Поделиться контактом',
@@ -9594,7 +11227,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           ],
         ) ??
         false;
-    if (!confirmed || !mounted) return;
+    if (!confirmed || !mounted || _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
 
     final fullName = '$firstName $lastName'.trim();
     final contactPayload = <String, dynamic>{
@@ -9608,26 +11243,31 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     };
 
     final res = await ChatService.sendMessage(
-      chatId: widget.chatId,
+      chatId: targetChatId,
       content: fullName.isNotEmpty
           ? fullName
           : (phone.isNotEmpty ? phone : 'Контакт'),
       messageType: 'contact',
       contact: contactPayload,
     );
-    if (!mounted) return;
     if (res['success'] == true && res['message'] is Message) {
       final sent = res['message'] as Message;
-      setState(() {
-        _clearUnreadDividerState();
-        if (!_messages.any((m) => m.id == sent.id)) {
-          _messages.insert(0, sent);
-        }
-        _updateFeedItems();
-      });
-      await AppDatabase().saveMessage(_messageToCompanion(sent));
-      _scrollToBottom();
-    } else {
+      if (!_isStaleChatSession(targetChatId, epoch)) {
+        setState(() {
+          _clearUnreadDividerState();
+          if (!_messages.any((m) => m.id == sent.id)) {
+            _messages.insert(0, sent);
+          }
+          _updateFeedItems();
+        });
+        _scrollToBottom();
+      }
+      if (_isSameAccountSession) {
+        await AppDatabase().saveMessage(
+          _messageToCompanion(sent, chatIdOverride: targetChatId),
+        );
+      }
+    } else if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
       GlassToastService().showError(
         context,
         res['message']?.toString() ?? 'Не удалось отправить контакт',
@@ -9637,27 +11277,38 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Send a contact card from ContactsService picker
   Future<void> _sendContact() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final picked = await showContactPickerSheet(context);
-    if (!mounted || picked == null) return;
+    if (!mounted ||
+        picked == null ||
+        _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
     final res = await ChatService.sendMessage(
-      chatId: widget.chatId,
+      chatId: targetChatId,
       content: picked.displayName,
       messageType: 'contact',
       contact: picked.toPayload(),
     );
-    if (!mounted) return;
     if (res['success'] == true && res['message'] is Message) {
       final sent = res['message'] as Message;
-      setState(() {
-        _clearUnreadDividerState();
-        if (!_messages.any((m) => m.id == sent.id)) {
-          _messages.insert(0, sent);
-        }
-        _updateFeedItems();
-      });
-      await AppDatabase().saveMessage(_messageToCompanion(sent));
-      _scrollToBottom();
-    } else {
+      if (!_isStaleChatSession(targetChatId, epoch)) {
+        setState(() {
+          _clearUnreadDividerState();
+          if (!_messages.any((m) => m.id == sent.id)) {
+            _messages.insert(0, sent);
+          }
+          _updateFeedItems();
+        });
+        _scrollToBottom();
+      }
+      if (_isSameAccountSession) {
+        await AppDatabase().saveMessage(
+          _messageToCompanion(sent, chatIdOverride: targetChatId),
+        );
+      }
+    } else if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
       GlassToastService().showError(
         context,
         res['message']?.toString() ?? 'Не удалось отправить контакт',
@@ -9668,7 +11319,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   /// Open file when tapped
   void _openFile(String fileUrl, String fileName, String messageType) {
     if (messageType == 'image') {
-      FullscreenPhotoViewer.open(context, fileUrl);
+      FullscreenPhotoViewer.open(
+        context,
+        fileUrl,
+        hasProtectedContent: _hasProtectedContent,
+      );
+      return;
+    }
+    if (_hasProtectedContent) {
+      GlassToastService().show(
+        context,
+        'Сохранение и пересылка запрещены в этом чате',
+      );
       return;
     }
     showTheavModalSheet<void>(
@@ -9765,6 +11427,23 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   @override
   void dispose() {
+    _screenshotSub?.cancel();
+    _wsService.unsubscribe(WebSocketEventType.userBlocked, _onGlobalBlockEvent);
+    _wsService.unsubscribe(
+      WebSocketEventType.userUnblocked,
+      _onGlobalBlockEvent,
+    );
+    _wsService.unsubscribe(
+      WebSocketEventType.userProfileUpdated,
+      _onPeerProfileUpdated,
+    );
+    unawaited(ScreenProtectionService.instance.release(_screenProtectionKey));
+    NotificationSettingsProvider.instance
+        .removeListener(_onNotificationSettingsChanged);
+    _boundPrivacyProvider?.removeListener(_onPrivacyProviderChanged);
+    _boundPrivacyProvider = null;
+    PrivateChatScreen._pendingCrossChatReplyRevision
+        .removeListener(_consumePendingCrossChatReply);
     PresenceStore.instance.removeListener(_onPresenceStoreChanged);
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     WidgetsBinding.instance.removeObserver(this);
@@ -9776,20 +11455,32 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     _entrySettleTimer?.cancel();
     _syncDebounceTimer?.cancel();
 
+    final sameAccount = _isSameAccountSession;
     // Stop typing / recording indicator if active
-    _stopMyTyping();
-    _stopRecordingActionBroadcast();
+    if (sameAccount) {
+      _stopMyTyping();
+      _stopRecordingActionBroadcast();
+    } else {
+      _typingKeepAliveTimer?.cancel();
+      _typingKeepAliveTimer = null;
+      _amITyping = false;
+      _recordingActionTimer?.cancel();
+      _recordingActionTimer = null;
+    }
 
     // Persist latest messages snapshot first, then sweep & flush any visible
     // unread messages so the ACK handler can update ChatInstantCache with isRead=true.
-    if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
-      ChatInstantCache.instance.putMessages(widget.chatId, _messages);
-    }
-    _flushVisibleUnreadOnExitOrPause();
+    _markReadTimer?.cancel();
     _markReactionsReadTimer?.cancel();
-    unawaited(_flushMarkReactionsRead(force: true));
-    if (!_isEditing) {
-      DraftService().flushDraft(_draftKey);
+    if (sameAccount) {
+      if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
+        ChatInstantCache.instance.putMessages(widget.chatId, _messages);
+      }
+      _flushVisibleUnreadOnExitOrPause();
+      unawaited(_flushMarkReactionsRead(force: true));
+      if (!_isEditing) {
+        DraftService().flushDraft(_draftKey);
+      }
     }
     _draftRemoteSub?.cancel();
 
@@ -9827,14 +11518,22 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _setChatActiveInNotifications(false);
     } catch (_) {}
 
-    if (_isVoiceRecording) {
-      _voiceRecorderService.cancelRecording();
-    }
-    if (_isVideoRecording) {
-      _videoRecorderService.cancelRecording();
-    }
-    _videoRecorderService.dispose();
-    _voiceRecorderService.dispose();
+    try {
+      if (_isVoiceRecording) {
+        unawaited(_voiceRecorderService.cancelRecording());
+      }
+    } catch (_) {}
+    try {
+      if (_isVideoRecording) {
+        unawaited(_videoRecorderService.cancelRecording());
+      }
+    } catch (_) {}
+    try {
+      _videoRecorderService.dispose();
+    } catch (_) {}
+    try {
+      _voiceRecorderService.dispose();
+    } catch (_) {}
 
     MediaPlaybackCoordinator.instance.unregisterChat(widget.chatId);
     ProximityAudioService.instance.unregisterOpenChat(widget.chatId);
@@ -9847,6 +11546,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     // Find the chronologically oldest unlistened incoming voice message
     for (int i = _messages.length - 1; i >= 0; i--) {
       final m = _messages[i];
+      if (_isEphemeralMessage(m)) continue;
       if (m.senderId != _currentUserId &&
           m.messageType == 'voice' &&
           !m.isListened) {
@@ -9904,6 +11604,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           : widget.otherUserName;
       for (int i = startIndex - 1; i >= 0; i--) {
         final m = _messages[i];
+        if (_isEphemeralMessage(m)) continue;
         final rawUrl = m.fileUrl ?? '';
         final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
         if (resolvedUrl.isEmpty) continue;
@@ -9984,9 +11685,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   bool _hasMeasuredInputOnce = false;
   String? _lastMeasuredInputSignature;
 
+  String _computeInputSignature() =>
+      '${_textController.text.length}|${_replyToMessage != null}|$_isEditing|'
+      '${_attachedFiles.length}|${_stagedForward != null}|$_activeMentionQuery|'
+      '$_isBotCommandsOpen|$_isReplyKeyboardOpen|${_slowmodeRemainingSeconds > 0}|'
+      '${_inlineQueryController.isActive}|$_isPeerDeleted|$_isBlockedByMe|$_canSendMessages';
+
   void _updateInputHeight() {
-    final currentSig =
-        '${_textController.text.length}|${_replyToMessage != null}|$_isEditing|${_attachedFiles.length}';
+    final currentSig = _computeInputSignature();
     if (_hasMeasuredInputOnce && _lastMeasuredInputSignature == currentSig) {
       return;
     }
@@ -9994,15 +11700,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     _inputHeightCheckScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _inputHeightCheckScheduled = false;
-      if (!mounted) return;
+      if (!mounted || !_isSameAccountSession) return;
       final RenderBox? renderBox =
           _inputKey.currentContext?.findRenderObject() as RenderBox?;
       if (renderBox != null && renderBox.hasSize) {
         final newHeight = renderBox.size.height;
         if (newHeight > 0) {
           _hasMeasuredInputOnce = true;
-          _lastMeasuredInputSignature =
-              '${_textController.text.length}|${_replyToMessage != null}|$_isEditing|${_attachedFiles.length}';
+          _lastMeasuredInputSignature = _computeInputSignature();
           if ((newHeight - _inputHeight).abs() > 0.5) {
             ChatInstantCache.instance.setInputHeight(widget.chatId, newHeight);
             setState(() {
@@ -10040,12 +11745,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     String messageId,
     ParsedMessageReactions snap, {
     bool persistToDb = true,
+    bool updateUi = true,
   }) {
-    final resolvedUsers = <String, List<ReactionUser>>{
-      for (final e in snap.users.entries)
-        e.key: e.value.map((u) => u.withResolvedContact()).toList(),
-    };
-    if (mounted) {
+    if (updateUi && mounted && _isSameAccountSession) {
+      final resolvedUsers = <String, List<ReactionUser>>{
+        for (final e in snap.users.entries)
+          e.key: e.value.map((u) => u.withResolvedContact()).toList(),
+      };
       setState(() {
         if (snap.counts.isEmpty) {
           _messageReactions.remove(messageId);
@@ -10082,7 +11788,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         }
       });
     }
-    if (persistToDb) {
+    if (persistToDb && _isSameAccountSession) {
       try {
         AppDatabase().updateMessageReactionsJson(messageId, snap.toDriftJson());
       } catch (e) {
@@ -10153,25 +11859,41 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     String emoji,
     ParsedMessageReactions previousSnap,
   ) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     try {
       final res = await ChatService.toggleReaction(
-        chatId: widget.chatId,
+        chatId: targetChatId,
         messageId: messageId,
         emoji: emoji,
       );
+      final isStale = _isStaleChatSession(targetChatId, epoch);
       if (res['success'] == true) {
         if (res['reactions'] is List) {
           final serverSnap = ParsedMessageReactions.parse(res['reactions']);
-          _applyReactionSnapshot(messageId, serverSnap);
+          _applyReactionSnapshot(
+            messageId,
+            serverSnap,
+            updateUi: !isStale,
+          );
         }
       } else {
         debugPrint(
             'PrivateChatScreen: toggleReaction returned success=false for msg=$messageId: ${res['message']}');
-        _applyReactionSnapshot(messageId, previousSnap);
+        _applyReactionSnapshot(
+          messageId,
+          previousSnap,
+          updateUi: !isStale,
+        );
       }
     } catch (e) {
       debugPrint('PrivateChatScreen: toggleReaction exception: $e');
-      _applyReactionSnapshot(messageId, previousSnap);
+      final isStale = _isStaleChatSession(targetChatId, epoch);
+      _applyReactionSnapshot(
+        messageId,
+        previousSnap,
+        updateUi: !isStale,
+      );
     }
   }
 
@@ -10259,8 +11981,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
       return;
     }
-    final selected = _messages
-        .where((m) => _selectedMessageIds.contains(m.id) && m.content.trim().isNotEmpty)
+    final selectedMsgs = _messages
+        .where((m) => _selectedMessageIds.contains(m.id))
+        .toList();
+    final hasEphemeral = selectedMsgs.any(_isEphemeralMessage);
+    final selected = selectedMsgs
+        .where((m) => !_isEphemeralMessage(m) && m.content.trim().isNotEmpty)
         .toList()
         .reversed
         .map((m) => m.content.trim())
@@ -10272,15 +11998,33 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         context.l10n.translate('copied_to_clipboard'),
         icon: Icons.check,
       );
+    } else if (hasEphemeral) {
+      GlassToastService().show(
+        context,
+        'Копирование одноразовых и исчезающих сообщений запрещено',
+      );
     }
     _clearSelection();
   }
 
   void _forwardSelectedMessages() {
     if (_selectedMessageIds.isEmpty) return;
-    final ids = _selectedMessageIds.toList();
+    final selectedMsgs = _messages
+        .where((m) => _selectedMessageIds.contains(m.id))
+        .toList();
+    final eligibleIds = selectedMsgs
+        .where((m) => !_isEphemeralMessage(m))
+        .map((m) => m.id)
+        .toList();
     _clearSelection();
-    _forwardMessagesToPickedChat(ids);
+    if (eligibleIds.isEmpty) {
+      GlassToastService().show(
+        context,
+        'Пересылка одноразовых и исчезающих сообщений запрещена',
+      );
+      return;
+    }
+    _forwardMessagesToPickedChat(eligibleIds);
   }
 
   void _deleteSelectedMessages() {
@@ -10548,6 +12292,24 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final bool isVideoNote = message.isRound || (message.messageType == 'video' && message.isRound);
     final bool isVoiceNote = message.messageType == 'voice';
     final bool isPoll = message.messageType == 'poll';
+    final bool isEphemeral = _isEphemeralMessage(message);
+    final bool blockShareOrCopy = _hasProtectedContent || isEphemeral;
+    const Set<String> editableMessageTypes = {
+      'text',
+      'image',
+      'video',
+      'file',
+      'document',
+      'audio',
+      'gif',
+    };
+    final bool canEditMessage = !_isComposerBlockedByPeerState &&
+        isMe &&
+        !isVideoNote &&
+        !isVoiceNote &&
+        !isPoll &&
+        !isEphemeral &&
+        editableMessageTypes.contains(message.messageType);
 
     MessageContextMenuService().show(
       context: context,
@@ -10557,7 +12319,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       currentUserId: _currentUserId,
       canManagePoll: isMe,
       enableBlur: enableBlur,
-      hasProtectedContent: _hasProtectedContent,
+      hasProtectedContent: blockShareOrCopy,
       initialDragStartGlobalPosition: initialDragStartGlobalPosition,
       initialDragCurrentGlobalPosition: initialDragCurrentGlobalPosition,
       onPollUpdated: (updatedPoll) {
@@ -10570,32 +12332,41 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           }
         });
       },
-      onReply: _isReadOnlySystemChat ? null : () => _startReply(message),
-      onQuote: (_isReadOnlySystemChat || isVideoNote || isVoiceNote || isPoll)
-          ? null
-          : () => _startQuote(message, message.content, 0, message.content.length),
-      onQuotePartial:
-          (_isReadOnlySystemChat || isVideoNote || isVoiceNote || isPoll)
-              ? null
-              : (selectedText, offset, length) =>
-                  _startQuote(message, selectedText, offset, length),
-      onPin: () => _togglePinMessage(message),
-      isPinned: _pinnedMessage?.id == message.id,
-      onForward: () =>
-          _forwardMessagesToPickedChat(_resolveSelectionIdsForMessage(message)),
-      onEdit: (_isReadOnlySystemChat ||
-              !isMe ||
+      onReply: _isComposerBlockedByPeerState ? null : () => _startReply(message),
+      onQuote: (_isComposerBlockedByPeerState ||
               isVideoNote ||
               isVoiceNote ||
-              isPoll)
+              isPoll ||
+              isEphemeral)
           ? null
-          : () => _enterEditMode(
+          : () => _startQuote(message, message.content, 0, message.content.length),
+      onQuotePartial: (_isComposerBlockedByPeerState ||
+              isVideoNote ||
+              isVoiceNote ||
+              isPoll ||
+              isEphemeral)
+          ? null
+          : (selectedText, offset, length) =>
+              _startQuote(message, selectedText, offset, length),
+      onPin: (_isReadOnlySystemChat || isEphemeral)
+          ? null
+          : () => _togglePinMessage(message),
+      isPinned: _pinnedMessages.any((p) => p.id == message.id) ||
+          _pinnedMessage?.id == message.id,
+      onForward: blockShareOrCopy
+          ? null
+          : () => _forwardMessagesToPickedChat(
+                _resolveSelectionIdsForMessage(message),
+              ),
+      onEdit: canEditMessage
+          ? () => _enterEditMode(
                 message,
                 hasMedia:
                     message.fileUrl != null && message.fileUrl!.isNotEmpty,
-              ),
+              )
+          : null,
       onSelect: () => _enterSelectionMode(message),
-      onTranslate: message.content.trim().isNotEmpty
+      onTranslate: !isEphemeral && message.content.trim().isNotEmpty
           ? () => unawaited(_toggleTranslateMessage(message))
           : null,
       isTranslated: _translationsByMsgId.containsKey(message.id),
@@ -10612,7 +12383,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       onTagMessage: _chatType == 'saved'
           ? () => unawaited(_openSavedTagPicker(message))
           : null,
-      onReplyInAnotherChat: !_hasProtectedContent
+      onReplyInAnotherChat: !blockShareOrCopy
           ? () => unawaited(_replyInAnotherChat(message))
           : null,
       onDelete: (msg) => _confirmDeleteMessage(msg),
@@ -10628,11 +12399,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _loadChatAppearance() async {
-    final cfg = await DmParityService.getChatAppearance(widget.chatId);
-    if (!mounted) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final cfg = await DmParityService.getChatAppearance(targetChatId);
+    if (_isStaleChatSession(targetChatId, epoch)) return;
     final nextCfg = (cfg == null || cfg.isEmpty) ? null : cfg;
     if (nextCfg != null) {
-      ChatInstantCache.instance.putAppearance(widget.chatId, nextCfg);
+      ChatInstantCache.instance.putAppearance(targetChatId, nextCfg);
+    } else {
+      unawaited(ChatInstantCache.instance.clearAppearance(targetChatId));
     }
     if (_chatAppearance?.themeId == nextCfg?.themeId &&
         _chatAppearance?.wallpaperUrl == nextCfg?.wallpaperUrl &&
@@ -10645,13 +12420,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _openAutoDeleteSheet() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final sec = await showAutoDeleteTimerSheet(
       context,
       currentSeconds: _autoDeleteSeconds,
     );
-    if (!mounted || sec == null) return;
-    final res = await DmParityService.setChatAutoDelete(widget.chatId, sec);
-    if (!mounted) return;
+    if (!mounted || sec == null || _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
+    final res = await DmParityService.setChatAutoDelete(targetChatId, sec);
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     if (res['success'] == true) {
       setState(() => _autoDeleteSeconds = sec);
       GlassToastService().show(
@@ -10667,19 +12446,25 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _openChatAppearanceSheet() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final isSavedChat = _chatType == 'saved';
     final res = await showChatAppearanceSheet(
       context,
-      chatId: widget.chatId,
+      chatId: targetChatId,
       current: _chatAppearance,
       canApplyForBoth: !isSavedChat && !_isSystemChat,
     );
-    if (!mounted || res == null || !res.changed) return;
+    if (res == null || !res.changed) return;
+    if (!_isSameAccountSession) return;
     final nextCfg =
         (res.appearance == null || res.appearance!.isEmpty) ? null : res.appearance;
     if (nextCfg != null) {
-      ChatInstantCache.instance.putAppearance(widget.chatId, nextCfg);
+      ChatInstantCache.instance.putAppearance(targetChatId, nextCfg);
+    } else {
+      unawaited(ChatInstantCache.instance.clearAppearance(targetChatId));
     }
+    if (_isStaleChatSession(targetChatId, epoch)) return;
     setState(() {
       _chatAppearance = nextCfg;
     });
@@ -10694,30 +12479,79 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<Map<String, dynamic>> _handleConsumeViewOnce(Message message) async {
-    final res = await DmParityService.consumeViewOnce(widget.chatId, message.id);
-    if (mounted && (res['is_burned'] == true || res['viewed_at'] != null)) {
-      final isBurned = res['is_burned'] == true;
-      final viewedAt = res['viewed_at']?.toString();
-      final expiresAt = res['expires_at']?.toString();
-      setState(() {
-        final idx = _messages.indexWhere((m) => m.id == message.id);
-        if (idx != -1) {
-          _messages[idx] = _messages[idx].copyWith(
-            isBurned: isBurned || _messages[idx].isBurned,
-            viewedAt: viewedAt ?? _messages[idx].viewedAt,
-            expiresAt: expiresAt ?? _messages[idx].expiresAt,
-          );
-          _updateFeedItems();
-        }
-      });
-      if (isBurned) {
-        unawaited(AppDatabase().markMessageBurned(message.id));
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final res = await DmParityService.consumeViewOnce(targetChatId, message.id);
+    final isBurned = res['is_burned'] == true;
+    final viewedAt = res['viewed_at']?.toString();
+    final expiresAt = res['expires_at']?.toString();
+    final viewUrl = (res['view_url']?.toString() ?? '').trim();
+    if (isBurned || viewedAt != null || (res['success'] == true && viewUrl.isNotEmpty)) {
+      if ((isBurned || viewedAt != null) && _isSameAccountSession) {
+        unawaited(
+          AppDatabase().markMessageBurned(
+            message.id,
+            isBurned: isBurned,
+            viewedAt: viewedAt,
+            expiresAt: expiresAt,
+          ),
+        );
+      }
+      if (_isStaleChatSession(targetChatId, epoch)) return res;
+      final backupIdx =
+          _detachedLatestBackup.indexWhere((m) => m.id == message.id);
+      if (backupIdx != -1) {
+        _detachedLatestBackup[backupIdx] = isBurned
+            ? _burnMessagePayload(
+                _detachedLatestBackup[backupIdx],
+                viewedAt: viewedAt,
+                expiresAt: expiresAt,
+              )
+            : _detachedLatestBackup[backupIdx].copyWith(
+                viewedAt: viewedAt ?? _detachedLatestBackup[backupIdx].viewedAt,
+                expiresAt:
+                    expiresAt ?? _detachedLatestBackup[backupIdx].expiresAt,
+                fileUrl: viewUrl.isNotEmpty
+                    ? viewUrl
+                    : _detachedLatestBackup[backupIdx].fileUrl,
+              );
+      }
+      if (mounted) {
+        setState(() {
+          final idx = _messages.indexWhere((m) => m.id == message.id);
+          if (idx != -1) {
+            _messages[idx] = isBurned
+                ? _burnMessagePayload(
+                    _messages[idx],
+                    viewedAt: viewedAt,
+                    expiresAt: expiresAt,
+                  )
+                : _messages[idx].copyWith(
+                    isBurned: _messages[idx].isBurned,
+                    viewedAt: viewedAt ?? _messages[idx].viewedAt,
+                    expiresAt: expiresAt ?? _messages[idx].expiresAt,
+                    fileUrl: viewUrl.isNotEmpty
+                        ? viewUrl
+                        : _messages[idx].fileUrl,
+                  );
+            _updateFeedItems();
+          }
+        });
+      }
+      final latestSnapshot =
+          _isDetachedHistoryWindow && _detachedLatestBackup.isNotEmpty
+              ? _detachedLatestBackup
+              : _messages;
+      if (latestSnapshot.isNotEmpty) {
+        ChatInstantCache.instance.putMessages(targetChatId, latestSnapshot);
       }
     }
     return res;
   }
 
   Future<void> _toggleTranslateMessage(Message message) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     if (_translationsByMsgId.containsKey(message.id)) {
       setState(() => _translationsByMsgId.remove(message.id));
       return;
@@ -10727,11 +12561,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final localeCode = Localizations.localeOf(context).languageCode;
     final targetLang = localeCode.isNotEmpty ? localeCode : 'ru';
     final res = await DmParityService.translateMessage(
-      chatId: widget.chatId,
+      chatId: targetChatId,
       messageId: message.id,
       targetLang: targetLang,
     );
-    if (!mounted) return;
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     setState(() {
       _translatingMsgIds.remove(message.id);
       if (res['success'] == true && res['translation'] is TranslationResult) {
@@ -10748,6 +12582,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _openSavedTagPicker(Message message) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     const presetTags = ['❤️', '🔥', '⭐', '💼', '📌', '💡', '✅', '🎯'];
     final allTags = <String>{
       ...presetTags,
@@ -10767,6 +12603,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             for (final tag in allTags)
               GestureDetector(
                 onTap: () async {
+                  if (_isStaleChatSession(targetChatId, epoch)) {
+                    if (ctx.mounted) Navigator.of(ctx).pop();
+                    return;
+                  }
                   final hasTag = message.savedTags.contains(tag);
                   final res = hasTag
                       ? await DmParityService.removeSavedMessageTag(
@@ -10777,10 +12617,19 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                           message.id,
                           tag,
                         );
-                  if (!mounted) return;
                   if (res['success'] == true) {
                     final nextTags =
                         (res['saved_tags'] as List<String>?) ?? const [];
+                    if (_isSameAccountSession) {
+                      unawaited(
+                        AppDatabase()
+                            .updateMessageSavedTags(message.id, nextTags),
+                      );
+                    }
+                    if (_isStaleChatSession(targetChatId, epoch)) {
+                      if (ctx.mounted) Navigator.of(ctx).pop();
+                      return;
+                    }
                     setState(() {
                       final idx =
                           _messages.indexWhere((m) => m.id == message.id);
@@ -10790,12 +12639,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                         _updateFeedItems();
                       }
                     });
-                    unawaited(
-                      AppDatabase()
-                          .updateMessageSavedTags(message.id, nextTags),
-                    );
                     unawaited(_loadSavedTags());
                     if (ctx.mounted) Navigator.of(ctx).pop();
+                  } else if (mounted &&
+                      !_isStaleChatSession(targetChatId, epoch)) {
+                    GlassToastService().showError(
+                      context,
+                      res['message']?.toString() ?? 'Не удалось обновить тег',
+                    );
                   }
                 },
                 child: Container(
@@ -10896,14 +12747,31 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               child: GestureDetector(
                 onTap: () => unawaited(_selectSavedTagFilter(t.tag)),
                 onLongPress: () async {
+                  final targetChatId = widget.chatId;
+                  final epoch = _chatSessionEpoch;
                   final nextLabel = await showSavedTagLabelSheet(
                     context,
                     tag: t.tag,
                     currentLabel: t.label,
                   );
-                  if (nextLabel != null && mounted) {
-                    await DmParityService.setSavedTagLabel(t.tag, nextLabel);
-                    unawaited(_loadSavedTags());
+                  if (nextLabel != null &&
+                      mounted &&
+                      !_isStaleChatSession(targetChatId, epoch)) {
+                    final ok = await DmParityService.setSavedTagLabel(
+                      t.tag,
+                      nextLabel,
+                    );
+                    if (!mounted || _isStaleChatSession(targetChatId, epoch)) {
+                      return;
+                    }
+                    if (ok) {
+                      unawaited(_loadSavedTags());
+                    } else {
+                      GlassToastService().showError(
+                        context,
+                        'Не удалось сохранить название тега',
+                      );
+                    }
                   }
                 },
                 child: Container(
@@ -11014,7 +12882,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             onBackgroundImageError: avatarProvider != null ? (_, __) {} : null,
             child: avatarProvider == null
                 ? Text(
-                    peerTitle.isNotEmpty ? peerTitle[0].toUpperCase() : '?',
+                    peerTitle.trim().isNotEmpty
+                        ? Characters(peerTitle.trim()).first.toUpperCase()
+                        : '?',
                     style: TextStyle(
                       color: palette.primary,
                       fontWeight: FontWeight.w700,
@@ -11061,8 +12931,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _loadSavedTags() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final tags = await DmParityService.getSavedTags();
-    if (!mounted) return;
+    if (_isStaleChatSession(targetChatId, epoch)) return;
     setState(() => _savedTags = tags);
   }
 
@@ -11076,48 +12948,80 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<void> _toggleSavedPeersMode() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final entering = !_isSavedPeersMode;
     setState(() {
       _isSavedPeersMode = entering;
     });
     if (entering) {
       final peers = await DmParityService.getSavedPeers();
-      if (!mounted) return;
+      if (_isStaleChatSession(targetChatId, epoch)) return;
       setState(() => _savedPeers = peers);
     }
   }
 
   Future<void> _replyInAnotherChat(Message message) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final sourceChatType = _chatType;
+    final sourceIsSaved = _isSavedChat || sourceChatType == 'saved';
+    final sourceIsSystem = _isSystemChat || sourceChatType == 'system';
+    final sourcePeerTitle = _resolvedPeerTitle;
+    final replyChatTitle = sourceIsSaved
+        ? context.l10n.translate('chat_saved_messages')
+        : (sourceIsSystem
+            ? PrivateChatScreen.resolveSystemChatTitle(
+                context,
+                sourcePeerTitle,
+              )
+            : (sourcePeerTitle.isNotEmpty ? sourcePeerTitle : 'Чат'));
     final target = await ForwardChatPickerSheet.pickTargetChat(
       context,
-      fromChatId: widget.chatId,
+      fromChatId: targetChatId,
       messageCount: 1,
     );
-    if (!mounted || target == null) return;
-    if (target.chatId == widget.chatId) {
+    if (!mounted ||
+        target == null ||
+        _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
+    if (target.chatId == targetChatId) {
       _startReply(message);
       return;
     }
     if (target.chatType == 'private' || target.chatType == 'saved') {
+      final targetTitle =
+          target.chatType == 'saved' ? 'Избранное' : target.name;
+      if (TilingLayoutController.instance.isWorkspaceMounted) {
+        PrivateChatScreen._pendingCrossChatReplies[target.chatId] =
+            _PendingCrossChatReply(
+          message: message,
+          fromChatId: targetChatId,
+          fromChatName: replyChatTitle,
+          ownerUserId: PrivateChatScreen._resolveActiveCrossChatOwnerUserId(),
+        );
+        TilingLayoutController.instance.openChatInActiveTile(
+          chatId: target.chatId,
+          chatType: target.chatType,
+          chatName: targetTitle,
+          avatarUrl: target.avatarUrl,
+          otherUserId: target.otherUserId,
+        );
+        PrivateChatScreen._pendingCrossChatReplyRevision.value++;
+        return;
+      }
       await Navigator.of(context).push(
         SwipeBackPageRoute(
           builder: (_) => PrivateChatScreen(
             chatId: target.chatId,
-            otherUserName: target.chatType == 'saved' ? 'Избранное' : target.name,
+            otherUserName: targetTitle,
             otherUserAvatar: target.avatarUrl,
             otherUserId: target.otherUserId,
+            initialChatType: target.chatType,
             initialReplyMessage: message,
-            initialReplyChatId: widget.chatId,
-            initialReplyChatName: _isSavedChat
-                ? context.l10n.translate('chat_saved_messages')
-                : (_isSystemChat
-                    ? PrivateChatScreen.resolveSystemChatTitle(
-                        context,
-                        _resolvedPeerTitle,
-                      )
-                    : (_resolvedPeerTitle.isNotEmpty
-                        ? _resolvedPeerTitle
-                        : 'Чат')),
+            initialReplyChatId: targetChatId,
+            initialReplyChatName: replyChatTitle,
           ),
         ),
       );
@@ -11146,6 +13050,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   Future<void> _deleteMessagesWithSheet(List<Message> targets) async {
     if (targets.isEmpty) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
     final unsentMessages = targets
         .where((m) => m.sendStatus != 1 || m.id.startsWith('local_'))
         .toList();
@@ -11164,7 +13070,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       canRevoke: !isSingleParty && serverMessages.isNotEmpty,
       defaultRevoke: !isSingleParty && serverMessages.isNotEmpty,
     );
-    if (res == null || !res.confirmed || !mounted) return;
+    if (res == null ||
+        !res.confirmed ||
+        !mounted ||
+        _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
 
     if (unsentMessages.isNotEmpty) {
       final unsentIds = <String>{};
@@ -11173,12 +13084,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         unsentIds.add(m.id);
         unsentIds.add(lid);
         await MediaSendCoordinator.instance.cancelUpload(lid);
+        if (!_isSameAccountSession) return;
         await AppDatabase().deleteMessage(lid);
+        if (!_isSameAccountSession) return;
         if (m.id != lid) {
           await AppDatabase().deleteMessage(m.id);
+          if (!_isSameAccountSession) return;
         }
       }
-      if (mounted) {
+      if (!_isSameAccountSession) return;
+      ChatInstantCache.instance.removeMessages(targetChatId, unsentIds);
+      if (!_isStaleChatSession(targetChatId, epoch)) {
         setState(() {
           _messages.removeWhere((m) =>
               unsentIds.contains(m.id) ||
@@ -11187,10 +13103,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           _updateFeedItems();
         });
       }
-      ChatInstantCache.instance.removeMessages(widget.chatId, unsentIds);
     }
 
-    if (serverMessages.isEmpty || !mounted) return;
+    if (serverMessages.isEmpty || _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
 
     final ids = serverMessages.map((m) => m.id).toList();
     final idSet = ids.toSet();
@@ -11213,11 +13130,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     });
 
     final apiRes = await ChatService.deleteMessagesBatch(
-      chatId: widget.chatId,
+      chatId: targetChatId,
       messageIds: ids,
       revoke: isSingleParty ? true : res.revoke,
     );
-    if (apiRes['success'] != true && mounted) {
+    if (apiRes['success'] != true &&
+        mounted &&
+        !_isStaleChatSession(targetChatId, epoch)) {
       setState(() {
         for (final restored in serverBackup) {
           if (!_messages.any((m) => m.id == restored.id)) {
@@ -11239,5 +13158,192 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         apiRes['message']?.toString() ?? 'Не удалось удалить сообщения',
       );
     }
+  }
+}
+
+class _HashtagSearchSheetBody extends StatefulWidget {
+  final String chatId;
+  final String initialQuery;
+
+  const _HashtagSearchSheetBody({
+    required this.chatId,
+    required this.initialQuery,
+  });
+
+  @override
+  State<_HashtagSearchSheetBody> createState() =>
+      _HashtagSearchSheetBodyState();
+}
+
+class _HashtagSearchSheetBodyState extends State<_HashtagSearchSheetBody> {
+  late final TextEditingController _controller;
+  Timer? _debounce;
+  List<SearchResultMessage> _results = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialQuery);
+    _controller.addListener(_onQueryChanged);
+    unawaited(_runSearch(widget.initialQuery));
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _controller.removeListener(_onQueryChanged);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onQueryChanged() {
+    _debounce?.cancel();
+    final q = _controller.text.trim();
+    if (q.isEmpty) {
+      setState(() {
+        _results = const [];
+        _loading = false;
+      });
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 220), () => _runSearch(q));
+  }
+
+  Future<void> _runSearch(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return;
+    if (mounted) setState(() => _loading = true);
+    try {
+      final local = await SearchService.searchLocal(
+        query: q,
+        type: 'messages',
+        chatId: widget.chatId,
+      );
+      if (mounted && _controller.text.trim() == q && local.messages.isNotEmpty) {
+        setState(() => _results = local.messages);
+      }
+      final remote = await SearchService.search(
+        query: q,
+        type: 'messages',
+        chatId: widget.chatId,
+      );
+      if (!mounted || _controller.text.trim() != q) return;
+      final merged = <String, SearchResultMessage>{};
+      for (final m in remote.messages) {
+        merged[m.id] = m;
+      }
+      for (final m in local.messages) {
+        merged.putIfAbsent(m.id, () => m);
+      }
+      setState(() {
+        _results = merged.values.toList();
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted && _controller.text.trim() == q) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.theav;
+    return SizedBox(
+      height: 360,
+      child: Column(
+        children: [
+          TextField(
+            controller: _controller,
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              hintText: 'Поиск по хештегу в чате...',
+              prefixIcon: const Icon(Icons.tag_rounded, size: 19),
+              suffixIcon: _controller.text.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () => _controller.clear(),
+                    )
+                  : null,
+              filled: true,
+              fillColor: palette.surface,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: palette.divider, width: 0.5),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: palette.divider, width: 0.5),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: _loading && _results.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : _results.isEmpty
+                    ? Center(
+                        child: Text(
+                          'Совпадений не найдено',
+                          style: TextStyle(color: palette.subtext),
+                        ),
+                      )
+                    : ListView.separated(
+                        itemCount: _results.length,
+                        separatorBuilder: (_, __) =>
+                            Divider(height: 1, color: palette.divider),
+                        itemBuilder: (ctx, i) {
+                          final m = _results[i];
+                          final senderUid =
+                              m.senderId.isNotEmpty ? m.senderId : m.userId;
+                          final senderTitle = m.senderName.isNotEmpty
+                              ? ContactsService.resolveName(
+                                  senderUid,
+                                  m.senderName,
+                                )
+                              : 'Сообщение';
+                          return ListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            title: Text(
+                              senderTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.onSurface,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                            subtitle: Text(
+                              m.content,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.subtext,
+                                fontSize: 13,
+                              ),
+                            ),
+                            trailing: Text(
+                              DateTimeUtils.formatTimeHHmm(
+                                m.createdAt.toIso8601String(),
+                              ),
+                              style: TextStyle(
+                                color: palette.subtext,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                            onTap: () => Navigator.of(context).pop(m.id),
+                          );
+                        },
+                      ),
+          ),
+        ],
+      ),
+    );
   }
 }

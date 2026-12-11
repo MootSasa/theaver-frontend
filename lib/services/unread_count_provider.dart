@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'database/app_database.dart';
 import 'websocket_service.dart';
@@ -45,8 +44,6 @@ class UnreadCountProvider extends ChangeNotifier {
   /// Legacy single-chat tracker fallback when setOpenChat(null) is called without chatId
   String? _lastSetOpenChatId;
 
-  /// Stream subscription for WebSocket events
-  StreamSubscription<WebSocketEvent>? _wsSubscription;
   bool _disposed = false;
 
   static int _normalizeCount(int count) =>
@@ -194,7 +191,6 @@ class UnreadCountProvider extends ChangeNotifier {
 
   /// Initialize: load counts from server and subscribe to WebSocket
   Future<void> initialize() async {
-    await _wsSubscription?.cancel();
     _wsService.unsubscribe(WebSocketEventType.unreadCountUpdated, _onUnreadCountUpdated);
     _wsService.unsubscribe(WebSocketEventType.newMessage, _onNewMessage);
     _wsService.unsubscribe(WebSocketEventType.chatUnreadMarked, _onChatUnreadMarked);
@@ -202,7 +198,6 @@ class UnreadCountProvider extends ChangeNotifier {
     _wsService.unsubscribe(WebSocketEventType.chatDeleted, _onChatDeletedOrCleared);
     _wsService.unsubscribe(WebSocketEventType.chatHistoryCleared, _onChatDeletedOrCleared);
     // Subscribe to WebSocket events
-    _wsSubscription = _wsService.eventStream.listen(_handleWebSocketEvent);
     _wsService.subscribe(WebSocketEventType.unreadCountUpdated, _onUnreadCountUpdated);
     _wsService.subscribe(WebSocketEventType.newMessage, _onNewMessage);
     _wsService.subscribe(WebSocketEventType.chatUnreadMarked, _onChatUnreadMarked);
@@ -396,11 +391,6 @@ class UnreadCountProvider extends ChangeNotifier {
     }
   }
 
-  /// Handle WebSocket events
-  void _handleWebSocketEvent(WebSocketEvent event) {
-    // General handler — specific events are handled via subscribe()
-  }
-
   /// Handle unread_count_updated from server — AUTHORITATIVE source
   void _onUnreadCountUpdated(WebSocketEvent event) {
     final chatId = event.data['chat_id']?.toString();
@@ -413,9 +403,13 @@ class UnreadCountProvider extends ChangeNotifier {
       rawCount is num ? rawCount.toInt() : (int.tryParse(rawCount?.toString() ?? '') ?? 0),
     );
 
+    final prevCount = _counts[chatId] ?? 0;
     _knownChatIds.add(chatId);
     if (unreadCount == 0) {
       _counts.remove(chatId);
+      if (prevCount > 0) {
+        NotificationService().cancelChatNotifications(chatId);
+      }
     } else {
       _counts[chatId] = unreadCount;
     }
@@ -527,7 +521,6 @@ class UnreadCountProvider extends ChangeNotifier {
       _activeInstance = null;
     }
     _disposed = true;
-    _wsSubscription?.cancel();
     _wsService.unsubscribe(WebSocketEventType.unreadCountUpdated, _onUnreadCountUpdated);
     _wsService.unsubscribe(WebSocketEventType.newMessage, _onNewMessage);
     _wsService.unsubscribe(WebSocketEventType.chatUnreadMarked, _onChatUnreadMarked);

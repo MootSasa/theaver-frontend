@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import '../../config/app_config.dart';
 import '../account_manager.dart';
 import '../contacts_service.dart';
+import '../media_cache_manager.dart';
 import 'connection/connection.dart' as impl;
 
 part 'app_database.g.dart';
@@ -243,6 +247,9 @@ class AppDatabase extends _$AppDatabase {
 
   /// Removes and closes a specific user database and deletes its file
   static Future<void> removeUserDatabase(String userId) async {
+    if (_activeUserId == userId) {
+      _activeUserId = null;
+    }
     if (_instances.containsKey(userId)) {
       final db = _instances.remove(userId)!;
       try {
@@ -269,6 +276,7 @@ class AppDatabase extends _$AppDatabase {
 
   /// Closes all open database instances and deletes all database files on disk
   static Future<void> deleteAllDatabases() async {
+    _activeUserId = null;
     await closeAll();
     try {
       await impl.deleteAllDatabaseFiles();
@@ -1245,8 +1253,7 @@ class AppDatabase extends _$AppDatabase {
     final existing = await (select(chats)..where((t) => t.chatType.equals('saved'))).get();
     final mgr = AccountManager();
     final account = (mgr.currentAccount?.userId == userId ? mgr.currentAccount : null) ??
-        mgr.accounts.where((acc) => acc.userId == userId).firstOrNull ??
-        mgr.currentAccount;
+        mgr.accounts.where((acc) => acc.userId == userId).firstOrNull;
     if (existing.isEmpty) {
       await saveChat(ChatsCompanion(
         chatId: Value('saved_$userId'),
@@ -1796,16 +1803,82 @@ class AppDatabase extends _$AppDatabase {
   }) async {
     if (serverId.isEmpty) return;
     await ensureInitialized();
+
+    final urlsToEvict = <String>{};
+    if (isBurned) {
+      try {
+        final existingRows = await (select(messages)
+              ..where((t) =>
+                  t.serverId.equals(serverId) | t.localId.equals(serverId)))
+            .get();
+        for (final row in existingRows) {
+          final rawFile = row.fileUrl?.trim() ?? '';
+          if (rawFile.isNotEmpty) urlsToEvict.add(rawFile);
+          final rawPayload = row.mediaPayload?.trim() ?? '';
+          if (rawPayload.isNotEmpty) {
+            try {
+              final decoded = jsonDecode(rawPayload);
+              if (decoded is Map) {
+                for (final key in const [
+                  'thumb_url',
+                  'thumbnail_url',
+                  'thumbUrl',
+                  'thumbnailUrl',
+                ]) {
+                  final val = decoded[key]?.toString().trim() ?? '';
+                  if (val.isNotEmpty) urlsToEvict.add(val);
+                }
+              }
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+
+    final effectiveViewedAt = isBurned
+        ? (viewedAt ?? DateTime.now().toUtc().toIso8601String())
+        : viewedAt;
+
     await (update(messages)
           ..where((t) => t.serverId.equals(serverId) | t.localId.equals(serverId)))
         .write(
       MessagesCompanion(
         isBurned: Value(isBurned),
-        viewedAt: viewedAt != null ? Value(viewedAt) : const Value.absent(),
+        viewedAt: effectiveViewedAt != null
+            ? Value(effectiveViewedAt)
+            : const Value.absent(),
         expiresAt: expiresAt != null ? Value(expiresAt) : const Value.absent(),
         fileUrl: isBurned ? const Value('') : const Value.absent(),
+        mediaPayload: isBurned ? const Value('{}') : const Value.absent(),
       ),
     );
+
+    if (isBurned && urlsToEvict.isNotEmpty) {
+      unawaited(_evictBurnedMediaUrls(urlsToEvict));
+    }
+  }
+
+  Future<void> _evictBurnedMediaUrls(Set<String> rawUrls) async {
+    for (final rawUrl in rawUrls) {
+      final resolvedUrl = AppConfig.resolveMediaUrl(rawUrl) ?? rawUrl;
+      try {
+        await MediaCacheManager.instance.deleteMedia(rawUrl);
+        if (resolvedUrl != rawUrl) {
+          await MediaCacheManager.instance.deleteMedia(resolvedUrl);
+        }
+      } catch (_) {}
+      try {
+        final stableKey = AppConfig.cacheKeyForUrl(resolvedUrl);
+        final keys = <String>{
+          if (stableKey != null && stableKey.isNotEmpty) stableKey,
+          resolvedUrl,
+          rawUrl,
+        };
+        for (final k in keys) {
+          await DefaultCacheManager().removeFile(k);
+        }
+      } catch (_) {}
+    }
   }
 
   /// Обновить список тегов сообщения в Избранном
@@ -1994,6 +2067,7 @@ class AppDatabase extends _$AppDatabase {
 
   /// Удалить сообщение по serverId или localId
   Future<void> deleteMessage(String messageId) async {
+    await ensureInitialized();
     await (delete(messages)
           ..where((t) => t.serverId.equals(messageId) | t.localId.equals(messageId)))
         .go();
@@ -2011,6 +2085,7 @@ class AppDatabase extends _$AppDatabase {
 
   /// Получить последнее сообщение основной ленты чата (включая ответы/комментарии в группе обсуждений)
   Future<DbMessage?> getLastMessageForChat(String chatId) async {
+    await ensureInitialized();
     return (select(messages)
           ..where((t) => t.chatId.equals(chatId))
           ..orderBy([(t) => OrderingTerm.desc(t.createdAt)])
@@ -2020,6 +2095,7 @@ class AppDatabase extends _$AppDatabase {
 
   /// Удалить все сообщения чата
   Future<void> deleteMessagesForChat(String chatId) async {
+    await ensureInitialized();
     await (delete(messages)..where((t) => t.chatId.equals(chatId))).go();
   }
 
@@ -2127,6 +2203,19 @@ class AppDatabase extends _$AppDatabase {
 
     await (update(messages)..where((t) => t.localId.isIn(toMarkLocalIds)))
         .write(const MessagesCompanion(isRead: Value(true)));
+  }
+
+  /// Пометить голосовое/кружочек как прослушанное/просмотренное
+  Future<void> markMessageListened(
+    String messageId, {
+    String? listenedAt,
+  }) async {
+    if (messageId.isEmpty) return;
+    await updateMessageReadAndListened(
+      messageId,
+      isListened: true,
+      listenedAt: listenedAt ?? DateTime.now().toUtc().toIso8601String(),
+    );
   }
 
   /// Обновить время прочтения (read_at) и/или прослушивания (listened_at) конкретного сообщения
@@ -2489,7 +2578,7 @@ class AppDatabase extends _$AppDatabase {
     return list.firstOrNull;
   }
 
-  /// Получить медиафайлы чата (фото и обычные видео, без кружочков)
+  /// Получить медиафайлы чата (фото и обычные видео, без кружочков и эфемерных медиа)
   Future<List<DbMessage>> getSharedMediaForChat(String chatId, {int limit = 300}) async {
     if (chatId.isEmpty) return [];
     await ensureInitialized();
@@ -2498,6 +2587,9 @@ class AppDatabase extends _$AppDatabase {
               t.chatId.equals(chatId) &
               (t.messageType.equals('image') | t.messageType.equals('video')) &
               t.isRound.equals(false) &
+              t.isViewOnce.equals(false) &
+              t.isBurned.equals(false) &
+              t.ttlSeconds.isSmallerOrEqualValue(0) &
               t.fileUrl.isNotNull() &
               t.fileUrl.isNotValue(''))
           ..orderBy([(t) => OrderingTerm.desc(t.createdAt)])
@@ -2535,7 +2627,7 @@ class AppDatabase extends _$AppDatabase {
         .get();
   }
 
-  /// Получить голосовые сообщения и видео-кружочки чата
+  /// Получить голосовые сообщения и видео-кружочки чата (без эфемерных)
   Future<List<DbMessage>> getSharedVoiceForChat(String chatId, {int limit = 300}) async {
     if (chatId.isEmpty) return [];
     await ensureInitialized();
@@ -2545,6 +2637,9 @@ class AppDatabase extends _$AppDatabase {
               (t.messageType.equals('voice') |
                   t.messageType.equals('round') |
                   t.isRound.equals(true)) &
+              t.isViewOnce.equals(false) &
+              t.isBurned.equals(false) &
+              t.ttlSeconds.isSmallerOrEqualValue(0) &
               t.fileUrl.isNotNull() &
               t.fileUrl.isNotValue(''))
           ..orderBy([(t) => OrderingTerm.desc(t.createdAt)])

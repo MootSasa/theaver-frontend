@@ -112,6 +112,7 @@ class ProfileSectionPageContent extends StatelessWidget {
 
   // Коллбэк перехода к сообщению в чате
   final ValueChanged<DbMessage>? onJumpToMessage;
+  final bool hasProtectedContent;
 
   const ProfileSectionPageContent({
     Key? key,
@@ -138,6 +139,7 @@ class ProfileSectionPageContent extends StatelessWidget {
     this.onToggleAdminRole,
     this.onRemoveMember,
     this.onJumpToMessage,
+    this.hasProtectedContent = false,
   }) : super(key: key);
 
   @override
@@ -661,6 +663,7 @@ class ProfileSectionPageContent extends StatelessWidget {
           (m) => TheavMediaItem.fromDbMessage(
             m,
             chatTitle: chatTitle,
+            hasProtectedContent: hasProtectedContent,
           ),
         )
         .toList(growable: false);
@@ -900,6 +903,7 @@ class ProfileSectionPageContent extends StatelessWidget {
             m,
             heroTagOverride: 'profile_gif_${m.serverId ?? m.localId}',
             chatTitle: chatTitle,
+            hasProtectedContent: hasProtectedContent,
           ),
         )
         .toList(growable: false);
@@ -1112,11 +1116,18 @@ class ProfileSectionPageContent extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      iconoir.Download(
-                        width: 20,
-                        height: 20,
-                        color: accentColor,
-                      ),
+                      if (hasProtectedContent)
+                        iconoir.Lock(
+                          width: 18,
+                          height: 18,
+                          color: subColor,
+                        )
+                      else
+                        iconoir.Download(
+                          width: 20,
+                          height: 20,
+                          color: accentColor,
+                        ),
                     ],
                   ),
                 ),
@@ -1138,6 +1149,14 @@ class ProfileSectionPageContent extends StatelessWidget {
 
   Future<void> _downloadAndOpenFile(BuildContext context, DbMessage msg, String fileName) async {
     HapticUtils.tap();
+    if (hasProtectedContent) {
+      GlassToastService().show(
+        context,
+        'Сохранение и пересылка запрещены в этом чате',
+        icon: Icons.lock_outline_rounded,
+      );
+      return;
+    }
     final rawUrl = msg.fileUrl ?? '';
     if (rawUrl.isEmpty) return;
 
@@ -1615,7 +1634,7 @@ class ProfileSectionPageContent extends StatelessWidget {
           ),
           onTap: () => onJumpToMessage!(msg),
         ),
-      if (linkUrl != null)
+      if (!hasProtectedContent && linkUrl != null)
         _ProfileContextMenuAction(
           label: _tr(context, 'copy_link', 'Скопировать ссылку'),
           iconBuilder: (color, size) => iconoir.Copy(
@@ -1636,7 +1655,8 @@ class ProfileSectionPageContent extends StatelessWidget {
             );
           },
         ),
-      if (fileName != null || (resolvedUrl != null && resolvedUrl.isNotEmpty))
+      if (!hasProtectedContent &&
+          (fileName != null || (resolvedUrl != null && resolvedUrl.isNotEmpty)))
         _ProfileContextMenuAction(
           label: _tr(context, 'download_file', 'Скачать / Открыть'),
           iconBuilder: (color, size) => iconoir.Download(
@@ -1783,6 +1803,19 @@ class ProfileSectionPageContent extends StatelessWidget {
     String? fileName,
     String? linkUrl,
   }) {
+    final bool canCopyLink = !hasProtectedContent && linkUrl != null;
+    final bool canDownload =
+        !hasProtectedContent && (fileName != null || resolvedUrl != null);
+    if (onJumpToMessage == null && !canCopyLink && !canDownload) {
+      if (hasProtectedContent) {
+        GlassToastService().show(
+          context,
+          'Сохранение и пересылка запрещены в этом чате',
+          icon: Icons.lock_outline_rounded,
+        );
+      }
+      return;
+    }
     showTheavModalSheet<void>(
       context: context,
       title: fileName ?? 'Действия',
@@ -1805,7 +1838,7 @@ class ProfileSectionPageContent extends StatelessWidget {
                   onJumpToMessage!(msg);
                 },
               ),
-            if (linkUrl != null)
+            if (canCopyLink)
               TheavListRow(
                 leading: iconoir.Copy(
                   width: 20,
@@ -1827,7 +1860,7 @@ class ProfileSectionPageContent extends StatelessWidget {
                   );
                 },
               ),
-            if (fileName != null || resolvedUrl != null)
+            if (canDownload)
               TheavListRow(
                 leading: iconoir.Download(
                   width: 20,

@@ -1060,15 +1060,25 @@ class MessageBubble extends StatelessWidget {
 
     final bool isUnsupported = message.isUnsupported;
     final String? resolvedFileUrl = AppConfig.resolveMediaUrl(message.fileUrl);
-    final bool hasMedia = !isUnsupported && _hasMedia && resolvedFileUrl != null && resolvedFileUrl.isNotEmpty;
     final bool isViewOnceOrTtlMedia =
         (message.isViewOnce || message.ttlSeconds > 0) && !isUnsupported;
-    final bool hasCaption = !isUnsupported && _hasCaption;
-    final bool isDice = !message.hasWebAppData && _isDice;
-    final int emojiCount =
-        (!isUnsupported && !hasMedia && !isDice && !message.hasWebAppData)
-            ? _emojiOnlyCount
-            : 0;
+    // Route all view-once and TTL media through one URL-independent branch
+    // (`MessageBubbleLayout`) so clearing `fileUrl` on burn never flips
+    // `hasMedia` or unmounts `ViewOnceMediaWidget`.
+    final bool hasMedia = !isUnsupported &&
+        !isViewOnceOrTtlMedia &&
+        _hasMedia &&
+        resolvedFileUrl != null &&
+        resolvedFileUrl.isNotEmpty;
+    final bool hasCaption = !isUnsupported && !isViewOnceOrTtlMedia && _hasCaption;
+    final bool isDice = !isViewOnceOrTtlMedia && !message.hasWebAppData && _isDice;
+    final int emojiCount = (!isUnsupported &&
+            !isViewOnceOrTtlMedia &&
+            !hasMedia &&
+            !isDice &&
+            !message.hasWebAppData)
+        ? _emojiOnlyCount
+        : 0;
     final bool isBigEmoji = (emojiCount > 0) || isDice;
     final Alignment alignment = isMe ? Alignment.centerRight : Alignment.centerLeft;
 
@@ -1209,6 +1219,7 @@ class MessageBubble extends StatelessWidget {
       }
     }
     final bool hasEffectivePreview =
+        !isViewOnceOrTtlMedia &&
         previewUrl != null &&
         previewUrl.isNotEmpty &&
         !previewDisabled &&
@@ -1224,7 +1235,7 @@ class MessageBubble extends StatelessWidget {
         message.messageType == 'venue' ||
         message.messageType == 'contact' ||
         message.hasWebAppData ||
-        (isViewOnceOrTtlMedia && !hasMedia) ||
+        isViewOnceOrTtlMedia ||
         isTranslating ||
         translation != null ||
         trimmedContent.endsWith('```') ||
@@ -1617,9 +1628,10 @@ class MessageBubble extends StatelessWidget {
             ((_isImage || _isVideo) &&
                 !hasSenderInBubble &&
                 replyWidget == null));
-    final Color backgroundColor = (isBigEmoji || _isRoundVideo || isPureMedia)
-        ? Colors.transparent
-        : bubbleColor;
+    final Color backgroundColor =
+        (isBigEmoji || (_isRoundVideo && !isViewOnceOrTtlMedia) || isPureMedia)
+            ? Colors.transparent
+            : bubbleColor;
 
     final bool hasBubbleBackground = backgroundColor != Colors.transparent;
     final bool showTail = isLastInCluster && hasBubbleBackground;
@@ -1661,16 +1673,54 @@ class MessageBubble extends StatelessWidget {
         accentColor: effectivePreset.primaryColor,
         onOpenUserProfile: onOpenContactUser,
       );
-    } else if (isViewOnceOrTtlMedia && !hasMedia) {
-      textBodyWidget = ViewOnceMediaWidget(
-        key: ValueKey('view_once_${message.id}'),
-        message: message,
-        isMe: isMe,
-        isSavedChat: chatType == 'saved',
-        textColor: bubbleTextColor,
-        subtextColor: bubbleSubtextColor,
-        accentColor: effectivePreset.primaryColor,
-        onConsumeViewOnce: onConsumeViewOnce,
+    } else if (isViewOnceOrTtlMedia) {
+      final bool isViewOnceBurned = message.isBurned ||
+          (message.isViewOnce &&
+              message.viewedAt != null &&
+              message.viewedAt!.isNotEmpty) ||
+          (message.expiresAt != null &&
+              message.expiresAt!.isNotEmpty &&
+              !(DateTime.tryParse(message.expiresAt!)
+                      ?.isAfter(DateTime.now().toUtc()) ??
+                  true));
+      final bool hasViewOnceCaption = !isViewOnceBurned &&
+          trimmedContent.isNotEmpty &&
+          trimmedContent != message.fileName &&
+          trimmedContent != message.fileUrl;
+      textBodyWidget = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ViewOnceMediaWidget(
+            key: ValueKey('view_once_${message.id}'),
+            message: message,
+            isMe: isMe,
+            isSavedChat: chatType == 'saved',
+            textColor: bubbleTextColor,
+            subtextColor: bubbleSubtextColor,
+            accentColor: effectivePreset.primaryColor,
+            onConsumeViewOnce: onConsumeViewOnce,
+          ),
+          if (hasViewOnceCaption) ...[
+            const SizedBox(height: 6.0),
+            MetaData(
+              metaData: 'message_selectable_content',
+              child: TextMessageWidget(
+                text: message.content,
+                style: textStyle,
+                isMe: isMe,
+                entities: message.entities,
+                nameColorPreset: effectivePreset,
+                replyStripStyle: effectiveStripStyle,
+                replyEmoji: quoteReplyEmoji,
+                onMentionTap: onMentionTap,
+                onCommandTap: onCommandTap,
+                onHashtagTap: onHashtagTap,
+              ),
+            ),
+            if (translationWidget != null) translationWidget,
+          ],
+        ],
       );
     } else if (message.messageType == 'poll') {
       textBodyWidget = PollMessageWidget(
@@ -1899,7 +1949,7 @@ class MessageBubble extends StatelessWidget {
       }
     }
 
-    if (!hasMedia && translationWidget != null) {
+    if (!hasMedia && !isViewOnceOrTtlMedia && translationWidget != null) {
       textBodyWidget = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -1972,7 +2022,8 @@ class MessageBubble extends StatelessWidget {
       );
 
       Widget innerContent;
-      if (_isSticker || _isGif || _isRoundVideo || _isVoice || (_isAudio && !hasCaption)) {
+      if (!isViewOnceOrTtlMedia &&
+          (_isSticker || _isGif || _isRoundVideo || _isVoice || (_isAudio && !hasCaption))) {
         innerContent = mediaWidget;
       } else if (hasCaption) {
         Widget captionWidget = MetaData(
@@ -2216,8 +2267,9 @@ class MessageBubble extends StatelessWidget {
       }
     }
 
-    final EdgeInsets bubblePadding =
-        (isBigEmoji || _isRoundVideo || _isSticker || isPureMedia || isFramedVisualMedia)
+    final EdgeInsets bubblePadding = isViewOnceOrTtlMedia
+        ? const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0)
+        : (isBigEmoji || _isRoundVideo || _isSticker || isPureMedia || isFramedVisualMedia)
             ? EdgeInsets.zero
             : _isVoice
                 ? const EdgeInsets.symmetric(horizontal: 6.0, vertical: 4.0)
@@ -2806,7 +2858,7 @@ class MessageBubble extends StatelessWidget {
           localId: itemLocalId,
           chatId: message.chatId,
           chatType: chatType,
-          saveToGallery: !isMe,
+          saveToGallery: !isMe && !hasProtectedContent,
           sendStatus: message.sendStatus,
           url: resolvedUrl,
           thumbBase64: thumbBase64,
@@ -2865,7 +2917,7 @@ class MessageBubble extends StatelessWidget {
           localId: itemLocalId,
           chatId: message.chatId,
           chatType: chatType,
-          saveToGallery: !isMe,
+          saveToGallery: !isMe && !hasProtectedContent,
           sendStatus: message.sendStatus,
           url: resolvedUrl,
           thumbBase64: message.thumbBase64,
@@ -2957,6 +3009,7 @@ class MessageBubble extends StatelessWidget {
       textColor: textColor,
       isMe: isMe,
       thumbBase64: message.thumbBase64,
+      hasProtectedContent: hasProtectedContent,
       onCancelUpload: () =>
           MediaSendCoordinator.instance.cancelUpload(docLocalId),
       onRetry: onRetry != null ? () => onRetry!(message) : null,

@@ -6,7 +6,12 @@ import '../../l10n/app_localizations.dart';
 import '../../models/call_models.dart';
 import '../../services/call_state_provider.dart';
 import '../../services/contacts_service.dart';
+import '../../services/deep_link_service.dart';
+import '../../services/glass_toast_service.dart';
 import '../../utils/image_utils.dart';
+import 'group_call_screen.dart';
+import 'video_call_screen.dart';
+import 'voice_call_screen.dart';
 
 /// Mounts [IncomingCallScreen] full-screen above `AppLockGate` ONLY when the
 /// user explicitly taps the body of the OS incoming-call notification
@@ -114,10 +119,14 @@ class _IncomingCallScreenState extends State<IncomingCallScreen>
 
   String? _resolveCallerAvatar(CallSession call) {
     String? raw;
-    for (final p in call.participants) {
-      if (p.avatarUrl != null && p.avatarUrl!.isNotEmpty) {
-        raw = p.avatarUrl;
-        break;
+    if (call.initiatorId.isNotEmpty) {
+      for (final p in call.participants) {
+        if (p.userId == call.initiatorId &&
+            p.avatarUrl != null &&
+            p.avatarUrl!.isNotEmpty) {
+          raw = p.avatarUrl;
+          break;
+        }
       }
     }
     if (!call.isGroupOrCommunity &&
@@ -127,14 +136,102 @@ class _IncomingCallScreenState extends State<IncomingCallScreen>
     return getValidAvatarUrl(raw);
   }
 
-  Future<void> _accept(CallStateProvider callProvider, {required bool isVideo}) async {
+  Future<void> _accept(
+    CallStateProvider callProvider, {
+    required bool isVideo,
+  }) async {
     if (_busy) return;
     setState(() => _busy = true);
     HapticFeedback.mediumImpact();
+
+    final call = widget.call;
+    final callerName = _resolveCallerName(call);
+    final callerAvatar = _resolveCallerAvatar(call);
+    final peerUserId = !call.isGroupOrCommunity && call.initiatorId.isNotEmpty
+        ? call.initiatorId
+        : null;
+
+    // Capture root navigator & context BEFORE awaiting acceptIncomingCall,
+    // because acceptIncomingCall clears _incomingCall and unmounts this widget
+    // immediately on notifyListeners().
+    final nav = DeepLinkService().navigatorKey.currentState ??
+        Navigator.maybeOf(context, rootNavigator: true);
+    final rootCtx = DeepLinkService().navigatorKey.currentContext ??
+        nav?.overlay?.context ??
+        nav?.context;
+
     try {
       final session = await callProvider.acceptIncomingCall(isVideo: isVideo);
       if (session != null) {
         widget.onCallAccepted();
+        return;
+      }
+
+      if (callProvider.conflictCallId != null) {
+        final conflictId = callProvider.conflictCallId!;
+        final activeNav = (nav != null && nav.mounted)
+            ? nav
+            : DeepLinkService().navigatorKey.currentState;
+        if (activeNav != null && activeNav.mounted) {
+          final isGroupCall =
+              call.callType == 'group' ||
+              call.callType == 'stage' ||
+              call.isGroupOrCommunity;
+          activeNav.push(
+            MaterialPageRoute(
+              builder: (_) => isGroupCall
+                  ? GroupCallScreen(
+                      callId: conflictId,
+                      chatId: call.chatId,
+                      communityId: call.communityId,
+                      userId: callProvider.currentUserId ?? 'local',
+                      title: callerName,
+                      isStage: call.callType == 'stage',
+                    )
+                  : isVideo
+                      ? VideoCallScreen(
+                          callId: conflictId,
+                          chatId: call.chatId,
+                          isCaller: false,
+                          peerUserId: peerUserId,
+                          peerName: callerName,
+                          peerAvatarUrl: callerAvatar,
+                          autoEnableVideo: true,
+                        )
+                      : VoiceCallScreen(
+                          callId: conflictId,
+                          chatId: call.chatId,
+                          isCaller: false,
+                          peerUserId: peerUserId,
+                          peerName: callerName,
+                          peerAvatarUrl: callerAvatar,
+                        ),
+            ),
+          );
+        } else {
+          final err = callProvider.consumeLastCallError() ??
+              'Звонок уже активен на другом устройстве';
+          callProvider.clearConflictCall();
+          final toastCtx = (rootCtx != null && rootCtx.mounted)
+              ? rootCtx
+              : (DeepLinkService().navigatorKey.currentContext ??
+                  (mounted ? context : null));
+          if (toastCtx != null && toastCtx.mounted) {
+            GlassToastService().showError(toastCtx, err);
+          }
+        }
+        return;
+      }
+
+      final err = callProvider.consumeLastCallError();
+      if (err != null) {
+        final toastCtx = (rootCtx != null && rootCtx.mounted)
+            ? rootCtx
+            : (DeepLinkService().navigatorKey.currentContext ??
+                (mounted ? context : null));
+        if (toastCtx != null && toastCtx.mounted) {
+          GlassToastService().showError(toastCtx, err);
+        }
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -240,23 +337,32 @@ class _IncomingCallScreenState extends State<IncomingCallScreen>
                       ],
                     );
                   },
-                  child: CircleAvatar(
-                    radius: 56,
-                    backgroundColor: const Color(0xFF1F382E),
-                    backgroundImage: (avatarUrl != null && avatarUrl.isNotEmpty)
-                        ? NetworkImage(avatarUrl)
-                        : null,
-                    child: (avatarUrl == null || avatarUrl.isEmpty)
-                        ? Text(
-                            initial,
-                            style: const TextStyle(
-                              fontSize: 40,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                              decoration: TextDecoration.none,
-                            ),
-                          )
-                        : null,
+                  child: Builder(
+                    builder: (_) {
+                      final ImageProvider? callerAvatarProvider =
+                          avatarImageProvider(
+                        avatarUrl,
+                        maxDecodeDimension: 360,
+                      );
+                      return CircleAvatar(
+                        radius: 56,
+                        backgroundColor: const Color(0xFF1F382E),
+                        backgroundImage: callerAvatarProvider,
+                        onBackgroundImageError:
+                            callerAvatarProvider != null ? (_, __) {} : null,
+                        child: callerAvatarProvider == null
+                            ? Text(
+                                initial,
+                                style: const TextStyle(
+                                  fontSize: 40,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                  decoration: TextDecoration.none,
+                                ),
+                              )
+                            : null,
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(height: 28),

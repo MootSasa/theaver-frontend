@@ -9,12 +9,15 @@ import 'settings_service.dart';
 /// Синхронизируется с сервером через REST API с оптимистичным обновлением и откатом.
 class PrivacySettingsProvider extends ChangeNotifier {
   PrivacySettings _privacy = const PrivacySettings();
-  List<PrivacyException> _exceptions = [];
+  final Map<String, List<PrivacyException>> _exceptionsByRule = {};
+  final Map<String, int> _exceptionsSeqByRule = {};
+  String? _activeExceptionsRuleType;
   TwoFactorAuthSettings _twoFactor = const TwoFactorAuthSettings();
   AppLockSettings _appLock = const AppLockSettings();
   List<BlockedUser> _blockedUsers = [];
   int? _activeSessionsCount;
   int _accountTTLMonths = 6;
+  int _accountEpoch = 0;
 
   bool _isLoading = false;
   bool _hasLoadedPrivacy = false;
@@ -24,7 +27,14 @@ class PrivacySettingsProvider extends ChangeNotifier {
   String? _error;
 
   PrivacySettings get privacy => _privacy;
-  List<PrivacyException> get exceptions => _exceptions;
+  List<PrivacyException> exceptionsFor(String ruleType) =>
+      List.unmodifiable(_exceptionsByRule[ruleType] ?? const <PrivacyException>[]);
+  List<PrivacyException> get exceptions => _activeExceptionsRuleType == null
+      ? const <PrivacyException>[]
+      : List.unmodifiable(
+          _exceptionsByRule[_activeExceptionsRuleType!] ??
+              const <PrivacyException>[],
+        );
   TwoFactorAuthSettings get twoFactor => _twoFactor;
   AppLockSettings get appLock => _appLock;
   List<BlockedUser> get blockedUsers => _blockedUsers;
@@ -47,6 +57,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Загрузить все настройки приватности с сервера (без перекрытия кэша спиннером).
   Future<void> loadPrivacySettings() async {
+    final epoch = _accountEpoch;
     _isLoading = true;
     _error = null;
     notifyListeners();
@@ -55,22 +66,27 @@ class PrivacySettingsProvider extends ChangeNotifier {
         '${AppConfig.baseUrl}/api/settings/privacy',
         options: Options(headers: await _h()),
       );
+      if (epoch != _accountEpoch) return;
       _privacy = PrivacySettings.fromJson(
         Map<String, dynamic>.from(r.data as Map),
       );
       _hasLoadedPrivacy = true;
       _error = null;
     } catch (e) {
+      if (epoch != _accountEpoch) return;
       _error = 'Failed to load privacy settings: $e';
       debugPrint('PrivacySettingsProvider: $_error');
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (epoch == _accountEpoch) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
   /// Оптимистично сохранить настройки приватности с откатом при ошибке сети.
   Future<bool> savePrivacySettings(PrivacySettings settings) async {
+    final epoch = _accountEpoch;
     final previous = _privacy;
     _privacy = settings;
     _error = null;
@@ -83,10 +99,12 @@ class PrivacySettingsProvider extends ChangeNotifier {
       );
       return true;
     } catch (e) {
-      _privacy = previous;
-      _error = 'Failed to save privacy settings: $e';
-      debugPrint('PrivacySettingsProvider: $_error');
-      notifyListeners();
+      debugPrint('PrivacySettingsProvider: Failed to save privacy settings: $e');
+      if (epoch == _accountEpoch) {
+        _privacy = previous;
+        _error = 'Failed to save privacy settings: $e';
+        notifyListeners();
+      }
       return false;
     }
   }
@@ -143,6 +161,10 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Загрузить исключения для конкретного правила и синхронизировать локальные счётчики.
   Future<List<PrivacyException>> loadExceptions(String ruleType) async {
+    final epoch = _accountEpoch;
+    _activeExceptionsRuleType = ruleType;
+    final reqSeq = (_exceptionsSeqByRule[ruleType] ?? 0) + 1;
+    _exceptionsSeqByRule[ruleType] = reqSeq;
     _isLoadingExceptions = true;
     notifyListeners();
     try {
@@ -150,18 +172,25 @@ class PrivacySettingsProvider extends ChangeNotifier {
         '${AppConfig.baseUrl}/api/settings/privacy/exceptions/$ruleType',
         options: Options(headers: await _h()),
       );
+      if (epoch != _accountEpoch || _exceptionsSeqByRule[ruleType] != reqSeq) {
+        return exceptionsFor(ruleType);
+      }
       final list = (r.data as List)
           .map((e) => PrivacyException.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
-      _exceptions = list;
+      _exceptionsByRule[ruleType] = list;
       _syncRuleExceptionCount(ruleType, list);
       return list;
     } catch (e) {
       debugPrint('PrivacySettingsProvider: loadExceptions: $e');
-      return [];
+      return exceptionsFor(ruleType);
     } finally {
-      _isLoadingExceptions = false;
-      notifyListeners();
+      if (epoch == _accountEpoch &&
+          _exceptionsSeqByRule[ruleType] == reqSeq &&
+          _activeExceptionsRuleType == ruleType) {
+        _isLoadingExceptions = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -185,6 +214,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
     String targetUserId,
     String exceptionType,
   ) async {
+    final epoch = _accountEpoch;
     try {
       await _dio.post(
         '${AppConfig.baseUrl}/api/settings/privacy/exceptions',
@@ -195,7 +225,9 @@ class PrivacySettingsProvider extends ChangeNotifier {
         },
         options: Options(headers: await _h()),
       );
-      await loadExceptions(ruleType);
+      if (epoch == _accountEpoch) {
+        await loadExceptions(ruleType);
+      }
       return true;
     } catch (e) {
       debugPrint('PrivacySettingsProvider: addException: $e');
@@ -210,9 +242,12 @@ class PrivacySettingsProvider extends ChangeNotifier {
     String exceptionType,
   ) async {
     if (targetUserIds.isEmpty) return 0;
+    final epoch = _accountEpoch;
     final headers = await _h();
+    if (epoch != _accountEpoch) return 0;
     int added = 0;
     for (final uid in targetUserIds) {
+      if (epoch != _accountEpoch) break;
       try {
         await _dio.post(
           '${AppConfig.baseUrl}/api/settings/privacy/exceptions',
@@ -228,16 +263,23 @@ class PrivacySettingsProvider extends ChangeNotifier {
         debugPrint('PrivacySettingsProvider: addExceptionsBatch($uid): $e');
       }
     }
-    await loadExceptions(ruleType);
+    if (epoch == _accountEpoch) {
+      await loadExceptions(ruleType);
+    }
     return added;
   }
 
   /// Удалить исключение (оптимистично, с откатом при ошибке).
   Future<bool> removeException(String exceptionId, String ruleType) async {
-    final prevList = List<PrivacyException>.from(_exceptions);
+    final epoch = _accountEpoch;
+    final prevList = List<PrivacyException>.from(
+      _exceptionsByRule[ruleType] ?? const <PrivacyException>[],
+    );
     final prevPrivacy = _privacy;
-    _exceptions = _exceptions.where((e) => e.id != exceptionId).toList();
-    _syncRuleExceptionCount(ruleType, _exceptions);
+    final nextList = prevList.where((e) => e.id != exceptionId).toList();
+    _exceptionsByRule[ruleType] = nextList;
+    _exceptionsSeqByRule[ruleType] = (_exceptionsSeqByRule[ruleType] ?? 0) + 1;
+    _syncRuleExceptionCount(ruleType, nextList);
     notifyListeners();
     try {
       await _dio.delete(
@@ -246,21 +288,25 @@ class PrivacySettingsProvider extends ChangeNotifier {
       );
       return true;
     } catch (e) {
-      _exceptions = prevList;
-      _privacy = prevPrivacy;
+      if (epoch == _accountEpoch) {
+        _exceptionsByRule[ruleType] = prevList;
+        _privacy = prevPrivacy;
+        notifyListeners();
+      }
       debugPrint('PrivacySettingsProvider: removeException: $e');
-      notifyListeners();
       return false;
     }
   }
 
   /// Загрузить настройки 2FA.
   Future<void> load2FA() async {
+    final epoch = _accountEpoch;
     try {
       final r = await _dio.get(
         '${AppConfig.baseUrl}/api/security/2fa',
         options: Options(headers: await _h()),
       );
+      if (epoch != _accountEpoch) return;
       _twoFactor = TwoFactorAuthSettings.fromJson(
         Map<String, dynamic>.from(r.data as Map),
       );
@@ -278,6 +324,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
     String? currentPassword,
     String? current2faPassword,
   }) async {
+    final epoch = _accountEpoch;
     try {
       final body = <String, dynamic>{
         'password': password,
@@ -293,7 +340,9 @@ class PrivacySettingsProvider extends ChangeNotifier {
         data: body,
         options: Options(headers: await _h()),
       );
-      await load2FA();
+      if (epoch == _accountEpoch) {
+        await load2FA();
+      }
       final data = r.data is Map
           ? Map<String, dynamic>.from(r.data as Map)
           : <String, dynamic>{};
@@ -323,6 +372,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
     String? currentPassword,
     String? current2faPassword,
   }) async {
+    final epoch = _accountEpoch;
     try {
       await _dio.put(
         '${AppConfig.baseUrl}/api/security/2fa/recovery-email',
@@ -335,7 +385,9 @@ class PrivacySettingsProvider extends ChangeNotifier {
         },
         options: Options(headers: await _h()),
       );
-      await load2FA();
+      if (epoch == _accountEpoch) {
+        await load2FA();
+      }
       return {'success': true};
     } on DioException catch (e) {
       final data = e.response?.data;
@@ -355,6 +407,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
     String? currentPassword,
     String? current2faPassword,
   }) async {
+    final epoch = _accountEpoch;
     try {
       await _dio.put(
         '${AppConfig.baseUrl}/api/security/2fa/hint',
@@ -367,7 +420,9 @@ class PrivacySettingsProvider extends ChangeNotifier {
         },
         options: Options(headers: await _h()),
       );
-      await load2FA();
+      if (epoch == _accountEpoch) {
+        await load2FA();
+      }
       return {'success': true};
     } on DioException catch (e) {
       final data = e.response?.data;
@@ -383,6 +438,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Отключить 2FA.
   Future<Map<String, dynamic>> disable2FA({String? password}) async {
+    final epoch = _accountEpoch;
     try {
       await _dio.post(
         '${AppConfig.baseUrl}/api/security/2fa/disable',
@@ -391,7 +447,9 @@ class PrivacySettingsProvider extends ChangeNotifier {
         },
         options: Options(headers: await _h()),
       );
-      await load2FA();
+      if (epoch == _accountEpoch) {
+        await load2FA();
+      }
       return {'success': true};
     } on DioException catch (e) {
       final data = e.response?.data;
@@ -407,13 +465,16 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Перевыпустить резервные коды 2FA.
   Future<Map<String, dynamic>> regenerateRecoveryCodes(String password) async {
+    final epoch = _accountEpoch;
     try {
       final r = await _dio.post(
         '${AppConfig.baseUrl}/api/security/2fa/recovery-codes/regenerate',
         data: {'password': password},
         options: Options(headers: await _h()),
       );
-      await load2FA();
+      if (epoch == _accountEpoch) {
+        await load2FA();
+      }
       final data = r.data is Map
           ? Map<String, dynamic>.from(r.data as Map)
           : <String, dynamic>{};
@@ -439,11 +500,13 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Загрузить настройки блокировки приложения.
   Future<void> loadAppLock() async {
+    final epoch = _accountEpoch;
     try {
       final r = await _dio.get(
         '${AppConfig.baseUrl}/api/security/app-lock',
         options: Options(headers: await _h()),
       );
+      if (epoch != _accountEpoch) return;
       _appLock = AppLockSettings.fromJson(
         Map<String, dynamic>.from(r.data as Map),
       );
@@ -455,14 +518,17 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Сохранить настройки блокировки приложения.
   Future<bool> saveAppLock(AppLockSettings settings) async {
+    final epoch = _accountEpoch;
     try {
       await _dio.put(
         '${AppConfig.baseUrl}/api/security/app-lock',
         data: settings.toJson(),
         options: Options(headers: await _h()),
       );
-      _appLock = settings;
-      notifyListeners();
+      if (epoch == _accountEpoch) {
+        _appLock = settings;
+        notifyListeners();
+      }
       return true;
     } catch (e) {
       debugPrint('PrivacySettingsProvider: saveAppLock: $e');
@@ -472,6 +538,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Загрузить список заблокированных пользователей.
   Future<void> loadBlockedUsers() async {
+    final epoch = _accountEpoch;
     _isLoadingBlocked = true;
     notifyListeners();
     try {
@@ -479,6 +546,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
         '${AppConfig.baseUrl}/api/security/blocked',
         options: Options(headers: await _h()),
       );
+      if (epoch != _accountEpoch) return;
       _blockedUsers = (r.data as List)
           .map((e) => BlockedUser.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
@@ -486,20 +554,25 @@ class PrivacySettingsProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('PrivacySettingsProvider: loadBlockedUsers: $e');
     } finally {
-      _isLoadingBlocked = false;
-      notifyListeners();
+      if (epoch == _accountEpoch) {
+        _isLoadingBlocked = false;
+        notifyListeners();
+      }
     }
   }
 
   /// Заблокировать одного пользователя.
   Future<bool> blockUser(String userId) async {
+    final epoch = _accountEpoch;
     try {
       await _dio.post(
         '${AppConfig.baseUrl}/api/security/blocked',
         data: {'blocked_user_id': userId},
         options: Options(headers: await _h()),
       );
-      await loadBlockedUsers();
+      if (epoch == _accountEpoch) {
+        await loadBlockedUsers();
+      }
       return true;
     } catch (e) {
       debugPrint('PrivacySettingsProvider: blockUser: $e');
@@ -510,9 +583,12 @@ class PrivacySettingsProvider extends ChangeNotifier {
   /// Заблокировать сразу нескольких пользователей.
   Future<int> blockUsersBatch(List<String> userIds) async {
     if (userIds.isEmpty) return 0;
+    final epoch = _accountEpoch;
     final headers = await _h();
+    if (epoch != _accountEpoch) return 0;
     int blocked = 0;
     for (final uid in userIds) {
+      if (epoch != _accountEpoch) break;
       try {
         await _dio.post(
           '${AppConfig.baseUrl}/api/security/blocked',
@@ -524,12 +600,15 @@ class PrivacySettingsProvider extends ChangeNotifier {
         debugPrint('PrivacySettingsProvider: blockUsersBatch($uid): $e');
       }
     }
-    await loadBlockedUsers();
+    if (epoch == _accountEpoch) {
+      await loadBlockedUsers();
+    }
     return blocked;
   }
 
   /// Разблокировать пользователя (оптимистично с откатом при ошибке).
   Future<bool> unblockUser(String userId) async {
+    final epoch = _accountEpoch;
     final prev = List<BlockedUser>.from(_blockedUsers);
     _blockedUsers = _blockedUsers.where((u) => u.userId != userId).toList();
     notifyListeners();
@@ -540,20 +619,24 @@ class PrivacySettingsProvider extends ChangeNotifier {
       );
       return true;
     } catch (e) {
-      _blockedUsers = prev;
       debugPrint('PrivacySettingsProvider: unblockUser: $e');
-      notifyListeners();
+      if (epoch == _accountEpoch) {
+        _blockedUsers = prev;
+        notifyListeners();
+      }
       return false;
     }
   }
 
   /// Загрузить количество активных сеансов для отображения бейджа.
   Future<void> loadActiveSessionsCount() async {
+    final epoch = _accountEpoch;
     try {
       final r = await _dio.get(
         '${AppConfig.baseUrl}/api/auth/sessions',
         options: Options(headers: await _h()),
       );
+      if (epoch != _accountEpoch) return;
       if (r.data is Map && r.data['sessions'] is List) {
         _activeSessionsCount = (r.data['sessions'] as List).length;
         notifyListeners();
@@ -565,11 +648,13 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Загрузить настройку авто-удаления аккаунта.
   Future<void> loadAccountTTL() async {
+    final epoch = _accountEpoch;
     try {
       final r = await _dio.get(
         '${AppConfig.baseUrl}/api/security/account-ttl',
         options: Options(headers: await _h()),
       );
+      if (epoch != _accountEpoch) return;
       if (r.data != null && r.data['ttl_months'] != null) {
         _accountTTLMonths = (r.data['ttl_months'] as num).toInt();
         notifyListeners();
@@ -581,6 +666,7 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Сохранить настройку авто-удаления аккаунта (оптимистично с откатом).
   Future<bool> saveAccountTTL(int months) async {
+    final epoch = _accountEpoch;
     final prev = _accountTTLMonths;
     _accountTTLMonths = months;
     notifyListeners();
@@ -592,9 +678,11 @@ class PrivacySettingsProvider extends ChangeNotifier {
       );
       return true;
     } catch (e) {
-      _accountTTLMonths = prev;
       debugPrint('PrivacySettingsProvider: saveAccountTTL: $e');
-      notifyListeners();
+      if (epoch == _accountEpoch) {
+        _accountTTLMonths = prev;
+        notifyListeners();
+      }
       return false;
     }
   }
@@ -682,13 +770,19 @@ class PrivacySettingsProvider extends ChangeNotifier {
 
   /// Сбросить кэш в памяти и перезагрузить данные при смене аккаунта.
   Future<void> reloadForUser() async {
+    _accountEpoch++;
     _privacy = const PrivacySettings();
-    _exceptions = [];
+    _exceptionsByRule.clear();
+    _exceptionsSeqByRule.clear();
+    _activeExceptionsRuleType = null;
     _twoFactor = const TwoFactorAuthSettings();
     _appLock = const AppLockSettings();
     _blockedUsers = [];
     _activeSessionsCount = null;
     _accountTTLMonths = 6;
+    _isLoading = false;
+    _isLoadingBlocked = false;
+    _isLoadingExceptions = false;
     _hasLoadedPrivacy = false;
     _hasLoadedBlocked = false;
     _error = null;

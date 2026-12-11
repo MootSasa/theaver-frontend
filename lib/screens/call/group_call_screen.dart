@@ -10,6 +10,7 @@ import '../../config/app_config.dart';
 import '../../models/call_models.dart';
 import '../../services/call_state_provider.dart';
 import '../../services/contacts_service.dart';
+import '../../services/glass_toast_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../utils/image_utils.dart';
 import '../../widgets/call/call_fullscreen_video_modal.dart';
@@ -54,10 +55,23 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   static const List<String> _quickReactions = ['👍', '❤️', '🔥', '🎉', '👏', '😂'];
   bool _isFocusView = true;
   bool _showingTransferDialog = false;
+  String? _activeConflictCallId;
   bool _hadActiveCall = false;
   bool _isLeavingCall = false;
   Route<dynamic>? _callRoute;
   CallStateProvider? _callProvider;
+
+  String get _targetChatId {
+    final cid = widget.chatId?.trim();
+    return (cid != null && cid.isNotEmpty) ? cid : widget.callId.trim();
+  }
+
+  bool _activeMatchesTarget(CallStateProvider provider) {
+    final call = provider.activeCall;
+    final target = _targetChatId;
+    if (call == null || target.isEmpty) return false;
+    return call.chatId == target || call.id == target;
+  }
 
   String _resolvedParticipantName(
     CallStateProvider callProvider,
@@ -99,7 +113,9 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     _hadActiveCall = false;
     HapticFeedback.mediumImpact();
     FocusManager.instance.primaryFocus?.unfocus();
-    callProvider.leaveCall();
+    if (!callProvider.hasActiveCall || _activeMatchesTarget(callProvider)) {
+      callProvider.leaveCall();
+    }
     widget.onLeave?.call();
     if (!widget.embedded && mounted && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
@@ -108,49 +124,86 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
 
   void _showDeviceTransferDialog(BuildContext context, CallStateProvider callProvider) {
     if (_showingTransferDialog) return;
-    _showingTransferDialog = true;
     final conflictId = callProvider.conflictCallId;
     if (conflictId == null) return;
-    showDialog(
+    _showingTransferDialog = true;
+    _hadActiveCall = false;
+    _activeConflictCallId = conflictId;
+
+    var handled = false;
+    void cancelTransfer(BuildContext dialogContext) {
+      if (handled) return;
+      handled = true;
+      callProvider.clearConflictCall();
+      _showingTransferDialog = false;
+      _isLeavingCall = true;
+      if (dialogContext.mounted) {
+        Navigator.of(dialogContext).pop();
+      }
+      widget.onLeave?.call();
+      if (!widget.embedded && mounted) {
+        Navigator.of(context).maybePop();
+      }
+    }
+
+    showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF171C28),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          'Звонок на другом устройстве',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-        ),
-        content: const Text(
-          'Вы уже подключены к этому звонку с другого устройства. Перевести звонок на это устройство?',
-          style: TextStyle(color: Colors.white70, fontSize: 14),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              callProvider.clearConflictCall();
-              _showingTransferDialog = false;
-              Navigator.of(ctx).pop();
-              if (!widget.embedded) {
-                Navigator.of(context).maybePop();
-              }
-            },
-            child: const Text('Отмена', style: TextStyle(color: Colors.white60)),
+      builder: (ctx) => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) {
+            cancelTransfer(ctx);
+          }
+        },
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF171C28),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text(
+            'Звонок на другом устройстве',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00E676)),
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              _showingTransferDialog = false;
-              await callProvider.transferCallToThisDevice(
-                conflictId,
-                chatTitle: widget.title,
-                isVideo: false,
-              );
-            },
-            child: const Text('Перевести', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+          content: const Text(
+            'Вы уже подключены к этому звонку с другого устройства. Перевести звонок на это устройство?',
+            style: TextStyle(color: Colors.white70, fontSize: 14),
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => cancelTransfer(ctx),
+              child: const Text('Отмена', style: TextStyle(color: Colors.white60)),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00E676)),
+              onPressed: () async {
+                if (handled) return;
+                handled = true;
+                Navigator.of(ctx).pop();
+                _showingTransferDialog = false;
+                final transferred = await callProvider.transferCallToThisDevice(
+                  conflictId,
+                  chatId: widget.chatId,
+                  chatTitle: widget.title,
+                  isVideo: false,
+                );
+                if (!transferred && mounted && context.mounted) {
+                  GlassToastService().showError(
+                    context,
+                    callProvider.consumeLastCallError() ??
+                        'Не удалось перенести звонок',
+                  );
+                  if (!_isLeavingCall) {
+                    _isLeavingCall = true;
+                    widget.onLeave?.call();
+                    if (!widget.embedded) {
+                      Navigator.of(context).maybePop();
+                    }
+                  }
+                }
+              },
+              child: const Text('Перевести', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
       ),
     ).then((_) => _showingTransferDialog = false);
   }
@@ -324,16 +377,26 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   void initState() {
     super.initState();
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final provider = context.read<CallStateProvider>();
-      if (!widget.embedded) {
+      final targetChatId = _targetChatId;
+      final activeMatchesTarget = _activeMatchesTarget(provider);
+      if (!widget.embedded &&
+          (!provider.hasActiveCall || activeMatchesTarget)) {
         provider.setMinimized(false);
       }
-      final targetChatId = widget.chatId ?? widget.callId;
-      if (!provider.hasActiveCall ||
-          provider.activeCall?.chatId != targetChatId) {
-        provider.startOrJoinCall(
+      if (provider.conflictCallId != null) {
+        if (widget.callId.isNotEmpty &&
+            widget.callId == provider.conflictCallId) {
+          _activeConflictCallId = provider.conflictCallId;
+          return;
+        }
+        provider.clearConflictCall();
+      }
+      if ((!provider.hasActiveCall || !activeMatchesTarget) &&
+          provider.conflictCallId == null) {
+        final session = await provider.startOrJoinCall(
           chatId: targetChatId,
           chatTitle:
               widget.title ?? (widget.isStage ? 'Трибуна' : 'Голосовой чат'),
@@ -341,6 +404,30 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
           communityId: widget.communityId,
           isVideo: false,
         );
+        if (!mounted) {
+          if (!provider.hasActiveCall && provider.conflictCallId != null) {
+            provider.clearConflictCall();
+          }
+          return;
+        }
+        if (session == null && !_activeMatchesTarget(provider)) {
+          if (provider.conflictCallId != null) {
+            _activeConflictCallId = provider.conflictCallId;
+            return;
+          }
+          GlassToastService().showError(
+            context,
+            provider.consumeLastCallError() ??
+                'Не удалось подключиться к звонку',
+          );
+          if (!_isLeavingCall) {
+            _isLeavingCall = true;
+            widget.onLeave?.call();
+            if (!widget.embedded) {
+              Navigator.of(context).maybePop();
+            }
+          }
+        }
       }
     });
   }
@@ -348,11 +435,13 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (widget.embedded) return;
     final provider = context.read<CallStateProvider>();
     _callProvider = provider;
+    if (widget.embedded) return;
     final route = ModalRoute.of(context);
-    if (route != null && route != _callRoute) {
+    if (route != null &&
+        route != _callRoute &&
+        (!provider.hasActiveCall || _activeMatchesTarget(provider))) {
       if (_callRoute != null) {
         provider.unregisterActiveCallRoute(_callRoute);
       }
@@ -367,8 +456,17 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
 
   @override
   void dispose() {
-    if (!widget.embedded) {
-      _callProvider?.unregisterActiveCallRoute(_callRoute);
+    final provider = _callProvider;
+    if (provider != null &&
+        !provider.hasActiveCall &&
+        provider.conflictCallId != null &&
+        (widget.callId.isEmpty ||
+            provider.conflictCallId == widget.callId ||
+            provider.conflictCallId == _activeConflictCallId)) {
+      provider.clearConflictCall();
+    }
+    if (!widget.embedded && _callRoute != null) {
+      provider?.unregisterActiveCallRoute(_callRoute);
     }
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     super.dispose();
@@ -726,9 +824,13 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
   @override
   Widget build(BuildContext context) {
     final callProvider = context.watch<CallStateProvider>();
-    if (callProvider.hasActiveCall) {
+    final matchesTarget = _activeMatchesTarget(callProvider);
+    if (matchesTarget) {
       _hadActiveCall = true;
-    } else if (_hadActiveCall && !_isLeavingCall) {
+    } else if (_hadActiveCall &&
+        !_isLeavingCall &&
+        callProvider.conflictCallId == null &&
+        !_showingTransferDialog) {
       _hadActiveCall = false;
       _isLeavingCall = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -739,18 +841,98 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
         }
       });
     }
+
+    if (callProvider.hasActiveCall && !matchesTarget) {
+      final channelTitle =
+          widget.title ?? (widget.isStage ? 'Трибуна' : 'Голосовой канал');
+      final busyContent = Column(
+        children: [
+          if (!widget.embedded)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                MediaQuery.of(context).padding.top + 8,
+                16,
+                0,
+              ),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    icon: const Icon(
+                      Icons.arrow_back_rounded,
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                    tooltip: 'Назад',
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 32),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.phone_in_talk_rounded,
+                      size: 46,
+                      color: Colors.white.withValues(alpha: 0.7),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      channelTitle,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Вы уже находитесь в другом звонке',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: Colors.white.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+      if (widget.embedded) {
+        return Container(
+          color: const Color(0xFF0E121B),
+          child: busyContent,
+        );
+      }
+      return Scaffold(
+        backgroundColor: const Color(0xFF0E121B),
+        body: busyContent,
+      );
+    }
+
     final glassProvider = context.watch<LiquidGlassProvider>();
     final useGlass = glassProvider.enabled;
     final isFullGlass = glassProvider.isFull;
     final primaryColor = Theme.of(context).colorScheme.primary;
-    final call = callProvider.activeCall;
+    final call = matchesTarget ? callProvider.activeCall : null;
     final participants = call?.participants ?? const <CallParticipant>[];
     final streams = call?.streams ?? const <CallStream>[];
-    final stream = callProvider.focusedStream;
+    final stream = matchesTarget ? callProvider.focusedStream : null;
     final title =
         widget.title ?? call?.title ?? (widget.isStage ? 'Трибуна' : 'Голосовой канал');
 
-    if (callProvider.conflictCallId != null) {
+    if (!callProvider.hasActiveCall &&
+        callProvider.conflictCallId != null &&
+        !_showingTransferDialog) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && callProvider.conflictCallId != null) {
           _showDeviceTransferDialog(context, callProvider);
@@ -775,7 +957,9 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
                   if (!widget.embedded)
                     IconButton(
                       onPressed: () {
-                        callProvider.setMinimized(true);
+                        if (_activeMatchesTarget(callProvider)) {
+                          callProvider.setMinimized(true);
+                        }
                         Navigator.of(context).maybePop();
                       },
                       icon: const Icon(
@@ -1753,7 +1937,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
     return PopScope(
       canPop: true,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop && !_isLeavingCall && callProvider.hasActiveCall) {
+        if (didPop && !_isLeavingCall && _activeMatchesTarget(callProvider)) {
           callProvider.setMinimized(true);
         }
       },
@@ -1859,7 +2043,7 @@ class _GroupCallScreenState extends State<GroupCallScreen> {
         accentColor: const Color(0xFFAA00FF),
         onTap: () => callProvider.toggleWhiteboard(),
       ),
-      if (widget.isStage)
+      if (widget.isStage && isStageListener)
         _buildDockItem(
           icon: Icons.front_hand_rounded,
           label: 'Рука',

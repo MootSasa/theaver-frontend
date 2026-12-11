@@ -56,22 +56,32 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
 
   Future<void> _loadPinned() async {
     try {
-      final fetched = await ChatService.getPinnedMessages(chatId: widget.chatId);
-      if (fetched.isNotEmpty) {
+      final res = await ChatService.getPinnedMessagesResult(widget.chatId);
+      if (res['success'] == true) {
+        final rawMessages = res['messages'];
+        final fetched = rawMessages is List<Message>
+            ? rawMessages
+            : (rawMessages is List
+                ? rawMessages.whereType<Message>().toList()
+                : const <Message>[]);
         if (mounted) {
           setState(() {
-            _pinned = fetched;
+            _pinned = List<Message>.from(fetched);
             _loading = false;
           });
         }
         return;
       }
-      // Fallback to local Drift cache using stored pinnedMessageIds
+    } catch (_) {}
+
+    // Fallback to local Drift cache only when the server fetch fails or throws.
+    try {
       final db = AppDatabase();
       final dbChat = await db.getChat(widget.chatId);
       if (dbChat != null) {
         final chat = Chat.fromDbChat(dbChat);
-        final targetIds = chat.pinnedMessageIds.map((e) => e.toString()).toSet();
+        final targetIds =
+            chat.pinnedMessageIds.map((e) => e.toString()).toSet();
         if (targetIds.isNotEmpty) {
           final localMsgs = await db.getMessages(widget.chatId, limit: 200);
           final matched = localMsgs
@@ -165,6 +175,24 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
   }
 
   String _describeMessage(Message msg) {
+    final bool isExpired = msg.expiresAt != null &&
+        msg.expiresAt!.isNotEmpty &&
+        !(DateTime.tryParse(msg.expiresAt!)?.isAfter(DateTime.now().toUtc()) ??
+            true);
+    if (msg.isBurned ||
+        isExpired ||
+        (msg.isViewOnce && msg.viewedAt != null && msg.viewedAt!.isNotEmpty)) {
+      return 'Медиа исчезло';
+    }
+    if (msg.isViewOnce) {
+      return 'Однократное медиа';
+    }
+    if (msg.ttlSeconds > 0) {
+      return 'Исчезающее медиа';
+    }
+    if (msg.hasMediaSpoiler) {
+      return 'Скрытое медиа';
+    }
     final trimmed = msg.content.trim();
     if (trimmed.isNotEmpty) return trimmed;
     switch (msg.messageType) {
@@ -195,6 +223,19 @@ class _PinnedMessagesScreenState extends State<PinnedMessagesScreen> {
       MediaAlbumKind.audio => 'Аудио ($count)',
       MediaAlbumKind.visual => 'Альбом ($count)',
     };
+    if (album.items.every((it) => it.message.isBurned)) {
+      return 'Медиа исчезло';
+    }
+    final bool hasRedacted = album.items.any(
+      (it) =>
+          it.message.isBurned ||
+          it.message.isViewOnce ||
+          it.message.ttlSeconds > 0 ||
+          it.message.hasMediaSpoiler,
+    );
+    if (hasRedacted) {
+      return '$prefix • Скрытое медиа';
+    }
     final cap = album.caption?.trim() ?? '';
     return cap.isNotEmpty ? '$prefix • $cap' : prefix;
   }

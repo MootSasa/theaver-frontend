@@ -19,6 +19,9 @@ class ThemeProvider extends ChangeNotifier {
 
   final TheavThemeService _service = TheavThemeService();
   String? _currentUserId;
+  String? _accountUidAtSwitch;
+  int _switchEpoch = 0;
+  bool _disposed = false;
 
   ThemeProvider() {
     _service.addListener(_onServiceChanged);
@@ -29,17 +32,44 @@ class ThemeProvider extends ChangeNotifier {
     accountManager.addListener(_onAccountManagerChanged);
 
     final currentUid = accountManager.currentAccount?.userId;
-    _switchUserThemeMode(currentUid);
+    unawaited(_switchUserThemeMode(currentUid));
+  }
+
+  String? get currentUserId => _currentUserId;
+
+  void _notifySafely() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  /// Verifies that a local persistence or in-memory mutation still belongs to
+  /// the active owner. Allows isolated unit tests without [AccountManager]
+  /// while immediately aborting stale writes during real multi-account switches
+  /// (including the pre-notify window after [AccountManager.setCurrentAccount]).
+  bool _isCurrentLocalOwner(int expectedEpoch, String? expectedUid) {
+    if (_disposed) return false;
+    if (expectedEpoch != _switchEpoch || _currentUserId != expectedUid) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (currentAccUid != expectedUid && currentAccUid != _accountUidAtSwitch) {
+      return false;
+    }
+    return true;
   }
 
   void _onServiceChanged() {
-    notifyListeners();
+    _notifySafely();
   }
 
   void _onAccountManagerChanged() {
+    if (_disposed) return;
     final newUid = AccountManager().currentAccount?.userId;
     if (newUid != _currentUserId) {
-      _switchUserThemeMode(newUid);
+      unawaited(_switchUserThemeMode(newUid));
+    } else if (_accountUidAtSwitch != newUid) {
+      _accountUidAtSwitch = newUid;
     }
   }
 
@@ -66,9 +96,20 @@ class ThemeProvider extends ChangeNotifier {
   }
 
   Future<void> _switchUserThemeMode(String? userId) async {
+    if (_disposed) return;
+    final epoch = ++_switchEpoch;
     _currentUserId = userId;
-    final prefs = await SharedPreferences.getInstance();
+    _accountUidAtSwitch = AccountManager().currentAccount?.userId;
+
+    // Pre-capture user-scoped SharedPreferences keys synchronously before any await.
     final userKey = _themeModeKey(userId);
+    final scheduleKey = _userKey(userId, 'theme_schedule_enabled');
+    final startKey = _userKey(userId, 'theme_dark_start');
+    final endKey = _userKey(userId, 'theme_dark_end');
+    final fontKey = _userKey(userId, 'message_font_size');
+
+    final prefs = await SharedPreferences.getInstance();
+    if (!_isCurrentLocalOwner(epoch, userId)) return;
 
     int? themeIndex = prefs.getInt(userKey);
     // Legacy migration: if user-scoped key is missing and legacy 'theme_mode' exists, migrate once
@@ -79,6 +120,7 @@ class ThemeProvider extends ChangeNotifier {
       themeIndex = prefs.getInt('theme_mode');
       if (themeIndex != null) {
         await prefs.setInt(userKey, themeIndex);
+        if (!_isCurrentLocalOwner(epoch, userId)) return;
       }
     }
 
@@ -90,12 +132,9 @@ class ThemeProvider extends ChangeNotifier {
       _themeMode = ThemeMode.system;
     }
 
-    _scheduleEnabled =
-        prefs.getBool(_userKey(userId, 'theme_schedule_enabled')) ?? false;
-    final startMins =
-        prefs.getInt(_userKey(userId, 'theme_dark_start')) ?? (22 * 60);
-    final endMins =
-        prefs.getInt(_userKey(userId, 'theme_dark_end')) ?? (7 * 60);
+    _scheduleEnabled = prefs.getBool(scheduleKey) ?? false;
+    final startMins = prefs.getInt(startKey) ?? (22 * 60);
+    final endMins = prefs.getInt(endKey) ?? (7 * 60);
     _darkStart = TimeOfDay(
       hour: (startMins ~/ 60) % 24,
       minute: startMins % 60,
@@ -105,20 +144,20 @@ class ThemeProvider extends ChangeNotifier {
       minute: endMins % 60,
     );
 
-    final fontSize = prefs.getDouble(_userKey(userId, 'message_font_size'));
+    final fontSize = prefs.getDouble(fontKey);
     _messageFontSize = (fontSize ?? 16.0).clamp(12.0, 24.0);
 
     _syncScheduleTimer();
     if (_scheduleEnabled) {
       _applyScheduledMode(notify: false);
     }
-    notifyListeners();
+    _notifySafely();
   }
 
   void _syncScheduleTimer() {
     _scheduleTimer?.cancel();
     _scheduleTimer = null;
-    if (_scheduleEnabled) {
+    if (_scheduleEnabled && !_disposed) {
       _scheduleTimer = Timer.periodic(
         const Duration(seconds: 60),
         (_) => _applyScheduledMode(notify: true),
@@ -127,14 +166,14 @@ class ThemeProvider extends ChangeNotifier {
   }
 
   void _applyScheduledMode({required bool notify}) {
-    if (!_scheduleEnabled) return;
+    if (_disposed || !_scheduleEnabled) return;
     final target = isTimeInDarkSchedule(DateTime.now(), _darkStart, _darkEnd)
         ? ThemeMode.dark
         : ThemeMode.light;
     if (_themeMode != target) {
       _themeMode = target;
       if (notify) {
-        notifyListeners();
+        _notifySafely();
       }
     }
   }
@@ -164,6 +203,9 @@ class ThemeProvider extends ChangeNotifier {
   /// Enables or disables synchronizing the active light & dark themes with the
   /// selected app icon while preserving the user's [ThemeMode] and schedule.
   Future<void> setSyncWithAppIcon(bool enabled) async {
+    final epoch = _switchEpoch;
+    final targetUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
     final iconId = AppIconService.instance.activeIconId;
     if (enabled) {
       await _service.setActiveTheme(
@@ -173,6 +215,7 @@ class ThemeProvider extends ChangeNotifier {
           bubbleRadius: activeLightTheme.bubbleRadius,
         ),
       );
+      if (!_isCurrentLocalOwner(epoch, targetUid)) return;
       await _service.setActiveTheme(
         AppIconThemePresets.forIcon(
           iconId,
@@ -180,6 +223,7 @@ class ThemeProvider extends ChangeNotifier {
           bubbleRadius: activeDarkTheme.bubbleRadius,
         ),
       );
+      if (!_isCurrentLocalOwner(epoch, targetUid)) return;
     } else {
       final variant = AppIconVariant.byId(iconId);
       if (_service.activeLightThemeId == TheavThemeService.iconAdaptiveLightId) {
@@ -193,6 +237,7 @@ class ThemeProvider extends ChangeNotifier {
           isBuiltIn: false,
         );
         await _service.setActiveTheme(snapshotLight);
+        if (!_isCurrentLocalOwner(epoch, targetUid)) return;
       }
       if (_service.activeDarkThemeId == TheavThemeService.iconAdaptiveDarkId) {
         final snapshotDark = AppIconThemePresets.forIcon(
@@ -205,9 +250,10 @@ class ThemeProvider extends ChangeNotifier {
           isBuiltIn: false,
         );
         await _service.setActiveTheme(snapshotDark);
+        if (!_isCurrentLocalOwner(epoch, targetUid)) return;
       }
     }
-    notifyListeners();
+    _notifySafely();
   }
 
   ThemeData get lightThemeData => AppTheme.fromTheavTheme(
@@ -221,67 +267,96 @@ class ThemeProvider extends ChangeNotifier {
       );
 
   Future<void> setThemeMode(ThemeMode mode) async {
-    _themeMode = mode;
+    final epoch = _switchEpoch;
+    final targetUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    final modeKey = _themeModeKey(targetUid);
+    final scheduleKey = _userKey(targetUid, 'theme_schedule_enabled');
+    final disableSchedule = _scheduleEnabled;
+
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_themeModeKey(_currentUserId), mode.index);
-    if (_scheduleEnabled) {
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+
+    await prefs.setInt(modeKey, mode.index);
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+
+    if (disableSchedule) {
+      await prefs.setBool(scheduleKey, false);
+      if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    }
+
+    _themeMode = mode;
+    if (disableSchedule) {
       _scheduleEnabled = false;
       _syncScheduleTimer();
-      await prefs.setBool(
-        _userKey(_currentUserId, 'theme_schedule_enabled'),
-        false,
-      );
     }
-    notifyListeners();
+    _notifySafely();
   }
 
   Future<void> setScheduleEnabled(bool enabled) async {
-    _scheduleEnabled = enabled;
+    final epoch = _switchEpoch;
+    final targetUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    final scheduleKey = _userKey(targetUid, 'theme_schedule_enabled');
+
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(
-      _userKey(_currentUserId, 'theme_schedule_enabled'),
-      enabled,
-    );
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+
+    await prefs.setBool(scheduleKey, enabled);
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+
+    _scheduleEnabled = enabled;
     _syncScheduleTimer();
     if (enabled) {
       _applyScheduledMode(notify: false);
     }
-    notifyListeners();
+    _notifySafely();
   }
 
   Future<void> setDarkSchedule({TimeOfDay? start, TimeOfDay? end}) async {
-    if (start != null) _darkStart = start;
-    if (end != null) _darkEnd = end;
+    final epoch = _switchEpoch;
+    final targetUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    final startKey = _userKey(targetUid, 'theme_dark_start');
+    final endKey = _userKey(targetUid, 'theme_dark_end');
+
     final prefs = await SharedPreferences.getInstance();
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+
     if (start != null) {
-      await prefs.setInt(
-        _userKey(_currentUserId, 'theme_dark_start'),
-        start.hour * 60 + start.minute,
-      );
+      await prefs.setInt(startKey, start.hour * 60 + start.minute);
+      if (!_isCurrentLocalOwner(epoch, targetUid)) return;
     }
     if (end != null) {
-      await prefs.setInt(
-        _userKey(_currentUserId, 'theme_dark_end'),
-        end.hour * 60 + end.minute,
-      );
+      await prefs.setInt(endKey, end.hour * 60 + end.minute);
+      if (!_isCurrentLocalOwner(epoch, targetUid)) return;
     }
+
+    if (start != null) _darkStart = start;
+    if (end != null) _darkEnd = end;
     if (_scheduleEnabled) {
       _applyScheduledMode(notify: false);
     }
-    notifyListeners();
+    _notifySafely();
   }
 
   Future<void> setMessageFontSize(double size, {bool persist = true}) async {
+    final epoch = _switchEpoch;
+    final targetUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
     final clamped = size.clamp(12.0, 24.0);
     final changed = _messageFontSize != clamped;
     if (!changed && !persist) return;
+    final fontKey = _userKey(targetUid, 'message_font_size');
+
     _messageFontSize = clamped;
     if (changed) {
-      notifyListeners();
+      _notifySafely();
     }
     if (!persist) return;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble(_userKey(_currentUserId, 'message_font_size'), clamped);
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    await prefs.setDouble(fontKey, clamped);
   }
 
   Future<void> setActiveTheme(
@@ -289,24 +364,33 @@ class ThemeProvider extends ChangeNotifier {
     bool syncCounterpart = false,
     bool preserveSystemMode = false,
   }) async {
+    final epoch = _switchEpoch;
+    final targetUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+
     await _service.setActiveTheme(theme);
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+
     if (syncCounterpart && theme.isBuiltIn) {
       final counterpart = _service.resolveCounterpartWithOverrides(theme.id);
       final oppositeActive = theme.isDark ? activeLightTheme : activeDarkTheme;
       if (counterpart != null && oppositeActive.isBuiltIn) {
         await _service.setActiveTheme(counterpart);
+        if (!_isCurrentLocalOwner(epoch, targetUid)) return;
       }
     }
+
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
     final bool keepAutoMode =
         preserveSystemMode && (_themeMode == ThemeMode.system || _scheduleEnabled);
     if (keepAutoMode) {
-      notifyListeners();
+      _notifySafely();
     } else if (theme.isDark && _themeMode != ThemeMode.dark) {
       await setThemeMode(ThemeMode.dark);
     } else if (!theme.isDark && _themeMode != ThemeMode.light) {
       await setThemeMode(ThemeMode.light);
     } else {
-      notifyListeners();
+      _notifySafely();
     }
   }
 
@@ -358,6 +442,8 @@ class ThemeProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _switchEpoch++;
     _scheduleTimer?.cancel();
     AccountManager().removeListener(_onAccountManagerChanged);
     _service.removeListener(_onServiceChanged);

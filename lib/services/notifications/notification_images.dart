@@ -6,11 +6,17 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../config/app_config.dart';
 import '../../utils/image_utils.dart';
+import '../auth_service.dart';
 
 /// Downloads (or returns a cached copy of) an image for use in notifications.
 /// Returns a local file path or null. Never throws.
-Future<String?> downloadOrGetCachedImage(String? url, {String prefix = 'notif_img'}) async {
+Future<String?> downloadOrGetCachedImage(
+  String? url, {
+  String prefix = 'notif_img',
+  String? authToken,
+}) async {
   url = stripAvatarCropFragment(url);
   if (kIsWeb || url == null || url.isEmpty) return null;
   try {
@@ -59,9 +65,16 @@ Future<String?> downloadOrGetCachedImage(String? url, {String prefix = 'notif_im
     }
 
     // 6. Download
+    final effectiveToken = (authToken != null && authToken.isNotEmpty)
+        ? authToken
+        : await AuthService.getToken();
     final response = await Dio().get<List<int>>(
       validUrl,
       options: Options(
+        headers: AppConfig.authHeadersForUrl(
+          validUrl,
+          tokenOverride: effectiveToken,
+        ),
         responseType: ResponseType.bytes,
         sendTimeout: const Duration(seconds: 4),
         receiveTimeout: const Duration(seconds: 4),
@@ -78,5 +91,9 @@ Future<String?> downloadOrGetCachedImage(String? url, {String prefix = 'notif_im
 }
 
 /// Avatar variant of [downloadOrGetCachedImage].
-Future<String?> downloadOrGetCachedAvatar(String? url) =>
-    downloadOrGetCachedImage(url, prefix: 'notif_avatar');
+Future<String?> downloadOrGetCachedAvatar(String? url, {String? authToken}) =>
+    downloadOrGetCachedImage(
+      url,
+      prefix: 'notif_avatar',
+      authToken: authToken,
+    );

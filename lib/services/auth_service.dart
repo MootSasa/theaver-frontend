@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
 import '../models/avatar_editor_models.dart';
 import 'account_manager.dart';
+import 'account_switch_orchestrator.dart';
 import 'avatar_sync_service.dart';
 import 'browser_cookie_jar_vault.dart';
 import 'browser_data_service.dart';
@@ -18,18 +19,29 @@ import 'browser_site_settings_service.dart';
 import 'browser_vault_auth_gate.dart';
 import 'browser_vault_service.dart';
 import 'cache_service.dart';
+import 'call_state_provider.dart';
 import 'campaign_provider.dart';
 import 'chat_effects_provider.dart';
+import 'chat_instant_cache.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'deep_link_service.dart';
 import 'draft_service.dart';
+import 'media_send_coordinator.dart';
+import 'notifications/notification_dedup_store.dart';
+import 'notifications/notification_history_store.dart';
+import 'peer_customization_cache.dart';
 import 'presence_store.dart';
+import 'profile_instant_cache.dart';
+import 'sync_service.dart';
+import 'tiling_layout_controller.dart';
+import 'unread_count_provider.dart';
 import 'websocket_service.dart';
 import 'notification_service.dart';
 import 'session_bootstrap_coordinator.dart';
 import 'settings_service.dart';
 import '../screens/auth/login_screen.dart';
+import '../screens/chat/private_chat_screen.dart';
 import '../widgets/bot/mini_app_webview_sheet.dart';
 import '../utils/image_utils.dart';
 import '../utils/swipe_back_route.dart';
@@ -415,12 +427,25 @@ class AuthService {
   /// Logs out the current user by invalidating the session and cleaning local data.
   static Future<void> logout() async {
     try {
-      MiniAppSessionController.instance.closeAllMinimized();
-
-      // 1. Disconnect WebSocket immediately
+      // 1. Disconnect WebSocket immediately before any async call/media teardown
+      //    so no incoming call or chat WS frame can arrive mid-logout.
       try {
         WebSocketService().disconnect();
       } catch (_) {}
+      SyncService().onAccountSwitch();
+      MediaSendCoordinator.instance.cancelAllForAccountSwitch();
+      try {
+        await CallStateProvider.activeInstance?.resetForAccountSwitch(null);
+      } catch (_) {}
+      await AccountSwitchOrchestrator.stopMediaPlaybackAndClearCache();
+      ChatInstantCache.instance.clearMemory();
+      ProfileInstantCache.instance.clearMemory();
+      PeerCustomizationCache.instance.clearMemory();
+      NotificationDedupStore.instance.clear();
+      TilingLayoutController.instance.closeAllChats();
+      PrivateChatScreen.clearPendingCrossChatReplies();
+      UnreadCountProvider.activeInstance?.clearForAccountSwitch();
+      MiniAppSessionController.instance.closeAllMinimized();
       PresenceStore.instance.clear();
       unawaited(CampaignProvider.activeInstance?.switchUser(null));
       unawaited(ChatEffectsProvider.activeInstance?.switchUser(null));
@@ -449,11 +474,29 @@ class AuthService {
 
       // 2. Clear current account & contact cache immediately
       try {
-        await ContactsService.clearCache(clearDisk: true);
+        await ContactsService.clearCache(
+          clearDisk: true,
+          userId: currentUserId,
+        );
       } catch (e) {
         debugPrint('Logout: error clearing ContactsService cache: $e');
       }
+      if (currentUserId != null && currentUserId.isNotEmpty) {
+        try {
+          await ChatInstantCache.instance.clearUserDisk(currentUserId);
+        } catch (_) {}
+        try {
+          await ProfileInstantCache.instance.clearUserDisk(currentUserId);
+        } catch (_) {}
+        try {
+          await PeerCustomizationCache.instance.clearUserDisk(currentUserId);
+        } catch (_) {}
+        try {
+          await NotificationHistoryStore.clearForUser(currentUserId);
+        } catch (_) {}
+      }
       if (currentUserId != null) {
+        AppDatabase.setActiveUser(null);
         await accountManager.removeAccount(currentUserId);
       } else {
         await accountManager.clearCurrentAccount();
@@ -476,6 +519,8 @@ class AuthService {
         }
       } catch (e) {
         debugPrint('Logout: error clearing local storage: $e');
+      } finally {
+        AppDatabase.setActiveUser(null);
       }
 
       // 4. Clear native notification auth synchronously before remote cleanup
@@ -562,62 +607,150 @@ class AuthService {
     _isTerminating = true;
 
     try {
-      debugPrint('AuthService: Session terminated. Reason: $reason');
-      MiniAppSessionController.instance.closeAllMinimized();
-
-      // 1. Disconnect WebSocket & clear local notifications/credentials
+      // 1. Disconnect WebSocket immediately before any async call/media teardown
+      //    so no incoming call or chat WS frame can arrive mid-termination.
       try {
         WebSocketService().disconnect();
       } catch (_) {}
+      debugPrint('AuthService: Session terminated. Reason: $reason');
+      final accountManager = AccountManager();
+      final terminatedAccount = accountManager.currentAccount;
+      final currentUserId = terminatedAccount?.userId;
+      final remaining = accountManager.accounts
+          .where((a) => a.userId != currentUserId)
+          .toList();
+
+      // 2. Stop in-flight sync/uploads/calls and clear in-memory caches
+      SyncService().onAccountSwitch();
+      MediaSendCoordinator.instance.cancelAllForAccountSwitch();
+      try {
+        await CallStateProvider.activeInstance?.resetForAccountSwitch(null);
+      } catch (_) {}
+      await AccountSwitchOrchestrator.stopMediaPlaybackAndClearCache();
+      ChatInstantCache.instance.clearMemory();
+      ProfileInstantCache.instance.clearMemory();
+      PeerCustomizationCache.instance.clearMemory();
+      NotificationDedupStore.instance.clear();
+      TilingLayoutController.instance.closeAllChats();
+      PrivateChatScreen.clearPendingCrossChatReplies();
+      UnreadCountProvider.activeInstance?.clearForAccountSwitch();
+      MiniAppSessionController.instance.closeAllMinimized();
+      PresenceStore.instance.clear();
+      unawaited(CampaignProvider.activeInstance?.switchUser(null));
+      unawaited(ChatEffectsProvider.activeInstance?.switchUser(null));
+
+      // 3. Clear local notifications/credentials
       try {
         await NotificationService().clearNativeNotificationsAuth();
         await NotificationService().cancelAllNotifications();
         await NotificationService().removeAllCustomChatChannels();
       } catch (_) {}
 
-      // 2. Clear local SQLite database and media cache
-      try {
-        await AppDatabase().clearAllData();
-      } catch (e) {
-        debugPrint('Error clearing AppDatabase on session termination: $e');
+      // 3. Clear ONLY the terminated account's scoped local storage & credentials
+      BrowserVaultAuthGate.instance.invalidateGrant();
+      if (currentUserId != null && currentUserId.isNotEmpty) {
+        try {
+          await BrowserVaultService.instance.wipeAccountVault(currentUserId);
+          await BrowserSiteSettingsService.instance.wipeAccount(currentUserId);
+          await BrowserDataService.instance.wipeAccountData(currentUserId);
+        } catch (_) {}
       }
       try {
-        await CacheService().clearCache();
-      } catch (e) {
-        debugPrint('Error clearing CacheService on session termination: $e');
-      }
+        await BrowserCookieJarVault.instance.wipeAccountCookies(
+          currentUserId ?? '',
+          isCurrentAccount: true,
+        );
+      } catch (_) {}
 
-      // 3. Clear current account credentials & contact cache locally
       try {
-        await ContactsService.clearCache(clearDisk: true);
+        await ContactsService.clearCache(
+          clearDisk: true,
+          userId: currentUserId,
+        );
       } catch (e) {
         debugPrint('Error clearing ContactsService on session termination: $e');
       }
-      final accountManager = AccountManager();
-      final terminatedAccount = accountManager.currentAccount;
-      final currentUserId = terminatedAccount?.userId;
-      if (currentUserId != null) {
-        await accountManager.removeAccount(currentUserId);
+      try {
+        await DraftService().clearAllLocalDrafts(userId: currentUserId);
+      } catch (e) {
+        debugPrint('Error clearing DraftService on session termination: $e');
       }
 
-      // 4. Navigation to LoginScreen & notification
+      if (currentUserId != null && currentUserId.isNotEmpty) {
+        try {
+          await CacheService().clearUserPermanentData(currentUserId);
+        } catch (e) {
+          debugPrint('Error clearing permanent user dir on session termination: $e');
+        }
+        try {
+          await ChatInstantCache.instance.clearUserDisk(currentUserId);
+        } catch (_) {}
+        try {
+          await ProfileInstantCache.instance.clearUserDisk(currentUserId);
+        } catch (_) {}
+        try {
+          await PeerCustomizationCache.instance.clearUserDisk(currentUserId);
+        } catch (_) {}
+        try {
+          await NotificationHistoryStore.clearForUser(currentUserId);
+        } catch (_) {}
+        AppDatabase.setActiveUser(null);
+        await accountManager.removeAccount(currentUserId);
+      } else {
+        await accountManager.clearCurrentAccount();
+      }
+
+      try {
+        if (accountManager.accounts.isEmpty) {
+          await AppDatabase.deleteAllDatabases();
+          await CacheService().clearCache();
+          await CacheService().clearAllPermanentUserDirs();
+        } else if (currentUserId != null && currentUserId.isNotEmpty) {
+          await AppDatabase.removeUserDatabase(currentUserId);
+        } else {
+          await AppDatabase().clearAllData();
+        }
+      } catch (e) {
+        debugPrint('Error clearing local storage on session termination: $e');
+      } finally {
+        AppDatabase.setActiveUser(null);
+      }
+
+      // 4. Switch to a remaining saved account when possible, otherwise LoginScreen
       final nav = DeepLinkService().navigatorKey.currentState;
       final context = DeepLinkService().navigatorKey.currentContext;
+      final isExpired =
+          reason == 'session_expired' || (reason?.contains('expired') ?? false);
 
-      final isExpired = reason == 'session_expired' || (reason?.contains('expired') ?? false);
+      bool switchedToAnotherAccount = false;
+      if (remaining.isNotEmpty && context != null && context.mounted) {
+        for (final candidate in remaining) {
+          if (!context.mounted) break;
+          final res = await AccountSwitchOrchestrator().switchToAccount(
+            context,
+            candidate,
+          );
+          if (res.isSuccess) {
+            switchedToAnotherAccount = true;
+            break;
+          }
+        }
+      }
 
-      if (nav != null) {
+      if (!switchedToAnotherAccount && nav != null) {
         nav.pushAndRemoveUntil(
           SwipeBackPageRoute(builder: (_) => const LoginScreen()),
           (route) => false,
         );
       }
 
-      if (context != null && context.mounted) {
+      final snackContext =
+          DeepLinkService().navigatorKey.currentContext ?? context;
+      if (snackContext != null && snackContext.mounted) {
         final message = isExpired
-            ? context.l10n.translate('session_expired')
-            : context.l10n.translate('session_terminated_remotely');
-        ScaffoldMessenger.of(context).showSnackBar(
+            ? snackContext.l10n.translate('session_expired')
+            : snackContext.l10n.translate('session_terminated_remotely');
+        ScaffoldMessenger.of(snackContext).showSnackBar(
           SnackBar(
             content: Row(
               children: [
@@ -1207,10 +1340,13 @@ class AuthService {
 
     /// Upload wallpaper image to server.
     /// Returns a map containing the wallpaper URL on success.
-    static Future<Map<String, dynamic>> uploadWallpaper(String filePath) async {
+    static Future<Map<String, dynamic>> uploadWallpaper(
+      String filePath, {
+      String? token,
+    }) async {
       try {
-        final token = await getToken();
-        if (token == null) {
+        final resolvedToken = token ?? await getToken();
+        if (resolvedToken == null || resolvedToken.isEmpty) {
           return {
             'success': false,
             'message': 'Not authenticated',
@@ -1231,7 +1367,7 @@ class AuthService {
           Uri.parse('${AppConfig.baseUrl}/api/user/wallpaper'),
         );
 
-        request.headers['Authorization'] = 'Bearer $token';
+        request.headers['Authorization'] = 'Bearer $resolvedToken';
         request.files.add(
           await http.MultipartFile.fromPath(
             'wallpaper',
@@ -1277,10 +1413,10 @@ class AuthService {
     }
 
     /// Delete custom wallpaper from server.
-    static Future<Map<String, dynamic>> deleteWallpaper() async {
+    static Future<Map<String, dynamic>> deleteWallpaper({String? token}) async {
       try {
-        final token = await getToken();
-        if (token == null) {
+        final resolvedToken = token ?? await getToken();
+        if (resolvedToken == null || resolvedToken.isEmpty) {
           return {'success': false, 'message': 'Not authenticated'};
         }
 
@@ -1288,7 +1424,7 @@ class AuthService {
           Uri.parse('${AppConfig.baseUrl}/api/user/wallpaper'),
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
+            'Authorization': 'Bearer $resolvedToken',
           },
         );
 
@@ -1304,10 +1440,10 @@ class AuthService {
     }
 
     /// Get current user appearance settings including wallpaper_url.
-    static Future<Map<String, dynamic>> getAppearance() async {
+    static Future<Map<String, dynamic>> getAppearance({String? token}) async {
       try {
-        final token = await getToken();
-        if (token == null) {
+        final resolvedToken = token ?? await getToken();
+        if (resolvedToken == null || resolvedToken.isEmpty) {
           return {'success': false, 'message': 'Not authenticated'};
         }
 
@@ -1315,7 +1451,7 @@ class AuthService {
           Uri.parse('${AppConfig.baseUrl}/api/user/appearance'),
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer $token',
+            'Authorization': 'Bearer $resolvedToken',
           },
         );
 

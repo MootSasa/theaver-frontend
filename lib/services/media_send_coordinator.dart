@@ -119,7 +119,42 @@ class MediaSendEvent {
   });
 }
 
+class _AutoDisposingProgressNotifier
+    extends ValueNotifier<OutgoingUploadProgress> {
+  _AutoDisposingProgressNotifier(super.value);
+
+  bool _markedForDisposal = false;
+  bool _isDisposed = false;
+
+  void disposeWhenIdle() {
+    if (_isDisposed) return;
+    _markedForDisposal = true;
+    if (!hasListeners) {
+      _isDisposed = true;
+      super.dispose();
+    }
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    if (_isDisposed) return;
+    super.removeListener(listener);
+    if (_markedForDisposal && !hasListeners) {
+      _isDisposed = true;
+      super.dispose();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_isDisposed) return;
+    _isDisposed = true;
+    super.dispose();
+  }
+}
+
 class _TrackedUploadItem {
+  final String ownerUserId;
   final String localId;
   final String chatId;
   String? groupedId;
@@ -163,6 +198,7 @@ class _TrackedUploadItem {
   double lastEmitFraction = -1;
 
   _TrackedUploadItem({
+    String? ownerUserId,
     required this.localId,
     required this.chatId,
     this.groupedId,
@@ -199,10 +235,12 @@ class _TrackedUploadItem {
     this.compressImage = true,
     this.isMultiSegment = false,
     this.phase = OutgoingUploadPhase.uploading,
-  }) : extraPayload = extraPayload ?? <String, dynamic>{};
+  })  : ownerUserId = ownerUserId ?? AppDatabase.activeUserId,
+        extraPayload = extraPayload ?? <String, dynamic>{};
 }
 
 class _TrackedAlbumJob {
+  final String ownerUserId;
   final String chatId;
   String groupedId;
   final String? threadRootMessageId;
@@ -210,11 +248,12 @@ class _TrackedAlbumJob {
   bool running = false;
 
   _TrackedAlbumJob({
+    String? ownerUserId,
     required this.chatId,
     required this.groupedId,
     this.threadRootMessageId,
     required this.items,
-  });
+  }) : ownerUserId = ownerUserId ?? AppDatabase.activeUserId;
 }
 
 typedef UploadFileOverride = Future<UploadResult> Function(
@@ -269,14 +308,40 @@ class MediaSendCoordinator {
   static const int _albumUploadConcurrency = 2;
   static const _uuid = Uuid();
 
-  final Map<String, ValueNotifier<OutgoingUploadProgress>> _progressNotifiers =
-      {};
+  final Map<String, _AutoDisposingProgressNotifier> _progressNotifiers = {};
   final Map<String, _TrackedUploadItem> _items = {};
   final Map<String, _TrackedAlbumJob> _albums = {};
   final Map<String, Set<String>> _chatActiveLocalIds = {};
   final Map<String, Set<String>> _chatFailedLocalIds = {};
   final StreamController<MediaSendEvent> _eventController =
       StreamController<MediaSendEvent>.broadcast();
+  int _accountEpoch = 0;
+
+  bool _isStaleOwner(String ownerUserId, [int? epoch]) {
+    if (epoch != null && epoch != _accountEpoch) return true;
+    return ownerUserId.isNotEmpty && AppDatabase.activeUserId != ownerUserId;
+  }
+
+  /// Cancels all active uploads and clears queues/notifiers when switching accounts or logging out.
+  void cancelAllForAccountSwitch() {
+    _accountEpoch++;
+    for (final item in _items.values) {
+      item.cancelled = true;
+      try {
+        item.cancelToken?.cancel('account_switch');
+      } catch (_) {}
+    }
+    _items.clear();
+    _albums.clear();
+    _chatActiveLocalIds.clear();
+    _chatFailedLocalIds.clear();
+    final notifiers = _progressNotifiers.values.toList();
+    _progressNotifiers.clear();
+    for (final n in notifiers) {
+      n.disposeWhenIdle();
+    }
+    revisionNotifier.value++;
+  }
 
   /// Incremented whenever the active or failed set changes so chat list tiles can rebuild.
   final ValueNotifier<int> revisionNotifier = ValueNotifier<int>(0);
@@ -375,7 +440,7 @@ class MediaSendCoordinator {
             : (sendStatus == 1
                 ? OutgoingUploadPhase.sent
                 : OutgoingUploadPhase.uploading));
-    final notifier = ValueNotifier<OutgoingUploadProgress>(
+    final notifier = _AutoDisposingProgressNotifier(
       OutgoingUploadProgress(
         localId: localId,
         chatId: tracked?.chatId ?? chatId ?? '',
@@ -1201,6 +1266,9 @@ class MediaSendCoordinator {
   }
 
   Future<void> _runSingleJob(_TrackedUploadItem item) async {
+    final epoch = _accountEpoch;
+    final isEphemeral = item.isViewOnce || item.ttlSeconds > 0;
+    if (_isStaleOwner(item.ownerUserId, epoch)) return;
     try {
       String? remoteUrl = item.remoteFileUrl;
       Map<String, dynamic>? uploadPayload = item.remoteMediaPayload;
@@ -1215,9 +1283,10 @@ class MediaSendCoordinator {
         if (!await file.exists()) {
           throw FileUploadException('Local file no longer exists: $localPath');
         }
+        if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) return;
 
         final uploadResult = await _uploadTrackedItem(item, file);
-        if (item.cancelled) return;
+        if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) return;
 
         uploadedLocalFile = file;
         remoteUrl = uploadResult.url;
@@ -1237,11 +1306,8 @@ class MediaSendCoordinator {
 
         // Seed MediaCacheManager BEFORE sending the RPC so an early WebSocket
         // echo on the sender device never triggers a re-download.
-        // FileService already seeded the exact uploaded (possibly compressed)
-        // file when seedCache: true; only fall back to seeding the staged copy
-        // if not yet cached (e.g. test uploadOverride) and not a server-stitched
-        // multi-segment video note.
-        if (!kIsWeb && !item.isMultiSegment && remoteUrl.isNotEmpty) {
+        // Never seed persistent cache for ephemeral (view-once / TTL) media.
+        if (!kIsWeb && !isEphemeral && !item.isMultiSegment && remoteUrl.isNotEmpty) {
           if (MediaCacheManager.instance.getCachedFileSync(remoteUrl) == null) {
             await MediaCacheManager.instance.seedCacheFromFile(
               remoteUrl,
@@ -1257,7 +1323,10 @@ class MediaSendCoordinator {
         // Seed video poster thumbnail under the returned thumbUrl so the sender
         // never re-downloads the poster frame it just extracted locally.
         final uploadedThumbUrl = uploadResult.thumbUrl;
-        if (!kIsWeb && uploadedThumbUrl != null && uploadedThumbUrl.isNotEmpty) {
+        if (!kIsWeb &&
+            !isEphemeral &&
+            uploadedThumbUrl != null &&
+            uploadedThumbUrl.isNotEmpty) {
           final localThumb =
               MediaCacheManager.instance.getCachedVideoThumbnailSync(file.path);
           if (localThumb != null && localThumb.isNotEmpty) {
@@ -1267,7 +1336,7 @@ class MediaSendCoordinator {
             );
           }
         }
-      } else if (!kIsWeb && !item.isMultiSegment) {
+      } else if (!kIsWeb && !isEphemeral && !item.isMultiSegment) {
         // Retry after RPC failure: ensure the uploaded URL is still seeded locally.
         if (MediaCacheManager.instance.getCachedFileSync(remoteUrl) == null &&
             item.localFilePath != null &&
@@ -1284,13 +1353,13 @@ class MediaSendCoordinator {
         }
       }
 
-      if (item.cancelled) return;
+      if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) return;
       _setPhase(item, OutgoingUploadPhase.sendingRpc);
 
       final rpcPayload = _buildRpcMediaPayload(item, uploadPayload);
       final rpcResult = await _sendSingleMessageRpc(item, remoteUrl, rpcPayload);
 
-      if (item.cancelled) return;
+      if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) return;
 
       if (rpcResult['success'] != true) {
         await _markItemFailed(
@@ -1311,6 +1380,7 @@ class MediaSendCoordinator {
       // Alias-seed finalRemoteUrl only if the RPC response normalized it to a different key.
       // Prefer the already-seeded (compressed) cache copy over the raw staged outbox file.
       if (!kIsWeb &&
+          !isEphemeral &&
           !item.isMultiSegment &&
           finalRemoteUrl.isNotEmpty &&
           MediaCacheManager.instance.canonicalCacheKey(finalRemoteUrl) !=
@@ -1331,6 +1401,8 @@ class MediaSendCoordinator {
           );
         }
       }
+
+      if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) return;
 
       final mergedPayload = _mergeConfirmedMediaPayload(
         rpcPayload,
@@ -1355,6 +1427,8 @@ class MediaSendCoordinator {
           sendStatus: 1,
         );
       }
+
+      if (_isStaleOwner(item.ownerUserId, epoch)) return;
 
       if (item.threadRootMessageId == null || item.threadRootMessageId!.isEmpty) {
         await AppDatabase().refreshChatLastMessageFromDb(item.chatId);
@@ -1394,13 +1468,15 @@ class MediaSendCoordinator {
     } on FileUploadCancelledException {
       return;
     } catch (e) {
-      if (item.cancelled) return;
+      if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) return;
       await _markItemFailed(item, e.toString());
     }
   }
 
   Future<void> _runAlbumJob(_TrackedAlbumJob job) async {
     if (job.running) return;
+    final epoch = _accountEpoch;
+    if (_isStaleOwner(job.ownerUserId, epoch)) return;
     job.running = true;
 
     try {
@@ -1415,12 +1491,15 @@ class MediaSendCoordinator {
 
       Future<void> worker() async {
         while (true) {
+          if (_isStaleOwner(job.ownerUserId, epoch)) return;
           if (nextIndex >= activeItems.length) return;
           final item = activeItems[nextIndex++];
-          if (item.cancelled) continue;
+          if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) continue;
+          final isEphemeral = item.isViewOnce || item.ttlSeconds > 0;
 
           if (item.remoteFileUrl != null && item.remoteFileUrl!.isNotEmpty) {
             if (!kIsWeb &&
+                !isEphemeral &&
                 MediaCacheManager.instance.getCachedFileSync(item.remoteFileUrl!) == null &&
                 item.localFilePath != null &&
                 item.localFilePath!.isNotEmpty) {
@@ -1434,6 +1513,7 @@ class MediaSendCoordinator {
                 );
               }
             }
+            if (_isStaleOwner(item.ownerUserId, epoch)) return;
             _setPhase(
               item,
               OutgoingUploadPhase.waitingAlbumSiblings,
@@ -1451,16 +1531,16 @@ class MediaSendCoordinator {
           }
           final file = File(localPath);
           if (!await file.exists()) {
-            if (item.cancelled) continue;
+            if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) continue;
             anyUploadFailed = true;
             await _markItemFailed(item, 'File missing: $localPath');
             continue;
           }
-          if (item.cancelled) continue;
+          if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) continue;
 
           try {
             final res = await _uploadTrackedItem(item, file);
-            if (item.cancelled) continue;
+            if (item.cancelled || _isStaleOwner(item.ownerUserId, epoch)) continue;
 
             localFilesById[item.localId] = file;
             uploadResultsById[item.localId] = res;
@@ -1468,7 +1548,7 @@ class MediaSendCoordinator {
             item.remoteMediaPayload = res.toMediaPayload();
             item.uploadResult = res;
 
-            if (!kIsWeb && res.url.isNotEmpty) {
+            if (!kIsWeb && !isEphemeral && res.url.isNotEmpty) {
               if (MediaCacheManager.instance.getCachedFileSync(res.url) == null) {
                 await MediaCacheManager.instance.seedCacheFromFile(
                   res.url,
@@ -1482,7 +1562,10 @@ class MediaSendCoordinator {
               }
             }
             final resThumbUrl = res.thumbUrl;
-            if (!kIsWeb && resThumbUrl != null && resThumbUrl.isNotEmpty) {
+            if (!kIsWeb &&
+                !isEphemeral &&
+                resThumbUrl != null &&
+                resThumbUrl.isNotEmpty) {
               final localThumb =
                   MediaCacheManager.instance.getCachedVideoThumbnailSync(file.path);
               if (localThumb != null && localThumb.isNotEmpty) {
@@ -1493,6 +1576,7 @@ class MediaSendCoordinator {
               }
             }
 
+            if (_isStaleOwner(item.ownerUserId, epoch)) return;
             // Persist remote URL in DB so any partial-retry skips already-uploaded tiles.
             final partialPayload = Map<String, dynamic>.from(item.extraPayload)
               ..['remote_file_url'] = res.url
@@ -1511,7 +1595,7 @@ class MediaSendCoordinator {
           } on FileUploadCancelledException {
             continue;
           } catch (e) {
-            if (!item.cancelled) {
+            if (!item.cancelled && !_isStaleOwner(item.ownerUserId, epoch)) {
               anyUploadFailed = true;
               await _markItemFailed(item, e.toString());
             }
@@ -1524,6 +1608,8 @@ class MediaSendCoordinator {
         (_) => worker(),
       );
       await Future.wait(workers);
+
+      if (_isStaleOwner(job.ownerUserId, epoch)) return;
 
       final surviving = job.items.where((i) => !i.cancelled).toList();
       if (surviving.isEmpty || anyUploadFailed) {
@@ -1554,6 +1640,8 @@ class MediaSendCoordinator {
       final primary = surviving.first;
       final rpcResult = await _sendAlbumRpc(job, surviving);
 
+      if (_isStaleOwner(job.ownerUserId, epoch)) return;
+
       final currentSurviving = job.items.where((i) => !i.cancelled).toList();
       if (currentSurviving.isEmpty) return;
 
@@ -1581,7 +1669,9 @@ class MediaSendCoordinator {
       final confirmedMessages = <Message>[];
       final stagedPathsToClean = <String?>[];
       for (var i = 0; i < currentSurviving.length; i++) {
+        if (_isStaleOwner(job.ownerUserId, epoch)) return;
         final item = currentSurviving[i];
+        final isEphemeral = item.isViewOnce || item.ttlSeconds > 0;
         final matched = byLocalId[item.localId] ??
             (i < serverMessages.length ? serverMessages[i] : null);
         final remoteUrl = (matched?.fileUrl != null && matched!.fileUrl!.isNotEmpty)
@@ -1590,6 +1680,7 @@ class MediaSendCoordinator {
         final localFile = localFilesById[item.localId];
         final ur = uploadResultsById[item.localId];
         if (!kIsWeb &&
+            !isEphemeral &&
             remoteUrl.isNotEmpty &&
             MediaCacheManager.instance.canonicalCacheKey(remoteUrl) !=
                 MediaCacheManager.instance.canonicalCacheKey(
@@ -1611,6 +1702,8 @@ class MediaSendCoordinator {
             );
           }
         }
+
+        if (_isStaleOwner(item.ownerUserId, epoch)) return;
 
         final serverPayload = _mergeConfirmedMediaPayload(
           _buildRpcMediaPayload(item, item.remoteMediaPayload),
@@ -1648,6 +1741,7 @@ class MediaSendCoordinator {
         stagedPathsToClean.add(item.localFilePath);
       }
 
+      if (_isStaleOwner(job.ownerUserId, epoch)) return;
       _albums.remove(job.groupedId);
       if (primary.threadRootMessageId == null ||
           primary.threadRootMessageId!.isEmpty) {
@@ -1667,6 +1761,7 @@ class MediaSendCoordinator {
         await LocalMediaInspector.cleanupStagedFile(stagedPath);
       }
     } catch (e) {
+      if (_isStaleOwner(job.ownerUserId, epoch)) return;
       for (final item in job.items.where((i) => !i.cancelled)) {
         await _markItemFailed(item, e.toString());
       }
@@ -1679,7 +1774,9 @@ class MediaSendCoordinator {
     _TrackedUploadItem item,
     File file,
   ) async {
-    if (item.cancelled || (item.cancelToken?.isCancelled ?? false)) {
+    if (item.cancelled ||
+        (item.cancelToken?.isCancelled ?? false) ||
+        _isStaleOwner(item.ownerUserId)) {
       throw const FileUploadCancelledException();
     }
     final token = item.cancelToken ??= CancelToken();
@@ -1691,7 +1788,7 @@ class MediaSendCoordinator {
     );
 
     void onSendBytes(int sent, int total) {
-      if (item.cancelled) return;
+      if (item.cancelled || _isStaleOwner(item.ownerUserId)) return;
       final effectiveTotal = total > 0 ? total : item.totalBytes;
       final fraction =
           effectiveTotal > 0 ? (sent / effectiveTotal).clamp(0.0, 1.0) : 0.0;
@@ -1729,10 +1826,11 @@ class MediaSendCoordinator {
     final isDocUpload = item.asDocument ||
         item.messageType == 'file' ||
         item.messageType == 'document';
+    final isEphemeral = item.isViewOnce || item.ttlSeconds > 0;
     return await fileService.uploadFile(
       file,
       cancelToken: token,
-      seedCache: true,
+      seedCache: !isEphemeral,
       allowDeleteTempSource: false,
       compressImage: !isDocUpload && item.compressImage && item.messageType == 'image',
       asDocument: isDocUpload,
@@ -1747,6 +1845,9 @@ class MediaSendCoordinator {
     String remoteUrl,
     Map<String, dynamic>? rpcPayload,
   ) async {
+    if (item.cancelled || _isStaleOwner(item.ownerUserId)) {
+      return {'success': false, 'message': 'Cancelled'};
+    }
     final threadRoot = item.threadRootMessageId;
     if (threadRoot != null && threadRoot.isNotEmpty) {
       if (_sendPostCommentOverride != null) {
@@ -1854,6 +1955,9 @@ class MediaSendCoordinator {
     _TrackedAlbumJob job,
     List<_TrackedUploadItem> surviving,
   ) async {
+    if (_isStaleOwner(job.ownerUserId)) {
+      return {'success': false, 'message': 'Cancelled'};
+    }
     final primary = surviving.first;
     final itemsPayload = surviving.map((item) {
       final rpcMedia = _buildRpcMediaPayload(item, item.remoteMediaPayload);
@@ -1932,6 +2036,8 @@ class MediaSendCoordinator {
       isSilent: primary.isSilent,
       sendAsAnonymous: primary.sendAsAnonymous,
       hasMediaSpoiler: primary.hasMediaSpoiler,
+      isViewOnce: primary.isViewOnce,
+      ttlSeconds: primary.ttlSeconds,
       topicId: primary.topicId,
       sendAsChatId: primary.sendAsChatId,
       sendAsMode: primary.sendAsMode,
@@ -1942,7 +2048,9 @@ class MediaSendCoordinator {
     _TrackedUploadItem item,
     String errorMessage,
   ) async {
+    if (_isStaleOwner(item.ownerUserId)) return;
     await SyncService().markMessageFailed(item.localId);
+    if (_isStaleOwner(item.ownerUserId)) return;
     _setPhase(item, OutgoingUploadPhase.failed, errorMessage: errorMessage);
     _chatActiveLocalIds[item.chatId]?.remove(item.localId);
     _chatFailedLocalIds
@@ -2138,6 +2246,7 @@ class MediaSendCoordinator {
     _items.remove(localId);
     _chatActiveLocalIds[chatId]?.remove(localId);
     _chatFailedLocalIds[chatId]?.remove(localId);
+    _progressNotifiers.remove(localId)?.disposeWhenIdle();
     revisionNotifier.value++;
   }
 
@@ -2169,7 +2278,7 @@ class MediaSendCoordinator {
     String? fallbackChatId,
   }) {
     final notifier = _progressNotifiers[localId] ??
-        ValueNotifier<OutgoingUploadProgress>(
+        _AutoDisposingProgressNotifier(
           OutgoingUploadProgress(
             localId: localId,
             chatId: _items[localId]?.chatId ?? fallbackChatId ?? '',

@@ -526,7 +526,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   Future<void> _flushPendingViews() async {
-    if (_pendingViewIds.isEmpty) return;
+    if (!_isSameAccountSession || _pendingViewIds.isEmpty) return;
     final batch = _pendingViewIds.toList(growable: false);
     _pendingViewIds.clear();
     try {
@@ -534,6 +534,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         chatId: widget.channelId,
         messageIds: batch,
       );
+      if (!_isSameAccountSession) return;
       if (ok) {
         _viewedPostIdsThisSession.addAll(batch);
       } else {
@@ -545,9 +546,11 @@ class _ChannelScreenState extends State<ChannelScreen>
       }
     } catch (e) {
       debugPrint('ChannelScreen: recordMessageViews error: $e');
-      for (final id in batch) {
-        if (!_viewedPostIdsThisSession.contains(id)) {
-          _pendingViewIds.add(id);
+      if (_isSameAccountSession) {
+        for (final id in batch) {
+          if (!_viewedPostIdsThisSession.contains(id)) {
+            _pendingViewIds.add(id);
+          }
         }
       }
     }
@@ -686,10 +689,39 @@ class _ChannelScreenState extends State<ChannelScreen>
   StreamSubscription<MediaSendEvent>? _mediaSendSub;
   UnreadCountProvider? _unreadCountProvider;
   String? _registeredTileId;
+  late final String? _ownerAccountId;
+  late final int _ownerCacheEpoch;
+
+  bool get _isSameAccountSession {
+    if (_ownerCacheEpoch != ChatInstantCache.instance.accountEpoch) {
+      return false;
+    }
+    final activeDbUid = AppDatabase.activeUserId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        activeDbUid.isNotEmpty &&
+        activeDbUid != _ownerAccountId) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        currentAccUid != _ownerAccountId) {
+      return false;
+    }
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
+    final activeDbUid = AppDatabase.activeUserId;
+    _ownerAccountId = activeDbUid.isNotEmpty
+        ? activeDbUid
+        : AccountManager().currentAccount?.userId;
+    _ownerCacheEpoch = ChatInstantCache.instance.accountEpoch;
     WidgetsBinding.instance.addObserver(this);
     _currentUserId = AccountManager().currentAccount?.userId;
     _unreadCountProvider = UnreadCountProvider.activeInstance;
@@ -1107,7 +1139,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   void _flushVisibleUnreadOnExitOrPause() {
-    if (!_isMember) {
+    if (!_isSameAccountSession || !_isMember) {
       _markReadTimer?.cancel();
       return;
     }
@@ -1192,6 +1224,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   void _applyServerUnreadToGlobalState(int serverUnread) {
+    if (!_isSameAccountSession) return;
     if (CommunityService.isCommunityChannelId(widget.channelId)) {
       CommunityService.incrementChannelUnread(
         widget.channelId,
@@ -1208,7 +1241,12 @@ class _ChannelScreenState extends State<ChannelScreen>
   Future<void> _autoUnmarkManualUnreadIfNeeded({
     bool forceFromServer = false,
   }) async {
-    if (!_isMember || !_isTileVisible || !_isAppResumed) return;
+    if (!_isSameAccountSession ||
+        !_isMember ||
+        !_isTileVisible ||
+        !_isAppResumed) {
+      return;
+    }
     final providerMarked =
         _unreadCountProvider?.isMarkedUnread(widget.channelId) ?? false;
     if (!forceFromServer && !providerMarked && _unreadCount != -1) return;
@@ -1223,6 +1261,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     try {
       await AppDatabase().updateUnreadCount(widget.channelId, 0);
     } catch (_) {}
+    if (!_isSameAccountSession) return;
     if (mounted && _unreadCount == -1) {
       setState(() => _unreadCount = 0);
     }
@@ -1243,7 +1282,8 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   Future<void> _flushMarkRead({bool force = false}) async {
-    if (!_isMember ||
+    if (!_isSameAccountSession ||
+        !_isMember ||
         (!force && !_canActivelyRead) ||
         _pendingMarkRead.isEmpty) {
       return;
@@ -1280,6 +1320,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         chatId: widget.channelId,
         messageId: maxServerId.toString(),
       );
+      if (!_isSameAccountSession) return;
 
       if (result['success'] == true) {
         succeeded = true;
@@ -1325,12 +1366,16 @@ class _ChannelScreenState extends State<ChannelScreen>
         _pendingMarkRead.addAll(batch);
       }
     } catch (_) {
-      _pendingMarkRead.addAll(batch);
+      if (_isSameAccountSession) {
+        _pendingMarkRead.addAll(batch);
+      }
     } finally {
       _isMarkingRead = false;
       final drainForced = _forceFlushReadAfterCurrent;
       _forceFlushReadAfterCurrent = false;
-      if (succeeded && _pendingMarkRead.isNotEmpty) {
+      if (!_isSameAccountSession) {
+        _pendingMarkRead.clear();
+      } else if (succeeded && _pendingMarkRead.isNotEmpty) {
         if (mounted && (_canActivelyRead || drainForced)) {
           _markReadTimer?.cancel();
           if (drainForced && !_canActivelyRead) {
@@ -1341,7 +1386,7 @@ class _ChannelScreenState extends State<ChannelScreen>
               () => unawaited(_flushMarkRead()),
             );
           }
-        } else if (!mounted) {
+        } else if (!mounted && _isSameAccountSession) {
           int remainingMax = 0;
           for (final id in _pendingMarkRead) {
             final parsed = int.tryParse(id);
@@ -3187,7 +3232,11 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   Future<void> _markMessagesAsRead() async {
-    if (!_isMember || !_isTileVisible || !_isAppResumed || _isMarkingRead) {
+    if (!_isSameAccountSession ||
+        !_isMember ||
+        !_isTileVisible ||
+        !_isAppResumed ||
+        _isMarkingRead) {
       return;
     }
     _isMarkingRead = true;
@@ -3198,6 +3247,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         chatId: widget.channelId,
         chatTitle: widget.channelName,
       );
+      if (!_isSameAccountSession) return;
       final markedCount = result['marked_count'] as int? ?? 0;
       if (result['success'] == true || markedCount > 0) {
         succeeded = true;
@@ -3228,7 +3278,9 @@ class _ChannelScreenState extends State<ChannelScreen>
       _isMarkingRead = false;
       final drainForced = _forceFlushReadAfterCurrent;
       _forceFlushReadAfterCurrent = false;
-      if (_pendingMarkRead.isNotEmpty) {
+      if (!_isSameAccountSession) {
+        _pendingMarkRead.clear();
+      } else if (_pendingMarkRead.isNotEmpty) {
         if (drainForced) {
           unawaited(_flushMarkRead(force: true));
         } else if (succeeded && mounted && _canActivelyRead) {
@@ -3237,7 +3289,7 @@ class _ChannelScreenState extends State<ChannelScreen>
             const Duration(milliseconds: 400),
             () => unawaited(_flushMarkRead()),
           );
-        } else if (succeeded && !mounted) {
+        } else if (succeeded && !mounted && _isSameAccountSession) {
           int remainingMax = 0;
           for (final id in _pendingMarkRead) {
             final parsed = int.tryParse(id);
@@ -3507,6 +3559,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         return m;
       }).toList();
 
+      if (!mounted || !_isSameAccountSession) return;
       final parsedLocal =
           fixedMessages.map((m) => Message.fromDbMessage(m)).toList();
       _sortMessagesDescending(parsedLocal);
@@ -3624,6 +3677,7 @@ class _ChannelScreenState extends State<ChannelScreen>
             }
           }
 
+          if (!mounted || !_isSameAccountSession) return;
           final mergedList = mergedById.values.toList();
           _sortMessagesDescending(mergedList);
           ChatInstantCache.instance.putMessages(widget.channelId, mergedList);
@@ -4442,7 +4496,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     return 'document';
   }
 
-  Future<void> _sendMessage({
+  Future<bool> _sendMessage({
     String? cleanText,
     List<MessageEntity>? entities,
     LinkPreviewOptions? linkPreviewOptions,
@@ -4468,7 +4522,10 @@ class _ChannelScreenState extends State<ChannelScreen>
             !hasIncomingFiles &&
             _stagedForward == null) ||
         (!hasIncomingFiles && _isSending)) {
-      return;
+      return false;
+    }
+    if (!_isEditing && !_canPostInChannel) {
+      return false;
     }
     final bool effectiveSilent = isSilent || _isSilentBroadcast;
 
@@ -4495,7 +4552,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         );
       }
       if (text.trim().isEmpty && !hasIncomingFiles) {
-        return;
+        return fwdRes['success'] == true;
       }
     }
 
@@ -4532,7 +4589,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         content: effectiveContent,
         entities: effectiveEntities,
       );
-      return;
+      return false;
     }
 
     final filesToSend = filesOverride != null
@@ -4637,7 +4694,7 @@ class _ChannelScreenState extends State<ChannelScreen>
           );
         }
       }
-      return;
+      return true;
     }
 
     final syncService = SyncService();
@@ -4823,6 +4880,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         }
       }
     }
+    return true;
   }
 
   /// Show attachment picker bottom sheet (media/files/polls)
@@ -5724,17 +5782,20 @@ class _ChannelScreenState extends State<ChannelScreen>
     _entrySettleTimer?.cancel();
     _transitionTimer?.cancel();
     _syncDebounceTimer?.cancel();
-    if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
-      ChatInstantCache.instance.putMessages(widget.channelId, _messages);
-    }
-    _flushVisibleUnreadOnExitOrPause();
+    _markReadTimer?.cancel();
     _viewsFlushTimer?.cancel();
-    unawaited(_flushPendingViews());
+    if (_isSameAccountSession) {
+      if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
+        ChatInstantCache.instance.putMessages(widget.channelId, _messages);
+      }
+      _flushVisibleUnreadOnExitOrPause();
+      unawaited(_flushPendingViews());
+      if (!_isEditing && _canPostInChannel) {
+        DraftService().flushDraft(_draftKey);
+      }
+    }
     _realtimeUpdateSub?.cancel();
     _mediaSendSub?.cancel();
-    if (!_isEditing && _canPostInChannel) {
-      DraftService().flushDraft(_draftKey);
-    }
     _draftRemoteSub?.cancel();
     StickerService.instance.unregisterInputTarget(_stickerInputTarget);
     _messageController.removeListener(_onControllerDraftSync);
@@ -7983,7 +8044,7 @@ class _ChannelScreenState extends State<ChannelScreen>
       onAttach: _showAttachmentPicker,
       onSend: _sendMessage,
       onSendDetailed: (cleanText, entities, linkPreviewOptions, invertMedia) {
-        _sendMessage(
+        return _sendMessage(
           cleanText: cleanText,
           entities: entities,
           linkPreviewOptions: linkPreviewOptions,

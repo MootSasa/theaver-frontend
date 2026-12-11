@@ -62,6 +62,11 @@ enum WebSocketEventType {
   notificationSettingsUpdated,
   campaignUpdated,
   chatEffectsUpdated,
+  chatPinned,
+  foldersUpdated,
+  userProfileUpdated,
+  userBlocked,
+  userUnblocked,
   rpcResult,
   rpcError,
   unknown,
@@ -231,6 +236,16 @@ class WebSocketEvent {
         return WebSocketEventType.memberJoined;
       case 'notification_settings_updated':
         return WebSocketEventType.notificationSettingsUpdated;
+      case 'chat_pinned':
+        return WebSocketEventType.chatPinned;
+      case 'folders_updated':
+        return WebSocketEventType.foldersUpdated;
+      case 'user_profile_updated':
+        return WebSocketEventType.userProfileUpdated;
+      case 'user_blocked':
+        return WebSocketEventType.userBlocked;
+      case 'user_unblocked':
+        return WebSocketEventType.userUnblocked;
       case 'rpc_result':
         return WebSocketEventType.rpcResult;
       case 'rpc_error':
@@ -254,6 +269,7 @@ class WebSocketService {
   bool _isConnected = false;
   final ValueNotifier<bool> isConnectedNotifier = ValueNotifier<bool>(false);
   bool _isConnecting = false;
+  int _connectionGeneration = 0;
   Timer? _reconnectTimer;
   Timer? _pingTimer;
   Timer? _pongTimeoutTimer;
@@ -340,6 +356,7 @@ class WebSocketService {
       _onlineRefreshTimer?.cancel();
       _onlineRefreshTimer = null;
       _isConnecting = false;
+      _connectingUserId = null;
       _setConnected(connected);
       if (connected) {
         _eventController.add(
@@ -357,6 +374,7 @@ class WebSocketService {
   final Map<WebSocketEventType, List<WebSocketEventCallback>> _callbacks = {};
 
   String? _currentUserId;
+  String? _connectingUserId;
   String? _activeChatId;
   List<String> _activeChatIds = const <String>[];
   String _appState = 'foreground';
@@ -381,25 +399,40 @@ class WebSocketService {
 
   /// Update current user ID (call when switching accounts)
   Future<void> updateUserId(String? userId) async {
+    final wasTerminated = _isSessionTerminated;
     _isSessionTerminated = false;
-    if (_currentUserId != userId) {
-      debugPrint('WebSocket: Updating user ID from $_currentUserId to $userId');
-      _currentUserId = userId;
-      
-      // If we have a new user ID, reconnect with new credentials
-      if (userId != null) {
-        await reconnect();
-      } else {
-        // If no user, disconnect
+    final normalized = (userId != null && userId.isNotEmpty) ? userId : null;
+    if (normalized == null) {
+      if (_currentUserId != null ||
+          _connectingUserId != null ||
+          _isConnected ||
+          _isConnecting) {
+        debugPrint('WebSocket: Clearing user ID (was $_currentUserId)');
         disconnect();
       }
+      return;
     }
+
+    if (!wasTerminated &&
+        ((_currentUserId == normalized && _isConnected) ||
+            (_connectingUserId == normalized && _isConnecting))) {
+      return;
+    }
+
+    debugPrint('WebSocket: Updating user ID from $_currentUserId to $normalized');
+    disconnect();
+    _connectingUserId = normalized;
+    await connect();
   }
 
   /// Connect to WebSocket server
   Future<bool> connect() async {
     if (_forcedConnectedForTesting != null) {
       final forced = _forcedConnectedForTesting!;
+      if (forced) {
+        _currentUserId = _connectingUserId ?? _currentUserId;
+      }
+      _connectingUserId = null;
       _setConnected(forced);
       if (forced) {
         _eventController.add(
@@ -425,23 +458,30 @@ class WebSocketService {
     }
 
     _isConnecting = true;
+    final gen = ++_connectionGeneration;
+    WebSocketChannel? localChannel;
 
     try {
       // Get auth token
       final token = await AuthService.getToken();
+      if (gen != _connectionGeneration) return false;
       if (token == null || token.isEmpty) {
         debugPrint('WebSocket: No auth token available');
         _isConnecting = false;
+        _connectingUserId = null;
         return false;
       }
 
       // Get current user ID
-      _currentUserId = await AuthService.getUserId();
-      if (_currentUserId == null) {
+      final resolvedUserId = await AuthService.getUserId();
+      if (gen != _connectionGeneration) return false;
+      if (resolvedUserId == null) {
         debugPrint('WebSocket: No user ID available');
         _isConnecting = false;
+        _connectingUserId = null;
         return false;
       }
+      _connectingUserId = resolvedUserId;
 
       // Build WebSocket URL with token AND canonical device_id (JWT claim first,
       // matching NotificationService push-token registration).
@@ -450,6 +490,7 @@ class WebSocketService {
       if (deviceId == null || deviceId.isEmpty) {
         try {
           final prefs = await SharedPreferences.getInstance();
+          if (gen != _connectionGeneration) return false;
           deviceId = prefs.getString('current_device_id') ?? prefs.getString('device_id');
         } catch (_) {}
       }
@@ -459,13 +500,22 @@ class WebSocketService {
       }
       debugPrint('WebSocket: Connecting to $wsUrl');
 
-      _channel = WebSocketChannel.connect(
+      localChannel = WebSocketChannel.connect(
         Uri.parse(wsUrl),
       );
 
       // Wait for connection
-      await _channel!.ready;
+      await localChannel.ready;
+      if (gen != _connectionGeneration) {
+        try {
+          localChannel.sink.close(1000);
+        } catch (_) {}
+        return false;
+      }
 
+      _currentUserId = resolvedUserId;
+      _connectingUserId = null;
+      _channel = localChannel;
       _setConnected(true);
       _isConnecting = false;
       _reconnectAttempts = 0;
@@ -473,7 +523,7 @@ class WebSocketService {
       debugPrint('WebSocket: Connected successfully');
 
       // Start listening for messages
-      _listenForMessages();
+      _listenForMessages(gen);
 
       // Start ping timer
       _startPingTimer();
@@ -499,15 +549,23 @@ class WebSocketService {
 
       return true;
     } catch (e) {
+      try {
+        localChannel?.sink.close(1000);
+      } catch (_) {}
+      if (gen != _connectionGeneration) {
+        return false;
+      }
       debugPrint('WebSocket: Connection error: $e');
       _setConnected(false);
       _isConnecting = false;
+      _connectingUserId = null;
 
       final isAuthError = e.toString().contains('401') ||
           e.toString().toLowerCase().contains('unauthorized');
       if (isAuthError) {
         debugPrint('WebSocket: Authentication error (401). Attempting token refresh...');
         final refreshed = await AuthService.refreshToken();
+        if (gen != _connectionGeneration) return false;
         if (refreshed && !_isSessionTerminated) {
           debugPrint('WebSocket: Token refreshed after 401, reconnecting...');
           return await connect();
@@ -550,6 +608,7 @@ class WebSocketService {
   /// Disconnect from WebSocket server
   void disconnect() {
     debugPrint('WebSocket: Disconnecting');
+    _connectionGeneration++;
     _failAllPendingRpcs('WebSocket disconnected');
     _pingTimer?.cancel();
     _pingTimer = null;
@@ -573,6 +632,7 @@ class WebSocketService {
     _setConnected(false);
     _isConnecting = false;
     _currentUserId = null;
+    _connectingUserId = null;
   }
 
   /// Reconnect to WebSocket server
@@ -582,16 +642,18 @@ class WebSocketService {
   }
 
   /// Listen for incoming messages
-  void _listenForMessages() {
+  void _listenForMessages(int generation) {
     // Cancel previous subscription to prevent duplicate listeners on reconnect
     _streamSubscription?.cancel();
     _streamSubscription = null;
 
     _streamSubscription = _channel?.stream.listen(
       (message) {
+        if (generation != _connectionGeneration) return;
         _handleMessage(message);
       },
       onError: (error) {
+        if (generation != _connectionGeneration) return;
         debugPrint('WebSocket: Stream error: $error');
         _setConnected(false);
         _failAllPendingRpcs('WebSocket stream error');
@@ -600,6 +662,7 @@ class WebSocketService {
         }
       },
       onDone: () {
+        if (generation != _connectionGeneration) return;
         debugPrint('WebSocket: Stream closed. CloseCode: ${_channel?.closeCode}');
         _setConnected(false);
         _failAllPendingRpcs('WebSocket stream closed');

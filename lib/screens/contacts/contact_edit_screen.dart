@@ -248,7 +248,7 @@ class _ContactEditScreenState extends State<ContactEditScreen> {
     if (firstName.isEmpty && !(!_isContact && widget.autofocusNote && note.isNotEmpty)) {
       GlassToastService().showError(
         context,
-        context.trOr('contact_first_name', 'Имя'),
+        context.trOr('contact_first_name_required', 'Введите имя контакта'),
       );
       return;
     }
@@ -578,7 +578,18 @@ class _ContactEditScreenState extends State<ContactEditScreen> {
         : context.trOr('contact_new_title', 'Новый контакт');
     final targetLabel = _targetLabel;
 
-    return SettingsFloatingScaffold(
+    return PopScope(
+      canPop: !_avatarChanged,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        Navigator.of(context).pop(
+          ContactEditResult(
+            contact: _contactItem,
+            customAvatarChanged: true,
+          ),
+        );
+      },
+      child: SettingsFloatingScaffold(
       title: title,
       backgroundColor: palette.bgBase,
       onBack: () {
@@ -807,6 +818,7 @@ class _ContactEditScreenState extends State<ContactEditScreen> {
               ),
             ),
         ],
+      ),
       ),
     );
   }

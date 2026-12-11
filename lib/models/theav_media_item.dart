@@ -423,7 +423,7 @@ List<TheavMediaItem> buildChatMediaTimeline(
     final String dedupKey = m.id.isNotEmpty ? m.id : (m.localId ?? '');
     if (dedupKey.isNotEmpty && !seenKeys.add(dedupKey)) continue;
     if (m.isUnsupported) continue;
-    if (m.isRound || m.isViewOnce || m.isBurned) continue;
+    if (m.isRound || m.isViewOnce || m.isBurned || m.ttlSeconds > 0) continue;
 
     final String mt = m.messageType.toLowerCase().trim();
     if (mt == 'round' ||

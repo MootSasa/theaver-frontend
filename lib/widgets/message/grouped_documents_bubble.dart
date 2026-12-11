@@ -67,6 +67,7 @@ class GroupedDocumentsBubble extends StatelessWidget {
   final ValueChanged<String>? onMentionTap;
   final ValueChanged<String>? onCommandTap;
   final ValueChanged<String>? onHashtagTap;
+  final bool hasProtectedContent;
 
   const GroupedDocumentsBubble({
     super.key,
@@ -102,6 +103,7 @@ class GroupedDocumentsBubble extends StatelessWidget {
     this.onMentionTap,
     this.onCommandTap,
     this.onHashtagTap,
+    this.hasProtectedContent = false,
   });
 
   String _getTimeString() {
@@ -291,6 +293,7 @@ class GroupedDocumentsBubble extends StatelessWidget {
                 ? () => onToggleItemSelect!(album.items[i].message)
                 : null,
             onFileTap: onFileTap,
+            hasProtectedContent: hasProtectedContent,
           ),
         ],
         if (!isChannelCard && album.hasCaption)
@@ -463,6 +466,7 @@ class _GroupedDocumentRow extends StatefulWidget {
   final bool isItemSelected;
   final VoidCallback? onToggleSelect;
   final Function(String url, String name, String type)? onFileTap;
+  final bool hasProtectedContent;
 
   const _GroupedDocumentRow({
     super.key,
@@ -475,6 +479,7 @@ class _GroupedDocumentRow extends StatefulWidget {
     this.isItemSelected = false,
     this.onToggleSelect,
     this.onFileTap,
+    this.hasProtectedContent = false,
   });
 
   @override
@@ -643,6 +648,14 @@ class _GroupedDocumentRowState extends State<_GroupedDocumentRow> {
       return;
     }
     if (_isUploadingOrFailed) return;
+    if (widget.hasProtectedContent) {
+      GlassToastService().show(
+        context,
+        'Сохранение и пересылка запрещены в этом чате',
+        icon: Icons.lock_outline_rounded,
+      );
+      return;
+    }
     if (kIsWeb) {
       final uri = Uri.tryParse(_resolvedUrl);
       if (uri != null) {

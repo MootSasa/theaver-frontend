@@ -10,6 +10,7 @@ import '../../models/call_models.dart';
 import '../../services/call_state_provider.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/contacts_service.dart';
+import '../../services/glass_toast_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../utils/image_utils.dart';
 import '../../widgets/call/call_fullscreen_video_modal.dart';
@@ -49,8 +50,21 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   bool _isLeavingCall = false;
   bool _showControls = true;
   bool _showingTransferDialog = false;
+  String? _activeConflictCallId;
   Route<dynamic>? _callRoute;
   CallStateProvider? _callProvider;
+
+  String get _targetChatId {
+    final cid = widget.chatId?.trim();
+    return (cid != null && cid.isNotEmpty) ? cid : widget.callId.trim();
+  }
+
+  bool _activeMatchesTarget(CallStateProvider provider) {
+    final call = provider.activeCall;
+    final target = _targetChatId;
+    if (call == null || target.isEmpty) return false;
+    return call.chatId == target || call.id == target;
+  }
 
   void _showDeviceTransferDialog(
     BuildContext context,
@@ -60,48 +74,80 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     final conflictId = callProvider.conflictCallId;
     if (conflictId == null) return;
     _showingTransferDialog = true;
+    _hadActiveCall = false;
+    _activeConflictCallId = conflictId;
+
+    var handled = false;
+    void cancelTransfer(BuildContext dialogContext) {
+      if (handled) return;
+      handled = true;
+      callProvider.clearConflictCall();
+      _showingTransferDialog = false;
+      _isLeavingCall = true;
+      if (dialogContext.mounted) {
+        Navigator.of(dialogContext).pop();
+      }
+      if (mounted) Navigator.of(context).maybePop();
+    }
 
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF181D2A),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Row(
-          children: [
-            Icon(Icons.devices_rounded, color: Color(0xFF00E676), size: 24),
-            SizedBox(width: 10),
-            Text('Активный звонок', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+      builder: (ctx) => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) {
+            cancelTransfer(ctx);
+          }
+        },
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF181D2A),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Row(
+            children: [
+              Icon(Icons.devices_rounded, color: Color(0xFF00E676), size: 24),
+              SizedBox(width: 10),
+              Text('Активный звонок', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: const Text(
+            'Вы уже находитесь в этом звонке с другого устройства.\n\nПеревести звонок на это устройство?',
+            style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => cancelTransfer(ctx),
+              child: const Text('Отмена', style: TextStyle(color: Colors.white60)),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00E676)),
+              onPressed: () async {
+                if (handled) return;
+                handled = true;
+                Navigator.of(ctx).pop();
+                _showingTransferDialog = false;
+                final transferred = await callProvider.transferCallToThisDevice(
+                  conflictId,
+                  chatId: widget.chatId,
+                  chatTitle: widget.peerName ?? 'Видеозвонок',
+                  isVideo: true,
+                );
+                if (!transferred && mounted && context.mounted) {
+                  GlassToastService().showError(
+                    context,
+                    callProvider.consumeLastCallError() ??
+                        'Не удалось перенести звонок',
+                  );
+                  if (!_isLeavingCall) {
+                    _isLeavingCall = true;
+                    Navigator.of(context).maybePop();
+                  }
+                }
+              },
+              child: const Text('Перевести', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
-        content: const Text(
-          'Вы уже находитесь в этом звонке с другого устройства.\n\nПеревести звонок на это устройство?',
-          style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _showingTransferDialog = false;
-              callProvider.clearConflictCall();
-              if (mounted) Navigator.of(context).maybePop();
-            },
-            child: const Text('Отмена', style: TextStyle(color: Colors.white60)),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00E676)),
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              _showingTransferDialog = false;
-              await callProvider.transferCallToThisDevice(
-                conflictId,
-                chatTitle: widget.peerName ?? 'Видеозвонок',
-                isVideo: true,
-              );
-            },
-            child: const Text('Перевести', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
-          ),
-        ],
       ),
     ).then((_) => _showingTransferDialog = false);
   }
@@ -110,18 +156,52 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   void initState() {
     super.initState();
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final provider = context.read<CallStateProvider>();
-      provider.setMinimized(false);
-      if (!provider.hasActiveCall) {
-        provider.startOrJoinCall(
-          chatId: widget.chatId ?? widget.callId,
+      final targetChatId = _targetChatId;
+      final activeMatchesTarget = _activeMatchesTarget(provider);
+      if (!provider.hasActiveCall || activeMatchesTarget) {
+        provider.setMinimized(false);
+      }
+      if (provider.conflictCallId != null) {
+        if (widget.callId.isNotEmpty &&
+            widget.callId == provider.conflictCallId) {
+          _activeConflictCallId = provider.conflictCallId;
+          return;
+        }
+        provider.clearConflictCall();
+      }
+      if ((!provider.hasActiveCall || !activeMatchesTarget) &&
+          provider.conflictCallId == null) {
+        final session = await provider.startOrJoinCall(
+          chatId: targetChatId,
           chatTitle: widget.peerName ?? 'Видеозвонок',
           callType: 'video',
           isVideo: true,
         );
-      } else if (widget.autoEnableVideo &&
+        if (!mounted) {
+          if (!provider.hasActiveCall && provider.conflictCallId != null) {
+            provider.clearConflictCall();
+          }
+          return;
+        }
+        if (session == null && !_activeMatchesTarget(provider)) {
+          if (provider.conflictCallId != null) {
+            _activeConflictCallId = provider.conflictCallId;
+            return;
+          }
+          GlassToastService().showError(
+            context,
+            provider.consumeLastCallError() ?? 'Не удалось начать видеозвонок',
+          );
+          if (!_isLeavingCall) {
+            _isLeavingCall = true;
+            Navigator.of(context).maybePop();
+          }
+        }
+      } else if (activeMatchesTarget &&
+          widget.autoEnableVideo &&
           !provider.isVideoOn &&
           !provider.isTogglingVideo) {
         provider.toggleVideo();
@@ -135,7 +215,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     final provider = context.read<CallStateProvider>();
     _callProvider = provider;
     final route = ModalRoute.of(context);
-    if (route != null && route != _callRoute) {
+    if (route != null &&
+        route != _callRoute &&
+        (!provider.hasActiveCall || _activeMatchesTarget(provider))) {
       if (_callRoute != null) {
         provider.unregisterActiveCallRoute(_callRoute);
       }
@@ -150,7 +232,18 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
 
   @override
   void dispose() {
-    _callProvider?.unregisterActiveCallRoute(_callRoute);
+    final provider = _callProvider;
+    if (provider != null &&
+        !provider.hasActiveCall &&
+        provider.conflictCallId != null &&
+        (widget.callId.isEmpty ||
+            provider.conflictCallId == widget.callId ||
+            provider.conflictCallId == _activeConflictCallId)) {
+      provider.clearConflictCall();
+    }
+    if (_callRoute != null) {
+      provider?.unregisterActiveCallRoute(_callRoute);
+    }
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     super.dispose();
   }
@@ -159,7 +252,8 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     final explicit = widget.peerUserId?.trim();
     if (explicit != null && explicit.isNotEmpty) return explicit;
     final myId = callProvider.currentUserId;
-    final call = callProvider.activeCall;
+    final call =
+        _activeMatchesTarget(callProvider) ? callProvider.activeCall : null;
     if (call != null) {
       for (final p in call.participants) {
         if (p.userId.isNotEmpty && p.userId != 'local' && p.userId != myId) {
@@ -172,7 +266,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
         if (cached != null && cached.isNotEmpty) return cached;
       }
     }
-    final wCid = widget.chatId;
+    final wCid = widget.chatId?.trim();
     if (wCid != null && wCid.isNotEmpty) {
       final cached = ChatInstantCache.instance.getSync(wCid)?.chat?.otherUserId;
       if (cached != null && cached.isNotEmpty) return cached;
@@ -181,8 +275,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   }
 
   String _resolvePeerTitle(CallStateProvider callProvider, String? peerUserId) {
-    final raw =
-        widget.peerName ?? callProvider.activeCall?.title ?? 'Видеозвонок';
+    final activeCall =
+        _activeMatchesTarget(callProvider) ? callProvider.activeCall : null;
+    final raw = widget.peerName ?? activeCall?.title ?? 'Видеозвонок';
     if (!ContactsService.shouldResolveUserIdentity(peerUserId)) return raw;
     return ContactsService.resolvePeerName(peerUserId, raw);
   }
@@ -191,7 +286,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     CallStateProvider callProvider,
     String? peerUserId,
   ) {
-    final remoteAvatar = callProvider.activeCall?.participants
+    final activeCall =
+        _activeMatchesTarget(callProvider) ? callProvider.activeCall : null;
+    final remoteAvatar = activeCall?.participants
         .where((p) => p.userId == peerUserId)
         .firstOrNull
         ?.avatarUrl;
@@ -202,7 +299,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
 
   void _minimizeCall(CallStateProvider provider) {
     HapticFeedback.lightImpact();
-    provider.setMinimized(true);
+    if (_activeMatchesTarget(provider)) {
+      provider.setMinimized(true);
+    }
     Navigator.of(context).maybePop();
   }
 
@@ -212,7 +311,9 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     _hadActiveCall = false;
     HapticFeedback.mediumImpact();
     FocusManager.instance.primaryFocus?.unfocus();
-    provider.leaveCall();
+    if (!provider.hasActiveCall || _activeMatchesTarget(provider)) {
+      provider.leaveCall();
+    }
     if (mounted && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
     }
@@ -294,33 +395,114 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
   @override
   Widget build(BuildContext context) {
     final callProvider = context.watch<CallStateProvider>();
-    if (callProvider.hasActiveCall) {
-      _hadActiveCall = true;
-    } else if (_hadActiveCall && !_isLeavingCall) {
-      _hadActiveCall = false;
-      _isLeavingCall = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && Navigator.of(context).canPop()) {
-          Navigator.of(context).pop();
-        }
-      });
-    }
-    final glassProvider = context.watch<LiquidGlassProvider>();
-    final useGlass = glassProvider.enabled;
-    final isFullGlass = glassProvider.isFull;
-    final primaryColor = Theme.of(context).colorScheme.primary;
-    final resolvedPeerUserId = _resolvePeerUserId(callProvider);
-    final peerTitle = _resolvePeerTitle(callProvider, resolvedPeerUserId);
-    final peerAvatarUrl = _resolvePeerAvatar(callProvider, resolvedPeerUserId);
-    final stream = callProvider.focusedStream;
-
-    if (callProvider.conflictCallId != null) {
+    final matchesTarget = _activeMatchesTarget(callProvider);
+    if (!callProvider.hasActiveCall &&
+        callProvider.conflictCallId != null &&
+        !_showingTransferDialog) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && callProvider.conflictCallId != null) {
           _showDeviceTransferDialog(context, callProvider);
         }
       });
     }
+    if (matchesTarget) {
+      _hadActiveCall = true;
+    } else if (_hadActiveCall &&
+        !_isLeavingCall &&
+        callProvider.conflictCallId == null &&
+        !_showingTransferDialog) {
+      _hadActiveCall = false;
+      _isLeavingCall = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final err = callProvider.consumeLastCallError();
+        if (err != null) {
+          GlassToastService().showError(context, err);
+        }
+        if (Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      });
+    }
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    final resolvedPeerUserId = _resolvePeerUserId(callProvider);
+    final peerTitle = _resolvePeerTitle(callProvider, resolvedPeerUserId);
+
+    if (callProvider.hasActiveCall && !matchesTarget) {
+      return Scaffold(
+        backgroundColor: const Color(0xFF0A0D14),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(0, -0.2),
+                  radius: 1.0,
+                  colors: [
+                    primaryColor.withValues(alpha: 0.22),
+                    const Color(0xFF0A0D14),
+                  ],
+                ),
+              ),
+            ),
+            SafeArea(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Row(
+                      children: [
+                        _buildTopCircleBtn(
+                          icon: Icons.arrow_back_rounded,
+                          tooltip: 'Назад',
+                          onTap: () => Navigator.of(context).maybePop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    Icons.phone_in_talk_rounded,
+                    size: 48,
+                    color: Colors.white.withValues(alpha: 0.72),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    peerTitle,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 32),
+                    child: Text(
+                      'Вы уже находитесь в другом звонке',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: Colors.white.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final glassProvider = context.watch<LiquidGlassProvider>();
+    final useGlass = glassProvider.enabled;
+    final isFullGlass = glassProvider.isFull;
+    final peerAvatarUrl = _resolvePeerAvatar(callProvider, resolvedPeerUserId);
+    final stream = callProvider.focusedStream;
 
     final hasScreenShare = callProvider.hasScreenShareStream;
     final hasRemoteVideo = callProvider.hasRemoteVideoStream;
@@ -333,7 +515,7 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     return PopScope(
       canPop: true,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop && !_isLeavingCall && callProvider.hasActiveCall) {
+        if (didPop && !_isLeavingCall && _activeMatchesTarget(callProvider)) {
           callProvider.setMinimized(true);
         }
       },
@@ -421,9 +603,10 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
                                                     : null,
                                             child: peerAvatarProvider == null
                                                 ? Text(
-                                                    peerTitle.isNotEmpty
-                                                        ? peerTitle[0]
-                                                            .toUpperCase()
+                                                    peerTitle.trim().isNotEmpty
+                                                        ? Characters(
+                                                            peerTitle.trim(),
+                                                          ).first.toUpperCase()
                                                         : '?',
                                                     style: const TextStyle(
                                                       fontSize: 36,
@@ -465,88 +648,107 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
             if (hasLocalVideo &&
                 callProvider.isVideoOn &&
                 (hasRemoteVideo || hasScreenShare))
-              Positioned(
-                right: _localPreviewOffset.dx,
-                top: _localPreviewOffset.dy,
-                child: GestureDetector(
-                  onPanUpdate: (d) {
-                    setState(() {
-                      _localPreviewOffset = Offset(
-                        (_localPreviewOffset.dx - d.delta.dx).clamp(12.0, 260.0),
-                        (_localPreviewOffset.dy + d.delta.dy).clamp(72.0, 520.0),
-                      );
-                    });
-                  },
-                  onTap: () {
-                    CallFullscreenVideoModal.show(
-                      context,
-                      title: 'Ваша камера',
-                      subtitle: callProvider.formattedDuration,
-                      participantUserId: 'local',
-                      mirror: callProvider.isFrontCamera,
-                      fallbackRenderer: callProvider.localRenderer,
-                    );
-                  },
-                  child: Container(
-                    width: 112,
-                    height: 156,
-                    padding: const EdgeInsets.all(1.2),
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.25),
-                        width: 1.2,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.45),
-                          blurRadius: 14,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(16.5),
-                      clipBehavior: Clip.antiAlias,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          RotatedBox(
-                            quarterTurns: callProvider
-                                    .getParticipantRotation('local') ~/
-                                90,
-                            child: RTCVideoView(
-                              callProvider.localRenderer,
-                              mirror: callProvider.isFrontCamera,
-                              objectFit: RTCVideoViewObjectFit
-                                  .RTCVideoViewObjectFitCover,
-                            ),
+              Builder(
+                builder: (context) {
+                  final screenSize = MediaQuery.sizeOf(context);
+                  final padding = MediaQuery.paddingOf(context);
+                  final double maxRight = (screenSize.width - 112.0 - 12.0)
+                      .clamp(12.0, double.infinity);
+                  final double minTop = padding.top + 64.0;
+                  final double maxTop =
+                      (screenSize.height - 156.0 - padding.bottom - 104.0)
+                          .clamp(minTop, double.infinity);
+                  final double clampedRight =
+                      _localPreviewOffset.dx.clamp(12.0, maxRight);
+                  final double clampedTop =
+                      _localPreviewOffset.dy.clamp(minTop, maxTop);
+                  return Positioned(
+                    right: clampedRight,
+                    top: clampedTop,
+                    child: GestureDetector(
+                      onPanUpdate: (d) {
+                        setState(() {
+                          _localPreviewOffset = Offset(
+                            (_localPreviewOffset.dx - d.delta.dx)
+                                .clamp(12.0, maxRight),
+                            (_localPreviewOffset.dy + d.delta.dy)
+                                .clamp(minTop, maxTop),
+                          );
+                        });
+                      },
+                      onTap: () {
+                        CallFullscreenVideoModal.show(
+                          context,
+                          title: 'Ваша камера',
+                          subtitle: callProvider.formattedDuration,
+                          participantUserId: 'local',
+                          mirror: callProvider.isFrontCamera,
+                          fallbackRenderer: callProvider.localRenderer,
+                        );
+                      },
+                      child: Container(
+                        width: 112,
+                        height: 156,
+                        padding: const EdgeInsets.all(1.2),
+                        decoration: BoxDecoration(
+                          color: Colors.black,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.25),
+                            width: 1.2,
                           ),
-                          Positioned(
-                            right: 6,
-                            top: 6,
-                            child: GestureDetector(
-                              onTap: () => callProvider.switchCamera(),
-                              child: Container(
-                                padding: const EdgeInsets.all(5),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.55),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.cameraswitch_rounded,
-                                  size: 13,
-                                  color: Colors.white,
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.45),
+                              blurRadius: 14,
+                              offset: const Offset(0, 6),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16.5),
+                          clipBehavior: Clip.antiAlias,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              RotatedBox(
+                                quarterTurns: callProvider
+                                        .getParticipantRotation('local') ~/
+                                    90,
+                                child: RTCVideoView(
+                                  callProvider.localRenderer,
+                                  mirror: callProvider.isFrontCamera,
+                                  objectFit: RTCVideoViewObjectFit
+                                      .RTCVideoViewObjectFitCover,
                                 ),
                               ),
-                            ),
+                              Positioned(
+                                right: 6,
+                                top: 6,
+                                child: GestureDetector(
+                                  onTap: () => callProvider.switchCamera(),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(5),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.55),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.cameraswitch_rounded,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
 
             // Top Header & Bottom Dock
@@ -835,93 +1037,114 @@ class _VideoCallScreenState extends State<VideoCallScreen> {
     CallStateProvider callProvider,
     Color primaryColor,
   ) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: [
+    final controls = <Widget>[
+      _buildDockIcon(
+        icon: callProvider.isMuted
+            ? Icons.mic_off_rounded
+            : Icons.mic_rounded,
+        label: callProvider.isMuted ? 'Вкл. микр.' : 'Микрофон',
+        danger: callProvider.isMuted,
+        active: !callProvider.isMuted,
+        onTap: () => callProvider.toggleMute(),
+      ),
+      _buildDockIcon(
+        icon: callProvider.isVideoOn
+            ? Icons.videocam_rounded
+            : Icons.videocam_off_rounded,
+        label: 'Камера',
+        active: callProvider.isVideoOn,
+        onTap: () => callProvider.toggleVideo(),
+      ),
+      if (callProvider.isVideoOn)
         _buildDockIcon(
-          icon: callProvider.isMuted
-              ? Icons.mic_off_rounded
-              : Icons.mic_rounded,
-          label: callProvider.isMuted ? 'Вкл. микр.' : 'Микрофон',
-          danger: callProvider.isMuted,
-          active: !callProvider.isMuted,
-          onTap: () => callProvider.toggleMute(),
+          icon: Icons.flip_camera_ios_rounded,
+          label: 'Перевернуть',
+          active: true,
+          accentColor: primaryColor,
+          onTap: () => callProvider.switchCamera(),
+        ),
+      if (callProvider.isScreenSharing) ...[
+        _buildDockIcon(
+          icon: Icons.stop_screen_share_rounded,
+          label: 'Стоп экран',
+          danger: true,
+          active: true,
+          onTap: () {
+            HapticFeedback.mediumImpact();
+            callProvider.stopScreenShare();
+          },
         ),
         _buildDockIcon(
-          icon: callProvider.isVideoOn
-              ? Icons.videocam_rounded
-              : Icons.videocam_off_rounded,
-          label: 'Камера',
-          active: callProvider.isVideoOn,
-          onTap: () => callProvider.toggleVideo(),
+          icon: Icons.tune_rounded,
+          label: callProvider.streamConfig.badgeLabel,
+          active: true,
+          accentColor: primaryColor,
+          onTap: () => _onTapScreenShare(callProvider),
         ),
-        if (callProvider.isVideoOn)
-          _buildDockIcon(
-            icon: Icons.flip_camera_ios_rounded,
-            label: 'Перевернуть',
-            active: true,
-            accentColor: primaryColor,
-            onTap: () => callProvider.switchCamera(),
-          ),
-        if (callProvider.isScreenSharing) ...[
-          _buildDockIcon(
-            icon: Icons.stop_screen_share_rounded,
-            label: 'Стоп экран',
-            danger: true,
-            active: true,
-            onTap: () {
-              HapticFeedback.mediumImpact();
-              callProvider.stopScreenShare();
-            },
-          ),
-          _buildDockIcon(
-            icon: Icons.tune_rounded,
-            label: callProvider.streamConfig.badgeLabel,
-            active: true,
-            accentColor: primaryColor,
-            onTap: () => _onTapScreenShare(callProvider),
-          ),
-        ] else
-          _buildDockIcon(
-            icon: Icons.screen_share_rounded,
-            label: 'Go Live',
-            active: false,
-            accentColor: primaryColor,
-            onTap: () => _onTapScreenShare(callProvider),
-          ),
+      ] else
         _buildDockIcon(
-          icon: Icons.draw_rounded,
-          label: 'Доска',
-          active: callProvider.isWhiteboardOpen,
-          accentColor: const Color(0xFFAA00FF),
-          onTap: () => callProvider.toggleWhiteboard(),
+          icon: Icons.screen_share_rounded,
+          label: 'Go Live',
+          active: false,
+          accentColor: primaryColor,
+          onTap: () => _onTapScreenShare(callProvider),
         ),
-        _buildDockIcon(
-          icon: callProvider.isSpeakerOn
-              ? Icons.volume_up_rounded
-              : Icons.hearing_rounded,
-          label: 'Динамик',
-          active: callProvider.isSpeakerOn,
-          onTap: () => callProvider.toggleSpeaker(),
+      _buildDockIcon(
+        icon: Icons.draw_rounded,
+        label: 'Доска',
+        active: callProvider.isWhiteboardOpen,
+        accentColor: const Color(0xFFAA00FF),
+        onTap: () => callProvider.toggleWhiteboard(),
+      ),
+      _buildDockIcon(
+        icon: callProvider.isSpeakerOn
+            ? Icons.volume_up_rounded
+            : Icons.hearing_rounded,
+        label: 'Динамик',
+        active: callProvider.isSpeakerOn,
+        onTap: () => callProvider.toggleSpeaker(),
+      ),
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _endCall(callProvider),
+        child: Container(
+          width: 50,
+          height: 50,
+          decoration: const BoxDecoration(
+            color: Colors.redAccent,
+            shape: BoxShape.circle,
+          ),
+          child: const Icon(
+            Icons.call_end_rounded,
+            color: Colors.white,
+            size: 24,
+          ),
         ),
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _endCall(callProvider),
-          child: Container(
-            width: 50,
-            height: 50,
-            decoration: const BoxDecoration(
-              color: Colors.redAccent,
-              shape: BoxShape.circle,
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: (constraints.maxWidth - 20).clamp(0.0, double.infinity),
             ),
-            child: const Icon(
-              Icons.call_end_rounded,
-              color: Colors.white,
-              size: 24,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                for (int i = 0; i < controls.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  controls[i],
+                ],
+              ],
             ),
           ),
-        ),
-      ],
+        );
+      },
     );
   }
 

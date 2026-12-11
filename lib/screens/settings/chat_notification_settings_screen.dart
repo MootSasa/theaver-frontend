@@ -720,6 +720,15 @@ class _ChatNotificationSettingsScreenState
                     MuteState.mutedUntil,
                     until: until,
                   );
+                } else {
+                  final isEn =
+                      l10n.locale.languageCode.toLowerCase().startsWith('en');
+                  GlassToastService().showError(
+                    context,
+                    isEn
+                        ? 'Please choose a future time'
+                        : 'Выберите время в будущем',
+                  );
                 }
               },
             ),

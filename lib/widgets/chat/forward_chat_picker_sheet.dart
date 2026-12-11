@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
+import '../../services/chat_instant_cache.dart';
 import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
 import '../../services/glass_toast_service.dart';
+import '../../services/profile_instant_cache.dart';
 import '../../utils/image_utils.dart';
 import '../common/peer_badges_widget.dart';
 import '../design_system/theav_design_system.dart';
@@ -19,6 +21,7 @@ class ForwardChatPickerSheet extends StatefulWidget {
   final void Function({required bool hideSender, required bool hideCaption})?
       onStageInCurrentChat;
   final bool returnTargetOnly;
+  final bool? hasMediaMessages;
 
   const ForwardChatPickerSheet({
     super.key,
@@ -27,6 +30,7 @@ class ForwardChatPickerSheet extends StatefulWidget {
     this.onForwarded,
     this.onStageInCurrentChat,
     this.returnTargetOnly = false,
+    this.hasMediaMessages,
   });
 
   /// Shows the forward chat picker modal bottom sheet and returns `true` if
@@ -38,6 +42,7 @@ class ForwardChatPickerSheet extends StatefulWidget {
     void Function(String targetChatId)? onForwarded,
     void Function({required bool hideSender, required bool hideCaption})?
         onStageInCurrentChat,
+    bool? hasMediaMessages,
   }) {
     return showTheavModalSheet<bool>(
       context: context,
@@ -51,6 +56,7 @@ class ForwardChatPickerSheet extends StatefulWidget {
         messageIds: messageIds,
         onForwarded: onForwarded,
         onStageInCurrentChat: onStageInCurrentChat,
+        hasMediaMessages: hasMediaMessages,
       ),
     );
   }
@@ -84,6 +90,7 @@ class _ForwardChatPickerSheetState extends State<ForwardChatPickerSheet> {
   bool _isLoading = true;
   bool _hideSender = false;
   bool _hideCaption = false;
+  late bool _hasMediaMessages = widget.hasMediaMessages ?? false;
   String? _forwardingToChatId;
 
   @override
@@ -91,6 +98,52 @@ class _ForwardChatPickerSheetState extends State<ForwardChatPickerSheet> {
     super.initState();
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
     _loadChats();
+    if (!widget.returnTargetOnly && widget.hasMediaMessages == null) {
+      _detectMediaMessages();
+    }
+  }
+
+  static bool _dbMessageHasMedia(DbMessage m) {
+    final t = m.messageType.toLowerCase().trim();
+    if (t == 'image' ||
+        t == 'photo' ||
+        t == 'video' ||
+        t == 'file' ||
+        t == 'document' ||
+        t == 'audio' ||
+        t == 'voice' ||
+        t == 'gif' ||
+        t == 'animation' ||
+        t == 'round' ||
+        t == 'video_note') {
+      return true;
+    }
+    return m.fileUrl?.trim().isNotEmpty ?? false;
+  }
+
+  Future<void> _detectMediaMessages() async {
+    try {
+      final db = AppDatabase();
+      bool foundMedia = false;
+      for (final rawId in widget.messageIds) {
+        final id = rawId.trim();
+        if (id.isEmpty) continue;
+        final msg = await db.getMessageByServerId(id) ??
+            await db.getMessageByLocalId(id);
+        if (msg != null && _dbMessageHasMedia(msg)) {
+          foundMedia = true;
+          break;
+        }
+      }
+      if (mounted && _hasMediaMessages != foundMedia) {
+        setState(() {
+          _hasMediaMessages = foundMedia;
+          if (!foundMedia) {
+            _hideCaption = false;
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   void _onContactsRevisionChanged() {
@@ -130,13 +183,52 @@ class _ForwardChatPickerSheetState extends State<ForwardChatPickerSheet> {
     return chat.avatarUrl;
   }
 
+  bool _isAllowedTarget(DbChat c) {
+    if (c.chatType == 'system') {
+      return false;
+    }
+    final instant = ChatInstantCache.instance.getSync(c.chatId);
+    final instantChat = instant?.chat;
+    // Exclude read-only channels where the current user cannot post.
+    if (c.chatType == 'channel') {
+      final role = (c.myRole ?? instantChat?.myRole ?? '').toLowerCase();
+      final canPostRole = role == 'owner' ||
+          role == 'creator' ||
+          role == 'admin' ||
+          role == 'moderator';
+      if (!canPostRole) return false;
+      if (instantChat != null && !instantChat.canPostInChannel) return false;
+    }
+    // Exclude blocked, deleted, or write-restricted private peers.
+    if (c.chatType == 'private') {
+      if (instantChat?.isBlockedByMe == true ||
+          instant?.chatDetails?.isBlockedByMe == true ||
+          instant?.isBlockedByMe == true) {
+        return false;
+      }
+      if (instantChat?.otherUserIsDeleted == true ||
+          instant?.chatDetails?.otherUserIsDeleted == true ||
+          instant?.otherUserIsDeleted == true) {
+        return false;
+      }
+      if (instantChat?.canSendMessages == false ||
+          instant?.chatDetails?.canSendMessages == false ||
+          instant?.canSendMessages == false) {
+        return false;
+      }
+      final peerId = (c.otherUserId ?? instantChat?.otherUserId ?? '').trim();
+      if (peerId.isNotEmpty &&
+          ProfileInstantCache.instance.isUserBlockedSync(peerId)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<void> _loadChats() async {
     try {
-      bool isAllowedTarget(DbChat c) =>
-          !(c.chatType == 'system' &&
-              (c.otherUserId == null || c.otherUserId!.isEmpty));
       final localChats =
-          (await AppDatabase().getChats()).where(isAllowedTarget).toList();
+          (await AppDatabase().getChats()).where(_isAllowedTarget).toList();
       if (mounted) {
         setState(() {
           _chats = localChats;
@@ -146,8 +238,9 @@ class _ForwardChatPickerSheetState extends State<ForwardChatPickerSheet> {
       if (localChats.isEmpty) {
         final res = await ChatService.getChats();
         if (res['success'] == true && res['chats'] is List<Chat> && mounted) {
-          final fresh =
-              (await AppDatabase().getChats()).where(isAllowedTarget).toList();
+          final fresh = (await AppDatabase().getChats())
+              .where(_isAllowedTarget)
+              .toList();
           if (mounted) {
             setState(() {
               _chats = fresh;
@@ -167,11 +260,12 @@ class _ForwardChatPickerSheetState extends State<ForwardChatPickerSheet> {
       Navigator.of(context).pop(targetChat);
       return;
     }
+    final effectiveHideCaption = _hasMediaMessages ? _hideCaption : false;
     if (targetChat.chatId == widget.fromChatId &&
         widget.onStageInCurrentChat != null) {
       widget.onStageInCurrentChat!(
         hideSender: _hideSender,
-        hideCaption: _hideCaption,
+        hideCaption: effectiveHideCaption,
       );
       Navigator.of(context).pop(true);
       return;
@@ -185,7 +279,7 @@ class _ForwardChatPickerSheetState extends State<ForwardChatPickerSheet> {
       fromChatId: widget.fromChatId,
       messageIds: widget.messageIds,
       hideSender: _hideSender,
-      hideCaption: _hideCaption,
+      hideCaption: effectiveHideCaption,
     );
 
     if (!mounted) return;
@@ -271,19 +365,20 @@ class _ForwardChatPickerSheetState extends State<ForwardChatPickerSheet> {
                     ),
                     onTap: () => setState(() => _hideSender = !_hideSender),
                   ),
-                  TheavListRow(
-                    leading: iconoir.TextBox(
-                      width: 18,
-                      height: 18,
-                      color: _hideCaption ? palette.primary : palette.subtext,
+                  if (_hasMediaMessages)
+                    TheavListRow(
+                      leading: iconoir.TextBox(
+                        width: 18,
+                        height: 18,
+                        color: _hideCaption ? palette.primary : palette.subtext,
+                      ),
+                      title: 'Скрыть подпись',
+                      trailing: TheavSwitch(
+                        value: _hideCaption,
+                        onChanged: (v) => setState(() => _hideCaption = v),
+                      ),
+                      onTap: () => setState(() => _hideCaption = !_hideCaption),
                     ),
-                    title: 'Скрыть подпись',
-                    trailing: TheavSwitch(
-                      value: _hideCaption,
-                      onChanged: (v) => setState(() => _hideCaption = v),
-                    ),
-                    onTap: () => setState(() => _hideCaption = !_hideCaption),
-                  ),
                 ],
               ),
             ],

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -37,23 +38,112 @@ class TheavThemeService extends ChangeNotifier {
   static const String _keyLegacyMigrated = 'device_themes_legacy_migrated';
 
   String? _currentUserId;
+  String? _accountUidAtSwitch;
   bool _isInitialized = false;
+  int _switchEpoch = 0;
+  int _accountListenerSuppressionDepth = 0;
 
   String? get currentUserId => _currentUserId;
 
-  String _prefKey(String base) {
-    if (_currentUserId != null && _currentUserId!.isNotEmpty) {
-      return 'user_${_currentUserId}_$base';
+  String _prefKeyFor(String? uid, String base) {
+    if (uid != null && uid.isNotEmpty) {
+      return 'user_${uid}_$base';
     }
     return 'device_$base';
   }
 
-  String get _keyActiveLightId => _prefKey('active_light_theme_id');
-  String get _keyActiveDarkId => _prefKey('active_dark_theme_id');
-  String get _keyActiveLightThemeJson => _prefKey('active_light_theme_json');
-  String get _keyActiveDarkThemeJson => _prefKey('active_dark_theme_json');
-  String get _keyCachedCustomThemes => _prefKey('cached_custom_themes');
-  String get _keyThemeOverrides => _prefKey('theme_overrides_json');
+  bool _isCurrentSyncOwner(int expectedEpoch, String? expectedUid) {
+    if (expectedEpoch != _switchEpoch || _currentUserId != expectedUid) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        expectedUid != null &&
+        expectedUid.isNotEmpty &&
+        currentAccUid != expectedUid) {
+      return false;
+    }
+    if ((expectedUid == null || expectedUid.isEmpty) &&
+        currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        currentAccUid != _accountUidAtSwitch) {
+      return false;
+    }
+    if (expectedUid != null &&
+        expectedUid.isNotEmpty &&
+        _accountUidAtSwitch == expectedUid &&
+        (currentAccUid == null || currentAccUid.isEmpty)) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _isCurrentLocalOwner(int expectedEpoch, String? expectedUid) {
+    if (expectedEpoch != _switchEpoch || _currentUserId != expectedUid) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (currentAccUid != expectedUid && currentAccUid != _accountUidAtSwitch) {
+      return false;
+    }
+    return true;
+  }
+
+  String? _captureOwnerTokenSync(String? targetUid) {
+    if (targetUid == null || targetUid.isEmpty) return null;
+    final currentAcc = AccountManager().currentAccount;
+    if (currentAcc != null &&
+        currentAcc.userId == targetUid &&
+        currentAcc.token.isNotEmpty) {
+      return currentAcc.token;
+    }
+    return null;
+  }
+
+  Future<String?> _resolveOwnerToken(
+    int expectedEpoch,
+    String? expectedUid, {
+    String? capturedOwnerToken,
+  }) async {
+    if (!_isCurrentSyncOwner(expectedEpoch, expectedUid)) return null;
+    if (expectedUid == null || expectedUid.isEmpty) return null;
+
+    if (capturedOwnerToken != null && capturedOwnerToken.isNotEmpty) {
+      final currentAcc = AccountManager().currentAccount;
+      if (currentAcc == null ||
+          currentAcc.userId != expectedUid ||
+          currentAcc.token.isEmpty) {
+        return null;
+      }
+      return currentAcc.token;
+    }
+
+    final currentAcc = AccountManager().currentAccount;
+    if (currentAcc != null) {
+      if (currentAcc.userId != expectedUid || currentAcc.token.isEmpty) {
+        return null;
+      }
+      return currentAcc.token;
+    }
+
+    // Fall back to AuthService ONLY when AccountManager().currentAccount == null.
+    final token = await AuthService.getToken();
+    if (!_isCurrentSyncOwner(expectedEpoch, expectedUid)) return null;
+    if (token == null || token.isEmpty) return null;
+
+    final authUid = await AuthService.getUserId();
+    if (!_isCurrentSyncOwner(expectedEpoch, expectedUid)) return null;
+    if (authUid != expectedUid) return null;
+
+    final liveAcc = AccountManager().currentAccount;
+    if (liveAcc != null &&
+        (liveAcc.userId != expectedUid || liveAcc.token.isEmpty)) {
+      return null;
+    }
+
+    return token;
+  }
 
   String _activeLightThemeId = iconAdaptiveLightId;
   String _activeDarkThemeId = iconAdaptiveDarkId;
@@ -714,8 +804,10 @@ class TheavThemeService extends ChangeNotifier {
     accountManager.removeListener(_onAccountManagerChanged);
     accountManager.addListener(_onAccountManagerChanged);
 
-    final currentUid = accountManager.currentAccount?.userId ?? await AuthService.getUserId();
-    await switchUser(currentUid, force: true);
+    final currentUid =
+        accountManager.currentAccount?.userId ?? await AuthService.getUserId();
+    final resolvedUid = accountManager.currentAccount?.userId ?? currentUid;
+    await switchUser(resolvedUid, force: true);
   }
 
   void _onAppIconChanged() {
@@ -743,24 +835,76 @@ class TheavThemeService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Temporarily suppresses automatic [AccountManager] listener reactions while
+  /// an explicit coordinator activates an account and then invokes [switchUser].
+  Future<T> runWithoutAccountListener<T>(Future<T> Function() action) async {
+    final beforeAccUid = AccountManager().currentAccount?.userId;
+    _accountListenerSuppressionDepth++;
+    try {
+      return await action();
+    } finally {
+      _accountListenerSuppressionDepth--;
+      final afterAccUid = AccountManager().currentAccount?.userId;
+      if (afterAccUid != beforeAccUid) {
+        if (afterAccUid != _currentUserId) {
+          _switchEpoch++;
+          _isSyncing = false;
+        } else if (_accountUidAtSwitch != afterAccUid) {
+          _accountUidAtSwitch = afterAccUid;
+        }
+      }
+    }
+  }
+
   void _onAccountManagerChanged() {
     final newUid = AccountManager().currentAccount?.userId;
+    if (_accountListenerSuppressionDepth > 0) {
+      if (newUid != _currentUserId) {
+        _switchEpoch++;
+        _isSyncing = false;
+      } else if (_accountUidAtSwitch != newUid) {
+        _accountUidAtSwitch = newUid;
+      }
+      return;
+    }
     if (newUid != _currentUserId) {
-      switchUser(newUid);
+      unawaited(switchUser(newUid));
+    } else if (_accountUidAtSwitch != newUid) {
+      _accountUidAtSwitch = newUid;
     }
   }
 
   /// Switch theme preferences and cache to a specific user account
-  Future<void> switchUser(String? userId, {bool force = false}) async {
+  Future<void> switchUser(
+    String? userId, {
+    bool force = false,
+    bool syncCloud = true,
+  }) async {
     if (!force && _currentUserId == userId) return;
-    _currentUserId = userId;
+    final targetUserId = userId;
+    final epoch = ++_switchEpoch;
+    _currentUserId = targetUserId;
+    _accountUidAtSwitch = AccountManager().currentAccount?.userId;
+    _isSyncing = false;
 
     final prefs = await SharedPreferences.getInstance();
+    if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
+
+    final keyActiveLightId = _prefKeyFor(targetUserId, 'active_light_theme_id');
+    final keyActiveDarkId = _prefKeyFor(targetUserId, 'active_dark_theme_id');
+    final keyActiveLightThemeJson =
+        _prefKeyFor(targetUserId, 'active_light_theme_json');
+    final keyActiveDarkThemeJson =
+        _prefKeyFor(targetUserId, 'active_dark_theme_json');
+    final keyCachedCustomThemes =
+        _prefKeyFor(targetUserId, 'cached_custom_themes');
+    final keyThemeOverrides =
+        _prefKeyFor(targetUserId, 'theme_overrides_json');
 
     // Perform one-time migration of legacy device keys to the first logged-in user
-    if (userId != null && userId.isNotEmpty) {
+    if (targetUserId != null && targetUserId.isNotEmpty) {
       final isMigrated = prefs.getBool(_keyLegacyMigrated) ?? false;
-      final hasUserData = prefs.containsKey(_keyActiveLightId);
+      final hasUserData = prefs.containsKey(keyActiveLightId);
       if (!isMigrated && !hasUserData && prefs.containsKey(_legacyKeyActiveLightId)) {
         final legacyLightId = prefs.getString(_legacyKeyActiveLightId);
         final legacyDarkId = prefs.getString(_legacyKeyActiveDarkId);
@@ -769,26 +913,47 @@ class TheavThemeService extends ChangeNotifier {
         final legacyOverrides = prefs.getString(_legacyKeyThemeOverrides);
         final legacyCustom = prefs.getString(_legacyKeyCachedCustomThemes);
 
-        if (legacyLightId != null) await prefs.setString(_keyActiveLightId, legacyLightId);
-        if (legacyDarkId != null) await prefs.setString(_keyActiveDarkId, legacyDarkId);
-        if (legacyLightJson != null) await prefs.setString(_keyActiveLightThemeJson, legacyLightJson);
-        if (legacyDarkJson != null) await prefs.setString(_keyActiveDarkThemeJson, legacyDarkJson);
-        if (legacyOverrides != null) await prefs.setString(_keyThemeOverrides, legacyOverrides);
-        if (legacyCustom != null) await prefs.setString(_keyCachedCustomThemes, legacyCustom);
+        if (legacyLightId != null) {
+          await prefs.setString(keyActiveLightId, legacyLightId);
+          if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
+        }
+        if (legacyDarkId != null) {
+          await prefs.setString(keyActiveDarkId, legacyDarkId);
+          if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
+        }
+        if (legacyLightJson != null) {
+          await prefs.setString(keyActiveLightThemeJson, legacyLightJson);
+          if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
+        }
+        if (legacyDarkJson != null) {
+          await prefs.setString(keyActiveDarkThemeJson, legacyDarkJson);
+          if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
+        }
+        if (legacyOverrides != null) {
+          await prefs.setString(keyThemeOverrides, legacyOverrides);
+          if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
+        }
+        if (legacyCustom != null) {
+          await prefs.setString(keyCachedCustomThemes, legacyCustom);
+          if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
+        }
 
         await prefs.setBool(_keyLegacyMigrated, true);
+        if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
       }
     }
 
-    _activeLightThemeId = prefs.getString(_keyActiveLightId) ?? iconAdaptiveLightId;
-    _activeDarkThemeId = prefs.getString(_keyActiveDarkId) ?? iconAdaptiveDarkId;
+    if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
+
+    _activeLightThemeId = prefs.getString(keyActiveLightId) ?? iconAdaptiveLightId;
+    _activeDarkThemeId = prefs.getString(keyActiveDarkId) ?? iconAdaptiveDarkId;
     _activeLightTheme = null;
     _activeDarkTheme = null;
     _themeOverrides = {};
     _customThemes = [];
 
     // Load theme overrides (customized wallpapers, bubble radiuses, etc.)
-    final overridesJson = prefs.getString(_keyThemeOverrides);
+    final overridesJson = prefs.getString(keyThemeOverrides);
     if (overridesJson != null && overridesJson.isNotEmpty) {
       try {
         final Map<String, dynamic> map = jsonDecode(overridesJson);
@@ -799,7 +964,7 @@ class TheavThemeService extends ChangeNotifier {
     }
 
     // Load cached custom themes
-    final cachedJson = prefs.getString(_keyCachedCustomThemes);
+    final cachedJson = prefs.getString(keyCachedCustomThemes);
     if (cachedJson != null && cachedJson.isNotEmpty) {
       try {
         final List<dynamic> list = jsonDecode(cachedJson);
@@ -810,7 +975,7 @@ class TheavThemeService extends ChangeNotifier {
     }
 
     // Load active light theme
-    final activeLightJson = prefs.getString(_keyActiveLightThemeJson);
+    final activeLightJson = prefs.getString(keyActiveLightThemeJson);
     if (activeLightJson != null && activeLightJson.isNotEmpty) {
       try {
         _activeLightTheme = TheavTheme.fromJson(jsonDecode(activeLightJson));
@@ -820,7 +985,7 @@ class TheavThemeService extends ChangeNotifier {
     }
 
     // Load active dark theme
-    final activeDarkJson = prefs.getString(_keyActiveDarkThemeJson);
+    final activeDarkJson = prefs.getString(keyActiveDarkThemeJson);
     if (activeDarkJson != null && activeDarkJson.isNotEmpty) {
       try {
         _activeDarkTheme = TheavTheme.fromJson(jsonDecode(activeDarkJson));
@@ -829,11 +994,16 @@ class TheavThemeService extends ChangeNotifier {
       }
     }
 
+    if (!_isCurrentLocalOwner(epoch, targetUserId)) return;
     notifyListeners();
 
     // Background sync from server for the active account
-    if (_currentUserId != null && _currentUserId!.isNotEmpty) {
-      syncCloudThemes();
+    if (syncCloud &&
+        targetUserId != null &&
+        targetUserId.isNotEmpty &&
+        _isCurrentLocalOwner(epoch, targetUserId) &&
+        _isCurrentSyncOwner(epoch, targetUserId)) {
+      unawaited(syncCloudThemes());
     }
   }
 
@@ -925,21 +1095,38 @@ class TheavThemeService extends ChangeNotifier {
 
   /// Set active theme for this specific device
   Future<void> setActiveTheme(TheavTheme theme) async {
+    final epoch = _switchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+
+    final keyActiveId = _prefKeyFor(
+      ownerUid,
+      theme.isDark ? 'active_dark_theme_id' : 'active_light_theme_id',
+    );
+    final keyActiveThemeJson = _prefKeyFor(
+      ownerUid,
+      theme.isDark ? 'active_dark_theme_json' : 'active_light_theme_json',
+    );
+    final encodedTheme = jsonEncode(theme.toJson());
+
     final prefs = await SharedPreferences.getInstance();
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+
     if (theme.isDark) {
       _activeDarkThemeId = theme.id;
       _activeDarkTheme = theme;
-      await prefs.setString(_keyActiveDarkId, theme.id);
-      await prefs.setString(_keyActiveDarkThemeJson, jsonEncode(theme.toJson()));
     } else {
       _activeLightThemeId = theme.id;
       _activeLightTheme = theme;
-      await prefs.setString(_keyActiveLightId, theme.id);
-      await prefs.setString(_keyActiveLightThemeJson, jsonEncode(theme.toJson()));
     }
+    await prefs.setString(keyActiveId, theme.id);
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+    await prefs.setString(keyActiveThemeJson, encodedTheme);
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
 
     _themeOverrides[theme.id] = theme;
     await _persistThemeOverrides();
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
 
     if (!theme.isBuiltIn) {
       final idx = _customThemes.indexWhere((t) => t.id == theme.id);
@@ -949,22 +1136,36 @@ class TheavThemeService extends ChangeNotifier {
         _customThemes.add(theme);
       }
       await _persistCustomThemes();
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     }
 
     notifyListeners();
   }
 
   Future<void> _persistThemeOverrides() async {
+    final epoch = _switchEpoch;
+    final targetUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    final key = _prefKeyFor(targetUid, 'theme_overrides_json');
+    final encoded = jsonEncode(
+      _themeOverrides.map((k, v) => MapEntry(k, v.toJson())),
+    );
     final prefs = await SharedPreferences.getInstance();
-    final map = _themeOverrides.map((k, v) => MapEntry(k, v.toJson()));
-    await prefs.setString(_keyThemeOverrides, jsonEncode(map));
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    await prefs.setString(key, encoded);
   }
 
   /// Sync custom themes from server account
   Future<void> syncCloudThemes() async {
-    final token = await AuthService.getToken();
-    if (token == null || token.isEmpty) return;
     final syncUserId = _currentUserId;
+    final epoch = _switchEpoch;
+
+    if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
+    if (syncUserId == null || syncUserId.isEmpty) return;
+
+    final token = await _resolveOwnerToken(epoch, syncUserId);
+    if (token == null || token.isEmpty) return;
+    if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
 
     _isSyncing = true;
     notifyListeners();
@@ -975,7 +1176,7 @@ class TheavThemeService extends ChangeNotifier {
         headers: {'Authorization': 'Bearer $token'},
       );
 
-      if (_currentUserId != syncUserId) {
+      if (!_isCurrentSyncOwner(epoch, syncUserId)) {
         // Discard result if user switched accounts while syncing
         return;
       }
@@ -996,7 +1197,7 @@ class TheavThemeService extends ChangeNotifier {
             fetched.add(TheavTheme.fromJson(themeData, isCloudSaved: true));
           }
 
-          if (_currentUserId != syncUserId) return;
+          if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
 
           // Merge fetched cloud themes with local themes and built-in overrides
           final Map<String, TheavTheme> map = {};
@@ -1030,30 +1231,46 @@ class TheavThemeService extends ChangeNotifier {
                 toStore.wallpaper.type == 'image' &&
                 (toStore.wallpaper.imageUrl != null && toStore.wallpaper.imageUrl!.isNotEmpty) &&
                 (toStore.wallpaper.imagePath == null || !File(toStore.wallpaper.imagePath!).existsSync())) {
-              _downloadCloudWallpaperIfNeeded(toStore);
+              unawaited(
+                _downloadCloudWallpaperIfNeeded(
+                  toStore,
+                  syncEpoch: epoch,
+                  syncUserId: syncUserId,
+                  capturedOwnerToken: _captureOwnerTokenSync(syncUserId),
+                ),
+              );
             }
           }
 
-          if (_currentUserId != syncUserId) return;
+          if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
 
           await _persistThemeOverrides();
+          if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
           _customThemes = map.values.toList();
           await _persistCustomThemes();
+          if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
 
           // Update active themes if they match synced cloud custom themes or overrides
+          final keyActiveLightThemeJson =
+              _prefKeyFor(syncUserId, 'active_light_theme_json');
+          final keyActiveDarkThemeJson =
+              _prefKeyFor(syncUserId, 'active_dark_theme_json');
           final prefs = await SharedPreferences.getInstance();
+          if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
           if (_activeLightTheme != null) {
             final updatedLight = _themeOverrides[_activeLightTheme!.id] ?? map[_activeLightTheme!.id];
             if (updatedLight != null) {
               _activeLightTheme = updatedLight;
-              await prefs.setString(_keyActiveLightThemeJson, jsonEncode(_activeLightTheme!.toJson()));
+              await prefs.setString(keyActiveLightThemeJson, jsonEncode(_activeLightTheme!.toJson()));
+              if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
             }
           }
           if (_activeDarkTheme != null) {
             final updatedDark = _themeOverrides[_activeDarkTheme!.id] ?? map[_activeDarkTheme!.id];
             if (updatedDark != null) {
               _activeDarkTheme = updatedDark;
-              await prefs.setString(_keyActiveDarkThemeJson, jsonEncode(_activeDarkTheme!.toJson()));
+              await prefs.setString(keyActiveDarkThemeJson, jsonEncode(_activeDarkTheme!.toJson()));
+              if (!_isCurrentSyncOwner(epoch, syncUserId)) return;
             }
           }
         }
@@ -1061,33 +1278,54 @@ class TheavThemeService extends ChangeNotifier {
     } catch (e) {
       debugPrint('TheavThemeService: syncCloudThemes error: $e');
     } finally {
-      if (_currentUserId == syncUserId) {
+      if (epoch == _switchEpoch && _currentUserId == syncUserId) {
         _isSyncing = false;
-        notifyListeners();
+        if (_isCurrentLocalOwner(epoch, syncUserId)) {
+          notifyListeners();
+        }
       }
     }
   }
 
   /// Download cloud wallpaper image to local storage for offline use
-  Future<void> _downloadCloudWallpaperIfNeeded(TheavTheme theme) async {
+  Future<void> _downloadCloudWallpaperIfNeeded(
+    TheavTheme theme, {
+    int? syncEpoch,
+    String? syncUserId,
+    String? capturedOwnerToken,
+  }) async {
     if (kIsWeb) return;
     if (theme.wallpaper.type != 'image' || theme.wallpaper.imageUrl == null) return;
     final url = theme.wallpaper.imageUrl!;
     if (url.isEmpty) return;
+    final expectedEpoch = syncEpoch ?? _switchEpoch;
+    final expectedUserId = syncUserId ?? _currentUserId;
+    if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
+    if (expectedUserId == null || expectedUserId.isEmpty) return;
 
     try {
       final appDir = await getApplicationDocumentsDirectory();
+      if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
       final wallpaperDir = Directory('${appDir.path}/wallpapers');
       if (!await wallpaperDir.exists()) {
+        if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
         await wallpaperDir.create(recursive: true);
       }
-      final userPrefix = _currentUserId != null && _currentUserId!.isNotEmpty ? '${_currentUserId}_' : '';
+      if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
+      final userPrefix = '${expectedUserId}_';
       final sanitizedId = theme.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       final targetFile = File('${wallpaperDir.path}/theme_wp_$userPrefix$sanitizedId.png');
       if (await targetFile.exists() && await targetFile.length() > 0) {
-        _updateThemeWallpaperPath(theme.id, targetFile.path);
+        if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
+        _updateThemeWallpaperPath(
+          theme.id,
+          targetFile.path,
+          expectedEpoch,
+          expectedUserId,
+        );
         return;
       }
+      if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
 
       Uint8List? bytes;
       if (url.startsWith('data:')) {
@@ -1097,26 +1335,47 @@ class TheavThemeService extends ChangeNotifier {
         }
       } else {
         final fullUrl = AppConfig.resolveMediaUrl(url) ?? url;
-        final token = await AuthService.getToken();
+        if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
+        final token = await _resolveOwnerToken(
+          expectedEpoch,
+          expectedUserId,
+          capturedOwnerToken: capturedOwnerToken,
+        );
+        if (token == null || token.isEmpty) return;
+        if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
         final res = await http.get(
           Uri.parse(fullUrl),
-          headers: token != null ? {'Authorization': 'Bearer $token'} : null,
+          headers: {'Authorization': 'Bearer $token'},
         );
+        if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
         if (res.statusCode == 200) {
           bytes = res.bodyBytes;
         }
       }
 
       if (bytes != null && bytes.isNotEmpty) {
+        if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
         await targetFile.writeAsBytes(bytes);
-        _updateThemeWallpaperPath(theme.id, targetFile.path);
+        if (!_isCurrentSyncOwner(expectedEpoch, expectedUserId)) return;
+        _updateThemeWallpaperPath(
+          theme.id,
+          targetFile.path,
+          expectedEpoch,
+          expectedUserId,
+        );
       }
     } catch (e) {
       debugPrint('TheavThemeService: Error downloading cloud wallpaper for theme ${theme.id}: $e');
     }
   }
 
-  void _updateThemeWallpaperPath(String themeId, String path) {
+  void _updateThemeWallpaperPath(
+    String themeId,
+    String path,
+    int syncEpoch,
+    String? syncUserId,
+  ) {
+    if (!_isCurrentSyncOwner(syncEpoch, syncUserId)) return;
     if (_themeOverrides.containsKey(themeId)) {
       _themeOverrides[themeId] = _themeOverrides[themeId]!.copyWith(
         wallpaper: _themeOverrides[themeId]!.wallpaper.copyWith(imagePath: path),
@@ -1145,45 +1404,81 @@ class TheavThemeService extends ChangeNotifier {
 
   /// Save or update a theme in account cloud and local list
   Future<bool> saveTheme(TheavTheme theme, {bool saveToCloud = true}) async {
+    final epoch = _switchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
+    final capturedOwnerToken = _captureOwnerTokenSync(ownerUid);
+    final keyActiveLightThemeJson =
+        _prefKeyFor(ownerUid, 'active_light_theme_json');
+    final keyActiveDarkThemeJson =
+        _prefKeyFor(ownerUid, 'active_dark_theme_json');
+
     var themeToSave = theme;
     if (saveToCloud) {
       themeToSave = themeToSave.copyWith(isCloudSaved: true);
     }
 
     // If saving to cloud and wallpaper is a local image without a remote imageUrl, upload it
-    if (!kIsWeb && saveToCloud && themeToSave.wallpaper.type == 'image') {
+    if (!kIsWeb &&
+        saveToCloud &&
+        ownerUid != null &&
+        ownerUid.isNotEmpty &&
+        themeToSave.wallpaper.type == 'image' &&
+        _isCurrentSyncOwner(epoch, ownerUid)) {
       final imgPath = themeToSave.wallpaper.imagePath;
       if (imgPath != null &&
           (themeToSave.wallpaper.imageUrl == null || themeToSave.wallpaper.imageUrl!.isEmpty)) {
         final file = File(imgPath);
         if (await file.exists()) {
-          try {
-            final uploadRes = await AuthService.uploadWallpaper(imgPath);
-            if (uploadRes['success'] == true && uploadRes['wallpaper_url'] != null) {
-              final serverUrl = uploadRes['wallpaper_url'] as String;
-              themeToSave = themeToSave.copyWith(
-                wallpaper: themeToSave.wallpaper.copyWith(imageUrl: serverUrl),
+          if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
+          final ownerToken = await _resolveOwnerToken(
+            epoch,
+            ownerUid,
+            capturedOwnerToken: capturedOwnerToken,
+          );
+          if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
+          if (ownerToken != null &&
+              ownerToken.isNotEmpty &&
+              _isCurrentSyncOwner(epoch, ownerUid)) {
+            try {
+              final uploadRes = await AuthService.uploadWallpaper(
+                imgPath,
+                token: ownerToken,
               );
-              debugPrint('TheavThemeService: Uploaded theme wallpaper image to $serverUrl');
+              if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
+              if (uploadRes['success'] == true && uploadRes['wallpaper_url'] != null) {
+                final serverUrl = uploadRes['wallpaper_url'] as String;
+                themeToSave = themeToSave.copyWith(
+                  wallpaper: themeToSave.wallpaper.copyWith(imageUrl: serverUrl),
+                );
+                debugPrint('TheavThemeService: Uploaded theme wallpaper image to $serverUrl');
+              }
+            } catch (e) {
+              debugPrint('TheavThemeService: Error uploading theme wallpaper: $e');
             }
-          } catch (e) {
-            debugPrint('TheavThemeService: Error uploading theme wallpaper: $e');
           }
+          if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
         }
       }
     }
 
+    final prefs = await SharedPreferences.getInstance();
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
+
     _themeOverrides[themeToSave.id] = themeToSave;
     await _persistThemeOverrides();
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
 
-    final prefs = await SharedPreferences.getInstance();
+    final encodedTheme = jsonEncode(themeToSave.toJson());
     if (themeToSave.id == _activeLightThemeId || (!themeToSave.isDark && _activeLightTheme?.id == themeToSave.id)) {
       _activeLightTheme = themeToSave;
-      await prefs.setString(_keyActiveLightThemeJson, jsonEncode(themeToSave.toJson()));
+      await prefs.setString(keyActiveLightThemeJson, encodedTheme);
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
     }
     if (themeToSave.id == _activeDarkThemeId || (themeToSave.isDark && _activeDarkTheme?.id == themeToSave.id)) {
       _activeDarkTheme = themeToSave;
-      await prefs.setString(_keyActiveDarkThemeJson, jsonEncode(themeToSave.toJson()));
+      await prefs.setString(keyActiveDarkThemeJson, encodedTheme);
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
     }
 
     // 1. Update local custom themes list if custom theme
@@ -1195,13 +1490,22 @@ class TheavThemeService extends ChangeNotifier {
         _customThemes.add(themeToSave.copyWith(isCloudSaved: saveToCloud));
       }
       await _persistCustomThemes();
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
     }
     notifyListeners();
 
     // 2. Upload to server if requested
-    if (saveToCloud) {
+    if (saveToCloud &&
+        ownerUid != null &&
+        ownerUid.isNotEmpty &&
+        _isCurrentSyncOwner(epoch, ownerUid)) {
       try {
-        final token = await AuthService.getToken();
+        final token = await _resolveOwnerToken(
+          epoch,
+          ownerUid,
+          capturedOwnerToken: capturedOwnerToken,
+        );
+        if (!_isCurrentSyncOwner(epoch, ownerUid)) return false;
         if (token != null && token.isNotEmpty) {
           final res = await http.post(
             Uri.parse('${AppConfig.baseUrl}/api/user/themes'),
@@ -1216,6 +1520,7 @@ class TheavThemeService extends ChangeNotifier {
               'theme_data': themeToSave.toJson(),
             }),
           );
+          if (!_isCurrentSyncOwner(epoch, ownerUid)) return false;
           if (res.statusCode == 200) {
             debugPrint('TheavThemeService: Successfully saved theme ${themeToSave.id} to cloud');
             return true;
@@ -1230,30 +1535,58 @@ class TheavThemeService extends ChangeNotifier {
 
   /// Delete a theme locally and from server
   Future<void> deleteTheme(String themeId) async {
+    final epoch = _switchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+    final capturedOwnerToken = _captureOwnerTokenSync(ownerUid);
+    final keyActiveLightId = _prefKeyFor(ownerUid, 'active_light_theme_id');
+    final keyActiveLightThemeJson =
+        _prefKeyFor(ownerUid, 'active_light_theme_json');
+    final keyActiveDarkId = _prefKeyFor(ownerUid, 'active_dark_theme_id');
+    final keyActiveDarkThemeJson =
+        _prefKeyFor(ownerUid, 'active_dark_theme_json');
+
     _customThemes.removeWhere((t) => t.id == themeId);
     _themeOverrides.remove(themeId);
     await _persistCustomThemes();
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     await _persistThemeOverrides();
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
 
     final prefs = await SharedPreferences.getInstance();
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+
     // If active theme was deleted, reset to default icon-adaptive theme
     if (_activeLightThemeId == themeId) {
       _activeLightThemeId = iconAdaptiveLightId;
       _activeLightTheme = _resolveAdaptiveTheme(isDark: false);
-      await prefs.setString(_keyActiveLightId, _activeLightThemeId);
-      await prefs.setString(_keyActiveLightThemeJson, jsonEncode(_activeLightTheme!.toJson()));
+      final encodedLight = jsonEncode(_activeLightTheme!.toJson());
+      await prefs.setString(keyActiveLightId, _activeLightThemeId);
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+      await prefs.setString(keyActiveLightThemeJson, encodedLight);
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     }
     if (_activeDarkThemeId == themeId) {
       _activeDarkThemeId = iconAdaptiveDarkId;
       _activeDarkTheme = _resolveAdaptiveTheme(isDark: true);
-      await prefs.setString(_keyActiveDarkId, _activeDarkThemeId);
-      await prefs.setString(_keyActiveDarkThemeJson, jsonEncode(_activeDarkTheme!.toJson()));
+      final encodedDark = jsonEncode(_activeDarkTheme!.toJson());
+      await prefs.setString(keyActiveDarkId, _activeDarkThemeId);
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+      await prefs.setString(keyActiveDarkThemeJson, encodedDark);
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     }
     notifyListeners();
 
     // Delete from cloud
+    if (ownerUid == null || ownerUid.isEmpty) return;
+    if (!_isCurrentSyncOwner(epoch, ownerUid)) return;
     try {
-      final token = await AuthService.getToken();
+      final token = await _resolveOwnerToken(
+        epoch,
+        ownerUid,
+        capturedOwnerToken: capturedOwnerToken,
+      );
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return;
       if (token != null && token.isNotEmpty) {
         await http.delete(
           Uri.parse('${AppConfig.baseUrl}/api/user/themes/$themeId'),
@@ -1266,9 +1599,14 @@ class TheavThemeService extends ChangeNotifier {
   }
 
   Future<void> _persistCustomThemes() async {
+    final epoch = _switchEpoch;
+    final targetUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    final key = _prefKeyFor(targetUid, 'cached_custom_themes');
+    final encoded = jsonEncode(_customThemes.map((t) => t.toJson()).toList());
     final prefs = await SharedPreferences.getInstance();
-    final jsonList = _customThemes.map((t) => t.toJson()).toList();
-    await prefs.setString(_keyCachedCustomThemes, jsonEncode(jsonList));
+    if (!_isCurrentLocalOwner(epoch, targetUid)) return;
+    await prefs.setString(key, encoded);
   }
 
   /// Extracts theme code from text if it contains a theaver.app/addtheme/{code} link.
@@ -1284,9 +1622,13 @@ class TheavThemeService extends ChangeNotifier {
 
   /// Share a theme publicly and get the public URL (https://theaver.app/addtheme/{code})
   Future<String?> sharePublicTheme(TheavTheme theme) async {
+    final epoch = _switchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
     try {
-      final token = await AuthService.getToken();
+      final token = await _resolveOwnerToken(epoch, ownerUid);
       if (token == null || token.isEmpty) return null;
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
 
       final res = await http.post(
         Uri.parse('${AppConfig.baseUrl}/api/user/themes/share'),
@@ -1301,6 +1643,7 @@ class TheavThemeService extends ChangeNotifier {
           'theme_data': theme.toJson(),
         }),
       );
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
 
       if (res.statusCode == 200) {
         final data = jsonDecode(utf8.decode(res.bodyBytes));
@@ -1372,13 +1715,19 @@ class TheavThemeService extends ChangeNotifier {
           if (fullUrl.startsWith('/')) {
             fullUrl = '${AppConfig.baseUrl}$fullUrl';
           }
-          final token = await AuthService.getToken();
-          final res = await http.get(
-            Uri.parse(fullUrl),
-            headers: token != null ? {'Authorization': 'Bearer $token'} : null,
-          );
-          if (res.statusCode == 200) {
-            imgBytes = res.bodyBytes;
+          final epoch = _switchEpoch;
+          final ownerUid = _currentUserId;
+          final token = await _resolveOwnerToken(epoch, ownerUid);
+          if (token != null || AccountManager().currentAccount == null) {
+            final res = await http.get(
+              Uri.parse(fullUrl),
+              headers: (token != null && token.isNotEmpty)
+                  ? {'Authorization': 'Bearer $token'}
+                  : null,
+            );
+            if (res.statusCode == 200) {
+              imgBytes = res.bodyBytes;
+            }
           }
         }
         if (imgBytes != null && imgBytes.isNotEmpty) {
