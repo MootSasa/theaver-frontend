@@ -2074,7 +2074,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
   }
 
   @objc private func handleScreenCapturedDidChange() {
-    let apply = { [weak self] in
+    let apply: () -> Void = { [weak self] in
       self?.updatePrivacyCurtain(forceVisible: false)
     }
     if Thread.isMainThread {
@@ -2085,7 +2085,7 @@ private final class WebViewPullToRefreshHandler: NSObject {
   }
 
   @objc private func handleAppWillResignActive() {
-    let apply = { [weak self] in
+    let apply: () -> Void = { [weak self] in
       guard let self = self, self.isScreenProtectionEnabled else { return }
       self.updatePrivacyCurtain(forceVisible: true)
     }

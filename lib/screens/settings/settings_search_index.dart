@@ -37,6 +37,7 @@ import 'profile_screen.dart';
 import 'storage_screen.dart';
 import 'storage_usage_screen.dart';
 import 'two_factor_screen.dart';
+import 'voice_audio_settings_screen.dart';
 import 'wallpaper_screen.dart';
 
 /// Descriptor for a searchable item inside SettingsScreen.
@@ -232,6 +233,37 @@ class SettingsSearchIndex {
         keywords: const ['blocked', 'ban', 'чёрный список', 'заблокированные'],
         icon: Icons.block_outlined,
         onSelect: (c) => _push(c, const BlockedUsersScreen()),
+      ),
+      SettingsSearchEntry(
+        id: 'voice_audio_settings',
+        titleKey: 'settings_voice_audio',
+        fallbackTitle: 'Голос и аудио',
+        sectionKey: 'settings_voice_audio',
+        fallbackSection: 'Голос и аудио',
+        keywords: const [
+          'voice',
+          'audio',
+          'microphone',
+          'mic',
+          'bluetooth',
+          'hfp',
+          'sco',
+          'headset',
+          'noise suppression',
+          'agc',
+          'auto gain',
+          'test mic',
+          'голос',
+          'аудио',
+          'микрофон',
+          'блютуз',
+          'гарнитура',
+          'шумоподавление',
+          'автоусиление',
+          'проверка микрофона',
+        ],
+        icon: Icons.mic_none_outlined,
+        onSelect: (c) => _push(c, const VoiceAudioSettingsScreen()),
       ),
       SettingsSearchEntry(
         id: 'delete_account',

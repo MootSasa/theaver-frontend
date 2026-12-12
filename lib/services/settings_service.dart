@@ -41,6 +41,10 @@ class SettingsService {
   static const String _doNotTranslateCustomKey = 'translate_do_not_translate_custom';
   static const String _inAppBrowserKey = 'chat_in_app_browser';
   static const String _quickReactionKey = 'chat_quick_reaction';
+  static const String _audioInputDeviceIdKey = 'voice_audio_input_device_id';
+  static const String _audioInputDeviceLabelKey = 'voice_audio_input_device_label';
+  static const String _audioNoiseSuppressionKey = 'voice_audio_noise_suppression';
+  static const String _audioAutoGainKey = 'voice_audio_auto_gain';
   static const String defaultQuickReaction = '❤️';
 
   // Кэшированные данные
@@ -69,6 +73,13 @@ class SettingsService {
   final ValueNotifier<bool> inAppBrowserNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<String> quickReactionNotifier =
       ValueNotifier<String>(defaultQuickReaction);
+  final ValueNotifier<String?> audioInputDeviceIdNotifier =
+      ValueNotifier<String?>(null);
+  final ValueNotifier<String?> audioInputDeviceLabelNotifier =
+      ValueNotifier<String?>(null);
+  final ValueNotifier<bool> audioNoiseSuppressionNotifier =
+      ValueNotifier<bool>(true);
+  final ValueNotifier<bool> audioAutoGainNotifier = ValueNotifier<bool>(true);
 
   /// Инициализация сервиса
   Future<void> init() async {
@@ -276,6 +287,19 @@ class SettingsService {
         (savedQuickReaction != null && savedQuickReaction.isNotEmpty)
             ? savedQuickReaction
             : defaultQuickReaction;
+
+    // Hardware audio input preferences are device-scoped (not account-scoped).
+    final savedMicId = _prefs.getString(_audioInputDeviceIdKey)?.trim();
+    final savedMicLabel = _prefs.getString(_audioInputDeviceLabelKey)?.trim();
+    audioInputDeviceIdNotifier.value =
+        (savedMicId != null && savedMicId.isNotEmpty) ? savedMicId : null;
+    audioInputDeviceLabelNotifier.value =
+        (savedMicLabel != null && savedMicLabel.isNotEmpty)
+            ? savedMicLabel
+            : null;
+    audioNoiseSuppressionNotifier.value =
+        _prefs.getBool(_audioNoiseSuppressionKey) ?? true;
+    audioAutoGainNotifier.value = _prefs.getBool(_audioAutoGainKey) ?? true;
   }
 
   // ============ Профиль ============
@@ -769,6 +793,58 @@ class SettingsService {
     quickReactionNotifier.value = effective;
     try {
       await _prefs.setString(_k(_quickReactionKey), effective);
+    } catch (_) {}
+  }
+
+  /// Выбранный ID микрофона (null = встроенный микрофон устройства без BT HFP/SCO).
+  String? get audioInputDeviceId => audioInputDeviceIdNotifier.value;
+
+  /// Отображаемое имя выбранного микрофона (null = микрофон устройства по умолчанию).
+  String? get audioInputDeviceLabel => audioInputDeviceLabelNotifier.value;
+
+  /// Сохранить выбранный микрофон (передайте null, чтобы сбросить на микрофон устройства).
+  Future<void> setAudioInputDevice({String? id, String? label}) async {
+    final cleanId = id?.trim();
+    final cleanLabel = label?.trim();
+    final effectiveId = (cleanId != null && cleanId.isNotEmpty) ? cleanId : null;
+    final effectiveLabel =
+        (effectiveId != null && cleanLabel != null && cleanLabel.isNotEmpty)
+            ? cleanLabel
+            : null;
+    audioInputDeviceIdNotifier.value = effectiveId;
+    audioInputDeviceLabelNotifier.value = effectiveLabel;
+    try {
+      if (effectiveId == null) {
+        await _prefs.remove(_audioInputDeviceIdKey);
+        await _prefs.remove(_audioInputDeviceLabelKey);
+      } else {
+        await _prefs.setString(_audioInputDeviceIdKey, effectiveId);
+        if (effectiveLabel != null) {
+          await _prefs.setString(_audioInputDeviceLabelKey, effectiveLabel);
+        } else {
+          await _prefs.remove(_audioInputDeviceLabelKey);
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Шумоподавление при записи голосовых, кружков и в звонках.
+  bool get audioNoiseSuppression => audioNoiseSuppressionNotifier.value;
+
+  Future<void> setAudioNoiseSuppression(bool value) async {
+    audioNoiseSuppressionNotifier.value = value;
+    try {
+      await _prefs.setBool(_audioNoiseSuppressionKey, value);
+    } catch (_) {}
+  }
+
+  /// Автоматическая регулировка усиления (AGC) при записи и в звонках.
+  bool get audioAutoGain => audioAutoGainNotifier.value;
+
+  Future<void> setAudioAutoGain(bool value) async {
+    audioAutoGainNotifier.value = value;
+    try {
+      await _prefs.setBool(_audioAutoGainKey, value);
     } catch (_) {}
   }
 

@@ -7,6 +7,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
+import 'audio_input_config_service.dart';
 
 /// Cross-platform service for recording Theaver circular video notes.
 /// Uses [camera_windows] on Windows for native direct recording, and [flutter_webrtc] on other platforms.
@@ -374,32 +375,43 @@ class VideoNoteRecorderService with ChangeNotifier {
       }
 
       // 2. WebRTC path (Android, iOS, macOS, Web)
-      // Start parallel audio recording with package:record for clean AAC microphone recording
+      // Start parallel audio recording with package:record for clean 48 kHz AAC microphone recording,
+      // respecting user's microphone choice and Bluetooth HFP/SCO guard.
       try {
         _audioRecorder = AudioRecorder();
+        final resolvedInput = await AudioInputConfigService.resolveRecordInput(
+          recorder: _audioRecorder,
+        );
         _audioFilePath =
             '${tempDir.path}/audio_note_${DateTime.now().millisecondsSinceEpoch}.m4a';
-        const configs = [
-          RecordConfig(
+        final configs = <RecordConfig>[
+          AudioInputConfigService.buildRecordConfig(
+            encoder: AudioEncoder.aacLc,
+            bitRate: 96000,
+            sampleRate: AudioInputConfigService.highQualitySampleRate,
+            numChannels: 1,
+            input: resolvedInput,
+          ),
+          AudioInputConfigService.buildRecordConfig(
             encoder: AudioEncoder.aacLc,
             bitRate: 96000,
             sampleRate: 44100,
             numChannels: 1,
+            input: resolvedInput,
           ),
-          RecordConfig(
+          AudioInputConfigService.buildRecordConfig(
             encoder: AudioEncoder.aacLc,
             bitRate: 64000,
             sampleRate: 44100,
             numChannels: 1,
+            input: resolvedInput,
           ),
-          RecordConfig(
+          AudioInputConfigService.buildRecordConfig(
             encoder: AudioEncoder.aacLc,
             bitRate: 64000,
             sampleRate: 16000,
             numChannels: 1,
-          ),
-          RecordConfig(
-            encoder: AudioEncoder.aacLc,
+            input: resolvedInput,
           ),
         ];
         for (final cfg in configs) {

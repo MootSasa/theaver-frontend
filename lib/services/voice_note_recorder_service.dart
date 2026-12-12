@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
+import 'audio_input_config_service.dart';
 import 'live_stt_service.dart';
 import 'settings_service.dart';
 
@@ -31,7 +32,10 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _liveStt.addListener(_onLiveSttChanged);
   }
 
-  static const int _streamSampleRate = 16000;
+  static const int _streamHighQualitySampleRate =
+      AudioInputConfigService.highQualitySampleRate;
+  static const int _streamSttSampleRate =
+      AudioInputConfigService.sttTargetSampleRate;
   static const int _streamChannels = 1;
   static const int _streamBitsPerSample = 16;
 
@@ -43,6 +47,8 @@ class VoiceNoteRecorderService with ChangeNotifier {
   StreamSubscription<Uint8List>? _pcmSubscription;
   RandomAccessFile? _wavRaf;
   int _pcmBytesWritten = 0;
+  int _activeStreamSampleRate = _streamHighQualitySampleRate;
+  Uint8List _downsampleCarry = Uint8List(0);
   bool _isStreamingMode = false;
   DateTime _lastPcmAmpAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _disposed = false;
@@ -102,7 +108,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
   /// Builds a standard 44-byte RIFF/WAVE PCM header.
   static Uint8List buildWavHeader(
     int dataLength, {
-    int sampleRate = _streamSampleRate,
+    int sampleRate = _streamHighQualitySampleRate,
     int channels = _streamChannels,
     int bitsPerSample = _streamBitsPerSample,
   }) {
@@ -235,6 +241,9 @@ class VoiceNoteRecorderService with ChangeNotifier {
 
       final dir = await getTemporaryDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
+      final resolvedInput = await AudioInputConfigService.resolveRecordInput(
+        recorder: _recorder,
+      );
 
       final wantLive = !kIsWeb &&
           (enableLiveTranscript ?? SettingsService().liveVoiceTranscription);
@@ -245,50 +254,69 @@ class VoiceNoteRecorderService with ChangeNotifier {
           dirPath: dir.path,
           timestamp: timestamp,
           lang: liveTranscriptLang,
+          resolvedInput: resolvedInput,
         );
       }
 
       if (!started) {
-        // Multi-stage fallback chain for picky Android hardware MediaCodec encoders
+        // Multi-stage fallback chain for picky Android hardware MediaCodec encoders,
+        // respecting user's selected microphone & Bluetooth HFP/SCO guard.
         final candidates = <({RecordConfig config, String ext})>[
           (
-            config: const RecordConfig(
+            config: AudioInputConfigService.buildRecordConfig(
+              encoder: AudioEncoder.aacLc,
+              bitRate: 96000,
+              sampleRate: _streamHighQualitySampleRate,
+              numChannels: 1,
+              input: resolvedInput,
+            ),
+            ext: 'm4a',
+          ),
+          (
+            config: AudioInputConfigService.buildRecordConfig(
               encoder: AudioEncoder.aacLc,
               bitRate: 96000,
               sampleRate: 44100,
               numChannels: 1,
+              input: resolvedInput,
             ),
             ext: 'm4a',
           ),
           (
-            config: const RecordConfig(
+            config: AudioInputConfigService.buildRecordConfig(
               encoder: AudioEncoder.aacLc,
               bitRate: 64000,
               sampleRate: 44100,
               numChannels: 1,
+              input: resolvedInput,
             ),
             ext: 'm4a',
           ),
           (
-            config: const RecordConfig(
+            config: AudioInputConfigService.buildRecordConfig(
               encoder: AudioEncoder.aacLc,
               bitRate: 64000,
               sampleRate: 16000,
               numChannels: 1,
+              input: resolvedInput,
             ),
             ext: 'm4a',
           ),
           (
-            config: const RecordConfig(
-              encoder: AudioEncoder.aacLc,
-            ),
-            ext: 'm4a',
-          ),
-          (
-            config: const RecordConfig(
+            config: AudioInputConfigService.buildRecordConfig(
               encoder: AudioEncoder.wav,
-              sampleRate: 16000,
+              sampleRate: _streamHighQualitySampleRate,
               numChannels: 1,
+              input: resolvedInput,
+            ),
+            ext: 'wav',
+          ),
+          (
+            config: AudioInputConfigService.buildRecordConfig(
+              encoder: AudioEncoder.wav,
+              sampleRate: _streamSttSampleRate,
+              numChannels: 1,
+              input: resolvedInput,
             ),
             ext: 'wav',
           ),
@@ -370,6 +398,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
   Future<bool> _tryStartStreamingRecording({
     required String dirPath,
     required int timestamp,
+    required ResolvedAudioInput resolvedInput,
     String? lang,
   }) async {
     final wavPath = '$dirPath/voice_note_$timestamp.wav';
@@ -379,17 +408,46 @@ class VoiceNoteRecorderService with ChangeNotifier {
           await _recorder.isEncoderSupported(AudioEncoder.pcm16bits);
       if (!supported) return false;
 
-      final stream = await _recorder.startStream(
-        const RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: _streamSampleRate,
-          numChannels: _streamChannels,
-        ),
-      );
+      // Capture at 48 kHz mono for crisp voice notes (backend compresses WAV -> 48kHz M4A),
+      // while anti-alias downsampling 48kHz -> 16kHz in memory for Whisper live STT.
+      const rateCandidates = <int>[
+        _streamHighQualitySampleRate,
+        44100,
+        _streamSttSampleRate,
+      ];
+
+      Stream<Uint8List>? stream;
+      int chosenRate = _streamHighQualitySampleRate;
+      Object? lastStreamErr;
+      for (final rate in rateCandidates) {
+        try {
+          stream = await _recorder.startStream(
+            AudioInputConfigService.buildRecordConfig(
+              encoder: AudioEncoder.pcm16bits,
+              sampleRate: rate,
+              numChannels: _streamChannels,
+              input: resolvedInput,
+            ),
+          );
+          chosenRate = rate;
+          break;
+        } catch (err) {
+          lastStreamErr = err;
+          debugPrint(
+            '[VoiceNoteRecorderService] PCM stream @ ${rate}Hz unavailable: $err',
+          );
+        }
+      }
+      if (stream == null) {
+        throw lastStreamErr ?? StateError('PCM stream unavailable');
+      }
+
+      _activeStreamSampleRate = chosenRate;
+      _downsampleCarry = Uint8List(0);
 
       final wavFile = File(wavPath);
       raf = wavFile.openSync(mode: FileMode.write);
-      raf.writeFromSync(buildWavHeader(0));
+      raf.writeFromSync(buildWavHeader(0, sampleRate: _activeStreamSampleRate));
 
       _wavRaf = raf;
       _pcmBytesWritten = 0;
@@ -412,7 +470,33 @@ class VoiceNoteRecorderService with ChangeNotifier {
               debugPrint('[VoiceNoteRecorderService] WAV write error: $e');
             }
           }
-          _liveStt.addPcmChunk(chunk);
+
+          // Feed 16 kHz mono PCM to live Whisper STT with phase-aligned carry buffer.
+          if (_activeStreamSampleRate == _streamSttSampleRate) {
+            _liveStt.addPcmChunk(chunk);
+          } else {
+            final Uint8List combined = _downsampleCarry.isEmpty
+                ? chunk
+                : Uint8List.fromList([..._downsampleCarry, ...chunk]);
+            final int frameAlign =
+                _activeStreamSampleRate == _streamSttSampleRate * 3 ? 6 : 2;
+            final int usableBytes =
+                (combined.length ~/ frameAlign) * frameAlign;
+            if (usableBytes > 0) {
+              final slice = Uint8List.sublistView(combined, 0, usableBytes);
+              final downsampled = AudioInputConfigService.downsamplePcm16Mono(
+                slice,
+                fromSampleRate: _activeStreamSampleRate,
+                toSampleRate: _streamSttSampleRate,
+              );
+              if (downsampled.isNotEmpty) {
+                _liveStt.addPcmChunk(downsampled);
+              }
+            }
+            _downsampleCarry = usableBytes < combined.length
+                ? Uint8List.fromList(combined.sublist(usableBytes))
+                : Uint8List(0);
+          }
 
           final now = DateTime.now();
           if (now.difference(_lastPcmAmpAt).inMilliseconds >= 90) {
@@ -439,6 +523,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
         raf?.closeSync();
       } catch (_) {}
       _wavRaf = null;
+      _downsampleCarry = Uint8List(0);
       _isStreamingMode = false;
       _currentFilePath = null;
       await _liveStt.cancel();
@@ -464,12 +549,16 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _wavRaf = null;
     final path = _currentFilePath;
     _currentFilePath = null;
+    final int finalSampleRate = _activeStreamSampleRate;
+    _downsampleCarry = Uint8List(0);
     _isStreamingMode = false;
 
     if (raf != null) {
       try {
         raf.setPositionSync(0);
-        raf.writeFromSync(buildWavHeader(_pcmBytesWritten));
+        raf.writeFromSync(
+          buildWavHeader(_pcmBytesWritten, sampleRate: finalSampleRate),
+        );
         raf.flushSync();
         raf.closeSync();
       } catch (e) {

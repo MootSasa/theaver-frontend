@@ -13,6 +13,7 @@ import '../screens/call/group_call_screen.dart';
 import '../screens/call/video_call_screen.dart';
 import '../screens/call/voice_call_screen.dart';
 import 'account_manager.dart';
+import 'audio_input_config_service.dart';
 import 'auth_service.dart';
 import 'call_service.dart';
 import 'chat_instant_cache.dart';
@@ -198,19 +199,9 @@ class CallStateProvider extends ChangeNotifier {
         MediaStream? newAudioStream;
         var shouldRetryForNewCall = false;
         try {
-          final audioConstraints = targetHiFi
-              ? <String, dynamic>{
-                  'echoCancellation': false,
-                  'noiseSuppression': false,
-                  'autoGainControl': false,
-                  'sampleRate': 48000,
-                  'channelCount': 2,
-                }
-              : <String, dynamic>{
-                  'echoCancellation': true,
-                  'noiseSuppression': true,
-                  'autoGainControl': true,
-                };
+          final audioConstraints = await _resolveCallAudioConstraints(
+            hiFiMusicMode: targetHiFi,
+          );
           newAudioStream = await navigator.mediaDevices.getUserMedia({
             'audio': audioConstraints,
             'video': false,
@@ -1703,6 +1694,35 @@ class CallStateProvider extends ChangeNotifier {
             AndroidAudioAttributesContentType.movie,
       );
 
+  Future<Map<String, dynamic>> _resolveCallAudioConstraints({
+    required bool hiFiMusicMode,
+  }) async {
+    String? preferredWebRtcDeviceId;
+    final savedId = SettingsService().audioInputDeviceId;
+    if (savedId != null && savedId.isNotEmpty) {
+      try {
+        final rawDevices = await navigator.mediaDevices
+            .enumerateDevices()
+            .timeout(const Duration(milliseconds: 1200));
+        preferredWebRtcDeviceId = AudioInputConfigService.matchWebRtcDeviceId(
+          rawDevices.map(
+            (d) => (
+              kind: d.kind ?? '',
+              deviceId: d.deviceId,
+              label: d.label,
+            ),
+          ),
+        );
+      } catch (e) {
+        debugPrint('[CallStateProvider] enumerateDevices skipped: $e');
+      }
+    }
+    return AudioInputConfigService.buildWebRtcAudioConstraints(
+      hiFiMusicMode: hiFiMusicMode,
+      preferredWebRtcDeviceId: preferredWebRtcDeviceId,
+    );
+  }
+
   Future<void> _configureCallAudioSession() async {
     if (kIsWeb) return;
     if (Platform.isAndroid) {
@@ -3113,19 +3133,9 @@ class CallStateProvider extends ChangeNotifier {
         (_localUserStream == null ||
             _localUserStream!.getAudioTracks().isEmpty)) {
       try {
-        final audioConstraints = _highFidelityAudio
-            ? <String, dynamic>{
-                'echoCancellation': false,
-                'noiseSuppression': false,
-                'autoGainControl': false,
-                'sampleRate': 48000,
-                'channelCount': 2,
-              }
-            : <String, dynamic>{
-                'echoCancellation': true,
-                'noiseSuppression': true,
-                'autoGainControl': true,
-              };
+        final audioConstraints = await _resolveCallAudioConstraints(
+          hiFiMusicMode: _highFidelityAudio,
+        );
         final audioStream = await navigator.mediaDevices.getUserMedia({
           'audio': audioConstraints,
           'video': false,

@@ -194,22 +194,28 @@ void main() {
   });
 
   group('VoiceNoteRecorderService PCM/WAV helpers', () {
-    test('buildWavHeader encodes valid RIFF/WAVE PCM16 16kHz mono header', () {
-      final header = VoiceNoteRecorderService.buildWavHeader(32000);
-      expect(header.length, equals(44));
-      expect(ascii.decode(header.sublist(0, 4)), equals('RIFF'));
-      expect(ascii.decode(header.sublist(8, 12)), equals('WAVE'));
-      expect(ascii.decode(header.sublist(12, 16)), equals('fmt '));
-      expect(ascii.decode(header.sublist(36, 40)), equals('data'));
+    test('buildWavHeader encodes valid RIFF/WAVE PCM16 mono headers (48kHz default and 16kHz)', () {
+      final header48 = VoiceNoteRecorderService.buildWavHeader(96000);
+      expect(header48.length, equals(44));
+      expect(ascii.decode(header48.sublist(0, 4)), equals('RIFF'));
+      expect(ascii.decode(header48.sublist(8, 12)), equals('WAVE'));
+      expect(ascii.decode(header48.sublist(12, 16)), equals('fmt '));
+      expect(ascii.decode(header48.sublist(36, 40)), equals('data'));
 
-      final bd = ByteData.sublistView(header);
-      expect(bd.getUint32(4, Endian.little), equals(32036));
-      expect(bd.getUint16(20, Endian.little), equals(1)); // PCM
-      expect(bd.getUint16(22, Endian.little), equals(1)); // mono
-      expect(bd.getUint32(24, Endian.little), equals(16000)); // sample rate
-      expect(bd.getUint32(28, Endian.little), equals(32000)); // byte rate
-      expect(bd.getUint16(34, Endian.little), equals(16)); // bits
-      expect(bd.getUint32(40, Endian.little), equals(32000)); // data size
+      final bd48 = ByteData.sublistView(header48);
+      expect(bd48.getUint32(4, Endian.little), equals(96036));
+      expect(bd48.getUint16(20, Endian.little), equals(1)); // PCM
+      expect(bd48.getUint16(22, Endian.little), equals(1)); // mono
+      expect(bd48.getUint32(24, Endian.little), equals(48000)); // sample rate
+      expect(bd48.getUint32(28, Endian.little), equals(96000)); // byte rate
+      expect(bd48.getUint16(34, Endian.little), equals(16)); // bits
+      expect(bd48.getUint32(40, Endian.little), equals(96000)); // data size
+
+      final header16 =
+          VoiceNoteRecorderService.buildWavHeader(32000, sampleRate: 16000);
+      final bd16 = ByteData.sublistView(header16);
+      expect(bd16.getUint32(24, Endian.little), equals(16000));
+      expect(bd16.getUint32(28, Endian.little), equals(32000));
     });
 
     test('computePcmAmplitude maps silence to 0.06 and full-scale signal to 1.0', () {

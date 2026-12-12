@@ -42,7 +42,7 @@ class LiveSttService with ChangeNotifier {
   bool _isConnected = false;
   String _finalText = '';
   String _partialText = '';
-  String _language = 'ru';
+  String _language = 'auto';
   final BytesBuilder _pcmBuffer = BytesBuilder(copy: false);
 
   bool get isConnecting => _isConnecting;
@@ -61,15 +61,9 @@ class LiveSttService with ChangeNotifier {
 
   bool get hasTranscript => combinedText.isNotEmpty;
 
-  static String resolveDefaultLanguage() {
-    try {
-      final code = PlatformDispatcher.instance.locale.languageCode.toLowerCase();
-      if (code == 'en') return 'en';
-      return 'ru';
-    } catch (_) {
-      return 'ru';
-    }
-  }
+  /// Defaults to `'auto'` so the unified multilingual Whisper server automatically
+  /// detects all 99 languages (including code-switching within a single recording).
+  static String resolveDefaultLanguage() => 'auto';
 
   static Uri buildLiveSttUri({
     required String wsBaseUrl,

@@ -15,6 +15,7 @@ import 'power_saving_screen.dart';
 import 'language_screen.dart';
 import 'appearance_screen.dart';
 import 'chat_settings_screen.dart';
+import 'voice_audio_settings_screen.dart';
 import 'accounts_screen.dart';
 import 'bots_and_mini_apps_screen.dart';
 import 'campaigns_hub_screen.dart';
@@ -444,6 +445,42 @@ class _SettingsScreenState extends State<SettingsScreen>
               Navigator.push(
                 context,
                 SwipeBackPageRoute(builder: (_) => const ChatSettingsScreen()),
+              );
+            },
+          ),
+
+          // Voice & Audio Section (Discord-style microphone picker, mic test, NS/AGC)
+          ValueListenableBuilder<String?>(
+            valueListenable: SettingsService().audioInputDeviceLabelNotifier,
+            builder: (context, micLabel, _) {
+              final subtitleText = (micLabel != null && micLabel.isNotEmpty)
+                  ? micLabel
+                  : l10n.trOr(
+                      'settings_voice_audio_subtitle',
+                      'Микрофон устройства, шумоподавление',
+                    );
+              return ListTile(
+                key: const ValueKey('settings_voice_audio_tile'),
+                leading:
+                    iconoir.Microphone(width: 22, height: 22, color: accent),
+                title: Text(
+                  l10n.trOr('settings_voice_audio', 'Голос и аудио'),
+                ),
+                subtitle: Text(
+                  subtitleText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+                ),
+                onTap: () {
+                  HapticUtils.tap();
+                  Navigator.push(
+                    context,
+                    SwipeBackPageRoute(
+                      builder: (_) => const VoiceAudioSettingsScreen(),
+                    ),
+                  );
+                },
               );
             },
           ),
