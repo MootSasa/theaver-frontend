@@ -14,6 +14,7 @@ import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import 'chat_input_bar.dart';
 import 'chat_snow_shelf.dart';
+import 'recording/chat_media_recording_controller.dart';
 
 /// Bottom action bar for channel screens supporting three Theaver-accurate states:
 /// 1. Guest (`!isMember || myRole == 'guest'`): 44dp stadium capsule «Подписаться».
@@ -80,6 +81,7 @@ class ChannelBottomCapsuleBar extends StatefulWidget {
   final Widget? forwardPreviewBanner;
   final int scheduledCount;
   final VoidCallback? onOpenScheduled;
+  final ChatMediaRecordingController? recordingController;
 
   const ChannelBottomCapsuleBar({
     super.key,
@@ -140,6 +142,7 @@ class ChannelBottomCapsuleBar extends StatefulWidget {
     this.forwardPreviewBanner,
     this.scheduledCount = 0,
     this.onOpenScheduled,
+    this.recordingController,
   });
 
   @override
@@ -349,6 +352,7 @@ class _ChannelBottomCapsuleBarState extends State<ChannelBottomCapsuleBar> {
         onOpenScheduled: widget.onOpenScheduled,
         isChannelChat: true,
         replyFallbackAuthorName: widget.channelName,
+        recordingController: widget.recordingController,
       );
     }
 

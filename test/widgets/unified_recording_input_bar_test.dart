@@ -1,0 +1,851 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:theaver/l10n/app_localizations.dart';
+import 'package:theaver/services/chat_service.dart';
+import 'package:theaver/services/liquid_glass_provider.dart';
+import 'package:theaver/services/profile_theme_provider.dart';
+import 'package:theaver/services/settings_service.dart';
+import 'package:theaver/services/video_note_recorder_service.dart';
+import 'package:theaver/services/voice_note_recorder_service.dart';
+import 'package:theaver/widgets/chat/chat_input_bar.dart';
+import 'package:theaver/widgets/chat/recording/chat_media_recording_controller.dart';
+import 'package:theaver/widgets/chat/recording/round_video_recording_stage.dart';
+import 'package:theaver/widgets/chat/recording/voice_mono_ring.dart';
+
+class _TestAppLocalizations extends AppLocalizations {
+  _TestAppLocalizations(super.locale);
+
+  @override
+  String translate(String key, [Map<String, String>? params]) {
+    switch (key) {
+      case 'chat_voice_swipe_cancel':
+      case 'chat_video_note_swipe_cancel':
+        return 'Slide to cancel';
+      case 'chat_type_message':
+        return 'Сообщение';
+      case 'chat_voice_too_short':
+        return 'Hold to record voice';
+      case 'chat_video_note_too_short':
+        return 'Hold to record video';
+      case 'chat_voice_discard':
+        return 'Delete';
+      default:
+        return key;
+    }
+  }
+}
+
+class _TestAppLocalizationsDelegate
+    extends LocalizationsDelegate<AppLocalizations> {
+  const _TestAppLocalizationsDelegate();
+
+  @override
+  bool isSupported(Locale locale) => true;
+
+  @override
+  Future<AppLocalizations> load(Locale locale) async =>
+      _TestAppLocalizations(locale);
+
+  @override
+  bool shouldReload(_TestAppLocalizationsDelegate old) => false;
+}
+
+class _MockVoiceRecorder extends VoiceNoteRecorderService {
+  _MockVoiceRecorder();
+
+  bool _recording = false;
+  bool _paused = false;
+  bool _locked = false;
+  Duration _elapsed = Duration.zero;
+  final List<double> _amps = <double>[0.2, 0.55, 0.85, 0.4];
+  bool cancelCalled = false;
+  bool stopCalled = false;
+  bool pauseCalled = false;
+  bool resumeCalled = false;
+  File? mockFile;
+
+  @override
+  bool get isRecording => _recording;
+
+  @override
+  bool get isPaused => _paused;
+
+  @override
+  bool get isLocked => _locked;
+
+  @override
+  Duration get elapsed => _elapsed;
+
+  @override
+  List<double> get liveAmplitudes => List.unmodifiable(_amps);
+
+  void startMock({
+    Duration elapsed = const Duration(seconds: 3),
+    File? file,
+  }) {
+    _recording = true;
+    _paused = false;
+    _elapsed = elapsed;
+    mockFile = file;
+    notifyListeners();
+  }
+
+  @override
+  void setLocked(bool locked) {
+    _locked = locked;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> pauseRecording() async {
+    pauseCalled = true;
+    _paused = true;
+    debugSetAmplitudeForTest(0.0);
+    notifyListeners();
+  }
+
+  @override
+  Future<void> resumeRecording() async {
+    resumeCalled = true;
+    _paused = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<VoiceRecordResult?> stopForPreview() async {
+    _recording = false;
+    _paused = false;
+    final file = mockFile ??
+        File('${Directory.systemTemp.path}/theaver_voice_prev_${DateTime.now().microsecondsSinceEpoch}.wav');
+    if (!file.existsSync()) {
+      file.writeAsBytesSync(const <int>[1, 2, 3, 4]);
+    }
+    final res = VoiceRecordResult(
+      file: file,
+      duration: _elapsed,
+      waveform: List<int>.filled(36, 14),
+      liveTranscript: liveTranscriptText.isNotEmpty ? liveTranscriptText : null,
+    );
+    debugSetPreviewForTest(result: res, locked: true);
+    return res;
+  }
+
+  @override
+  Future<VoiceRecordResult?> stopRecording() async {
+    stopCalled = true;
+    _recording = false;
+    _paused = false;
+    _locked = false;
+    final file = mockFile ??
+        File('${Directory.systemTemp.path}/theaver_voice_send_${DateTime.now().microsecondsSinceEpoch}.wav');
+    if (!file.existsSync()) {
+      file.writeAsBytesSync(const <int>[1, 2, 3, 4]);
+    }
+    notifyListeners();
+    return VoiceRecordResult(
+      file: file,
+      duration: _elapsed,
+      waveform: List<int>.filled(36, 16),
+    );
+  }
+
+  @override
+  Future<void> cancelRecording() async {
+    cancelCalled = true;
+    _recording = false;
+    _paused = false;
+    _locked = false;
+    _elapsed = Duration.zero;
+    debugSetAmplitudeForTest(0.0);
+    if (mockFile != null && mockFile!.existsSync()) {
+      try {
+        mockFile!.deleteSync();
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+}
+
+class _MockVideoRecorder extends VideoNoteRecorderService {
+  bool _recording = false;
+  bool _paused = false;
+  bool _preview = false;
+  Duration _elapsed = Duration.zero;
+  bool cancelCalled = false;
+  bool stopCalled = false;
+  bool flipCalled = false;
+  File? mockFile;
+
+  @override
+  bool get isRecording => _recording;
+
+  @override
+  bool get isPaused => _paused;
+
+  @override
+  bool get isPreview => _preview;
+
+  @override
+  Duration get elapsed => _elapsed;
+
+  void startMock({
+    Duration elapsed = const Duration(seconds: 4),
+    File? file,
+  }) {
+    _recording = true;
+    _paused = false;
+    _preview = false;
+    _elapsed = elapsed;
+    mockFile = file;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> flipCamera() async {
+    flipCalled = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> pauseRecording() async {
+    _paused = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> resumeRecording() async {
+    _paused = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<File?> stopForPreview() async {
+    _recording = false;
+    _preview = true;
+    final file = mockFile ??
+        File('${Directory.systemTemp.path}/theaver_vid_prev_${DateTime.now().microsecondsSinceEpoch}.mp4');
+    if (!file.existsSync()) {
+      file.writeAsBytesSync(const <int>[1, 2, 3, 4]);
+    }
+    notifyListeners();
+    return file;
+  }
+
+  @override
+  Future<File?> stopRecording() async {
+    stopCalled = true;
+    _recording = false;
+    _preview = false;
+    final file = mockFile ??
+        File('${Directory.systemTemp.path}/theaver_vid_send_${DateTime.now().microsecondsSinceEpoch}.mp4');
+    if (!file.existsSync()) {
+      file.writeAsBytesSync(const <int>[1, 2, 3, 4]);
+    }
+    notifyListeners();
+    return file;
+  }
+
+  @override
+  Future<void> cancelRecording() async {
+    cancelCalled = true;
+    _recording = false;
+    _paused = false;
+    _preview = false;
+    _elapsed = Duration.zero;
+    if (mockFile != null && mockFile!.existsSync()) {
+      try {
+        mockFile!.deleteSync();
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+}
+
+Widget _wrapTestApp({
+  required Widget child,
+  ThemeData? theme,
+  double width = 400,
+  double textScale = 1.0,
+  bool disableAnimations = false,
+  bool tickerEnabled = true,
+}) {
+  return MultiProvider(
+    providers: [
+      ChangeNotifierProvider<LiquidGlassProvider>(
+        create: (_) => LiquidGlassProvider(),
+      ),
+      ChangeNotifierProvider<ProfileThemeProvider>(
+        create: (_) => ProfileThemeProvider(),
+      ),
+    ],
+    child: MaterialApp(
+      theme: theme ?? ThemeData.dark(),
+      localizationsDelegates: const [_TestAppLocalizationsDelegate()],
+      home: TickerMode(
+        enabled: tickerEnabled,
+        child: MediaQuery(
+          data: MediaQueryData(
+            size: Size(width, 760),
+            textScaler: TextScaler.linear(textScale),
+            disableAnimations: disableAnimations,
+          ),
+          child: Scaffold(
+            body: Center(
+              child: SizedBox(width: width, child: child),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await SettingsService().init();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (_) async => Directory.systemTemp.path,
+    );
+  });
+
+  group('VoiceMonoRing tests', () {
+    test('shouldRepaint strictly compares immutable VoiceMonoRingScene', () {
+      final motion = VoiceMonoRingMotion();
+      const sceneA = VoiceMonoRingScene(
+        frontColor: Colors.white,
+        midColor: Colors.blue,
+        backColor: Colors.grey,
+        baseRadius: 28,
+        maxRadius: 48,
+        reducedMotion: false,
+      );
+      const sceneB = VoiceMonoRingScene(
+        frontColor: Colors.white,
+        midColor: Colors.blue,
+        backColor: Colors.grey,
+        baseRadius: 28,
+        maxRadius: 48,
+        reducedMotion: false,
+      );
+      const sceneC = VoiceMonoRingScene(
+        frontColor: Colors.amber,
+        midColor: Colors.orange,
+        backColor: Colors.brown,
+        baseRadius: 28,
+        maxRadius: 48,
+        reducedMotion: false,
+      );
+
+      final painterA = VoiceMonoRingPainter(scene: sceneA, motion: motion);
+      final painterB = VoiceMonoRingPainter(scene: sceneB, motion: motion);
+      final painterC = VoiceMonoRingPainter(scene: sceneC, motion: motion);
+
+      expect(painterA.shouldRepaint(painterB), isFalse);
+      expect(painterA.shouldRepaint(painterC), isTrue);
+      motion.dispose();
+    });
+
+    testWidgets(
+      'VoiceMonoRingView stops ticker cleanly when inactive, paused in background, TickerMode off, and reducedMotion on',
+      (WidgetTester tester) async {
+        final amp = ValueNotifier<double>(0.6);
+        addTearDown(amp.dispose);
+
+        Widget buildRing({
+          required bool active,
+          bool disableAnimations = false,
+          bool tickerEnabled = true,
+          ThemeData? theme,
+        }) {
+          return _wrapTestApp(
+            theme: theme ?? ThemeData.dark(),
+            disableAnimations: disableAnimations,
+            tickerEnabled: tickerEnabled,
+            child: VoiceMonoRingView(
+              amplitudeListenable: amp,
+              accentColor: const Color(0xFF4CA7F8),
+              isDark: (theme?.brightness ?? Brightness.dark) == Brightness.dark,
+              active: active,
+            ),
+          );
+        }
+
+        // 1. Active in Dark theme -> ticker running
+        await tester.pumpWidget(buildRing(active: true, theme: ThemeData.dark()));
+        await tester.pump(const Duration(milliseconds: 60));
+        final state = tester.state<VoiceMonoRingViewState>(
+          find.byType(VoiceMonoRingView),
+        );
+        expect(state.debugIsTickerActive, isTrue);
+
+        // 2. App backgrounded -> ticker stops
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(state.debugIsTickerActive, isFalse);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+        expect(state.debugIsTickerActive, isTrue);
+
+        // 3. Reduced motion -> ticker stops even when active, static rings paint in Light theme cleanly
+        await tester.pumpWidget(
+          buildRing(
+            active: true,
+            disableAnimations: true,
+            theme: ThemeData.light(),
+          ),
+        );
+        await tester.pump();
+        expect(state.debugIsTickerActive, isFalse);
+
+        // 4. Re-enable animations, then TickerMode(false) -> stops
+        await tester.pumpWidget(
+          buildRing(active: true, disableAnimations: false, tickerEnabled: false),
+        );
+        await tester.pump();
+        expect(state.debugIsTickerActive, isFalse);
+
+        // 5. Re-enable TickerMode, then deactivate -> decays to 0 and stops ticker
+        await tester.pumpWidget(
+          buildRing(active: true, tickerEnabled: true),
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.pumpWidget(
+          buildRing(active: false, tickerEnabled: true),
+        );
+        await tester.pump(const Duration(milliseconds: 260));
+        expect(state.debugIsTickerActive, isFalse);
+      },
+    );
+  });
+
+  group('ChatMediaRecordingController lifecycle & state transitions', () {
+    testWidgets(
+      'handles Hold -> TooShort discard, Locked -> Background auto-pause, and dispose auto-cancel',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        bool voiceTooShortFired = false;
+        VoiceRecordResult? sentVoice;
+
+        final tempShort = File(
+          '${Directory.systemTemp.path}/theaver_ctrl_short_${DateTime.now().microsecondsSinceEpoch}.wav',
+        )..writeAsStringSync('x');
+        final tempDispose = File(
+          '${Directory.systemTemp.path}/theaver_ctrl_disp_${DateTime.now().microsecondsSinceEpoch}.wav',
+        )..writeAsStringSync('x');
+
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onVoiceTooShort: () => voiceTooShortFired = true,
+          onSendVoice: (r) async => sentVoice = r,
+        );
+
+        // Short release (< 1s) discards & deletes temp file
+        voice.startMock(
+          elapsed: const Duration(milliseconds: 350),
+          file: tempShort,
+        );
+        controller.beginVoiceHolding();
+        expect(controller.isHolding, isTrue);
+        controller.handlePointerUp();
+        await tester.pump();
+        expect(voiceTooShortFired, isTrue);
+        expect(controller.isActive, isFalse);
+        expect(tempShort.existsSync(), isFalse);
+        expect(sentVoice, isNull);
+
+        // App paused while Holding -> auto-locks & pauses
+        voice.startMock(
+          elapsed: const Duration(seconds: 3),
+          file: tempDispose,
+        );
+        controller.beginVoiceHolding();
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(controller.isLocked, isTrue);
+        expect(voice.pauseCalled, isTrue);
+        expect(voice.isPaused, isTrue);
+
+        // Dispose cancels active un-sent recording
+        controller.dispose();
+        await tester.pump();
+        expect(voice.cancelCalled, isTrue);
+        expect(tempDispose.existsSync(), isFalse);
+
+        voice.dispose();
+        video.dispose();
+      },
+    );
+  });
+
+  group('ChatInputBar In-Place Morphing & Narrow Overflow Tests', () {
+    testWidgets(
+      'keeps constant 1-row capsule height across Idle, Voice Hold/Locked/Preview, and Video Hold/Locked/Preview without overflow at 360px x 1.3 textScale',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVoice: (_) async {},
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() async {
+          textCtrl.dispose();
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 360,
+            textScale: 1.3,
+            child: ChatInputBar(
+              controller: textCtrl,
+              recordingController: controller,
+              onAttach: () {},
+              onEmoji: () {},
+              onSend: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final idleHeight = tester.getSize(find.byType(ChatInputBar)).height;
+
+        // 1. Voice Hold: 3D ring active, Lock pill visible, exact same bar height
+        voice.startMock(elapsed: const Duration(seconds: 2));
+        controller.beginVoiceHolding();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(tester.takeException(), isNull);
+        expect(find.byType(VoiceMonoRingView), findsOneWidget);
+        expect(find.byType(iconoir.Lock), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(ChatInputBar)).height,
+          closeTo(idleHeight, 1.5),
+        );
+
+        // 2. Voice Locked: 3D ring active (compact), Trash/Pause/Preview/Send visible, 1 row
+        controller.lock();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(tester.takeException(), isNull);
+        expect(find.byType(VoiceMonoRingView), findsOneWidget);
+        expect(find.byType(iconoir.Trash), findsOneWidget);
+        expect(find.byType(iconoir.SendSolid), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(ChatInputBar)).height,
+          closeTo(idleHeight, 1.5),
+        );
+
+        // 3. Voice Paused -> VoiceMonoRingView inactive & ticker stops
+        await controller.togglePause();
+        await tester.pump(const Duration(milliseconds: 260));
+        final ringAfterPause = tester.widget<VoiceMonoRingView>(
+          find.byType(VoiceMonoRingView),
+        );
+        expect(ringAfterPause.active, isFalse);
+
+        // 4. Voice Preview -> 1 row, interactive scrubber + timer
+        voice.debugSetPreviewForTest(
+          result: VoiceRecordResult(
+            file: File('${Directory.systemTemp.path}/theaver_dummy_prev.wav'),
+            duration: const Duration(seconds: 6),
+            waveform: List<int>.filled(36, 15),
+          ),
+        );
+        controller.debugEnterMode(
+          mode: ChatRecordingMode.voice,
+          phase: ChatRecordingPhase.preview,
+        );
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byType(ChatInputBar)).height,
+          closeTo(idleHeight, 1.5),
+        );
+        expect(find.text('0:06'), findsOneWidget);
+
+        // 5. Video Hold -> NO VoiceMonoRingView, same 1-row height
+        video.startMock(elapsed: const Duration(seconds: 3));
+        controller.beginVideoHolding();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(tester.takeException(), isNull);
+        expect(find.byType(VoiceMonoRingView), findsNothing);
+        expect(
+          tester.getSize(find.byType(ChatInputBar)).height,
+          closeTo(idleHeight, 1.5),
+        );
+
+        // 6. Video Locked -> Trash, Flip, Pause, Preview, Send in 1 row
+        controller.lock();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(tester.takeException(), isNull);
+        expect(find.byType(VoiceMonoRingView), findsNothing);
+        expect(find.byType(iconoir.Trash), findsOneWidget);
+        expect(find.byType(iconoir.Refresh), findsOneWidget);
+        expect(find.byType(iconoir.SendSolid), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(ChatInputBar)).height,
+          closeTo(idleHeight, 1.5),
+        );
+
+        // 7. Video Preview -> Trash, Play, Scrubber, Send in 1 row
+        await video.stopForPreview();
+        controller.debugEnterMode(
+          mode: ChatRecordingMode.video,
+          phase: ChatRecordingPhase.preview,
+        );
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(tester.takeException(), isNull);
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(ChatInputBar)).height,
+          closeTo(idleHeight, 1.5),
+        );
+      },
+    );
+
+    testWidgets(
+      'keeps GestureDetector continuous from Idle -> Hold -> Swipe Up (Lock) and Idle -> Hold -> Swipe Left (Cancel)',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        late ChatMediaRecordingController controller;
+        controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVoice: (_) async {},
+        );
+        addTearDown(() async {
+          textCtrl.dispose();
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: ChatInputBar(
+              controller: textCtrl,
+              recordingController: controller,
+              onAttach: () {},
+              onEmoji: () {},
+              onStartVoiceRecord: () {
+                voice.startMock(elapsed: const Duration(seconds: 2));
+                controller.beginVoiceHolding();
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final btnFinder = find.byKey(
+          const ValueKey<String>('input_unified_action_button'),
+        );
+        final center = tester.getCenter(btnFinder);
+
+        // 1. Long-press + drag UP past lock threshold -> stays locked even after pointer up
+        final TestGesture lockGesture = await tester.startGesture(center);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(controller.isHolding, isTrue);
+        await lockGesture.moveBy(const Offset(0, -85));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.isLocked, isTrue);
+        await lockGesture.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.isLocked, isTrue);
+
+        // Reset via cancel
+        await controller.cancel();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.isActive, isFalse);
+
+        // 2. Long-press + drag LEFT past cancel threshold -> cancels smoothly
+        final TestGesture cancelGesture = await tester.startGesture(center);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(controller.isHolding, isTrue);
+        await cancelGesture.moveBy(const Offset(-100, 0));
+        await tester.pump(const Duration(milliseconds: 100));
+        await cancelGesture.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.isActive, isFalse);
+        expect(voice.cancelCalled, isTrue);
+      },
+    );
+
+    testWidgets(
+      'renders VoiceLiveTranscriptCard and ReplyPreviewBar inside ChatInputBar without duplication, and sends as text',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        String? sentTranscript;
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVoiceAsText: (txt) async => sentTranscript = txt,
+        );
+        addTearDown(() async {
+          textCtrl.dispose();
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        voice.debugSetPreviewForTest(
+          result: VoiceRecordResult(
+            file: File('${Directory.systemTemp.path}/theaver_stt_prev.wav'),
+            duration: const Duration(seconds: 5),
+            waveform: List<int>.filled(36, 12),
+            liveTranscript: 'Привет, как дела?',
+          ),
+        );
+        controller.debugEnterMode(
+          mode: ChatRecordingMode.voice,
+          phase: ChatRecordingPhase.preview,
+        );
+
+        final replyMsg = Message(
+          id: 'r1',
+          chatId: 'chat_reply_1',
+          senderId: 'u2',
+          senderName: 'Алиса',
+          content: 'Отправь голосовое',
+          messageType: 'text',
+          isEdited: false,
+          createdAt: DateTime(2026, 1, 1).toIso8601String(),
+        );
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 360,
+            child: ChatInputBar(
+              controller: textCtrl,
+              recordingController: controller,
+              replyToMessage: replyMsg,
+              onCancelReply: () {},
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 220));
+
+        // Single ReplyPreviewBar preserved & VoiceLiveTranscriptCard shown
+        expect(find.text('Алиса'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('voice_live_transcript_card')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Привет, как дела?'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('voice_live_stt_send_text_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(sentTranscript, equals('Привет, как дела?'));
+        expect(controller.isActive, isFalse);
+      },
+    );
+  });
+
+  group('RoundVideoRecordingStage z-order and timer placement tests', () {
+    testWidgets(
+      'keeps ChatInputBar clickable above dimmed RoundVideoRecordingStage and moves timer badge above circle in Locked',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() async {
+          textCtrl.dispose();
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        video.startMock(elapsed: const Duration(seconds: 7));
+        controller.beginVideoHolding();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: SizedBox(
+              height: 680,
+              child: ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) => Stack(
+                  children: [
+                    if (controller.isVideoActive)
+                      Positioned.fill(
+                        child: RoundVideoRecordingStage(controller: controller),
+                      ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: ChatInputBar(
+                        controller: textCtrl,
+                        recordingController: controller,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+
+        // Hold: top stage timer is NOT shown above circle (lives in bottom bar)
+        expect(
+          find.byKey(const ValueKey<String>('video_stage_top_timer')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(ChatInputBar),
+            matching: find.text('0:07'),
+          ),
+          findsOneWidget,
+        );
+
+        // Lock: top stage timer IS shown above circle; bottom bar shows controls + flip works above backdrop
+        controller.lock();
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(
+          find.byKey(const ValueKey<String>('video_stage_top_timer')),
+          findsOneWidget,
+        );
+        expect(find.byType(iconoir.Refresh), findsOneWidget);
+
+        // Tapping Flip inside ChatInputBar reaches handler above RoundVideoRecordingStage
+        await tester.tap(find.byType(iconoir.Refresh));
+        await tester.pump();
+        expect(video.flipCalled, isTrue);
+
+        // Cycling zoom badge works cleanly
+        expect(find.text('1.0x'), findsOneWidget);
+        await tester.tap(find.text('1.0x'));
+        await tester.pump(const Duration(milliseconds: 180));
+        expect(find.text('2.0x'), findsOneWidget);
+      },
+    );
+  });
+}

@@ -51,7 +51,11 @@ class VoiceNoteRecorderService with ChangeNotifier {
   Uint8List _downsampleCarry = Uint8List(0);
   bool _isStreamingMode = false;
   DateTime _lastPcmAmpAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastRingAmpAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _fileAmpSampleCount = 0;
   bool _disposed = false;
+  int _startGen = 0;
+  final ValueNotifier<double> _currentAmplitudeNotifier = ValueNotifier<double>(0.0);
 
   bool _isRecording = false;
   bool _isPaused = false;
@@ -72,6 +76,8 @@ class VoiceNoteRecorderService with ChangeNotifier {
   Duration get elapsed => _isRecording ? _stopwatch.elapsed : _elapsed;
   String? get currentFilePath => _currentFilePath;
   List<double> get liveAmplitudes => List.unmodifiable(_liveAmplitudes);
+  ValueListenable<double> get currentAmplitudeListenable =>
+      _currentAmplitudeNotifier;
   String? get errorMessage => _errorMessage;
 
   LiveSttService get liveSttService => _liveStt;
@@ -91,8 +97,20 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _isPreview = true;
     _isLocked = locked;
     _isRecording = false;
+    _setRingAmplitude(0.0);
     _elapsed = result.duration;
     _safeNotify();
+  }
+
+  @visibleForTesting
+  void debugSetAmplitudeForTest(double value) {
+    _setRingAmplitude(value.clamp(0.0, 1.0));
+  }
+
+  void _setRingAmplitude(double value) {
+    if (!_disposed) {
+      _currentAmplitudeNotifier.value = value;
+    }
   }
 
   void _safeNotify() {
@@ -220,7 +238,10 @@ class VoiceNoteRecorderService with ChangeNotifier {
     bool? enableLiveTranscript,
     String? liveTranscriptLang,
   }) async {
+    if (_disposed) return false;
+    if (_disposed) return false;
     if (_isRecording) return true;
+    final int opGen = ++_startGen;
 
     try {
       _errorMessage = null;
@@ -228,10 +249,13 @@ class VoiceNoteRecorderService with ChangeNotifier {
       _previewResult = null;
       _isStreamingMode = false;
       await _liveStt.cancel();
+      if (_disposed || opGen != _startGen) return false;
 
       final ok = await hasPermissions();
+      if (_disposed || opGen != _startGen) return false;
       if (!ok) {
         final granted = await requestPermissions();
+        if (_disposed || opGen != _startGen) return false;
         if (!granted) {
           _errorMessage = 'Microphone permission denied';
           _safeNotify();
@@ -240,10 +264,12 @@ class VoiceNoteRecorderService with ChangeNotifier {
       }
 
       final dir = await getTemporaryDirectory();
+      if (_disposed || opGen != _startGen) return false;
       final timestamp = DateTime.now().millisecondsSinceEpoch;
       final resolvedInput = await AudioInputConfigService.resolveRecordInput(
         recorder: _recorder,
       );
+      if (_disposed || opGen != _startGen) return false;
 
       final wantLive = !kIsWeb &&
           (enableLiveTranscript ?? SettingsService().liveVoiceTranscription);
@@ -255,7 +281,18 @@ class VoiceNoteRecorderService with ChangeNotifier {
           timestamp: timestamp,
           lang: liveTranscriptLang,
           resolvedInput: resolvedInput,
+          opGen: opGen,
         );
+        if (_disposed || opGen != _startGen) {
+          if (started) {
+            await _cleanupStreamingResources(deleteFile: true);
+            try {
+              await _recorder.stop();
+            } catch (_) {}
+            _deleteTempFilesSync();
+          }
+          return false;
+        }
       }
 
       if (!started) {
@@ -324,20 +361,36 @@ class VoiceNoteRecorderService with ChangeNotifier {
 
         Object? lastErr;
         for (final candidate in candidates) {
+          if (_disposed || opGen != _startGen) return false;
           final candidatePath =
               '${dir.path}/voice_note_$timestamp.${candidate.ext}';
           try {
             if (kIsWeb) {
               _currentFilePath = '${dir.path}/voice_note_$timestamp.m4a';
               await _recorder.start(candidate.config, path: _currentFilePath!);
+              if (_disposed || opGen != _startGen) {
+                try {
+                  await _recorder.stop();
+                } catch (_) {}
+                _deleteTempFilesSync();
+                return false;
+              }
               started = true;
               break;
             }
             final supported =
                 await _recorder.isEncoderSupported(candidate.config.encoder);
+            if (_disposed || opGen != _startGen) return false;
             if (!supported && candidate != candidates.last) continue;
             _currentFilePath = candidatePath;
             await _recorder.start(candidate.config, path: _currentFilePath!);
+            if (_disposed || opGen != _startGen) {
+              try {
+                await _recorder.stop();
+              } catch (_) {}
+              _deleteTempFilesSync();
+              return false;
+            }
             started = true;
             break;
           } catch (err) {
@@ -352,10 +405,20 @@ class VoiceNoteRecorderService with ChangeNotifier {
           }
         }
 
+        if (_disposed || opGen != _startGen) {
+          _deleteTempFilesSync();
+          return false;
+        }
         if (!started) {
           throw lastErr ??
               StateError('All audio recording configurations failed');
         }
+      }
+
+      if (_disposed || opGen != _startGen) {
+        await _cleanupStreamingResources(deleteFile: true);
+        _deleteTempFilesSync();
+        return false;
       }
 
       _isRecording = true;
@@ -375,6 +438,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
       _safeNotify();
       return true;
     } catch (e) {
+      if (_disposed || opGen != _startGen) return false;
       debugPrint('[VoiceNoteRecorderService] startRecording error: $e');
       _errorMessage = e.toString();
       _isRecording = false;
@@ -399,6 +463,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
     required String dirPath,
     required int timestamp,
     required ResolvedAudioInput resolvedInput,
+    required int opGen,
     String? lang,
   }) async {
     final wavPath = '$dirPath/voice_note_$timestamp.wav';
@@ -406,7 +471,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
     try {
       final supported =
           await _recorder.isEncoderSupported(AudioEncoder.pcm16bits);
-      if (!supported) return false;
+      if (_disposed || opGen != _startGen || !supported) return false;
 
       // Capture at 48 kHz mono for crisp voice notes (backend compresses WAV -> 48kHz M4A),
       // while anti-alias downsampling 48kHz -> 16kHz in memory for Whisper live STT.
@@ -420,6 +485,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
       int chosenRate = _streamHighQualitySampleRate;
       Object? lastStreamErr;
       for (final rate in rateCandidates) {
+        if (_disposed || opGen != _startGen) return false;
         try {
           stream = await _recorder.startStream(
             AudioInputConfigService.buildRecordConfig(
@@ -437,6 +503,14 @@ class VoiceNoteRecorderService with ChangeNotifier {
             '[VoiceNoteRecorderService] PCM stream @ ${rate}Hz unavailable: $err',
           );
         }
+      }
+      if (_disposed || opGen != _startGen) {
+        if (stream != null) {
+          try {
+            await _recorder.stop();
+          } catch (_) {}
+        }
+        return false;
       }
       if (stream == null) {
         throw lastStreamErr ?? StateError('PCM stream unavailable');
@@ -499,15 +573,25 @@ class VoiceNoteRecorderService with ChangeNotifier {
           }
 
           final now = DateTime.now();
-          if (now.difference(_lastPcmAmpAt).inMilliseconds >= 90) {
-            _lastPcmAmpAt = now;
+          final shouldUpdateRing =
+              now.difference(_lastRingAmpAt).inMilliseconds >= 45;
+          final shouldAppendWave =
+              now.difference(_lastPcmAmpAt).inMilliseconds >= 90;
+          if (shouldUpdateRing || shouldAppendWave) {
             final normalized = computePcmAmplitude(chunk);
-            _liveAmplitudes.add(normalized);
-            if (_liveAmplitudes.length > 35) {
-              _liveAmplitudes.removeAt(0);
+            if (shouldUpdateRing) {
+              _lastRingAmpAt = now;
+              _setRingAmplitude(normalized);
             }
-            _allAmplitudes.add(normalized);
-            _safeNotify();
+            if (shouldAppendWave) {
+              _lastPcmAmpAt = now;
+              _liveAmplitudes.add(normalized);
+              if (_liveAmplitudes.length > 35) {
+                _liveAmplitudes.removeAt(0);
+              }
+              _allAmplitudes.add(normalized);
+              _safeNotify();
+            }
           }
         },
         onError: (Object err) {
@@ -522,15 +606,16 @@ class VoiceNoteRecorderService with ChangeNotifier {
       try {
         raf?.closeSync();
       } catch (_) {}
+      try {
+        final f = File(wavPath);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+      if (_disposed || opGen != _startGen) return false;
       _wavRaf = null;
       _downsampleCarry = Uint8List(0);
       _isStreamingMode = false;
       _currentFilePath = null;
       await _liveStt.cancel();
-      try {
-        final f = File(wavPath);
-        if (f.existsSync()) f.deleteSync();
-      } catch (_) {}
       try {
         await _recorder.stop();
       } catch (_) {}
@@ -612,22 +697,27 @@ class VoiceNoteRecorderService with ChangeNotifier {
 
   void _startAmplitudeSampling() {
     _amplitudeSubscription?.cancel();
+    _fileAmpSampleCount = 0;
     _amplitudeSubscription = _recorder
-        .onAmplitudeChanged(const Duration(milliseconds: 100))
+        .onAmplitudeChanged(const Duration(milliseconds: 50))
         .listen((amp) {
       if (!_isRecording || _isPaused) return;
 
       // Normalize dBFS (-55 dBFS to 0 dBFS) into 0.0 .. 1.0 range
       final raw = amp.current;
       final normalized = ((raw.clamp(-55.0, 0.0) + 55.0) / 55.0).clamp(0.06, 1.0);
+      _setRingAmplitude(normalized);
 
-      _liveAmplitudes.add(normalized);
-      if (_liveAmplitudes.length > 35) {
-        _liveAmplitudes.removeAt(0);
+      _fileAmpSampleCount++;
+      if (_fileAmpSampleCount % 2 == 1) {
+        _liveAmplitudes.add(normalized);
+        if (_liveAmplitudes.length > 35) {
+          _liveAmplitudes.removeAt(0);
+        }
+
+        _allAmplitudes.add(normalized);
+        _safeNotify();
       }
-
-      _allAmplitudes.add(normalized);
-      _safeNotify();
     });
   }
 
@@ -649,6 +739,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
       _stopwatch.stop();
       _elapsed = _stopwatch.elapsed;
       _isPaused = true;
+      _setRingAmplitude(0.0);
       _safeNotify();
     } catch (e) {
       debugPrint('[VoiceNoteRecorderService] pauseRecording error: $e');
@@ -681,6 +772,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _timer = null;
     await _amplitudeSubscription?.cancel();
     _amplitudeSubscription = null;
+    _setRingAmplitude(0.0);
 
     try {
       final wasStreaming = _isStreamingMode;
@@ -751,6 +843,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _timer = null;
     await _amplitudeSubscription?.cancel();
     _amplitudeSubscription = null;
+    _setRingAmplitude(0.0);
 
     try {
       final wasStreaming = _isStreamingMode;
@@ -806,20 +899,48 @@ class VoiceNoteRecorderService with ChangeNotifier {
 
   /// Cancels recording and discards temporary file.
   Future<void> cancelRecording() async {
+    _startGen++;
     _timer?.cancel();
     _timer = null;
+    if (_disposed) {
+      _deleteTempFilesSync();
+      return;
+    }
     await _amplitudeSubscription?.cancel();
     _amplitudeSubscription = null;
+    if (_disposed) {
+      _deleteTempFilesSync();
+      return;
+    }
     final wasStreaming = _isStreamingMode;
     await _cleanupStreamingResources(deleteFile: false);
-    await _liveStt.cancel();
+    if (_disposed) {
+      _deleteTempFilesSync();
+      return;
+    }
+    try {
+      await _liveStt.cancel();
+    } catch (_) {}
 
-    if (_isRecording || wasStreaming) {
+    if (!_disposed && (_isRecording || wasStreaming)) {
       try {
         await _recorder.stop();
       } catch (_) {}
     }
 
+    _deleteTempFilesSync();
+
+    _isRecording = false;
+    _isPaused = false;
+    _isLocked = false;
+    _elapsed = Duration.zero;
+    _liveAmplitudes.clear();
+    _allAmplitudes.clear();
+    _setRingAmplitude(0.0);
+    _safeNotify();
+  }
+
+  void _deleteTempFilesSync() {
     if (_previewResult != null && !kIsWeb) {
       try {
         if (_previewResult!.file.existsSync()) {
@@ -837,16 +958,8 @@ class VoiceNoteRecorderService with ChangeNotifier {
           file.deleteSync();
         }
       } catch (_) {}
+      _currentFilePath = null;
     }
-
-    _isRecording = false;
-    _isPaused = false;
-    _isLocked = false;
-    _elapsed = Duration.zero;
-    _liveAmplitudes.clear();
-    _allAmplitudes.clear();
-    _currentFilePath = null;
-    _safeNotify();
   }
 
   /// Resamples recorded amplitudes into a fixed number of integer values (0..31).
@@ -884,6 +997,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _startGen++;
     _liveStt.removeListener(_onLiveSttChanged);
     _timer?.cancel();
     _timer = null;
@@ -905,16 +1019,9 @@ class VoiceNoteRecorderService with ChangeNotifier {
         _recorder.stop();
       } catch (_) {}
     }
-    if (_currentFilePath != null) {
-      try {
-        final file = File(_currentFilePath!);
-        if (file.existsSync()) {
-          file.deleteSync();
-        }
-      } catch (_) {}
-      _currentFilePath = null;
-    }
+    _deleteTempFilesSync();
     _liveStt.dispose();
+    _currentAmplitudeNotifier.dispose();
     try {
       _recorder.dispose();
     } catch (_) {}

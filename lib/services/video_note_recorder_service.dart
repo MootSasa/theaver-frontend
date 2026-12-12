@@ -56,6 +56,14 @@ class VideoNoteRecorderService with ChangeNotifier {
   Duration _elapsed = Duration.zero;
   String? _errorMessage;
   double _zoomLevel = 1.0;
+  bool _disposed = false;
+  int _startGen = 0;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
 
   RTCVideoRenderer? get renderer => _renderer;
   CameraController? get cameraController => _cameraController;
@@ -144,15 +152,19 @@ class VideoNoteRecorderService with ChangeNotifier {
   }
 
   /// Request permissions and initialize live camera preview stream
-  Future<bool> initialize() async {
+  Future<bool> initialize({int? opGen}) async {
+    bool isStale() => _disposed || (opGen != null && opGen != _startGen);
+    if (isStale()) return false;
     if (_isInitialized && (_renderer != null || _cameraController != null)) {
       return true;
     }
 
+    RTCVideoRenderer? localRenderer;
     try {
       _errorMessage = null;
 
       final ok = await requestPermissions();
+      if (isStale()) return false;
       if (!ok) {
         _errorMessage = 'permission_denied';
         notifyListeners();
@@ -164,7 +176,9 @@ class VideoNoteRecorderService with ChangeNotifier {
            defaultTargetPlatform == TargetPlatform.android ||
            defaultTargetPlatform == TargetPlatform.iOS)) {
         try {
-          _availableCameras = await availableCameras();
+          final cameras = await availableCameras();
+          if (isStale()) return false;
+          _availableCameras = cameras;
           if (_availableCameras.isNotEmpty) {
             final cam = _availableCameras.firstWhere(
               (c) => _isFrontCamera
@@ -172,7 +186,12 @@ class VideoNoteRecorderService with ChangeNotifier {
                   : c.lensDirection == CameraLensDirection.back,
               orElse: () => _availableCameras.first,
             );
-            final initialized = await _initCameraControllerWithFallback(cam);
+            final initialized =
+                await _initCameraControllerWithFallback(cam, opGen: opGen);
+            if (isStale()) {
+              if (_disposed) await _cleanupStream();
+              return false;
+            }
             if (initialized) {
               _isInitialized = true;
               notifyListeners();
@@ -184,6 +203,7 @@ class VideoNoteRecorderService with ChangeNotifier {
             return false;
           }
         } catch (e) {
+          if (isStale()) return false;
           debugPrint('VideoNoteRecorderService: CameraController init failed, fallback: $e');
           _cameraController?.dispose();
           _cameraController = null;
@@ -195,15 +215,50 @@ class VideoNoteRecorderService with ChangeNotifier {
         }
       }
 
-      _renderer = RTCVideoRenderer();
-      await _renderer!.initialize();
+      final renderer = RTCVideoRenderer();
+      localRenderer = renderer;
+      await renderer.initialize();
+      if (isStale()) {
+        try {
+          await renderer.dispose();
+        } catch (_) {}
+        return false;
+      }
 
-      await _acquireStream();
+      final stream = await _acquireStream(opGen: opGen);
+      if (isStale() || stream == null) {
+        if (stream != null) {
+          for (final track in stream.getTracks()) {
+            try {
+              track.stop();
+            } catch (_) {}
+          }
+          try {
+            await stream.dispose();
+          } catch (_) {}
+        }
+        try {
+          await renderer.dispose();
+        } catch (_) {}
+        return false;
+      }
+
+      localRenderer = null;
+      _renderer?.dispose();
+      _renderer = renderer;
+      _stream = stream;
+      renderer.srcObject = stream;
 
       _isInitialized = true;
       notifyListeners();
       return true;
     } catch (e) {
+      if (localRenderer != null) {
+        try {
+          await localRenderer.dispose();
+        } catch (_) {}
+      }
+      if (isStale()) return false;
       debugPrint('VideoNoteRecorderService: Failed to initialize: $e');
       final errorStr = e.toString().toLowerCase();
       if (errorStr.contains('permission') ||
@@ -213,7 +268,7 @@ class VideoNoteRecorderService with ChangeNotifier {
       } else {
         _errorMessage = e.toString();
       }
-      _cleanupStream();
+      await _cleanupStream();
       notifyListeners();
       return false;
     }
@@ -229,6 +284,7 @@ class VideoNoteRecorderService with ChangeNotifier {
       ResolutionPreset.medium,
       ResolutionPreset.low,
     ],
+    int? opGen,
   }) async {
     for (final preset in presets) {
       CameraController? ctrl;
@@ -239,12 +295,24 @@ class VideoNoteRecorderService with ChangeNotifier {
           enableAudio: true,
         );
         await ctrl.initialize();
+        if (_disposed || (opGen != null && opGen != _startGen)) {
+          try {
+            await ctrl.dispose();
+          } catch (_) {}
+          return false;
+        }
         if (!kIsWeb &&
             (defaultTargetPlatform == TargetPlatform.android ||
              defaultTargetPlatform == TargetPlatform.iOS)) {
           try {
             await ctrl.lockCaptureOrientation(DeviceOrientation.portraitUp);
           } catch (_) {}
+        }
+        if (_disposed || (opGen != null && opGen != _startGen)) {
+          try {
+            await ctrl.dispose();
+          } catch (_) {}
+          return false;
         }
         _cameraController = ctrl;
         return true;
@@ -285,7 +353,8 @@ class VideoNoteRecorderService with ChangeNotifier {
     }
   }
 
-  Future<void> _acquireStream() async {
+  Future<MediaStream?> _acquireStream({int? opGen}) async {
+    MediaStream stream;
     try {
       final mediaConstraints = <String, dynamic>{
         'audio': false,
@@ -299,8 +368,9 @@ class VideoNoteRecorderService with ChangeNotifier {
           'optional': [],
         },
       };
-      _stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+      stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
     } catch (e) {
+      if (_disposed || (opGen != null && opGen != _startGen)) return null;
       debugPrint(
           'VideoNoteRecorderService: Failed with mandatory constraints, retrying basic: $e');
       final fallbackConstraints = <String, dynamic>{
@@ -309,12 +379,20 @@ class VideoNoteRecorderService with ChangeNotifier {
           'facingMode': _isFrontCamera ? 'user' : 'environment',
         },
       };
-      _stream = await navigator.mediaDevices.getUserMedia(fallbackConstraints);
+      stream = await navigator.mediaDevices.getUserMedia(fallbackConstraints);
     }
-
-    if (_renderer != null) {
-      _renderer!.srcObject = _stream;
+    if (_disposed || (opGen != null && opGen != _startGen)) {
+      for (final track in stream.getTracks()) {
+        try {
+          track.stop();
+        } catch (_) {}
+      }
+      try {
+        await stream.dispose();
+      } catch (_) {}
+      return null;
     }
+    return stream;
   }
 
   AudioRecorder? _audioRecorder;
@@ -322,9 +400,17 @@ class VideoNoteRecorderService with ChangeNotifier {
 
   /// Start recording video note to a local file (no 60s limit)
   Future<bool> startRecording() async {
+    if (_disposed) return false;
+    final int opGen = ++_startGen;
     if (!_isInitialized || (_stream == null && _cameraController == null)) {
-      final ok = await initialize();
-      if (!ok) return false;
+      final ok = await initialize(opGen: opGen);
+      if (_disposed) {
+        if (ok) await _cleanupStream();
+        return false;
+      }
+      if (!ok || opGen != _startGen) {
+        return false;
+      }
     }
 
     try {
@@ -332,6 +418,7 @@ class VideoNoteRecorderService with ChangeNotifier {
       _previewFile = null;
       _recordedSegments.clear();
       final tempDir = await getTemporaryDirectory();
+      if (_disposed || opGen != _startGen) return false;
       const extension = kIsWeb ? 'webm' : 'mp4';
       _currentFilePath =
           '${tempDir.path}/video_note_${DateTime.now().millisecondsSinceEpoch}.$extension';
@@ -341,6 +428,7 @@ class VideoNoteRecorderService with ChangeNotifier {
         try {
           await _cameraController!.startVideoRecording();
         } catch (startErr) {
+          if (_disposed || opGen != _startGen) return false;
           debugPrint(
               'VideoNoteRecorderService: startVideoRecording failed on current preset, retrying lower preset: $startErr');
           final cam = _cameraController!.description;
@@ -351,12 +439,29 @@ class VideoNoteRecorderService with ChangeNotifier {
           final reinit = await _initCameraControllerWithFallback(
             cam,
             presets: const [ResolutionPreset.medium, ResolutionPreset.low],
+            opGen: opGen,
           );
+          if (_disposed) {
+            await _cleanupStream();
+            return false;
+          }
+          if (opGen != _startGen) return false;
           if (reinit && _cameraController != null) {
             await _cameraController!.startVideoRecording();
           } else {
             rethrow;
           }
+        }
+        if (_disposed || opGen != _startGen) {
+          try {
+            if (_cameraController != null &&
+                _cameraController!.value.isRecordingVideo) {
+              final xf = await _cameraController!.stopVideoRecording();
+              final f = File(xf.path);
+              if (f.existsSync()) f.deleteSync();
+            }
+          } catch (_) {}
+          return false;
         }
         _isRecording = true;
         _elapsed = Duration.zero;
@@ -378,10 +483,16 @@ class VideoNoteRecorderService with ChangeNotifier {
       // Start parallel audio recording with package:record for clean 48 kHz AAC microphone recording,
       // respecting user's microphone choice and Bluetooth HFP/SCO guard.
       try {
-        _audioRecorder = AudioRecorder();
+        final audioRec = AudioRecorder();
+        _audioRecorder = audioRec;
         final resolvedInput = await AudioInputConfigService.resolveRecordInput(
-          recorder: _audioRecorder,
+          recorder: audioRec,
         );
+        if (_disposed || opGen != _startGen) {
+          audioRec.dispose();
+          if (identical(_audioRecorder, audioRec)) _audioRecorder = null;
+          return false;
+        }
         _audioFilePath =
             '${tempDir.path}/audio_note_${DateTime.now().millisecondsSinceEpoch}.m4a';
         final configs = <RecordConfig>[
@@ -415,13 +526,28 @@ class VideoNoteRecorderService with ChangeNotifier {
           ),
         ];
         for (final cfg in configs) {
+          if (_disposed || opGen != _startGen) break;
           try {
-            await _audioRecorder!.start(cfg, path: _audioFilePath!);
+            await audioRec.start(cfg, path: _audioFilePath!);
             break;
           } catch (_) {}
         }
+        if (_disposed || opGen != _startGen) {
+          try {
+            await audioRec.stop();
+            audioRec.dispose();
+          } catch (_) {}
+          if (identical(_audioRecorder, audioRec)) _audioRecorder = null;
+          _deleteTempArtifactsSync();
+          return false;
+        }
       } catch (audioErr) {
         debugPrint('VideoNoteRecorderService: Audio recording start note: $audioErr');
+      }
+
+      if (_disposed || opGen != _startGen || _stream == null) {
+        _deleteTempArtifactsSync();
+        return false;
       }
 
       // Start video recording with flutter_webrtc
@@ -441,6 +567,20 @@ class VideoNoteRecorderService with ChangeNotifier {
         );
       }
 
+      if (_disposed || opGen != _startGen) {
+        try {
+          await _recorder?.stop();
+        } catch (_) {}
+        _recorder = null;
+        try {
+          await _audioRecorder?.stop();
+          _audioRecorder?.dispose();
+        } catch (_) {}
+        _audioRecorder = null;
+        _deleteTempArtifactsSync();
+        return false;
+      }
+
       _isRecording = true;
       _elapsed = Duration.zero;
       _stopwatch
@@ -456,6 +596,7 @@ class VideoNoteRecorderService with ChangeNotifier {
       notifyListeners();
       return true;
     } catch (e) {
+      if (_disposed || opGen != _startGen) return false;
       debugPrint('VideoNoteRecorderService: Failed to start recording: $e');
       _isRecording = false;
       _stopwatch.stop();
@@ -784,36 +925,15 @@ class VideoNoteRecorderService with ChangeNotifier {
 
   /// Cancel recording and discard the recorded file (e.g. slide to cancel)
   Future<void> cancelRecording() async {
+    _startGen++;
     _stopwatch.stop();
     _stopwatch.reset();
     _timer?.cancel();
     _timer = null;
     _isRecording = false;
     _isPreview = false;
-    if (_previewFile != null) {
-      final prevPath = _previewFile!.path;
-      final extraSegs = _multiSegmentsByPrimaryPath.remove(prevPath);
-      if (extraSegs != null) {
-        for (final seg in extraSegs) {
-          try {
-            final f = File(seg);
-            if (await f.exists()) await f.delete();
-          } catch (_) {}
-        }
-      }
-      try {
-        if (await _previewFile!.exists()) await _previewFile!.delete();
-      } catch (_) {}
-      _previewFile = null;
-    }
-
-    for (final segPath in _recordedSegments) {
-      try {
-        final f = File(segPath);
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
-    }
-    _recordedSegments.clear();
+    _deleteTempArtifactsSync();
+    if (_disposed) return;
 
     if (_cameraController != null && _cameraController!.value.isRecordingVideo) {
       try {
@@ -931,31 +1051,58 @@ class VideoNoteRecorderService with ChangeNotifier {
     _zoomLevel = 1.0;
   }
 
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _timer = null;
+  void _deleteTempArtifactsSync() {
+    if (_previewFile != null) {
+      final prevPath = _previewFile!.path;
+      final extraSegs = _multiSegmentsByPrimaryPath.remove(prevPath);
+      if (extraSegs != null) {
+        for (final seg in extraSegs) {
+          try {
+            final f = File(seg);
+            if (f.existsSync()) f.deleteSync();
+          } catch (_) {}
+        }
+      }
+      try {
+        if (_previewFile!.existsSync()) _previewFile!.deleteSync();
+      } catch (_) {}
+      _previewFile = null;
+    }
+
+    for (final segPath in _recordedSegments) {
+      try {
+        final f = File(segPath);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+    _recordedSegments.clear();
 
     if (_audioFilePath != null) {
       try {
         final audioFile = File(_audioFilePath!);
-        if (audioFile.existsSync()) {
-          audioFile.deleteSync();
-        }
+        if (audioFile.existsSync()) audioFile.deleteSync();
       } catch (_) {}
       _audioFilePath = null;
     }
     if (_currentFilePath != null) {
       try {
         final file = File(_currentFilePath!);
-        if (file.existsSync()) {
-          file.deleteSync();
-        }
+        if (file.existsSync()) file.deleteSync();
       } catch (_) {}
       _currentFilePath = null;
     }
+  }
 
-    _cleanupStream();
+  @override
+  void dispose() {
+    _disposed = true;
+    _startGen++;
+    _timer?.cancel();
+    _timer = null;
+
+    _deleteTempArtifactsSync();
+
+    unawaited(_cleanupStream());
     _renderer?.dispose();
     _renderer = null;
     super.dispose();

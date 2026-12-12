@@ -14,6 +14,8 @@ import '../user/avatar_with_status.dart';
 import 'chat_snow_shelf.dart';
 import 'link_preview_input_bar.dart';
 import 'liquid_glass_input_field.dart';
+import 'recording/chat_media_recording_controller.dart';
+import 'recording/chat_recording_bar_content.dart';
 import 'reply_preview_bar.dart';
 
 /// Callback when sending message with complete rich-text and preview options.
@@ -97,6 +99,7 @@ class ChatInputBar extends StatefulWidget {
   final bool isChannelChat;
   final String? replyFallbackAuthorName;
   final bool allowEmptySend;
+  final ChatMediaRecordingController? recordingController;
 
   const ChatInputBar({
     Key? key,
@@ -168,6 +171,7 @@ class ChatInputBar extends StatefulWidget {
     this.isChannelChat = false,
     this.replyFallbackAuthorName,
     this.allowEmptySend = false,
+    this.recordingController,
   }) : super(key: key);
 
   @override
@@ -661,22 +665,43 @@ class _ChatInputBarState extends State<ChatInputBar> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final glassProvider = LiquidGlassProvider.maybeOf(context);
-    final glassEnabled = glassProvider?.enabled ?? false;
-    final isLite = glassProvider?.isLite ?? false;
+  Widget _buildBarColumn(
+    BuildContext context, {
+    required bool glassEnabled,
+    required bool isLite,
+  }) {
+    final rec = widget.recordingController;
+    final bool isRecActive = rec?.isActive ?? false;
+    final bool showLiveTranscript = rec?.hasLiveTranscript ?? false;
 
-    final hasLinkPreview = _detectedUrls.isNotEmpty &&
+    final hasLinkPreview = !isRecActive &&
+        _detectedUrls.isNotEmpty &&
         _effectiveLinkPreviewOptions != null &&
         !_effectiveLinkPreviewOptions!.isDisabled;
 
-    final hasStagedForward = widget.forwardPreviewBanner != null;
+    final hasStagedForward = !isRecActive && widget.forwardPreviewBanner != null;
 
-    final Widget column = Column(
+    return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // 0. Live speech-to-text transcript card during voice recording / preview
+        _GlassSafeAnimatedSection(
+          visible: showLiveTranscript,
+          child: showLiveTranscript && rec != null
+              ? VoiceLiveTranscriptCard(
+                  recorderService: rec.voiceRecorder,
+                  isPreview: rec.isPreview,
+                  onSendAsText: rec.onSendVoiceAsText != null
+                      ? rec.sendTranscriptAsText
+                      : null,
+                  glassEnabled: glassEnabled,
+                  isLite: isLite,
+                  reserveRightForLockPill: rec.isHolding,
+                )
+              : null,
+        ),
+
         // 1. Link Preview Input Bar (when URLs detected and not disabled)
         _GlassSafeAnimatedSection(
           visible: hasLinkPreview,
@@ -710,19 +735,19 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
         // 2. Editing message banner
         _GlassSafeAnimatedSection(
-          visible: widget.isEditing,
-          child: widget.isEditing
+          visible: !isRecActive && widget.isEditing,
+          child: (!isRecActive && widget.isEditing)
               ? _buildEditingBanner(context, glassEnabled, isLite)
               : null,
         ),
 
         // 3a. Staged forward preview bar
         _GlassSafeAnimatedSection(
-          visible: widget.forwardPreviewBanner != null,
-          child: widget.forwardPreviewBanner,
+          visible: hasStagedForward,
+          child: hasStagedForward ? widget.forwardPreviewBanner : null,
         ),
 
-        // 3b. Reply/Quote preview bar
+        // 3b. Reply/Quote preview bar (preserved during recording)
         _GlassSafeAnimatedSection(
           visible: widget.replyToMessage != null,
           child: widget.replyToMessage != null
@@ -751,8 +776,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
         // 4. Attached files preview list
         _GlassSafeAnimatedSection(
-          visible: widget.attachedFiles.isNotEmpty,
-          child: widget.attachedFiles.isNotEmpty
+          visible: !isRecActive && widget.attachedFiles.isNotEmpty,
+          child: (!isRecActive && widget.attachedFiles.isNotEmpty)
               ? Container(
                   height: 80,
                   margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -840,16 +865,24 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
         // 5b. Anonymous admin banner («От имени группы») — hidden when inline Send-As selector handles persona
         _GlassSafeAnimatedSection(
-          visible: widget.isAnonymousAdmin && widget.sendAsLeadingWidget == null,
-          child: (widget.isAnonymousAdmin && widget.sendAsLeadingWidget == null)
+          visible: !isRecActive &&
+              widget.isAnonymousAdmin &&
+              widget.sendAsLeadingWidget == null,
+          child: (!isRecActive &&
+                  widget.isAnonymousAdmin &&
+                  widget.sendAsLeadingWidget == null)
               ? _buildAnonymousAdminBanner(context, glassEnabled, isLite)
               : null,
         ),
 
         // 5c. Stickers/GIFs restricted notice when emoji panel is open
         _GlassSafeAnimatedSection(
-          visible: !widget.canSendStickersGifs && widget.isEmojiPanelOpen,
-          child: (!widget.canSendStickersGifs && widget.isEmojiPanelOpen)
+          visible: !isRecActive &&
+              !widget.canSendStickersGifs &&
+              widget.isEmojiPanelOpen,
+          child: (!isRecActive &&
+                  !widget.canSendStickersGifs &&
+                  widget.isEmojiPanelOpen)
               ? _buildRestrictedStickersBanner(context, glassEnabled, isLite)
               : null,
         ),
@@ -899,7 +932,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
                     widget.canSendMedia ? widget.onVideoRecordCancel : null,
                 isSending: widget.isSending,
                 hasAttachments:
-                    widget.attachedFiles.isNotEmpty || hasStagedForward,
+                    widget.attachedFiles.isNotEmpty || widget.forwardPreviewBanner != null,
                 onEditLastMessage: widget.isEditing ? null : widget.onEditLastMessage,
                 isEmojiPanelOpen: widget.isEmojiPanelOpen,
                 onTapInputWhenEmojiOpen: widget.onTapInputWhenEmojiOpen,
@@ -922,9 +955,12 @@ class _ChatInputBarState extends State<ChatInputBar> {
                     : null,
                 isEditing: widget.isEditing,
                 allowEmptySend: widget.allowEmptySend,
+                recordingController: widget.recordingController,
               ),
             ),
-            if (widget.scheduledCount > 0 && widget.onOpenScheduled != null)
+            if (!isRecActive &&
+                widget.scheduledCount > 0 &&
+                widget.onOpenScheduled != null)
               Padding(
                 padding: const EdgeInsets.only(right: 6, bottom: 10),
                 child: TheavHeaderIconButton(
@@ -940,11 +976,33 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   ),
                 ),
               ),
-            if (widget.trailing != null) widget.trailing!,
+            if (!isRecActive && widget.trailing != null) widget.trailing!,
           ],
         ),
       ],
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glassProvider = LiquidGlassProvider.maybeOf(context);
+    final glassEnabled = glassProvider?.enabled ?? false;
+    final isLite = glassProvider?.isLite ?? false;
+
+    final Widget column = widget.recordingController != null
+        ? ListenableBuilder(
+            listenable: widget.recordingController!,
+            builder: (context, _) => _buildBarColumn(
+              context,
+              glassEnabled: glassEnabled,
+              isLite: isLite,
+            ),
+          )
+        : _buildBarColumn(
+            context,
+            glassEnabled: glassEnabled,
+            isLite: isLite,
+          );
 
     if (glassEnabled && !isLite && glassProvider != null) {
       return LiquidGlassBatch(

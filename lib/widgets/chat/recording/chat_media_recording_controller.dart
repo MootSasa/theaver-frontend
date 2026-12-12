@@ -1,0 +1,881 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:video_player/video_player.dart';
+
+import '../../../services/media_playback_coordinator.dart';
+import '../../../services/video_note_recorder_service.dart';
+import '../../../services/voice_note_recorder_service.dart';
+
+/// Media mode currently captured inside the unified chat input bar.
+enum ChatRecordingMode {
+  none,
+  voice,
+  video,
+}
+
+/// Lifecycle phase of the active recording session inside the input bar.
+enum ChatRecordingPhase {
+  idle,
+  holding,
+  locked,
+  preview,
+  cancelling,
+  sending,
+}
+
+/// Shared coordinator managing in-place voice & round-video recording,
+/// gesture thresholds (swipe-left cancel / swipe-up lock), hands-free
+/// preview playback, and lifecycle safety across all chat screens.
+class ChatMediaRecordingController extends ChangeNotifier
+    with WidgetsBindingObserver {
+  ChatMediaRecordingController({
+    required this.voiceRecorder,
+    required this.videoRecorder,
+    this.onSendVoice,
+    this.onSendVoiceAsText,
+    this.onSendVideo,
+    this.onVoiceTooShort,
+    this.onVideoTooShort,
+    this.onCancelled,
+  }) {
+    voiceRecorder.addListener(_onRecorderChanged);
+    videoRecorder.addListener(_onRecorderChanged);
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  static const double kCancelThreshold = -85.0;
+  static const double kLockThreshold = -70.0;
+  static const int kMinDurationMs = 1000;
+
+  final VoiceNoteRecorderService voiceRecorder;
+  final VideoNoteRecorderService videoRecorder;
+
+  final Future<void> Function(VoiceRecordResult result)? onSendVoice;
+  final Future<void> Function(String text)? onSendVoiceAsText;
+  final Future<void> Function(File file)? onSendVideo;
+  final VoidCallback? onVoiceTooShort;
+  final VoidCallback? onVideoTooShort;
+  final VoidCallback? onCancelled;
+
+  ChatRecordingMode _mode = ChatRecordingMode.none;
+  ChatRecordingPhase _phase = ChatRecordingPhase.idle;
+  bool _isPressingRecord = false;
+  double _dragOffsetX = 0.0;
+  double _dragOffsetY = 0.0;
+  double _videoZoom = 1.0;
+  int _cameraFlipCounter = 0;
+  bool _isStoppingToPreview = false;
+  bool _pendingSendAfterStop = false;
+  int _sessionGen = 0;
+  bool _disposed = false;
+
+  // Voice preview player state
+  AudioPlayer? _voicePreviewPlayer;
+  StreamSubscription<PlayerState>? _voicePreviewStateSub;
+  StreamSubscription<Duration>? _voicePreviewPosSub;
+  StreamSubscription<Duration?>? _voicePreviewDurSub;
+  bool _isVoicePreviewPlaying = false;
+  Duration _voicePreviewPosition = Duration.zero;
+  Duration _voicePreviewDuration = Duration.zero;
+
+  // Video preview player state
+  VideoPlayerController? _previewVideoController;
+  bool _isVideoPreviewPlaying = false;
+  Duration _videoPreviewPosition = Duration.zero;
+  Duration _videoPreviewDuration = Duration.zero;
+
+  ChatRecordingMode get mode => _mode;
+  ChatRecordingPhase get phase => _phase;
+  bool get isActive => _mode != ChatRecordingMode.none;
+  bool get isVoiceActive => _mode == ChatRecordingMode.voice;
+  bool get isVideoActive => _mode == ChatRecordingMode.video;
+  bool get isHolding => _phase == ChatRecordingPhase.holding;
+  bool get isLocked => _phase == ChatRecordingPhase.locked;
+  bool get isPreview => _phase == ChatRecordingPhase.preview;
+  bool get isCancelling => _phase == ChatRecordingPhase.cancelling;
+  bool get isSending => _phase == ChatRecordingPhase.sending;
+  bool get isPressingRecord => _isPressingRecord;
+
+  double get dragOffsetX => _dragOffsetX;
+  double get dragOffsetY => _dragOffsetY;
+  double get videoZoom => _videoZoom;
+  int get cameraFlipCounter => _cameraFlipCounter;
+  bool get isStoppingToPreview => _isStoppingToPreview;
+
+  bool get isPaused =>
+      isVoiceActive ? voiceRecorder.isPaused : videoRecorder.isPaused;
+
+  Duration get elapsed {
+    if (isVoiceActive) {
+      if (isPreview && voiceRecorder.previewResult != null) {
+        return _voicePreviewDuration > Duration.zero
+            ? _voicePreviewDuration
+            : voiceRecorder.previewResult!.duration;
+      }
+      return voiceRecorder.elapsed;
+    }
+    if (isVideoActive) {
+      return videoRecorder.elapsed;
+    }
+    return Duration.zero;
+  }
+
+  bool get isVoicePreviewPlaying => _isVoicePreviewPlaying;
+  Duration get voicePreviewPosition => _voicePreviewPosition;
+  Duration get voicePreviewDuration => _voicePreviewDuration;
+
+  VideoPlayerController? get previewVideoController => _previewVideoController;
+  bool get isVideoPreviewPlaying => _isVideoPreviewPlaying;
+  Duration get videoPreviewPosition => _videoPreviewPosition;
+  Duration get videoPreviewDuration => _videoPreviewDuration;
+
+  bool get hasLiveTranscript =>
+      isVoiceActive &&
+      (voiceRecorder.isLiveTranscriptActive ||
+          voiceRecorder.liveTranscriptText.isNotEmpty ||
+          (voiceRecorder.previewResult?.liveTranscript?.isNotEmpty ?? false));
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void _onRecorderChanged() {
+    _safeNotify();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive) &&
+        isActive &&
+        !isSending &&
+        !isCancelling &&
+        !isPreview) {
+      if (_phase == ChatRecordingPhase.holding) {
+        lock(silent: true);
+      }
+      if (isVoiceActive && voiceRecorder.isRecording && !voiceRecorder.isPaused) {
+        unawaited(voiceRecorder.pauseRecording());
+      } else if (isVideoActive &&
+          videoRecorder.isRecording &&
+          !videoRecorder.isPaused) {
+        unawaited(videoRecorder.pauseRecording());
+      }
+    }
+  }
+
+  /// Provides immediate press acknowledgment on pointer down before long-press
+  /// recognizes recording start.
+  void setPressingRecord(bool pressing) {
+    if (_isPressingRecord == pressing) return;
+    _isPressingRecord = pressing;
+    if (pressing && !isActive) {
+      HapticFeedback.selectionClick();
+    }
+    _safeNotify();
+  }
+
+  /// Enters voice recording Hold mode after permissions & recorder start.
+  void beginVoiceHolding() {
+    _sessionGen++;
+    unawaited(_disposePreviewPlayers());
+    _isPressingRecord = false;
+    _mode = ChatRecordingMode.voice;
+    _phase = ChatRecordingPhase.holding;
+    _dragOffsetX = 0.0;
+    _dragOffsetY = 0.0;
+    _isStoppingToPreview = false;
+    HapticFeedback.mediumImpact();
+    _safeNotify();
+  }
+
+  /// Enters round-video recording Hold mode; stage stops external playback.
+  void beginVideoHolding() {
+    _sessionGen++;
+    unawaited(_disposePreviewPlayers());
+    MediaPlaybackCoordinator.instance.stopAll();
+    _isPressingRecord = false;
+    _mode = ChatRecordingMode.video;
+    _phase = ChatRecordingPhase.holding;
+    _dragOffsetX = 0.0;
+    _dragOffsetY = 0.0;
+    _videoZoom = 1.0;
+    _isStoppingToPreview = false;
+    HapticFeedback.mediumImpact();
+    _safeNotify();
+  }
+
+  /// Attaches an already-started or test recorder straight into Locked/Preview.
+  @visibleForTesting
+  void debugEnterMode({
+    required ChatRecordingMode mode,
+    required ChatRecordingPhase phase,
+  }) {
+    _sessionGen++;
+    _isPressingRecord = false;
+    _mode = mode;
+    _phase = phase;
+    _dragOffsetX = 0.0;
+    _dragOffsetY = 0.0;
+    _isStoppingToPreview = false;
+    if (mode == ChatRecordingMode.voice &&
+        phase == ChatRecordingPhase.preview &&
+        voiceRecorder.previewResult != null) {
+      _voicePreviewDuration = voiceRecorder.previewResult!.duration;
+      _voicePreviewPosition = Duration.zero;
+    }
+    _safeNotify();
+  }
+
+  /// Updates swipe gesture offset while holding the record button.
+  void updateDragOffset(Offset offset) {
+    if (!isActive || _phase != ChatRecordingPhase.holding) return;
+
+    final clampedX = offset.dx.clamp(-160.0, 0.0);
+    final clampedY = offset.dy.clamp(-120.0, 0.0);
+    if ((clampedX - _dragOffsetX).abs() > 0.1 ||
+        (clampedY - _dragOffsetY).abs() > 0.1) {
+      _dragOffsetX = clampedX;
+      _dragOffsetY = clampedY;
+      _safeNotify();
+    }
+
+    if (_dragOffsetY <= kLockThreshold) {
+      lock();
+      return;
+    }
+
+    if (_dragOffsetX <= kCancelThreshold) {
+      unawaited(cancel());
+    }
+  }
+
+  /// Handles finger release when not locked.
+  void handlePointerUp() {
+    setPressingRecord(false);
+    if (!isActive || _phase != ChatRecordingPhase.holding) return;
+
+    if (_dragOffsetX <= kCancelThreshold) {
+      unawaited(cancel());
+      return;
+    }
+
+    if (elapsed.inMilliseconds < kMinDurationMs) {
+      unawaited(_discardTooShort());
+      return;
+    }
+
+    unawaited(send());
+  }
+
+  /// Transitions from Hold to hands-free Locked mode.
+  void lock({bool silent = false}) {
+    if (!isActive || _phase != ChatRecordingPhase.holding) return;
+    if (!silent) {
+      HapticFeedback.mediumImpact();
+    }
+    _phase = ChatRecordingPhase.locked;
+    _dragOffsetX = 0.0;
+    _dragOffsetY = 0.0;
+    if (isVoiceActive) {
+      voiceRecorder.setLocked(true);
+    }
+    _safeNotify();
+  }
+
+  /// Toggles pause/resume in hands-free Locked mode.
+  Future<void> togglePause() async {
+    if (!isActive || _phase != ChatRecordingPhase.locked) return;
+    HapticFeedback.selectionClick();
+    if (isVoiceActive) {
+      if (voiceRecorder.isPaused) {
+        await voiceRecorder.resumeRecording();
+      } else {
+        await voiceRecorder.pauseRecording();
+      }
+    } else if (isVideoActive) {
+      if (videoRecorder.isPaused) {
+        await videoRecorder.resumeRecording();
+      } else {
+        await videoRecorder.pauseRecording();
+      }
+    }
+    _safeNotify();
+  }
+
+  /// Flips between front and back cameras during video note recording.
+  Future<void> flipCamera() async {
+    if (!isVideoActive || _phase != ChatRecordingPhase.locked) return;
+    HapticFeedback.selectionClick();
+    _cameraFlipCounter++;
+    _safeNotify();
+    await videoRecorder.flipCamera();
+  }
+
+  /// Sets camera zoom level (1.0 .. 3.0) during video note recording.
+  void setVideoZoom(double zoom) {
+    if (!isVideoActive || isPreview) return;
+    final clamped = zoom.clamp(1.0, 3.0);
+    if ((clamped - _videoZoom).abs() > 0.005) {
+      _videoZoom = clamped;
+      _safeNotify();
+      unawaited(videoRecorder.setZoom(clamped));
+    }
+  }
+
+  /// Cycles zoom presets 1.0x -> 2.0x -> 3.0x -> 1.0x.
+  void cycleVideoZoom() {
+    if (!isVideoActive || isPreview) return;
+    HapticFeedback.selectionClick();
+    double nextZoom;
+    if (_videoZoom < 1.8) {
+      nextZoom = 2.0;
+    } else if (_videoZoom < 2.8) {
+      nextZoom = 3.0;
+    } else {
+      nextZoom = 1.0;
+    }
+    setVideoZoom(nextZoom);
+  }
+
+  void _deleteFileQuietly(File? file) {
+    if (file == null || kIsWeb) return;
+    try {
+      if (file.existsSync()) file.deleteSync();
+    } catch (_) {}
+  }
+
+  /// Stops active capture and prepares inline preview playback.
+  Future<void> stopToPreview() async {
+    if (!isActive ||
+        _phase != ChatRecordingPhase.locked ||
+        _isStoppingToPreview) {
+      return;
+    }
+    if (elapsed.inMilliseconds < kMinDurationMs) {
+      await _discardTooShort();
+      return;
+    }
+
+    final int gen = _sessionGen;
+    HapticFeedback.selectionClick();
+    _isStoppingToPreview = true;
+    _safeNotify();
+
+    if (isVoiceActive) {
+      final res = await voiceRecorder.stopForPreview();
+      if (_disposed || gen != _sessionGen) {
+        _deleteFileQuietly(res?.file);
+        return;
+      }
+      _isStoppingToPreview = false;
+      if (res == null) {
+        _pendingSendAfterStop = false;
+        await _resetToIdle(gen: gen);
+        if (!_disposed && gen == _sessionGen) {
+          onCancelled?.call();
+        }
+        return;
+      }
+      if (_pendingSendAfterStop) {
+        _pendingSendAfterStop = false;
+        await _deliverVoiceResult(res);
+        return;
+      }
+      _phase = ChatRecordingPhase.preview;
+      await _initVoicePreviewPlayer(res, gen);
+      if (!_disposed && gen == _sessionGen) {
+        _safeNotify();
+      }
+      return;
+    }
+
+    // Video preview
+    _videoZoom = 1.0;
+    final file = await videoRecorder.stopForPreview();
+    if (_disposed || gen != _sessionGen) {
+      _deleteFileQuietly(file);
+      return;
+    }
+    _isStoppingToPreview = false;
+    if (file == null) {
+      _pendingSendAfterStop = false;
+      await _resetToIdle(gen: gen);
+      if (!_disposed && gen == _sessionGen) {
+        onCancelled?.call();
+      }
+      return;
+    }
+    if (_pendingSendAfterStop) {
+      _pendingSendAfterStop = false;
+      await _deliverVideoFile(file);
+      return;
+    }
+    _phase = ChatRecordingPhase.preview;
+    _safeNotify();
+    await _initVideoPreviewPlayer(file, gen);
+    if (!_disposed && gen == _sessionGen) {
+      _safeNotify();
+    }
+  }
+
+  Future<void> _initVoicePreviewPlayer(VoiceRecordResult res, int gen) async {
+    await _disposeVoicePreviewPlayer();
+    if (_disposed || gen != _sessionGen) return;
+
+    final player = AudioPlayer();
+    _voicePreviewPlayer = player;
+    _voicePreviewDuration = res.duration;
+    _voicePreviewPosition = Duration.zero;
+    _isVoicePreviewPlaying = false;
+
+    _voicePreviewStateSub = player.playerStateStream.listen((state) {
+      if (_disposed || gen != _sessionGen) return;
+      final playing =
+          state.playing && state.processingState != ProcessingState.completed;
+      if (state.processingState == ProcessingState.completed) {
+        player.pause();
+        player.seek(Duration.zero);
+        _isVoicePreviewPlaying = false;
+        _voicePreviewPosition = Duration.zero;
+        _safeNotify();
+      } else if (_isVoicePreviewPlaying != playing) {
+        _isVoicePreviewPlaying = playing;
+        _safeNotify();
+      }
+    });
+
+    _voicePreviewPosSub = player.positionStream.listen((pos) {
+      if (_disposed || gen != _sessionGen) return;
+      _voicePreviewPosition = pos;
+      _safeNotify();
+    });
+
+    _voicePreviewDurSub = player.durationStream.listen((dur) {
+      if (_disposed || gen != _sessionGen || dur == null || dur <= Duration.zero) {
+        return;
+      }
+      _voicePreviewDuration = dur;
+      _safeNotify();
+    });
+
+    try {
+      if (kIsWeb ||
+          res.file.path.startsWith('http') ||
+          res.file.path.startsWith('blob:')) {
+        await player.setUrl(res.file.path);
+      } else {
+        await player.setFilePath(res.file.path);
+      }
+    } catch (e) {
+      debugPrint('[ChatMediaRecordingController] voice preview init error: $e');
+    }
+  }
+
+  Future<void> _initVideoPreviewPlayer(File file, int gen) async {
+    await _disposeVideoPreviewPlayer();
+    if (_disposed || gen != _sessionGen) return;
+
+    try {
+      final ctrl = kIsWeb
+          ? VideoPlayerController.networkUrl(Uri.parse(file.path))
+          : VideoPlayerController.file(file);
+      await ctrl.initialize();
+      if (_disposed || gen != _sessionGen) {
+        await ctrl.dispose();
+        return;
+      }
+      _previewVideoController = ctrl;
+      ctrl.addListener(_onVideoPreviewControllerChanged);
+      await ctrl.setLooping(true);
+      await ctrl.setVolume(1.0);
+      await ctrl.play();
+      if (_disposed || gen != _sessionGen || !identical(_previewVideoController, ctrl)) {
+        return;
+      }
+      _syncVideoPreviewSnapshot(ctrl);
+    } catch (e) {
+      debugPrint('[ChatMediaRecordingController] video preview init error: $e');
+    }
+  }
+
+  void _onVideoPreviewControllerChanged() {
+    final ctrl = _previewVideoController;
+    if (_disposed || ctrl == null) return;
+    _syncVideoPreviewSnapshot(ctrl);
+    _safeNotify();
+  }
+
+  void _syncVideoPreviewSnapshot(VideoPlayerController ctrl) {
+    if (!ctrl.value.isInitialized) return;
+    _isVideoPreviewPlaying = ctrl.value.isPlaying;
+    _videoPreviewPosition = ctrl.value.position;
+    _videoPreviewDuration = ctrl.value.duration;
+  }
+
+  Future<void> toggleVoicePreviewPlayPause() async {
+    final player = _voicePreviewPlayer;
+    if (player == null) return;
+    HapticFeedback.selectionClick();
+    if (_isVoicePreviewPlaying) {
+      await player.pause();
+    } else {
+      await player.play();
+    }
+  }
+
+  void seekVoicePreview(double fraction) {
+    final player = _voicePreviewPlayer;
+    if (player == null) return;
+    final durMs = _voicePreviewDuration.inMilliseconds;
+    if (durMs <= 0) return;
+    final clamped = fraction.clamp(0.0, 1.0);
+    final target = Duration(milliseconds: (clamped * durMs).round());
+    _voicePreviewPosition = target;
+    _safeNotify();
+    player.seek(target);
+  }
+
+  Future<void> toggleVideoPreviewPlayback() async {
+    final ctrl = _previewVideoController;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    HapticFeedback.selectionClick();
+    if (ctrl.value.isPlaying) {
+      await ctrl.pause();
+    } else {
+      await ctrl.play();
+    }
+    _syncVideoPreviewSnapshot(ctrl);
+    _safeNotify();
+  }
+
+  void seekVideoPreview(double fraction) {
+    final ctrl = _previewVideoController;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final durMs = ctrl.value.duration.inMilliseconds;
+    if (durMs <= 0) return;
+    final clamped = fraction.clamp(0.0, 1.0);
+    final target = Duration(milliseconds: (clamped * durMs).round());
+    _videoPreviewPosition = target;
+    _safeNotify();
+    unawaited(ctrl.seekTo(target));
+  }
+
+  Future<void> _deliverVoiceResult(VoiceRecordResult result) async {
+    _sessionGen++;
+    final int sendGen = _sessionGen;
+    _phase = ChatRecordingPhase.sending;
+    _safeNotify();
+    await _disposePreviewPlayers();
+    if (_disposed || sendGen != _sessionGen) {
+      _deleteFileQuietly(result.file);
+      return;
+    }
+    final toSend = await voiceRecorder.stopRecording() ?? result;
+    if (_disposed || sendGen != _sessionGen) {
+      _deleteFileQuietly(toSend.file);
+      return;
+    }
+    await _resetToIdle(gen: sendGen);
+    if (!_disposed && sendGen == _sessionGen && onSendVoice != null) {
+      await onSendVoice!(toSend);
+    }
+  }
+
+  Future<void> _deliverVideoFile(File file) async {
+    _sessionGen++;
+    final int sendGen = _sessionGen;
+    _phase = ChatRecordingPhase.sending;
+    _safeNotify();
+    await _disposePreviewPlayers();
+    if (_disposed || sendGen != _sessionGen) {
+      _deleteFileQuietly(file);
+      return;
+    }
+    final toSend = await videoRecorder.stopRecording() ?? file;
+    if (_disposed || sendGen != _sessionGen) {
+      _deleteFileQuietly(toSend);
+      return;
+    }
+    await _resetToIdle(gen: sendGen);
+    if (!_disposed && sendGen == _sessionGen && onSendVideo != null) {
+      await onSendVideo!(toSend);
+    }
+  }
+
+  /// Sends the active voice or video recording.
+  Future<void> send() async {
+    if (!isActive || isSending || isCancelling) return;
+    if (_isStoppingToPreview) {
+      _pendingSendAfterStop = true;
+      _phase = ChatRecordingPhase.sending;
+      HapticFeedback.lightImpact();
+      _safeNotify();
+      return;
+    }
+    _sessionGen++;
+    final int gen = _sessionGen;
+    final currentMode = _mode;
+    _phase = ChatRecordingPhase.sending;
+    HapticFeedback.lightImpact();
+    _safeNotify();
+
+    try {
+      await _disposePreviewPlayers();
+      if (_disposed || gen != _sessionGen) return;
+      if (currentMode == ChatRecordingMode.voice) {
+        final result = await voiceRecorder.stopRecording();
+        if (_disposed || gen != _sessionGen) {
+          _deleteFileQuietly(result?.file);
+          return;
+        }
+        await _resetToIdle(gen: gen);
+        if (!_disposed &&
+            gen == _sessionGen &&
+            result != null &&
+            onSendVoice != null) {
+          await onSendVoice!(result);
+        }
+      } else if (currentMode == ChatRecordingMode.video) {
+        final file = await videoRecorder.stopRecording();
+        if (_disposed || gen != _sessionGen) {
+          _deleteFileQuietly(file);
+          return;
+        }
+        await _resetToIdle(gen: gen);
+        if (!_disposed &&
+            gen == _sessionGen &&
+            file != null &&
+            onSendVideo != null) {
+          await onSendVideo!(file);
+        }
+      } else {
+        await _resetToIdle(gen: gen);
+      }
+    } catch (e) {
+      debugPrint('[ChatMediaRecordingController] send error: $e');
+      await _resetToIdle(gen: gen);
+      if (!_disposed && gen == _sessionGen) {
+        onCancelled?.call();
+      }
+    }
+  }
+
+  /// Sends the recognized live voice transcript as a regular text message.
+  Future<void> sendTranscriptAsText(String text) async {
+    final handler = onSendVoiceAsText;
+    final trimmed = text.trim();
+    if (!isActive || isSending || isCancelling || handler == null || trimmed.isEmpty) {
+      return;
+    }
+    _sessionGen++;
+    _isStoppingToPreview = false;
+    _pendingSendAfterStop = false;
+    final int gen = _sessionGen;
+    _phase = ChatRecordingPhase.sending;
+    HapticFeedback.lightImpact();
+    _safeNotify();
+
+    await _disposePreviewPlayers();
+    if (_disposed || gen != _sessionGen) return;
+    await voiceRecorder.cancelRecording();
+    if (_disposed || gen != _sessionGen) return;
+    await _resetToIdle(gen: gen);
+    if (!_disposed && gen == _sessionGen) {
+      await handler(trimmed);
+    }
+  }
+
+  /// Cancels the active recording and cleans up temporary media files.
+  Future<void> cancel({bool animateVideoFlyToTrash = false}) async {
+    if (!isActive || isCancelling) return;
+    if (isSending && !_pendingSendAfterStop) return;
+    _sessionGen++;
+    _isStoppingToPreview = false;
+    _pendingSendAfterStop = false;
+    final int gen = _sessionGen;
+    final currentMode = _mode;
+    _phase = ChatRecordingPhase.cancelling;
+    HapticFeedback.lightImpact();
+    _safeNotify();
+
+    await _disposePreviewPlayers();
+    if (_disposed || gen != _sessionGen) return;
+    if (animateVideoFlyToTrash && currentMode == ChatRecordingMode.video) {
+      await Future<void>.delayed(const Duration(milliseconds: 280));
+      if (_disposed || gen != _sessionGen) return;
+    }
+
+    if (currentMode == ChatRecordingMode.voice) {
+      await voiceRecorder.cancelRecording();
+    } else if (currentMode == ChatRecordingMode.video) {
+      await videoRecorder.cancelRecording();
+    }
+
+    await _resetToIdle(gen: gen);
+    if (!_disposed && gen == _sessionGen) {
+      onCancelled?.call();
+    }
+  }
+
+  Future<void> _discardTooShort() async {
+    if (!isActive || isCancelling || isSending) return;
+    _sessionGen++;
+    _isStoppingToPreview = false;
+    _pendingSendAfterStop = false;
+    final int gen = _sessionGen;
+    final currentMode = _mode;
+    _phase = ChatRecordingPhase.cancelling;
+    _safeNotify();
+
+    await _disposePreviewPlayers();
+    if (_disposed || gen != _sessionGen) return;
+    if (currentMode == ChatRecordingMode.voice) {
+      await voiceRecorder.cancelRecording();
+      await _resetToIdle(gen: gen);
+      if (!_disposed && gen == _sessionGen) {
+        onVoiceTooShort?.call();
+      }
+    } else if (currentMode == ChatRecordingMode.video) {
+      await videoRecorder.cancelRecording();
+      await _resetToIdle(gen: gen);
+      if (!_disposed && gen == _sessionGen) {
+        onVideoTooShort?.call();
+      }
+    } else {
+      await _resetToIdle(gen: gen);
+    }
+  }
+
+  /// Immediately clears any active recording state (e.g., on chat switch).
+  Future<void> resetForChatSwitch() async {
+    final int gen = ++_sessionGen;
+    final currentMode = _mode;
+    _mode = ChatRecordingMode.none;
+    _phase = ChatRecordingPhase.idle;
+    _isPressingRecord = false;
+    _dragOffsetX = 0.0;
+    _dragOffsetY = 0.0;
+    _videoZoom = 1.0;
+    _isStoppingToPreview = false;
+    _pendingSendAfterStop = false;
+    _safeNotify();
+
+    await _disposePreviewPlayers();
+    if (_disposed || gen != _sessionGen) return;
+    if (currentMode == ChatRecordingMode.voice) {
+      await voiceRecorder.cancelRecording();
+    } else if (currentMode == ChatRecordingMode.video) {
+      await videoRecorder.cancelRecording();
+    }
+    await _resetToIdle(gen: gen);
+  }
+
+  Future<void> _resetToIdle({int? gen}) async {
+    if (_disposed) return;
+    if (gen != null && gen != _sessionGen) return;
+    _mode = ChatRecordingMode.none;
+    _phase = ChatRecordingPhase.idle;
+    _isPressingRecord = false;
+    _dragOffsetX = 0.0;
+    _dragOffsetY = 0.0;
+    _videoZoom = 1.0;
+    _isStoppingToPreview = false;
+    _pendingSendAfterStop = false;
+    _safeNotify();
+  }
+
+  Future<void> _disposePreviewPlayers() async {
+    await _disposeVoicePreviewPlayer();
+    await _disposeVideoPreviewPlayer();
+  }
+
+  Future<void> _disposeVoicePreviewPlayer() async {
+    await _voicePreviewStateSub?.cancel();
+    _voicePreviewStateSub = null;
+    await _voicePreviewPosSub?.cancel();
+    _voicePreviewPosSub = null;
+    await _voicePreviewDurSub?.cancel();
+    _voicePreviewDurSub = null;
+    _isVoicePreviewPlaying = false;
+    _voicePreviewPosition = Duration.zero;
+    _voicePreviewDuration = Duration.zero;
+    final player = _voicePreviewPlayer;
+    _voicePreviewPlayer = null;
+    if (player != null) {
+      try {
+        await player.stop();
+        await player.dispose();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _disposeVideoPreviewPlayer() async {
+    final ctrl = _previewVideoController;
+    _previewVideoController = null;
+    _isVideoPreviewPlaying = false;
+    _videoPreviewPosition = Duration.zero;
+    _videoPreviewDuration = Duration.zero;
+    if (ctrl != null) {
+      ctrl.removeListener(_onVideoPreviewControllerChanged);
+      try {
+        await ctrl.pause();
+      } catch (_) {}
+      try {
+        await ctrl.dispose();
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _sessionGen++;
+    WidgetsBinding.instance.removeObserver(this);
+    voiceRecorder.removeListener(_onRecorderChanged);
+    videoRecorder.removeListener(_onRecorderChanged);
+
+    final voiceSub1 = _voicePreviewStateSub;
+    final voiceSub2 = _voicePreviewPosSub;
+    final voiceSub3 = _voicePreviewDurSub;
+    _voicePreviewStateSub = null;
+    _voicePreviewPosSub = null;
+    _voicePreviewDurSub = null;
+    unawaited(voiceSub1?.cancel());
+    unawaited(voiceSub2?.cancel());
+    unawaited(voiceSub3?.cancel());
+
+    final vPlayer = _voicePreviewPlayer;
+    _voicePreviewPlayer = null;
+    if (vPlayer != null) {
+      unawaited(vPlayer.dispose());
+    }
+
+    final vidCtrl = _previewVideoController;
+    _previewVideoController = null;
+    if (vidCtrl != null) {
+      vidCtrl.removeListener(_onVideoPreviewControllerChanged);
+      unawaited(vidCtrl.dispose());
+    }
+
+    if (!isSending) {
+      if (voiceRecorder.isRecording || voiceRecorder.isPreview) {
+        unawaited(voiceRecorder.cancelRecording());
+      }
+      if (videoRecorder.isRecording ||
+          videoRecorder.isInitialized ||
+          videoRecorder.isPreview) {
+        unawaited(videoRecorder.cancelRecording());
+      }
+    }
+
+    super.dispose();
+  }
+}

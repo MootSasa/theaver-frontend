@@ -87,7 +87,8 @@ import 'group_chat_screen.dart';
 import 'channel_screen.dart';
 import '../../utils/date_time_utils.dart';
 import '../../services/video_note_recorder_service.dart';
-import '../../widgets/chat/round_video_recording_overlay.dart';
+import '../../widgets/chat/recording/chat_media_recording_controller.dart';
+import '../../widgets/chat/recording/round_video_recording_stage.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../config/app_config.dart';
 import '../../services/media_playback_coordinator.dart';
@@ -96,7 +97,6 @@ import '../../services/video_note_playback_service.dart';
 import '../../services/voice_note_recorder_service.dart';
 import '../../services/voice_playback_service.dart';
 import '../../services/proximity_audio_service.dart';
-import '../../widgets/chat/voice_recording_overlay.dart';
 import '../../widgets/chat/media_note_player_header.dart';
 import '../../widgets/chat/attachment_picker_bottom_sheet.dart';
 import 'media_send_screen.dart';
@@ -869,15 +869,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   final GlobalKey _inputKey = GlobalKey();
   double _inputHeight = 90.0;
 
-  // Video Note («Кружочки») state
+  // Video Note («Кружочки») & Voice Note («Голосовые сообщения») unified state
   final VideoNoteRecorderService _videoRecorderService = VideoNoteRecorderService();
-  final GlobalKey _videoOverlayKey = GlobalKey();
-  bool _isVideoRecording = false;
-
-  // Voice Note («Голосовые сообщения») state
   final VoiceNoteRecorderService _voiceRecorderService = VoiceNoteRecorderService();
-  final GlobalKey _voiceOverlayKey = GlobalKey();
-  bool _isVoiceRecording = false;
+  late final ChatMediaRecordingController _recordingController;
+  bool _lastScreenVoiceRec = false;
+  bool _lastScreenVideoRec = false;
+  bool get _isVideoRecording => _recordingController.isVideoActive;
+  bool get _isVoiceRecording => _recordingController.isVoiceActive;
 
   // Пагинация
   bool _hasMoreMessages = true;
@@ -932,6 +931,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       !_isBlockedByMe &&
       !_nonContactBannerDismissed &&
       !_isPeerInContacts;
+
+  void _onRecordingControllerChanged() {
+    final vActive = _recordingController.isVoiceActive;
+    final vidActive = _recordingController.isVideoActive;
+    if (vActive != _lastScreenVoiceRec || vidActive != _lastScreenVideoRec) {
+      _lastScreenVoiceRec = vActive;
+      _lastScreenVideoRec = vidActive;
+      if (mounted) {
+        setState(() {});
+      }
+    }
+  }
 
   void _onModularControllerChanged() {
     if (!mounted ||
@@ -1118,6 +1129,34 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   @override
   void initState() {
     super.initState();
+    _recordingController = ChatMediaRecordingController(
+      voiceRecorder: _voiceRecorderService,
+      videoRecorder: _videoRecorderService,
+      onSendVoice: (res) async {
+        _stopRecordingActionBroadcast();
+        await _sendVoiceMessage(res);
+      },
+      onSendVoiceAsText: (text) async {
+        _stopRecordingActionBroadcast();
+        await _sendMessage(cleanText: text);
+      },
+      onSendVideo: (file) async {
+        _stopRecordingActionBroadcast();
+        await _sendRoundVideoMessage(file);
+      },
+      onVoiceTooShort: () {
+        _stopRecordingActionBroadcast();
+        if (!mounted) return;
+        HapticFeedback.selectionClick();
+        GlassToastService().show(
+          context,
+          context.l10n.translate('chat_voice_too_short'),
+          duration: const Duration(seconds: 2),
+        );
+      },
+      onVideoTooShort: _onVideoRecordingTooShort,
+      onCancelled: _stopRecordingActionBroadcast,
+    )..addListener(_onRecordingControllerChanged);
     final activeDbUid = AppDatabase.activeUserId;
     _ownerAccountId = activeDbUid.isNotEmpty
         ? activeDbUid
@@ -2066,14 +2105,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
       _stopMyTyping(chatIdOverride: oldWidget.chatId);
       _stopRecordingActionBroadcast(chatIdOverride: oldWidget.chatId);
-      if (_isVoiceRecording) {
-        unawaited(_voiceRecorderService.cancelRecording());
-      }
-      if (_isVideoRecording) {
-        unawaited(_videoRecorderService.cancelRecording());
-      }
-      _isVoiceRecording = false;
-      _isVideoRecording = false;
+      unawaited(_recordingController.resetForChatSwitch());
+      _lastScreenVoiceRec = false;
+      _lastScreenVideoRec = false;
       _isVoicePointerDown = false;
       _isVideoPointerDown = false;
       _typingTimer?.cancel();
@@ -2640,13 +2674,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _clearSelection();
       return true;
     }
-    if (_isVideoRecording) {
-      _onVideoRecordingCancelled();
-      return true;
-    }
-    if (_isVoiceRecording) {
-      _voiceRecorderService.cancelRecording();
-      setState(() => _isVoiceRecording = false);
+    if (_recordingController.isActive) {
+      unawaited(
+        _recordingController.cancel(
+          animateVideoFlyToTrash: _recordingController.isVideoActive,
+        ),
+      );
       return true;
     }
     if (_showEmojiPanel) {
@@ -2708,13 +2741,6 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     _markReactionsReadTimer?.cancel();
     unawaited(_flushMarkReactionsRead(force: true));
     _stopMyTyping();
-    if (_isVideoRecording) {
-      _onVideoRecordingCancelled();
-    }
-    if (_isVoiceRecording) {
-      _voiceRecorderService.cancelRecording();
-      setState(() => _isVoiceRecording = false);
-    }
   }
 
   void _triggerSilentSync() {
@@ -8473,11 +8499,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                 _closeEmojiPanel();
               } else if (isKeyboardVisible) {
                 FocusScope.of(context).unfocus();
-              } else if (_isVideoRecording) {
-                _onVideoRecordingCancelled();
-              } else if (_isVoiceRecording) {
-                _voiceRecorderService.cancelRecording();
-                setState(() => _isVoiceRecording = false);
+              } else if (_recordingController.isActive) {
+                unawaited(
+                  _recordingController.cancel(
+                    animateVideoFlyToTrash: _recordingController.isVideoActive,
+                  ),
+                );
               }
             }
           },
@@ -9280,7 +9307,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                         ],
                       ),
                     ),
-                    // Поле ввода внизу (внутри Stack над сообщениями)
+                    // Слой записи видеокружочка под панелью ввода (чтобы панель оставалась чёткой сверху)
+                    if (_isVideoRecording)
+                      Positioned.fill(
+                        child: RoundVideoRecordingStage(
+                          controller: _recordingController,
+                        ),
+                      ),
+                    // Поле ввода внизу (внутри Stack над сообщениями и затемнением видеокружочка)
                     Positioned(
                       left: 0,
                       right: 0,
@@ -9333,59 +9367,6 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                    // Полноэкранный Theaver-оверлей записи видеосообщения («кружочка»)
-                    if (_isVideoRecording)
-                      Positioned.fill(
-                        child: RoundVideoRecordingOverlay(
-                          key: _videoOverlayKey,
-                          recorderService: _videoRecorderService,
-                          onCancel: _onVideoRecordingCancelled,
-                          onSend: _onVideoRecordingSend,
-                          onTooShort: _onVideoRecordingTooShort,
-                          replyToMessage: _replyToMessage,
-                          isQuote: _isQuote,
-                          quoteText: _quoteText,
-                          onCancelReply: _cancelReply,
-                        ),
-                      ),
-                    // Полноэкранный Theaver-оверлей записи голосового сообщения
-                    if (_isVoiceRecording)
-                      Positioned.fill(
-                        child: VoiceRecordingOverlay(
-                          key: _voiceOverlayKey,
-                          recorderService: _voiceRecorderService,
-                          onCancel: () {
-                            _stopRecordingActionBroadcast();
-                            setState(() => _isVoiceRecording = false);
-                          },
-                          onSend: (res) async {
-                            _stopRecordingActionBroadcast();
-                            setState(() => _isVoiceRecording = false);
-                            await _sendVoiceMessage(res);
-                          },
-                          onSendAsText: (text) async {
-                            _stopRecordingActionBroadcast();
-                            if (mounted) {
-                              setState(() => _isVoiceRecording = false);
-                            }
-                            await _sendMessage(cleanText: text);
-                          },
-                          onTooShort: () {
-                            _stopRecordingActionBroadcast();
-                            setState(() => _isVoiceRecording = false);
-                            HapticFeedback.selectionClick();
-                            GlassToastService().show(
-                              context,
-                              context.l10n.translate('chat_voice_too_short'),
-                              duration: const Duration(seconds: 2),
-                            );
-                          },
-                          replyToMessage: _replyToMessage,
-                          isQuote: _isQuote,
-                          quoteText: _quoteText,
-                          onCancelReply: _cancelReply,
                         ),
                       ),
                     if (_isDraggingFiles && canAcceptDrop)
@@ -11136,6 +11117,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             setState(() => _isReplyKeyboardOpen = !_isReplyKeyboardOpen);
           },
           slowmodeRemainingSeconds: _slowmodeRemainingSeconds,
+          recordingController: _recordingController,
         ),
         if (hasReplyKb)
           ReplyKeyboardPanel(
@@ -11199,16 +11181,23 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   bool _isVideoPointerDown = false;
+  int _videoStartPressGen = 0;
   bool _isVoicePointerDown = false;
+  int _voiceStartPressGen = 0;
 
   Future<void> _onStartVideoRecord() async {
     if (_isComposerBlockedByPeerState) return;
     final targetChatId = widget.chatId;
     final epoch = _chatSessionEpoch;
+    final int pressGen = ++_videoStartPressGen;
     _isVideoPointerDown = true;
     _dismissKeyboardAndEmoji();
     final hasPerms = await _videoRecorderService.hasPermissions();
-    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+    if (!mounted ||
+        pressGen != _videoStartPressGen ||
+        _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
     if (!hasPerms) {
       _isVideoPointerDown = false;
       final permanentlyDenied =
@@ -11244,12 +11233,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       return;
     }
 
-    if (!_isVideoPointerDown || _isStaleChatSession(targetChatId, epoch)) {
+    if (!_isVideoPointerDown ||
+        pressGen != _videoStartPressGen ||
+        _isStaleChatSession(targetChatId, epoch)) {
       return;
     }
 
-    HapticFeedback.heavyImpact();
-    setState(() => _isVideoRecording = true);
     final ok = await _videoRecorderService.startRecording();
     if (!mounted || _isStaleChatSession(targetChatId, epoch)) {
       if (ok) {
@@ -11257,16 +11246,24 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
       return;
     }
-    if (!_isVideoPointerDown && ok) {
-      await _videoRecorderService.cancelRecording();
+    if (pressGen != _videoStartPressGen) {
+      if (ok) {
+        unawaited(_videoRecorderService.cancelRecording());
+      }
+      return;
+    }
+    if (!_isVideoPointerDown) {
+      if (ok) {
+        await _videoRecorderService.cancelRecording();
+      }
       if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
       _onVideoRecordingTooShort();
       return;
     }
     if (ok) {
+      _recordingController.beginVideoHolding();
       _startRecordingActionBroadcast('record_round');
     } else {
-      setState(() => _isVideoRecording = false);
       final isPermDenied =
           _videoRecorderService.errorMessage == 'permission_denied';
       GlassToastService().show(
@@ -11282,41 +11279,30 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   void _onVideoRecordMove(Offset offset) {
-    if (!_isVideoRecording) return;
-    final state = _videoOverlayKey.currentState as dynamic;
-    state?.updatePointerOffset(offset.dx, offset.dy);
+    if (!_recordingController.isVideoActive) return;
+    _recordingController.updateDragOffset(offset);
   }
 
   void _onVideoRecordEnd() {
     _isVideoPointerDown = false;
-    if (!_isVideoRecording) return;
-    final state = _videoOverlayKey.currentState as dynamic;
-    state?.handlePointerUp();
+    if (!_recordingController.isVideoActive) return;
+    _recordingController.handlePointerUp();
   }
 
   void _onVideoRecordCancel() {
     _isVideoPointerDown = false;
-    if (!_isVideoRecording) return;
-    final state = _videoOverlayKey.currentState as dynamic;
-    if (state?.isLocked == true) return;
-    _stopRecordingActionBroadcast();
-    unawaited(_videoRecorderService.cancelRecording());
-    if (mounted) {
-      setState(() => _isVideoRecording = false);
+    if (!_recordingController.isVideoActive ||
+        _recordingController.isLocked ||
+        _recordingController.isPreview) {
+      return;
     }
-  }
-
-  void _onVideoRecordingCancelled() {
-    _stopRecordingActionBroadcast();
-    if (mounted) {
-      setState(() => _isVideoRecording = false);
-    }
+    unawaited(_recordingController.cancel());
   }
 
   void _onVideoRecordingTooShort() {
+    if (_recordingController.isVoiceActive) return;
     _stopRecordingActionBroadcast();
     if (!mounted) return;
-    setState(() => _isVideoRecording = false);
     HapticFeedback.selectionClick();
     GlassToastService().show(
       context,
@@ -11325,27 +11311,28 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
   }
 
-  Future<void> _onVideoRecordingSend(File file) async {
-    _stopRecordingActionBroadcast();
-    if (mounted) {
-      setState(() => _isVideoRecording = false);
-    }
-    await _sendRoundVideoMessage(file);
-  }
-
   Future<void> _onStartVoiceRecord() async {
     if (_isComposerBlockedByPeerState) return;
     final targetChatId = widget.chatId;
     final epoch = _chatSessionEpoch;
+    final int pressGen = ++_voiceStartPressGen;
     _isVoicePointerDown = true;
     _dismissKeyboardAndEmoji();
     final hasPerm = await _voiceRecorderService.hasPermission();
-    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+    if (!mounted ||
+        pressGen != _voiceStartPressGen ||
+        _isStaleChatSession(targetChatId, epoch)) {
+      return;
+    }
     if (!hasPerm) {
       _isVoicePointerDown = false;
       final isPermanentlyDenied =
           await _voiceRecorderService.isPermanentlyDenied();
-      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      if (!mounted ||
+          pressGen != _voiceStartPressGen ||
+          _isStaleChatSession(targetChatId, epoch)) {
+        return;
+      }
       if (isPermanentlyDenied) {
         GlassToastService().show(
           context,
@@ -11356,7 +11343,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         return;
       }
       final granted = await _voiceRecorderService.requestPermissions();
-      if (!mounted || _isStaleChatSession(targetChatId, epoch) || !granted) {
+      if (!mounted ||
+          pressGen != _voiceStartPressGen ||
+          _isStaleChatSession(targetChatId, epoch) ||
+          !granted) {
         return;
       }
       GlassToastService().show(
@@ -11367,7 +11357,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       return;
     }
 
-    if (!_isVoicePointerDown || _isStaleChatSession(targetChatId, epoch)) {
+    if (!_isVoicePointerDown ||
+        pressGen != _voiceStartPressGen ||
+        _isStaleChatSession(targetChatId, epoch)) {
       return;
     }
 
@@ -11381,43 +11373,43 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
       return;
     }
+    if (pressGen != _voiceStartPressGen) {
+      if (started) {
+        unawaited(_voiceRecorderService.cancelRecording());
+      }
+      return;
+    }
     if (!_isVoicePointerDown) {
       if (started) {
         await _voiceRecorderService.cancelRecording();
       }
-      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
-      setState(() => _isVoiceRecording = false);
       return;
     }
     if (started) {
-      setState(() => _isVoiceRecording = true);
+      _recordingController.beginVoiceHolding();
       _startRecordingActionBroadcast('record_voice');
     }
   }
 
   void _onVoiceRecordMove(Offset offset) {
-    if (!_isVoiceRecording) return;
-    final state = _voiceOverlayKey.currentState as dynamic;
-    state?.updatePointerOffset(offset.dx, offset.dy);
+    if (!_recordingController.isVoiceActive) return;
+    _recordingController.updateDragOffset(offset);
   }
 
   void _onVoiceRecordEnd() {
     _isVoicePointerDown = false;
-    if (!_isVoiceRecording) return;
-    final state = _voiceOverlayKey.currentState as dynamic;
-    state?.handlePointerUp();
+    if (!_recordingController.isVoiceActive) return;
+    _recordingController.handlePointerUp();
   }
 
   void _onVoiceRecordCancel() {
     _isVoicePointerDown = false;
-    if (!_isVoiceRecording) return;
-    final state = _voiceOverlayKey.currentState as dynamic;
-    if (state?.isLocked == true) return;
-    _stopRecordingActionBroadcast();
-    unawaited(_voiceRecorderService.cancelRecording());
-    if (mounted) {
-      setState(() => _isVoiceRecording = false);
+    if (!_recordingController.isVoiceActive ||
+        _recordingController.isLocked ||
+        _recordingController.isPreview) {
+      return;
     }
+    unawaited(_recordingController.cancel());
   }
 
   Future<void> _sendVoiceMessage(VoiceRecordResult result) async {
@@ -12748,14 +12740,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     } catch (_) {}
 
     try {
-      if (_isVoiceRecording) {
-        unawaited(_voiceRecorderService.cancelRecording());
-      }
-    } catch (_) {}
-    try {
-      if (_isVideoRecording) {
-        unawaited(_videoRecorderService.cancelRecording());
-      }
+      _recordingController.removeListener(_onRecordingControllerChanged);
+      _recordingController.dispose();
     } catch (_) {}
     try {
       _videoRecorderService.dispose();

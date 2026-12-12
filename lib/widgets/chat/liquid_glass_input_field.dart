@@ -22,6 +22,9 @@ import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
 import '../message/spoiler_text_widget.dart';
 import 'chat_snow_shelf.dart';
+import 'recording/chat_media_recording_controller.dart';
+import 'recording/chat_recording_bar_content.dart';
+import 'recording/voice_mono_ring.dart';
 import 'rich_text_editing_controller.dart';
 export 'rich_text_editing_controller.dart';
 
@@ -96,6 +99,7 @@ class LiquidGlassInputField extends StatefulWidget {
   final VoidCallback? onToggleSilentBroadcast;
   final bool isEditing;
   final bool allowEmptySend;
+  final ChatMediaRecordingController? recordingController;
 
   const LiquidGlassInputField({
     Key? key,
@@ -140,6 +144,7 @@ class LiquidGlassInputField extends StatefulWidget {
     this.onToggleSilentBroadcast,
     this.isEditing = false,
     this.allowEmptySend = false,
+    this.recordingController,
   }) : super(key: key);
 
   @override
@@ -568,35 +573,26 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
           width: blurEnabled ? 0.6 : 0.5,
         ),
       ),
-      child: AnimatedSize(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        alignment: Alignment.bottomCenter,
-        child: _buildInputRow(context),
+      child: _buildCapsuleBody(context),
+    );
+
+    final Widget shelf = ChatSnowShelf(
+      shelfId: 'chat_input_pill',
+      cornerRadius: _kInputFillBorderRadius,
+      zIndex: 1,
+      shakeOnPointerDown: false,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(_kInputFillBorderRadius),
+        child: blurEnabled
+            ? BackdropFilter.grouped(
+                filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
+                child: container,
+              )
+            : container,
       ),
     );
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: _kInputHorizontalPadding,
-        vertical: _kInputVerticalPadding,
-      ),
-      child: ChatSnowShelf(
-        shelfId: 'chat_input_pill',
-        cornerRadius: _kInputFillBorderRadius,
-        zIndex: 1,
-        shakeOnPointerDown: false,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(_kInputFillBorderRadius),
-          child: blurEnabled
-              ? BackdropFilter.grouped(
-                  filter: BlurUtils.createMaterialHudBlur(sigma: 10.0),
-                  child: container,
-                )
-              : container,
-        ),
-      ),
-    );
+    return _buildPillWithRecordingStack(context, shelf);
   }
 
   Widget _buildGlassInput(BuildContext context) {
@@ -613,27 +609,181 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       isLiteOverride: widget.isLite,
     );
 
+    final Widget shelf = ChatSnowShelf(
+      shelfId: 'chat_input_pill',
+      cornerRadius: _kInputFillBorderRadius,
+      zIndex: 1,
+      shakeOnPointerDown: false,
+      child: LiquidGlassLens(
+        style: style,
+        child: RepaintBoundary(
+          child: _buildCapsuleBody(context),
+        ),
+      ),
+    );
+
+    return _buildPillWithRecordingStack(context, shelf);
+  }
+
+  double _resolveSingleLineBarHeight(BuildContext context) {
+    final scaledLine =
+        MediaQuery.textScalerOf(context).scale(_kInputFontSize) * 1.2;
+    final boxHeight = math.max(_kActionButtonSize, scaledLine + 18.0);
+    return math.max(kUnifiedRecordingBarMinHeight, boxHeight + 12.0);
+  }
+
+  Widget _buildCapsuleBody(BuildContext context) {
+    final rec = widget.recordingController;
+    if (rec == null) {
+      return AnimatedSize(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.bottomCenter,
+        child: _buildInputRow(context),
+      );
+    }
+
+    return ListenableBuilder(
+      listenable: rec,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final themeExt = theme.extension<TheavThemeExtension>();
+        final accentColor =
+            themeExt?.palette.chatSendButton ?? theme.colorScheme.primary;
+        final iconColor = themeExt?.palette.chatInputButtons ??
+            theme.colorScheme.onSurface.withValues(alpha: 0.55);
+        final textColor =
+            themeExt?.palette.chatInputText ?? theme.colorScheme.onSurface;
+        final bool isRecActive = rec.isActive;
+        final bool reduced = MediaQuery.disableAnimationsOf(context);
+        final double barHeight = _resolveSingleLineBarHeight(context);
+
+        return AnimatedCrossFade(
+          duration: reduced
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          firstCurve: Curves.easeOutCubic,
+          secondCurve: Curves.easeOutCubic,
+          sizeCurve: Curves.easeOutCubic,
+          alignment: Alignment.bottomCenter,
+          crossFadeState: isRecActive
+              ? CrossFadeState.showSecond
+              : CrossFadeState.showFirst,
+          firstChild: IgnorePointer(
+            ignoring: isRecActive,
+            child: ExcludeFocus(
+              excluding: isRecActive,
+              child: _buildInputRow(context),
+            ),
+          ),
+          secondChild: isRecActive
+              ? ChatRecordingBarContent(
+                  controller: rec,
+                  accentColor: accentColor,
+                  iconColor: iconColor,
+                  textColor: textColor,
+                  minHeight: barHeight,
+                )
+              : SizedBox(
+                  width: double.infinity,
+                  height: barHeight,
+                ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPillWithRecordingStack(BuildContext context, Widget capsule) {
+    final rec = widget.recordingController;
+    if (rec == null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: _kInputHorizontalPadding,
+          vertical: _kInputVerticalPadding,
+        ),
+        child: capsule,
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: _kInputHorizontalPadding,
         vertical: _kInputVerticalPadding,
       ),
-      child: ChatSnowShelf(
-        shelfId: 'chat_input_pill',
-        cornerRadius: _kInputFillBorderRadius,
-        zIndex: 1,
-        shakeOnPointerDown: false,
-        child: LiquidGlassLens(
-          style: style,
-          child: RepaintBoundary(
-            child: AnimatedSize(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.bottomCenter,
-              child: _buildInputRow(context),
-            ),
-          ),
-        ),
+      child: ListenableBuilder(
+        listenable: rec,
+        builder: (context, _) {
+          final theme = Theme.of(context);
+          final themeExt = theme.extension<TheavThemeExtension>();
+          final rightButtonBg =
+              themeExt?.palette.chatSendButton ?? theme.colorScheme.primary;
+          final isDark = theme.brightness == Brightness.dark;
+          final double barHeight = _resolveSingleLineBarHeight(context);
+          final double slotBottomOffset = (barHeight - 50.0) / 2.0;
+          final double ringBottomOffset = (barHeight - 112.0) / 2.0;
+
+          final bool isHolding = rec.isHolding;
+          final bool showVoiceRing = rec.isVoiceActive &&
+              (rec.isHolding ||
+                  (rec.isLocked && !rec.voiceRecorder.isPaused));
+          final double lockDismissFactor =
+              (1.0 - (rec.dragOffsetX.abs() / 60.0)).clamp(0.0, 1.0);
+          final double lockLiftOffset =
+              rec.dragOffsetY.clamp(-90.0, 0.0) * -0.5;
+
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              KeyedSubtree(
+                key: const ValueKey<String>('input_capsule_slot'),
+                child: capsule,
+              ),
+              if (rec.isVoiceActive)
+                PositionedDirectional(
+                  key: const ValueKey<String>('input_voice_mono_ring_slot'),
+                  end: -31,
+                  bottom: ringBottomOffset,
+                  width: 112,
+                  height: 112,
+                  child: IgnorePointer(
+                    child: VoiceMonoRingView(
+                      amplitudeListenable:
+                          rec.voiceRecorder.currentAmplitudeListenable,
+                      accentColor: rightButtonBg,
+                      isDark: isDark,
+                      active: showVoiceRing,
+                      targetScale: rec.isLocked ? 0.74 : 1.0,
+                      size: 112.0,
+                    ),
+                  ),
+                ),
+              PositionedDirectional(
+                key: const ValueKey<String>('input_unified_action_slot'),
+                end: 0,
+                bottom: slotBottomOffset,
+                width: 50,
+                height: 50,
+                child: Center(
+                  child: _buildSendButton(
+                    rightButtonBg,
+                    recordingController: rec,
+                  ),
+                ),
+              ),
+              if (rec.isActive && isHolding && lockDismissFactor > 0.02)
+                PositionedDirectional(
+                  key: const ValueKey<String>('input_lock_pill_slot'),
+                  end: 5,
+                  bottom: barHeight + 16.0 + lockLiftOffset,
+                  child: FloatingRecordLockPill(
+                    dismissFactor: lockDismissFactor,
+                    glassEnabled: widget.enabled,
+                    isLite: widget.isLite,
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -980,8 +1130,13 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         ),
         const SizedBox(width: 2),
         Padding(
-          padding: const EdgeInsets.only(right: 6, bottom: 6, top: 6),
-          child: _buildSendButton(rightButtonBg),
+          padding: const EdgeInsetsDirectional.only(end: 6, bottom: 6, top: 6),
+          child: widget.recordingController != null
+              ? const SizedBox(
+                  width: _kActionButtonSize,
+                  height: _kActionButtonSize,
+                )
+              : _buildSendButton(rightButtonBg),
         ),
       ],
     );
@@ -1133,6 +1288,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
                         },
                         decoration: InputDecoration(
                           hintText: widget.hintText,
+                          hintMaxLines: 1,
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
@@ -1176,20 +1332,49 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
     );
   }
 
-  Widget _buildSendButton(Color rightButtonBg) {
+  Widget _buildSendButton(
+    Color rightButtonBg, {
+    ChatMediaRecordingController? recordingController,
+  }) {
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: widget.controller,
       builder: (context, value, child) {
+        final rec = recordingController;
+        final isRecActive = rec != null && rec.isActive;
+        final isRecSending = isRecActive && rec.isSending;
+        final isRecCancelling = isRecActive && rec.isCancelling;
         final isSlowmodeLocked = widget.slowmodeRemainingSeconds > 0;
         final canSend = value.text.trim().isNotEmpty ||
             widget.hasAttachments ||
             widget.allowEmptySend;
-        final color = (widget.isSending || isSlowmodeLocked)
+        final bool isPressedIdle =
+            rec != null && !isRecActive && !canSend && rec.isPressingRecord;
+
+        final color = (widget.isSending ||
+                isRecCancelling ||
+                (!isRecActive && isSlowmodeLocked))
             ? Colors.grey
             : rightButtonBg;
 
+        final double buttonDiameter;
+        if (isRecActive && rec.isHolding) {
+          buttonDiameter = 50.0;
+        } else if (isRecActive) {
+          buttonDiameter = 40.0;
+        } else {
+          buttonDiameter = _kActionButtonSize;
+        }
+
+        final BoxBorder? buttonBorder =
+            (isRecActive && rec.isHolding && rec.isVideoActive)
+                ? Border.all(
+                    color: Colors.white.withValues(alpha: 0.45),
+                    width: 2.0,
+                  )
+                : null;
+
         final Widget activeIcon;
-        if (widget.isSending) {
+        if (widget.isSending || isRecSending) {
           activeIcon = const SizedBox(
             key: ValueKey('sending'),
             width: 20,
@@ -1198,6 +1383,34 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
               strokeWidth: 2,
               color: Colors.white,
             ),
+          );
+        } else if (isRecCancelling) {
+          activeIcon = const iconoir.Trash(
+            key: ValueKey('rec_cancelling'),
+            width: 20,
+            height: 20,
+            color: Colors.white,
+          );
+        } else if (isRecActive && (rec.isLocked || rec.isPreview)) {
+          activeIcon = const iconoir.SendSolid(
+            key: ValueKey('rec_send'),
+            width: 20,
+            height: 20,
+            color: Colors.white,
+          );
+        } else if (isRecActive && rec.isHolding && rec.isVideoActive) {
+          activeIcon = const iconoir.VideoCamera(
+            key: ValueKey('rec_hold_video'),
+            width: 24,
+            height: 24,
+            color: Colors.white,
+          );
+        } else if (isRecActive && rec.isHolding && rec.isVoiceActive) {
+          activeIcon = const iconoir.MicrophoneSolid(
+            key: ValueKey('rec_hold_voice'),
+            width: 24,
+            height: 24,
+            color: Colors.white,
           );
         } else if (isSlowmodeLocked) {
           activeIcon = Text(
@@ -1248,8 +1461,27 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
 
         return TextFieldTapRegion(
           child: GestureDetector(
+            key: const ValueKey<String>('input_unified_action_button'),
             behavior: HitTestBehavior.opaque,
+            onTapDown: (_) {
+              if (rec != null &&
+                  !isRecActive &&
+                  !canSend &&
+                  !widget.isSending &&
+                  !isSlowmodeLocked) {
+                rec.setPressingRecord(true);
+              }
+            },
+            onTapUp: (_) => rec?.setPressingRecord(false),
+            onTapCancel: () => rec?.setPressingRecord(false),
             onTap: () {
+              rec?.setPressingRecord(false);
+              if (isRecActive) {
+                if (rec.isLocked || rec.isPreview) {
+                  rec.send();
+                }
+                return;
+              }
               if (widget.isSending || isSlowmodeLocked) return;
               if (canSend) {
                 widget.onSend?.call();
@@ -1258,7 +1490,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
               }
             },
             onLongPressStart: (details) {
-              if (widget.isSending) return;
+              rec?.setPressingRecord(false);
+              if (isRecActive || widget.isSending) return;
               if (canSend) {
                 if (widget.onSendLongPress != null) {
                   HapticUtils.impact();
@@ -1275,7 +1508,24 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
               }
             },
             onLongPressMoveUpdate: (details) {
-              if (canSend || widget.isSending || isSlowmodeLocked) return;
+              if (widget.isSending) return;
+              if (isRecActive) {
+                if (rec.isVideoActive) {
+                  if (widget.onVideoRecordMove != null) {
+                    widget.onVideoRecordMove!.call(details.offsetFromOrigin);
+                  } else {
+                    rec.updateDragOffset(details.offsetFromOrigin);
+                  }
+                } else if (rec.isVoiceActive) {
+                  if (widget.onVoiceRecordMove != null) {
+                    widget.onVoiceRecordMove!.call(details.offsetFromOrigin);
+                  } else {
+                    rec.updateDragOffset(details.offsetFromOrigin);
+                  }
+                }
+                return;
+              }
+              if (canSend || isSlowmodeLocked) return;
               if (_isVideoMode) {
                 widget.onVideoRecordMove?.call(details.offsetFromOrigin);
               } else {
@@ -1283,7 +1533,25 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
               }
             },
             onLongPressEnd: (details) {
-              if (canSend || widget.isSending || isSlowmodeLocked) return;
+              rec?.setPressingRecord(false);
+              if (widget.isSending) return;
+              if (isRecActive) {
+                if (rec.isVideoActive) {
+                  if (widget.onVideoRecordEnd != null) {
+                    widget.onVideoRecordEnd!.call();
+                  } else {
+                    rec.handlePointerUp();
+                  }
+                } else if (rec.isVoiceActive) {
+                  if (widget.onVoiceRecordEnd != null) {
+                    widget.onVoiceRecordEnd!.call();
+                  } else {
+                    rec.handlePointerUp();
+                  }
+                }
+                return;
+              }
+              if (canSend || isSlowmodeLocked) return;
               if (_isVideoMode) {
                 widget.onVideoRecordEnd?.call();
               } else {
@@ -1291,35 +1559,60 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
               }
             },
             onLongPressCancel: () {
-              if (canSend || widget.isSending || isSlowmodeLocked) return;
+              rec?.setPressingRecord(false);
+              if (widget.isSending) return;
+              if (isRecActive) {
+                if (rec.isLocked || rec.isPreview) return;
+                if (rec.isVideoActive) {
+                  if (widget.onVideoRecordCancel != null) {
+                    widget.onVideoRecordCancel!.call();
+                  } else {
+                    rec.cancel();
+                  }
+                } else if (rec.isVoiceActive) {
+                  if (widget.onVoiceRecordCancel != null) {
+                    widget.onVoiceRecordCancel!.call();
+                  } else {
+                    rec.cancel();
+                  }
+                }
+                return;
+              }
+              if (canSend || isSlowmodeLocked) return;
               if (_isVideoMode) {
                 widget.onVideoRecordCancel?.call();
               } else {
                 widget.onVoiceRecordCancel?.call();
               }
             },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
+            child: AnimatedScale(
+              scale: isPressedIdle ? 0.92 : 1.0,
+              duration: const Duration(milliseconds: 90),
               curve: Curves.easeOutCubic,
-              width: _kActionButtonSize,
-              height: _kActionButtonSize,
-              decoration: BoxDecoration(
-                color: color,
-                shape: BoxShape.circle,
-              ),
-              alignment: Alignment.center,
-              child: AnimatedSwitcher(
+              child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                switchInCurve: Curves.easeOutBack,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (child, animation) => ScaleTransition(
-                  scale: Tween<double>(begin: 0.4, end: 1.0).animate(animation),
-                  child: FadeTransition(
-                    opacity: animation,
-                    child: child,
-                  ),
+                curve: Curves.easeOutCubic,
+                width: buttonDiameter,
+                height: buttonDiameter,
+                decoration: BoxDecoration(
+                  color: color,
+                  shape: BoxShape.circle,
+                  border: buttonBorder,
                 ),
-                child: activeIcon,
+                alignment: Alignment.center,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  switchInCurve: Curves.easeOutBack,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (child, animation) => ScaleTransition(
+                    scale: Tween<double>(begin: 0.4, end: 1.0).animate(animation),
+                    child: FadeTransition(
+                      opacity: animation,
+                      child: child,
+                    ),
+                  ),
+                  child: activeIcon,
+                ),
               ),
             ),
           ),
