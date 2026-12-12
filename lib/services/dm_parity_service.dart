@@ -256,6 +256,7 @@ class BatchTranslateResult {
   final bool notConfigured;
   final String targetLang;
   final Map<String, TranslationResult> translations;
+  final Map<String, String> skipped;
   final Map<String, String> errors;
   final String? message;
 
@@ -264,7 +265,42 @@ class BatchTranslateResult {
     this.notConfigured = false,
     this.targetLang = '',
     this.translations = const {},
+    this.skipped = const {},
     this.errors = const {},
+    this.message,
+  });
+}
+
+class DetectedMessageLanguage {
+  final String lang;
+  final double confidence;
+  final bool translatable;
+
+  const DetectedMessageLanguage({
+    required this.lang,
+    required this.confidence,
+    required this.translatable,
+  });
+}
+
+class DetectChatLanguagesResult {
+  final bool success;
+  final bool notConfigured;
+  final bool unsupported;
+  final String dominantLang;
+  final bool shouldOfferTranslate;
+  final List<String> foreignMessageIds;
+  final Map<String, DetectedMessageLanguage> languages;
+  final String? message;
+
+  const DetectChatLanguagesResult({
+    required this.success,
+    this.notConfigured = false,
+    this.unsupported = false,
+    this.dominantLang = '',
+    this.shouldOfferTranslate = false,
+    this.foreignMessageIds = const [],
+    this.languages = const {},
     this.message,
   });
 }
@@ -793,11 +829,97 @@ class DmParityService {
     }
   }
 
+  static Future<DetectChatLanguagesResult> detectChatLanguages({
+    required String chatId,
+    required List<String> messageIds,
+    required String targetLang,
+    List<String> excludeLangs = const [],
+  }) async {
+    if (messageIds.isEmpty) {
+      return const DetectChatLanguagesResult(success: true);
+    }
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/detect-languages'),
+            headers: await _headers(),
+            body: jsonEncode({
+              'message_ids': messageIds,
+              'target_lang': targetLang,
+              if (excludeLangs.isNotEmpty) 'exclude_langs': excludeLangs,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      final body = _decodeMap(resp);
+      if (resp.statusCode == 200 &&
+          (body['success'] == true || body['ok'] == true)) {
+        final parsedLangs = <String, DetectedMessageLanguage>{};
+        final rawLangs = body['languages'];
+        if (rawLangs is Map) {
+          for (final entry in rawLangs.entries) {
+            final val = entry.value;
+            if (val is Map) {
+              parsedLangs[entry.key.toString()] = DetectedMessageLanguage(
+                lang: (val['lang'] ?? '').toString().trim().toLowerCase(),
+                confidence: (val['confidence'] is num)
+                    ? (val['confidence'] as num).toDouble()
+                    : 0.0,
+                translatable: val['translatable'] == true,
+              );
+            }
+          }
+        }
+        final foreignIds = <String>[];
+        final rawForeign = body['foreign_message_ids'];
+        if (rawForeign is List) {
+          for (final item in rawForeign) {
+            final id = item.toString().trim();
+            if (id.isNotEmpty) foreignIds.add(id);
+          }
+        }
+        return DetectChatLanguagesResult(
+          success: true,
+          unsupported: body['detection_unsupported'] == true,
+          dominantLang:
+              (body['dominant_lang'] ?? '').toString().trim().toLowerCase(),
+          shouldOfferTranslate: body['should_offer_translate'] == true,
+          foreignMessageIds: foreignIds,
+          languages: parsedLangs,
+        );
+      }
+
+      final errorCode =
+          (body['error'] ?? body['code'])?.toString().trim();
+      final notConfigured = resp.statusCode == 503 ||
+          errorCode == 'TRANSLATE_UNAVAILABLE' ||
+          errorCode == 'TRANSLATION_NOT_CONFIGURED';
+      return DetectChatLanguagesResult(
+        success: false,
+        notConfigured: notConfigured,
+        message: body['message']?.toString() ?? 'Language detection failed',
+      );
+    } on TimeoutException catch (e) {
+      debugPrint('DmParityService.detectChatLanguages timeout: $e');
+      return const DetectChatLanguagesResult(
+        success: false,
+        message: 'Language detection request timed out',
+      );
+    } catch (e) {
+      debugPrint('DmParityService.detectChatLanguages error: $e');
+      return DetectChatLanguagesResult(
+        success: false,
+        message: e.toString(),
+      );
+    }
+  }
+
   static Future<BatchTranslateResult> translateMessagesBatch({
     required String chatId,
     required List<String> messageIds,
     required String targetLang,
     String sourceLang = 'auto',
+    List<String> excludeLangs = const [],
   }) async {
     if (messageIds.isEmpty) {
       return BatchTranslateResult(
@@ -814,6 +936,7 @@ class DmParityService {
               'message_ids': messageIds,
               'target_lang': targetLang,
               if (sourceLang.isNotEmpty) 'source_lang': sourceLang,
+              if (excludeLangs.isNotEmpty) 'exclude_langs': excludeLangs,
             }),
           )
           .timeout(const Duration(seconds: 30));
@@ -846,6 +969,14 @@ class DmParityService {
           }
         }
 
+        final parsedSkipped = <String, String>{};
+        final rawSkipped = body['skipped'];
+        if (rawSkipped is Map) {
+          for (final entry in rawSkipped.entries) {
+            parsedSkipped[entry.key.toString()] = entry.value.toString();
+          }
+        }
+
         final parsedErrors = <String, String>{};
         final rawErrors = body['errors'];
         if (rawErrors is Map) {
@@ -858,6 +989,7 @@ class DmParityService {
             .map((e) => e.toLowerCase())
             .toList(growable: false);
         final allNotConfigured = parsedTranslations.isEmpty &&
+            parsedSkipped.isEmpty &&
             normalizedErrValues.isNotEmpty &&
             normalizedErrValues
                 .every((e) => e.contains('not configured'));
@@ -867,6 +999,7 @@ class DmParityService {
             success: false,
             notConfigured: true,
             targetLang: resolvedTargetLang,
+            skipped: parsedSkipped,
             errors: parsedErrors,
             message: 'Translation service is not configured',
           );
@@ -876,6 +1009,7 @@ class DmParityService {
           success: true,
           targetLang: resolvedTargetLang,
           translations: parsedTranslations,
+          skipped: parsedSkipped,
           errors: parsedErrors,
         );
       }

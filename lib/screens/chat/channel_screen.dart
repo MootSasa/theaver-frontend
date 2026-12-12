@@ -68,6 +68,8 @@ import '../../widgets/chat/send_options_popup.dart';
 import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import 'pinned_messages_screen.dart';
 import 'scheduled_messages_screen.dart';
+import 'controllers/private_chat_translate_controller.dart';
+import 'widgets/private_chat_banners.dart';
 import '../../services/message_context_menu_service.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/screen_protection_service.dart';
@@ -200,6 +202,9 @@ class _ChannelScreenState extends State<ChannelScreen>
   final InlineQueryController _inlineQueryController = InlineQueryController();
   final Map<String, TranslationResult> _translationsByMsgId = {};
   final Set<String> _translatingMsgIds = {};
+  final PrivateChatTranslateController _translateController =
+      PrivateChatTranslateController();
+  int _translateSessionEpoch = 0;
   List<ChatParticipant> _participants = [];
   Message? _pinnedMessage;
   List<Message> _pinnedMessages = [];
@@ -357,6 +362,87 @@ class _ChannelScreenState extends State<ChannelScreen>
       _messageKeys.removeWhere((id, _) => !activeIds.contains(id));
     }
     _scheduleStickyDateUpdate();
+    if (!_translateController.isUnavailable && _messages.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _maybeScheduleLanguageDetection();
+        if (_translateController.autoTranslateEnabled &&
+            !_translateController.showOriginal) {
+          _maybeRequestAutoTranslation();
+        }
+      });
+    }
+  }
+
+  void _onTranslateControllerChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _onTranslationSettingsChanged() {
+    if (!mounted) return;
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    _translateController.onSettingsChanged(activeUiLang: uiLang);
+    _maybeScheduleLanguageDetection();
+    if (_translateController.autoTranslateEnabled &&
+        !_translateController.showOriginal) {
+      _maybeRequestAutoTranslation();
+    }
+    setState(() {});
+  }
+
+  Future<void> _initTranslateController(String targetLang) async {
+    final epoch = ++_translateSessionEpoch;
+    final chatId = widget.channelId;
+    await _translateController.initForSession(
+      chatId: chatId,
+      targetLang: targetLang,
+      userId: _currentUserId,
+      accountEpoch: epoch,
+    );
+    if (!mounted ||
+        widget.channelId != chatId ||
+        _translateSessionEpoch != epoch) {
+      return;
+    }
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
+  }
+
+  void _maybeScheduleLanguageDetection() {
+    if (!mounted || _translateController.isUnavailable || _messages.isEmpty) {
+      return;
+    }
+    _translateController.scheduleLanguageDetection(_messages);
+  }
+
+  void _maybeRequestAutoTranslation() {
+    if (!mounted ||
+        !_translateController.autoTranslateEnabled ||
+        _translateController.showOriginal ||
+        _translateController.isUnavailable ||
+        _messages.isEmpty) {
+      return;
+    }
+    unawaited(_translateController.requestBatchTranslation(_messages));
+  }
+
+  Future<void> _selectTranslateTargetLanguage() async {
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode ??
+        _translateController.uiLang;
+    final picked = await showTranslateTargetLanguageSheet(
+      context,
+      currentTargetLang: _translateController.targetLang,
+      uiLocale: uiLang,
+    );
+    if (!mounted || picked == null || picked.isEmpty) return;
+    _translateController.setTargetLang(picked);
+    if (!_translateController.autoTranslateEnabled) {
+      await _translateController.setAutoTranslateEnabled(true);
+    }
+    if (!mounted) return;
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
   }
 
   void _syncReactionCacheFromMessages(List<Message> msgs) {
@@ -725,6 +811,21 @@ class _ChannelScreenState extends State<ChannelScreen>
     WidgetsBinding.instance.addObserver(this);
     _currentUserId = AccountManager().currentAccount?.userId;
     _unreadCountProvider = UnreadCountProvider.activeInstance;
+    _translateController.addListener(_onTranslateControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .addListener(_onTranslationSettingsChanged);
+    unawaited(
+      _initTranslateController(
+        WidgetsBinding.instance.platformDispatcher.locale.languageCode,
+      ),
+    );
     _highlightMessageId = widget.highlightMessageId;
     final instant = ChatInstantCache.instance.getSync(widget.channelId);
     final chanSnap = ProfileInstantCache.instance.getGroupSnapshotSync(widget.channelId);
@@ -1963,6 +2064,15 @@ class _ChannelScreenState extends State<ChannelScreen>
           _handleTileJumpToMessage,
         );
       }
+    }
+    final localeLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    if (localeLang != null &&
+        localeLang.isNotEmpty &&
+        localeLang.toLowerCase() != _translateController.uiLang) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_initTranslateController(localeLang));
+      });
     }
   }
 
@@ -5806,6 +5916,17 @@ class _ChannelScreenState extends State<ChannelScreen>
     _messageController.dispose();
     _scrollController.dispose();
     _stickyDateStateNotifier.dispose();
+    _translateController.removeListener(_onTranslateControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    _translateController.dispose();
     _chatSubscription?.cancel();
 
     TilingLayoutController.instance.removeListener(_onTilingLayoutChanged);
@@ -6221,9 +6342,14 @@ class _ChannelScreenState extends State<ChannelScreen>
               ? (_keyboardHeight + safeBottom)
               : (bottomInset > emojiPanelHeight ? bottomInset : emojiPanelHeight);
           final effectiveBottom = math.max(safeBottom, keyboardOrEmoji);
+          final bool showAutoTranslateBanner =
+              !_translateController.isUnavailable &&
+                  (_translateController.autoTranslateEnabled ||
+                      _translateController.shouldOfferBanner(_messages));
           final double bannersOffset =
               (_pinnedMessage != null ? 52.0 : 0.0) +
-                  (_hasActiveCall ? 60.0 : 0.0);
+                  (_hasActiveCall ? 60.0 : 0.0) +
+                  (showAutoTranslateBanner ? 52.0 : 0.0);
 
           final int listItemCount = _isLoading
               ? 0
@@ -6367,6 +6493,45 @@ class _ChannelScreenState extends State<ChannelScreen>
                         }
                       },
                     ),
+                    if (showAutoTranslateBanner)
+                      ChatAutoTranslateBanner(
+                        isEnabled: _translateController.autoTranslateEnabled,
+                        langLabel:
+                            _translateController.targetLang.toUpperCase(),
+                        targetLangCode: _translateController.targetLang,
+                        detectedLangCode:
+                            _translateController.detectedDominantLang,
+                        uiLocale: _translateController.uiLang,
+                        showingOriginal: _translateController.showOriginal,
+                        isTranslating: _translateController.isTranslating,
+                        onTranslateTap: () {
+                          unawaited(() async {
+                            await _translateController
+                                .setAutoTranslateEnabled(true);
+                            if (mounted) _maybeRequestAutoTranslation();
+                          }());
+                        },
+                        onToggleOriginalTap: () {
+                          _translateController.toggleShowOriginal();
+                          if (!_translateController.showOriginal) {
+                            _maybeRequestAutoTranslation();
+                          }
+                        },
+                        onDisableTap: () => unawaited(
+                          _translateController.setAutoTranslateEnabled(false),
+                        ),
+                        onDismissTap: _translateController.dismissOffer,
+                        onSelectTargetLanguageTap: () =>
+                            unawaited(_selectTranslateTargetLanguage()),
+                        onDoNotTranslateLangTap: _translateController
+                                .detectedDominantLang.isNotEmpty
+                            ? () => unawaited(
+                                  _translateController.excludeLanguage(
+                                    _translateController.detectedDominantLang,
+                                  ),
+                                )
+                            : null,
+                      ),
                   ],
                 ),
               ),
@@ -6908,10 +7073,22 @@ class _ChannelScreenState extends State<ChannelScreen>
       onRetry: (msg) => _retryMessage(msg),
       hasProtectedContent: _hasProtectedContent,
       onInsertInlineQuery: _canPostInChannel ? _insertInlineQueryText : null,
-      translation: _translationsByMsgId[message.id],
+      translation: _translationsByMsgId[message.id] ??
+          ((!_translateController.showOriginal &&
+                  _translateController.autoTranslateEnabled)
+              ? _translateController.translationFor(message.id)
+              : null),
+      isAutoTranslation: !_translationsByMsgId.containsKey(message.id) &&
+          !_translateController.showOriginal &&
+          _translateController.autoTranslateEnabled &&
+          _translateController.translationFor(message.id) != null,
       isTranslating: _translatingMsgIds.contains(message.id),
       onHideTranslation: () {
-        setState(() => _translationsByMsgId.remove(message.id));
+        if (_translationsByMsgId.containsKey(message.id)) {
+          setState(() => _translationsByMsgId.remove(message.id));
+        } else if (_translateController.autoTranslateEnabled) {
+          _translateController.toggleShowOriginal();
+        }
       },
       onHashtagTap: (_) {
         if (_isSelectionMode) {
@@ -7496,7 +7673,9 @@ class _ChannelScreenState extends State<ChannelScreen>
                 previewText: message.content,
               )
           : null,
-      onTranslate: message.content.trim().isNotEmpty
+      onTranslate: message.content.trim().isNotEmpty &&
+              (SettingsService().showTranslateButton ||
+                  _translationsByMsgId.containsKey(message.id))
           ? () => unawaited(_toggleTranslateMessage(message))
           : null,
       isTranslated: _translationsByMsgId.containsKey(message.id),

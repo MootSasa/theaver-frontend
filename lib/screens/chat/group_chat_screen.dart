@@ -15,6 +15,8 @@ import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import 'pinned_messages_screen.dart';
 import 'scheduled_messages_screen.dart';
+import 'controllers/private_chat_translate_controller.dart';
+import 'widgets/private_chat_banners.dart';
 import 'settings/invite_links_screen.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/link_opener.dart';
@@ -261,6 +263,9 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   ChatAppearanceConfig? _chatAppearance;
   final Map<String, TranslationResult> _translationsByMsgId = {};
   final Set<String> _translatingMsgIds = {};
+  final PrivateChatTranslateController _translateController =
+      PrivateChatTranslateController();
+  int _translateSessionEpoch = 0;
   String? _activeLiveLocationMessageId;
   Timer? _liveLocationTimer;
   DateTime? _liveLocationExpiresAt;
@@ -605,6 +610,87 @@ class _GroupChatScreenState extends State<GroupChatScreen>
 
     _pruneMessageKeys();
     _scheduleStickyDateUpdate();
+    if (!_translateController.isUnavailable && _messages.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _maybeScheduleLanguageDetection();
+        if (_translateController.autoTranslateEnabled &&
+            !_translateController.showOriginal) {
+          _maybeRequestAutoTranslation();
+        }
+      });
+    }
+  }
+
+  void _onTranslateControllerChanged() {
+    if (!mounted) return;
+    _updateTopBannerHeight();
+    setState(() {});
+  }
+
+  void _onTranslationSettingsChanged() {
+    if (!mounted) return;
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    _translateController.onSettingsChanged(activeUiLang: uiLang);
+    _maybeScheduleLanguageDetection();
+    if (_translateController.autoTranslateEnabled &&
+        !_translateController.showOriginal) {
+      _maybeRequestAutoTranslation();
+    }
+    _updateTopBannerHeight();
+    setState(() {});
+  }
+
+  Future<void> _initTranslateController(String targetLang) async {
+    final epoch = ++_translateSessionEpoch;
+    final chatId = widget.chatId;
+    await _translateController.initForSession(
+      chatId: chatId,
+      targetLang: targetLang,
+      userId: _currentUserId,
+      accountEpoch: epoch,
+    );
+    if (!mounted || widget.chatId != chatId || _translateSessionEpoch != epoch) {
+      return;
+    }
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
+  }
+
+  void _maybeScheduleLanguageDetection() {
+    if (!mounted || _translateController.isUnavailable || _messages.isEmpty) {
+      return;
+    }
+    _translateController.scheduleLanguageDetection(_messages);
+  }
+
+  void _maybeRequestAutoTranslation() {
+    if (!mounted ||
+        !_translateController.autoTranslateEnabled ||
+        _translateController.showOriginal ||
+        _translateController.isUnavailable ||
+        _messages.isEmpty) {
+      return;
+    }
+    unawaited(_translateController.requestBatchTranslation(_messages));
+  }
+
+  Future<void> _selectTranslateTargetLanguage() async {
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode ??
+        _translateController.uiLang;
+    final picked = await showTranslateTargetLanguageSheet(
+      context,
+      currentTargetLang: _translateController.targetLang,
+      uiLocale: uiLang,
+    );
+    if (!mounted || picked == null || picked.isEmpty) return;
+    _translateController.setTargetLang(picked);
+    if (!_translateController.autoTranslateEnabled) {
+      await _translateController.setAutoTranslateEnabled(true);
+    }
+    if (!mounted) return;
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
   }
 
   void _pruneMessageKeys() {
@@ -922,6 +1008,21 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     WidgetsBinding.instance.addObserver(this);
     _currentUserId = AccountManager().currentAccount?.userId;
     _unreadCountProvider = UnreadCountProvider.activeInstance;
+    _translateController.addListener(_onTranslateControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .addListener(_onTranslationSettingsChanged);
+    unawaited(
+      _initTranslateController(
+        WidgetsBinding.instance.platformDispatcher.locale.languageCode,
+      ),
+    );
     final instant = ChatInstantCache.instance.getSync(widget.chatId);
     final groupSnap = ProfileInstantCache.instance.getGroupSnapshotSync(widget.chatId);
 
@@ -2248,6 +2349,15 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           _handleTileJumpToMessage,
         );
       }
+    }
+    final localeLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    if (localeLang != null &&
+        localeLang.isNotEmpty &&
+        localeLang.toLowerCase() != _translateController.uiLang) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_initTranslateController(localeLang));
+      });
     }
   }
 
@@ -7389,6 +7499,17 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     _syncDebounceTimer?.cancel();
     _transitionTimer?.cancel();
     _stickyDateStateNotifier.dispose();
+    _translateController.removeListener(_onTranslateControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    _translateController.dispose();
     _emojiPanelController.dispose();
     StickerService.instance.unregisterInputTarget(_stickerInputTarget);
     _inputFocusNode.removeListener(_onFocusChanged);
@@ -8087,6 +8208,45 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                     }
                   },
                 ),
+                if (!_translateController.isUnavailable &&
+                    (_translateController.autoTranslateEnabled ||
+                        _translateController.shouldOfferBanner(_messages)))
+                  ChatAutoTranslateBanner(
+                    isEnabled: _translateController.autoTranslateEnabled,
+                    langLabel: _translateController.targetLang.toUpperCase(),
+                    targetLangCode: _translateController.targetLang,
+                    detectedLangCode: _translateController.detectedDominantLang,
+                    uiLocale: _translateController.uiLang,
+                    showingOriginal: _translateController.showOriginal,
+                    isTranslating: _translateController.isTranslating,
+                    onTranslateTap: () {
+                      unawaited(() async {
+                        await _translateController
+                            .setAutoTranslateEnabled(true);
+                        if (mounted) _maybeRequestAutoTranslation();
+                      }());
+                    },
+                    onToggleOriginalTap: () {
+                      _translateController.toggleShowOriginal();
+                      if (!_translateController.showOriginal) {
+                        _maybeRequestAutoTranslation();
+                      }
+                    },
+                    onDisableTap: () => unawaited(
+                      _translateController.setAutoTranslateEnabled(false),
+                    ),
+                    onDismissTap: _translateController.dismissOffer,
+                    onSelectTargetLanguageTap: () =>
+                        unawaited(_selectTranslateTargetLanguage()),
+                    onDoNotTranslateLangTap:
+                        _translateController.detectedDominantLang.isNotEmpty
+                            ? () => unawaited(
+                                  _translateController.excludeLanguage(
+                                    _translateController.detectedDominantLang,
+                                  ),
+                                )
+                            : null,
+                  ),
               ],
             ),
           ),
@@ -9646,10 +9806,22 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               ),
       formatTime: _formatTime,
       hasProtectedContent: _hasProtectedContent,
-      translation: _translationsByMsgId[message.id],
+      translation: _translationsByMsgId[message.id] ??
+          ((!_translateController.showOriginal &&
+                  _translateController.autoTranslateEnabled)
+              ? _translateController.translationFor(message.id)
+              : null),
+      isAutoTranslation: !_translationsByMsgId.containsKey(message.id) &&
+          !_translateController.showOriginal &&
+          _translateController.autoTranslateEnabled &&
+          _translateController.translationFor(message.id) != null,
       isTranslating: _translatingMsgIds.contains(message.id),
       onHideTranslation: () {
-        setState(() => _translationsByMsgId.remove(message.id));
+        if (_translationsByMsgId.containsKey(message.id)) {
+          setState(() => _translationsByMsgId.remove(message.id));
+        } else if (_translateController.autoTranslateEnabled) {
+          _translateController.toggleShowOriginal();
+        }
       },
       onStopLiveLocation: () => _stopLiveLocation(message.id),
       onOpenContactUser: (uid) {
@@ -11669,7 +11841,9 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               );
             }
           : null,
-      onTranslate: message.content.trim().isNotEmpty
+      onTranslate: message.content.trim().isNotEmpty &&
+              (SettingsService().showTranslateButton ||
+                  _translationsByMsgId.containsKey(message.id))
           ? () => unawaited(_toggleTranslateMessage(message))
           : null,
       isTranslated: _translationsByMsgId.containsKey(message.id),

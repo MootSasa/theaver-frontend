@@ -35,6 +35,10 @@ class SettingsService {
   static const String _sendByEnterKey = 'chat_send_by_enter';
   static const String _raiseToListenKey = 'chat_raise_to_listen';
   static const String _liveVoiceTranscriptionKey = 'chat_live_voice_transcription';
+  static const String _showTranslateButtonKey = 'translate_show_button';
+  static const String _translateEntireChatsKey = 'translate_entire_chats';
+  static const String _doNotTranslateLangsKey = 'translate_do_not_translate_langs';
+  static const String _doNotTranslateCustomKey = 'translate_do_not_translate_custom';
   static const String _inAppBrowserKey = 'chat_in_app_browser';
   static const String _quickReactionKey = 'chat_quick_reaction';
   static const String defaultQuickReaction = '❤️';
@@ -55,6 +59,13 @@ class SettingsService {
   final ValueNotifier<bool> raiseToListenNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<bool> liveVoiceTranscriptionNotifier =
       ValueNotifier<bool>(true);
+  final ValueNotifier<bool> showTranslateButtonNotifier =
+      ValueNotifier<bool>(true);
+  final ValueNotifier<bool> translateEntireChatsNotifier =
+      ValueNotifier<bool>(true);
+  final ValueNotifier<Set<String>> doNotTranslateLanguagesNotifier =
+      ValueNotifier<Set<String>>(const <String>{});
+  bool _doNotTranslateCustomized = false;
   final ValueNotifier<bool> inAppBrowserNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<String> quickReactionNotifier =
       ValueNotifier<String>(defaultQuickReaction);
@@ -247,6 +258,18 @@ class SettingsService {
     raiseToListenNotifier.value = _prefs.getBool(_k(_raiseToListenKey)) ?? true;
     liveVoiceTranscriptionNotifier.value =
         _prefs.getBool(_k(_liveVoiceTranscriptionKey)) ?? true;
+    showTranslateButtonNotifier.value =
+        _prefs.getBool(_k(_showTranslateButtonKey)) ?? true;
+    translateEntireChatsNotifier.value =
+        _prefs.getBool(_k(_translateEntireChatsKey)) ?? true;
+    _doNotTranslateCustomized =
+        _prefs.getBool(_k(_doNotTranslateCustomKey)) ?? false;
+    final savedDoNotTranslate =
+        _prefs.getStringList(_k(_doNotTranslateLangsKey)) ?? const <String>[];
+    doNotTranslateLanguagesNotifier.value = savedDoNotTranslate
+        .map((e) => e.trim().toLowerCase().split(RegExp(r'[-_]')).first)
+        .where((e) => e.isNotEmpty)
+        .toSet();
     inAppBrowserNotifier.value = _prefs.getBool(_k(_inAppBrowserKey)) ?? true;
     final savedQuickReaction = _prefs.getString(_k(_quickReactionKey))?.trim();
     quickReactionNotifier.value =
@@ -656,6 +679,75 @@ class SettingsService {
     } catch (_) {}
   }
 
+  /// Показывать кнопку «Перевести» в контекстном меню сообщений
+  bool get showTranslateButton => showTranslateButtonNotifier.value;
+
+  Future<void> setShowTranslateButton(bool value) async {
+    showTranslateButtonNotifier.value = value;
+    try {
+      await _prefs.setBool(_k(_showTranslateButtonKey), value);
+    } catch (_) {}
+  }
+
+  /// Предлагать и включать перевод чатов целиком (баннер в иностранных чатах)
+  bool get translateEntireChats => translateEntireChatsNotifier.value;
+
+  Future<void> setTranslateEntireChats(bool value) async {
+    translateEntireChatsNotifier.value = value;
+    try {
+      await _prefs.setBool(_k(_translateEntireChatsKey), value);
+    } catch (_) {}
+  }
+
+  /// Эффективный набор языков «Не переводить» для текущего языка интерфейса.
+  /// Пока пользователь не редактировал список вручную, туда автоматически входит [activeUiLang].
+  Set<String> effectiveDoNotTranslateLanguages(String activeUiLang) {
+    final normUi =
+        activeUiLang.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+    final saved = doNotTranslateLanguagesNotifier.value;
+    if (!_doNotTranslateCustomized && saved.isEmpty) {
+      return normUi.isNotEmpty ? {normUi} : const <String>{};
+    }
+    return Set<String>.from(saved);
+  }
+
+  Future<void> setDoNotTranslateLanguages(Set<String> languages) async {
+    final normalized = languages
+        .map((e) => e.trim().toLowerCase().split(RegExp(r'[-_]')).first)
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    _doNotTranslateCustomized = true;
+    doNotTranslateLanguagesNotifier.value = normalized;
+    try {
+      await _prefs.setBool(_k(_doNotTranslateCustomKey), true);
+      await _prefs.setStringList(
+          _k(_doNotTranslateLangsKey), normalized.toList()..sort());
+    } catch (_) {}
+  }
+
+  Future<void> addDoNotTranslateLanguage(
+    String langCode, {
+    required String activeUiLang,
+  }) async {
+    final norm = langCode.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+    if (norm.isEmpty) return;
+    final next = effectiveDoNotTranslateLanguages(activeUiLang)..add(norm);
+    await setDoNotTranslateLanguages(next);
+  }
+
+  Future<void> toggleDoNotTranslateLanguage(
+    String langCode, {
+    required String activeUiLang,
+  }) async {
+    final norm = langCode.trim().toLowerCase().split(RegExp(r'[-_]')).first;
+    if (norm.isEmpty) return;
+    final next = effectiveDoNotTranslateLanguages(activeUiLang);
+    if (!next.remove(norm)) {
+      next.add(norm);
+    }
+    await setDoNotTranslateLanguages(next);
+  }
+
   /// Открывать ли внешние веб-ссылки во встроенном браузере Theaver по умолчанию
   bool get inAppBrowser => inAppBrowserNotifier.value;
 
@@ -697,6 +789,10 @@ class SettingsService {
     sendByEnterNotifier.value = true;
     raiseToListenNotifier.value = true;
     liveVoiceTranscriptionNotifier.value = true;
+    showTranslateButtonNotifier.value = true;
+    translateEntireChatsNotifier.value = true;
+    _doNotTranslateCustomized = false;
+    doNotTranslateLanguagesNotifier.value = const <String>{};
     inAppBrowserNotifier.value = true;
     await _prefs.remove(_k(_profileKey));
     await _prefs.remove(_k(_foldersKey));
@@ -712,6 +808,10 @@ class SettingsService {
     await _prefs.remove(_k(_sendByEnterKey));
     await _prefs.remove(_k(_raiseToListenKey));
     await _prefs.remove(_k(_liveVoiceTranscriptionKey));
+    await _prefs.remove(_k(_showTranslateButtonKey));
+    await _prefs.remove(_k(_translateEntireChatsKey));
+    await _prefs.remove(_k(_doNotTranslateLangsKey));
+    await _prefs.remove(_k(_doNotTranslateCustomKey));
     await _prefs.remove(_k(_inAppBrowserKey));
   }
 }

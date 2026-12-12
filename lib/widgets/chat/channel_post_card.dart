@@ -98,6 +98,7 @@ class ChannelPostCard extends StatelessWidget {
   final ValueChanged<String>? onCommandTap;
   final ValueChanged<String>? onHashtagTap;
   final TranslationResult? translation;
+  final bool isAutoTranslation;
   final bool isTranslating;
   final VoidCallback? onHideTranslation;
 
@@ -138,6 +139,7 @@ class ChannelPostCard extends StatelessWidget {
     this.onCommandTap,
     this.onHashtagTap,
     this.translation,
+    this.isAutoTranslation = false,
     this.isTranslating = false,
     this.onHideTranslation,
   }) : assert(
@@ -1677,11 +1679,16 @@ class ChannelPostCard extends StatelessWidget {
       orElse: () => ReplyStripStyle.solid,
     );
 
+    final bool replaceWithTranslation = isAutoTranslation &&
+        !isTranslating &&
+        translation != null &&
+        translation!.translatedText.trim().isNotEmpty;
+
     final Widget textWidget = TextMessageWidget(
-      text: text,
+      text: replaceWithTranslation ? translation!.translatedText : text,
       style: style,
       isMe: false,
-      entities: entities,
+      entities: replaceWithTranslation ? const <MessageEntity>[] : entities,
       nameColorPreset: preset,
       replyStripStyle: stripStyle,
       onMentionTap: onMentionTap,
@@ -1689,7 +1696,8 @@ class ChannelPostCard extends StatelessWidget {
       onHashtagTap: onHashtagTap,
     );
 
-    final Widget? translationBlock = (isTranslating || translation != null)
+    final Widget? translationBlock =
+        (isTranslating || (translation != null && !replaceWithTranslation))
         ? Container(
             margin: const EdgeInsets.only(top: 6.0),
             padding: const EdgeInsets.only(top: 6.0),
@@ -1918,6 +1926,17 @@ class ChannelPostCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: metaStyle,
                 ),
+              ),
+            ],
+            if (isAutoTranslation &&
+                !isTranslating &&
+                translation != null &&
+                translation!.translatedText.trim().isNotEmpty) ...[
+              Text(' · ', style: metaStyle),
+              iconoir.Translate(
+                width: 11,
+                height: 11,
+                color: metaStyle.color,
               ),
             ],
             if (msg.isEdited) ...[

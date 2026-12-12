@@ -743,6 +743,7 @@ class MessageBubble extends StatelessWidget {
   final VoidCallback? onThreadRootTap;
   final bool hasProtectedContent;
   final TranslationResult? translation;
+  final bool isAutoTranslation;
   final bool isTranslating;
   final VoidCallback? onHideTranslation;
   final Future<Map<String, dynamic>> Function()? onConsumeViewOnce;
@@ -788,6 +789,7 @@ class MessageBubble extends StatelessWidget {
     this.onThreadRootTap,
     this.hasProtectedContent = false,
     this.translation,
+    this.isAutoTranslation = false,
     this.isTranslating = false,
     this.onHideTranslation,
     this.onConsumeViewOnce,
@@ -835,6 +837,7 @@ class MessageBubble extends StatelessWidget {
       onThreadRootTap: onThreadRootTap,
       hasProtectedContent: hasProtectedContent,
       translation: translation,
+      isAutoTranslation: isAutoTranslation,
       isTranslating: isTranslating,
       onHideTranslation: onHideTranslation,
       onConsumeViewOnce: onConsumeViewOnce,
@@ -1239,6 +1242,16 @@ class MessageBubble extends StatelessWidget {
     final bool showAbove = previewOpts?.showAboveText ?? false;
     final bool previewAtBottom = hasEffectivePreview && !showAbove && !hasMedia;
 
+    final bool replaceContentWithTranslation =
+        isAutoTranslation &&
+        !isTranslating &&
+        translation != null &&
+        translation!.translatedText.trim().isNotEmpty;
+    final String effectiveDisplayText =
+        replaceContentWithTranslation ? translation!.translatedText : message.content;
+    final List<MessageEntity> effectiveDisplayEntities =
+        replaceContentWithTranslation ? const <MessageEntity>[] : message.entities;
+
     final bool endsWithBlock =
         message.messageType == 'poll' ||
         message.messageType == 'call' ||
@@ -1249,7 +1262,7 @@ class MessageBubble extends StatelessWidget {
         message.hasWebAppData ||
         isViewOnceOrTtlMedia ||
         isTranslating ||
-        translation != null ||
+        (translation != null && !replaceContentWithTranslation) ||
         trimmedContent.endsWith('```') ||
         trimmedContent.endsWith(r'$$') ||
         trimmedContent.endsWith(r'\]') ||
@@ -1342,6 +1355,14 @@ class MessageBubble extends StatelessWidget {
                   ),
                   const SizedBox(width: 4),
                 ],
+                if (replaceContentWithTranslation) ...[
+                  iconoir.Translate(
+                    width: 11,
+                    height: 11,
+                    color: bubbleSubtextColor.withValues(alpha: 0.85),
+                  ),
+                  const SizedBox(width: 4),
+                ],
                 if (message.isEdited) ...[
                   Text(
                     context.l10n.translate('chat_edited'),
@@ -1386,7 +1407,7 @@ class MessageBubble extends StatelessWidget {
           );
 
     Widget? translationWidget;
-    if (isTranslating || translation != null) {
+    if (isTranslating || (translation != null && !replaceContentWithTranslation)) {
       translationWidget = Container(
         margin: const EdgeInsets.only(top: 6.0),
         padding: const EdgeInsets.only(top: 6.0),
@@ -1735,10 +1756,10 @@ class MessageBubble extends StatelessWidget {
             MetaData(
               metaData: 'message_selectable_content',
               child: TextMessageWidget(
-                text: message.content,
+                text: effectiveDisplayText,
                 style: textStyle,
                 isMe: isMe,
-                entities: message.entities,
+                entities: effectiveDisplayEntities,
                 nameColorPreset: effectivePreset,
                 replyStripStyle: effectiveStripStyle,
                 replyEmoji: quoteReplyEmoji,
@@ -1929,10 +1950,10 @@ class MessageBubble extends StatelessWidget {
       textBodyWidget = MetaData(
         metaData: 'message_selectable_content',
         child: TextMessageWidget(
-          text: message.content,
+          text: effectiveDisplayText,
           style: textStyle,
           isMe: isMe,
-          entities: message.entities,
+          entities: effectiveDisplayEntities,
           nameColorPreset: effectivePreset,
           replyStripStyle: effectiveStripStyle,
           replyEmoji: quoteReplyEmoji,
@@ -2060,10 +2081,10 @@ class MessageBubble extends StatelessWidget {
         Widget captionWidget = MetaData(
           metaData: 'message_selectable_content',
           child: TextMessageWidget(
-            text: message.content,
+            text: effectiveDisplayText,
             style: textStyle,
             isMe: isMe,
-            entities: message.entities,
+            entities: effectiveDisplayEntities,
             nameColorPreset: effectivePreset,
             replyStripStyle: effectiveStripStyle,
             replyEmoji: quoteReplyEmoji,

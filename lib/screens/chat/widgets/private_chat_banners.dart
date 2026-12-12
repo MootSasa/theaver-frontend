@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
+import '../../../utils/translation_languages.dart';
 import '../../../widgets/design_system/theav_design_system.dart';
 
 String _pluralizeMutualGroups(int count) {
@@ -415,26 +416,57 @@ class InlineChatSearchBar extends StatelessWidget {
 class ChatAutoTranslateBanner extends StatelessWidget {
   final bool isEnabled;
   final String langLabel;
+  final String? targetLangCode;
+  final String? detectedLangCode;
+  final String uiLocale;
   final bool showingOriginal;
+  final bool isTranslating;
   final VoidCallback? onTranslateTap;
   final VoidCallback? onToggleOriginalTap;
   final VoidCallback? onDisableTap;
   final VoidCallback? onDismissTap;
+  final VoidCallback? onSelectTargetLanguageTap;
+  final VoidCallback? onDoNotTranslateLangTap;
 
   const ChatAutoTranslateBanner({
     super.key,
     required this.isEnabled,
     this.langLabel = 'RU',
+    this.targetLangCode,
+    this.detectedLangCode,
+    this.uiLocale = 'ru',
     this.showingOriginal = false,
+    this.isTranslating = false,
     this.onTranslateTap,
     this.onToggleOriginalTap,
     this.onDisableTap,
     this.onDismissTap,
+    this.onSelectTargetLanguageTap,
+    this.onDoNotTranslateLangTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final palette = context.theav;
+    final resolvedTarget = (targetLangCode ?? langLabel).trim().toLowerCase();
+    final String? cleanDetected =
+        (detectedLangCode != null && detectedLangCode!.trim().isNotEmpty)
+            ? TranslationLanguages.baseCode(detectedLangCode!)
+            : null;
+    final bool hasMenu = onSelectTargetLanguageTap != null ||
+        (cleanDetected != null && onDoNotTranslateLangTap != null);
+
+    final String titleText = isEnabled
+        ? (showingOriginal
+            ? TranslationLanguages.translateToLabel(
+                resolvedTarget,
+                uiLocale: uiLocale,
+              )
+            : '${TranslationLanguages.baseCode(uiLocale) == 'ru' ? 'Переведено на' : 'Translated to'} ${TranslationLanguages.targetAccusativeName(resolvedTarget, uiLocale: uiLocale)}')
+        : TranslationLanguages.translateToLabel(
+            resolvedTarget,
+            uiLocale: uiLocale,
+          );
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
@@ -450,17 +482,25 @@ class ChatAutoTranslateBanner extends StatelessWidget {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                iconoir.Translate(
-                  width: 16,
-                  height: 16,
-                  color: palette.primary,
-                ),
+                if (isEnabled && isTranslating)
+                  SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: palette.primary,
+                    ),
+                  )
+                else
+                  iconoir.Translate(
+                    width: 16,
+                    height: 16,
+                    color: palette.primary,
+                  ),
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    isEnabled
-                        ? 'Автоперевод ($langLabel)'
-                        : 'Обнаружен иностранный язык · Перевести чат',
+                    titleText,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -484,6 +524,12 @@ class ChatAutoTranslateBanner extends StatelessWidget {
                     textColor: palette.primary,
                     onTap: onTranslateTap,
                   ),
+                  if (hasMenu)
+                    _buildOverflowMenu(
+                      context,
+                      cleanDetected: cleanDetected,
+                      includeDisable: false,
+                    ),
                   if (onDismissTap != null)
                     _BannerIconButton(
                       tooltip: 'Скрыть',
@@ -509,12 +555,19 @@ class ChatAutoTranslateBanner extends StatelessWidget {
                         showingOriginal ? palette.subtext : palette.primary,
                     onTap: onToggleOriginalTap,
                   ),
-                  _CompactActionPill(
-                    label: 'Выкл',
-                    tint: palette.error,
-                    textColor: palette.error,
-                    onTap: onDisableTap,
-                  ),
+                  if (hasMenu)
+                    _buildOverflowMenu(
+                      context,
+                      cleanDetected: cleanDetected,
+                      includeDisable: true,
+                    )
+                  else
+                    _CompactActionPill(
+                      label: 'Выкл',
+                      tint: palette.error,
+                      textColor: palette.error,
+                      onTap: onDisableTap,
+                    ),
                 ],
               ),
           ],
@@ -522,6 +575,212 @@ class ChatAutoTranslateBanner extends StatelessWidget {
       ),
     );
   }
+
+  Widget _buildOverflowMenu(
+    BuildContext context, {
+    required String? cleanDetected,
+    required bool includeDisable,
+  }) {
+    final palette = context.theav;
+    final bool isRu = TranslationLanguages.baseCode(uiLocale) == 'ru';
+    return PopupMenuButton<String>(
+      key: const ValueKey<String>('translate_banner_menu_button'),
+      tooltip: isRu ? 'Настройки перевода' : 'Translation options',
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      iconSize: 18,
+      icon: iconoir.MoreVert(
+        width: 16,
+        height: 16,
+        color: palette.subtext,
+      ),
+      onSelected: (value) {
+        if (value == 'change_lang') {
+          onSelectTargetLanguageTap?.call();
+        } else if (value == 'exclude_lang') {
+          onDoNotTranslateLangTap?.call();
+        } else if (value == 'disable') {
+          onDisableTap?.call();
+        }
+      },
+      itemBuilder: (context) => [
+        if (onSelectTargetLanguageTap != null)
+          PopupMenuItem<String>(
+            value: 'change_lang',
+            child: Text(
+              isRu ? 'Перевести на другой язык…' : 'Translate to another language…',
+            ),
+          ),
+        if (cleanDetected != null && onDoNotTranslateLangTap != null)
+          PopupMenuItem<String>(
+            value: 'exclude_lang',
+            child: Text(
+              TranslationLanguages.doNotTranslateLangLabel(
+                cleanDetected,
+                uiLocale: uiLocale,
+              ),
+            ),
+          ),
+        if (includeDisable && onDisableTap != null)
+          PopupMenuItem<String>(
+            value: 'disable',
+            child: Text(
+              isRu ? 'Выключить автоперевод' : 'Disable auto-translate',
+              style: TextStyle(color: palette.error),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Modal bottom sheet allowing the user to pick any target language for
+/// translating the current chat ("Перевести на другой язык…").
+Future<String?> showTranslateTargetLanguageSheet(
+  BuildContext context, {
+  required String currentTargetLang,
+  String uiLocale = 'ru',
+}) {
+  final String normCurrent = TranslationLanguages.baseCode(currentTargetLang);
+  final bool isRu = TranslationLanguages.baseCode(uiLocale) == 'ru';
+  String query = '';
+
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetCtx) {
+      final palette = sheetCtx.theav;
+      return StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final q = query.trim().toLowerCase();
+          final filtered = TranslationLanguages.all.where((opt) {
+            if (q.isEmpty) return true;
+            return opt.nativeName.toLowerCase().contains(q) ||
+                opt.englishName.toLowerCase().contains(q) ||
+                opt.russianName.toLowerCase().contains(q) ||
+                opt.code.contains(q);
+          }).toList();
+
+          return Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+            ),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 10),
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: palette.subtext.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          isRu ? 'Язык перевода' : 'Translate to',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: palette.onSurface,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: iconoir.Xmark(
+                          width: 18,
+                          height: 18,
+                          color: palette.subtext,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: TextField(
+                    onChanged: (v) => setSheetState(() => query = v),
+                    decoration: InputDecoration(
+                      hintText: isRu ? 'Поиск языка' : 'Search language',
+                      prefixIcon: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: iconoir.Search(
+                          width: 16,
+                          height: 16,
+                          color: palette.subtext,
+                        ),
+                      ),
+                      isDense: true,
+                      filled: true,
+                      fillColor: palette.onSurface.withValues(alpha: 0.06),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                Flexible(
+                  child: ListView.builder(
+                    itemCount: filtered.length,
+                    itemBuilder: (_, index) {
+                      final opt = filtered[index];
+                      final selected = opt.code == normCurrent;
+                      final localized = TranslationLanguages.displayName(
+                        opt.code,
+                        uiLocale: uiLocale,
+                      );
+                      return ListTile(
+                        dense: true,
+                        title: Text(
+                          opt.nativeName,
+                          style: TextStyle(
+                            color: palette.onSurface,
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                        subtitle: localized.toLowerCase() !=
+                                opt.nativeName.toLowerCase()
+                            ? Text(
+                                localized,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: palette.subtext,
+                                ),
+                              )
+                            : null,
+                        trailing: selected
+                            ? iconoir.Check(
+                                width: 18,
+                                height: 18,
+                                color: palette.primary,
+                              )
+                            : null,
+                        onTap: () => Navigator.of(ctx).pop(opt.code),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
 }
 
 /// Banner indicating queued/failed outbox messages waiting for connectivity.

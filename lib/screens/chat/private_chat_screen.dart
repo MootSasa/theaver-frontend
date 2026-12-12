@@ -720,14 +720,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _isSyncingOutbox = false;
     }
 
-    if (_translateController.autoTranslateEnabled &&
-        !_translateController.showOriginal &&
-        !_translateController.isUnavailable &&
-        !_isSavedChat &&
+    if (!_isSavedChat &&
         !_isSystemChat &&
+        !_translateController.isUnavailable &&
         _messages.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _maybeRequestAutoTranslation();
+        if (!mounted) return;
+        _maybeScheduleLanguageDetection();
+        if (_translateController.autoTranslateEnabled &&
+            !_translateController.showOriginal) {
+          _maybeRequestAutoTranslation();
+        }
       });
     }
   }
@@ -996,6 +999,48 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       accountEpoch: epoch,
     );
     if (_isStaleChatSession(targetChatId, epoch)) return;
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
+  }
+
+  void _maybeScheduleLanguageDetection() {
+    if (!mounted ||
+        _isSavedChat ||
+        _isSystemChat ||
+        _translateController.isUnavailable ||
+        _messages.isEmpty) {
+      return;
+    }
+    _translateController.scheduleLanguageDetection(_messages);
+  }
+
+  void _onTranslationSettingsChanged() {
+    if (!mounted) return;
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    _translateController.onSettingsChanged(activeUiLang: uiLang);
+    _maybeScheduleLanguageDetection();
+    if (_translateController.autoTranslateEnabled &&
+        !_translateController.showOriginal) {
+      _maybeRequestAutoTranslation();
+    }
+    setState(() {});
+  }
+
+  Future<void> _selectTranslateTargetLanguage() async {
+    final uiLang =
+        Localizations.maybeLocaleOf(context)?.languageCode ?? _translateController.uiLang;
+    final picked = await showTranslateTargetLanguageSheet(
+      context,
+      currentTargetLang: _translateController.targetLang,
+      uiLocale: uiLang,
+    );
+    if (!mounted || picked == null || picked.isEmpty) return;
+    _translateController.setTargetLang(picked);
+    if (!_translateController.autoTranslateEnabled) {
+      await _translateController.setAutoTranslateEnabled(true);
+    }
+    if (!mounted || _isStaleChatSession(widget.chatId, _chatSessionEpoch)) return;
+    _maybeScheduleLanguageDetection();
     _maybeRequestAutoTranslation();
   }
 
@@ -1251,6 +1296,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     _searchController.addListener(_onModularControllerChanged);
     _outboxController.addListener(_onModularControllerChanged);
     _translateController.addListener(_onModularControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .addListener(_onTranslationSettingsChanged);
     _resetModularControllers(
       chatId: widget.chatId,
       epoch: _chatSessionEpoch,
@@ -1982,7 +2036,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final localeLang = Localizations.maybeLocaleOf(context)?.languageCode;
     if (localeLang != null &&
         localeLang.isNotEmpty &&
-        localeLang.toLowerCase() != _translateController.targetLang) {
+        localeLang.toLowerCase() != _translateController.uiLang) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         unawaited(_initTranslateControllerForSession(localeLang));
@@ -8576,7 +8630,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         (showOutboxBanner ? 56.0 : 0.0);
     final int viewportWidthPx = TileViewportScope.widthOf(context).round();
     final String topBannersSig =
-        '$viewportWidthPx|$showSearchBanner|$showNonContactBanner|$showAutoTranslateBanner|${_translateController.autoTranslateEnabled}|${_translateController.showOriginal}|$showOutboxBanner|${_outboxController.isRetrying}|${_mutualGroupsCount ?? -1}|${_outboxController.queuedCount}';
+        '$viewportWidthPx|$showSearchBanner|$showNonContactBanner|$showAutoTranslateBanner|${_translateController.autoTranslateEnabled}|${_translateController.showOriginal}|${_translateController.targetLang}|${_translateController.isTranslating}|$showOutboxBanner|${_outboxController.isRetrying}|${_mutualGroupsCount ?? -1}|${_outboxController.queuedCount}';
     _scheduleTopBannersMeasure(topBannersSig, hasAnyTopBanner);
     final double topBannersOffset = hasAnyTopBanner
         ? (_measuredTopBannersHeight > 0.0
@@ -9018,8 +9072,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                                     _translateController.autoTranslateEnabled,
                                 langLabel:
                                     _translateController.targetLang.toUpperCase(),
+                                targetLangCode: _translateController.targetLang,
+                                detectedLangCode:
+                                    _translateController.detectedDominantLang,
+                                uiLocale: _translateController.uiLang,
                                 showingOriginal:
                                     _translateController.showOriginal,
+                                isTranslating:
+                                    _translateController.isTranslating,
                                 onTranslateTap: () {
                                   unawaited(() async {
                                     await _translateController
@@ -9041,6 +9101,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                                       .setAutoTranslateEnabled(false),
                                 ),
                                 onDismissTap: _translateController.dismissOffer,
+                                onSelectTargetLanguageTap: () =>
+                                    unawaited(_selectTranslateTargetLanguage()),
+                                onDoNotTranslateLangTap: _translateController
+                                        .detectedDominantLang.isNotEmpty
+                                    ? () => unawaited(
+                                          _translateController.excludeLanguage(
+                                            _translateController
+                                                .detectedDominantLang,
+                                          ),
+                                        )
+                                    : null,
                               ),
                             if (showOutboxBanner)
                               ChatOutboxStatusBanner(
@@ -9906,6 +9977,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       formatTime: _formatTime,
       hasProtectedContent: _hasProtectedContent,
       translation: effectiveTranslation,
+      isAutoTranslation: effectiveTranslation != null &&
+          !_translationsByMsgId.containsKey(message.id),
       isTranslating: _translatingMsgIds.contains(message.id),
       onHideTranslation: () {
         if (_translationsByMsgId.containsKey(message.id)) {
@@ -12590,6 +12663,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     _searchController.removeListener(_onModularControllerChanged);
     _outboxController.removeListener(_onModularControllerChanged);
     _translateController.removeListener(_onModularControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .removeListener(_onTranslationSettingsChanged);
     _searchController.dispose();
     _outboxController.dispose();
     _translateController.dispose();
@@ -13480,7 +13562,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               )
           : null,
       onSelect: () => _enterSelectionMode(message),
-      onTranslate: !isEphemeral && message.content.trim().isNotEmpty
+      onTranslate: !isEphemeral &&
+              message.content.trim().isNotEmpty &&
+              (SettingsService().showTranslateButton ||
+                  _translationsByMsgId.containsKey(message.id))
           ? () => unawaited(_toggleTranslateMessage(message))
           : null,
       isTranslated: _translationsByMsgId.containsKey(message.id),
