@@ -34,6 +34,7 @@ class SettingsService {
   static const String _chatNotificationSettingsKey = 'chat_notification_settings';
   static const String _sendByEnterKey = 'chat_send_by_enter';
   static const String _raiseToListenKey = 'chat_raise_to_listen';
+  static const String _liveVoiceTranscriptionKey = 'chat_live_voice_transcription';
   static const String _inAppBrowserKey = 'chat_in_app_browser';
   static const String _quickReactionKey = 'chat_quick_reaction';
   static const String defaultQuickReaction = '❤️';
@@ -52,6 +53,8 @@ class SettingsService {
   Map<String, ChatNotificationSettings>? _cachedChatNotificationSettings;
   final ValueNotifier<bool> sendByEnterNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<bool> raiseToListenNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<bool> liveVoiceTranscriptionNotifier =
+      ValueNotifier<bool>(true);
   final ValueNotifier<bool> inAppBrowserNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<String> quickReactionNotifier =
       ValueNotifier<String>(defaultQuickReaction);
@@ -242,6 +245,8 @@ class SettingsService {
 
     sendByEnterNotifier.value = _prefs.getBool(_k(_sendByEnterKey)) ?? true;
     raiseToListenNotifier.value = _prefs.getBool(_k(_raiseToListenKey)) ?? true;
+    liveVoiceTranscriptionNotifier.value =
+        _prefs.getBool(_k(_liveVoiceTranscriptionKey)) ?? true;
     inAppBrowserNotifier.value = _prefs.getBool(_k(_inAppBrowserKey)) ?? true;
     final savedQuickReaction = _prefs.getString(_k(_quickReactionKey))?.trim();
     quickReactionNotifier.value =
@@ -640,6 +645,17 @@ class SettingsService {
     } catch (_) {}
   }
 
+  /// Показывать живую расшифровку речи во время записи голосового сообщения
+  bool get liveVoiceTranscription => liveVoiceTranscriptionNotifier.value;
+
+  /// Сохранить настройку «Живая расшифровка при записи»
+  Future<void> setLiveVoiceTranscription(bool value) async {
+    liveVoiceTranscriptionNotifier.value = value;
+    try {
+      await _prefs.setBool(_k(_liveVoiceTranscriptionKey), value);
+    } catch (_) {}
+  }
+
   /// Открывать ли внешние веб-ссылки во встроенном браузере Theaver по умолчанию
   bool get inAppBrowser => inAppBrowserNotifier.value;
 
@@ -680,6 +696,7 @@ class SettingsService {
     _cachedChatNotificationSettings = null;
     sendByEnterNotifier.value = true;
     raiseToListenNotifier.value = true;
+    liveVoiceTranscriptionNotifier.value = true;
     inAppBrowserNotifier.value = true;
     await _prefs.remove(_k(_profileKey));
     await _prefs.remove(_k(_foldersKey));
@@ -694,6 +711,7 @@ class SettingsService {
     await _prefs.remove(_k(_chatNotificationSettingsKey));
     await _prefs.remove(_k(_sendByEnterKey));
     await _prefs.remove(_k(_raiseToListenKey));
+    await _prefs.remove(_k(_liveVoiceTranscriptionKey));
     await _prefs.remove(_k(_inAppBrowserKey));
   }
 }

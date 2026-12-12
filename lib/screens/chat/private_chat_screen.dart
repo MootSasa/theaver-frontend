@@ -9256,6 +9256,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                             setState(() => _isVoiceRecording = false);
                             await _sendVoiceMessage(res);
                           },
+                          onSendAsText: (text) async {
+                            _stopRecordingActionBroadcast();
+                            if (mounted) {
+                              setState(() => _isVoiceRecording = false);
+                            }
+                            await _sendMessage(cleanText: text);
+                          },
                           onTooShort: () {
                             _stopRecordingActionBroadcast();
                             setState(() => _isVoiceRecording = false);

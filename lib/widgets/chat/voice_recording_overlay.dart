@@ -24,6 +24,7 @@ class VoiceRecordingOverlay extends StatefulWidget {
   final VoiceNoteRecorderService recorderService;
   final VoidCallback onCancel;
   final Function(VoiceRecordResult result) onSend;
+  final Future<void> Function(String text)? onSendAsText;
   final VoidCallback onTooShort;
   final Offset? buttonPosition;
   final Message? replyToMessage;
@@ -36,6 +37,7 @@ class VoiceRecordingOverlay extends StatefulWidget {
     required this.recorderService,
     required this.onCancel,
     required this.onSend,
+    this.onSendAsText,
     required this.onTooShort,
     this.buttonPosition,
     this.replyToMessage,
@@ -69,6 +71,8 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
   bool _isPreviewPlaying = false;
   Duration _previewPosition = Duration.zero;
   Duration _previewDuration = Duration.zero;
+  final ScrollController _transcriptScrollController = ScrollController();
+  String _lastScrolledTranscript = '';
 
   static const double _kCancelThreshold = -85.0;
   static const double _kLockThreshold = -70.0;
@@ -77,6 +81,7 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _isLocked = widget.recorderService.isLocked;
 
     _fadeController = AnimationController(
       vsync: this,
@@ -113,7 +118,20 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
   }
 
   void _onRecorderUpdate() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final currentText = widget.recorderService.liveTranscriptText;
+    if (currentText != _lastScrolledTranscript) {
+      _lastScrolledTranscript = currentText;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_transcriptScrollController.hasClients) return;
+        _transcriptScrollController.animateTo(
+          _transcriptScrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOut,
+        );
+      });
+    }
+    setState(() {});
   }
 
   Future<void> _disposePreviewPlayer() async {
@@ -225,6 +243,7 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
     _fadeController.dispose();
     _pulseController.dispose();
     _lockSlideController.dispose();
+    _transcriptScrollController.dispose();
     super.dispose();
   }
 
@@ -311,6 +330,19 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
     if (mounted) {
       widget.onCancel();
     }
+  }
+
+  Future<void> _sendTranscriptAsText(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || _isSending || _isCancelling) return;
+    final handler = widget.onSendAsText;
+    if (handler == null) return;
+    _isSending = true;
+    HapticFeedback.lightImpact();
+
+    await _disposePreviewPlayer();
+    await widget.recorderService.cancelRecording();
+    await handler(trimmed);
   }
 
   Future<void> _discardTooShort() async {
@@ -476,7 +508,21 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
               alignment: Alignment.bottomCenter,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // Real-time speech-to-text transcript card
+                  if (widget.recorderService.isLiveTranscriptActive ||
+                      widget.recorderService.liveTranscriptText.isNotEmpty)
+                    _buildLiveTranscriptCard(
+                      context,
+                      isDark,
+                      primaryColor,
+                      useGlass,
+                      isFullGlass,
+                      p,
+                      glassProvider,
+                    ),
+
                   // Reply/Quote banner if attached
                   if (widget.replyToMessage != null)
                     _buildReplyBanner(
@@ -543,6 +589,212 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildLiveTranscriptCard(
+    BuildContext context,
+    bool isDark,
+    Color primaryColor,
+    bool useGlass,
+    bool isFullGlass,
+    TheavPalette p,
+    LiquidGlassProvider? glassProvider,
+  ) {
+    final l10n = AppLocalizations.of(context);
+    final finalText = widget.recorderService.liveTranscriptFinal.trim();
+    final partialText = widget.recorderService.liveTranscriptPartial.trim();
+    final combinedText = widget.recorderService.liveTranscriptText.trim();
+    final isPreview = widget.recorderService.isPreview;
+    final isPaused = widget.recorderService.isPaused;
+    final canSendAsText =
+        isPreview && widget.onSendAsText != null && combinedText.isNotEmpty;
+
+    final headerLabel = isPreview
+        ? (l10n?.trOr('chat_voice_live_stt_ready', 'Расшифровка') ??
+            'Расшифровка')
+        : (l10n?.trOr('chat_voice_live_stt_listening', 'Живая расшифровка') ??
+            'Живая расшифровка');
+    final placeholderText =
+        l10n?.trOr('chat_voice_live_stt_placeholder', 'Говорите — текст появится здесь...') ??
+            'Говорите — текст появится здесь...';
+    final sendAsTextLabel =
+        l10n?.trOr('chat_voice_send_as_text', 'Отправить текстом') ??
+            'Отправить текстом';
+
+    final cardInner = Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AnimatedBuilder(
+                      animation: _pulseController,
+                      builder: (context, _) {
+                        final dotAlpha = (isPreview || isPaused)
+                            ? 0.55
+                            : (0.45 + 0.55 * _pulseController.value);
+                        return Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: primaryColor.withValues(alpha: dotAlpha),
+                            shape: BoxShape.circle,
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        headerLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: primaryColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (canSendAsText)
+                  GestureDetector(
+                    key: const ValueKey<String>('voice_live_stt_send_text_btn'),
+                    onTap: () => _sendTranscriptAsText(combinedText),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: primaryColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        sendAsTextLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: primaryColor,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 88),
+            child: SingleChildScrollView(
+              controller: _transcriptScrollController,
+              physics: const BouncingScrollPhysics(),
+              child: combinedText.isEmpty
+                  ? Text(
+                      placeholderText,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.32,
+                        fontStyle: FontStyle.italic,
+                        color: p.textSecondary.withValues(alpha: 0.78),
+                      ),
+                    )
+                  : Text.rich(
+                      TextSpan(
+                        children: [
+                          if (finalText.isNotEmpty)
+                            TextSpan(
+                              text: finalText,
+                              style: TextStyle(
+                                fontSize: 14,
+                                height: 1.34,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                          if (finalText.isNotEmpty && partialText.isNotEmpty)
+                            const TextSpan(text: ' '),
+                          if (partialText.isNotEmpty)
+                            TextSpan(
+                              text: partialText,
+                              style: TextStyle(
+                                fontSize: 14,
+                                height: 1.34,
+                                color: p.textSecondary.withValues(alpha: 0.85),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    // Leave clearance on the right for the Lock pill while holding finger down.
+    final rightInset = _isLocked ? 0.0 : 52.0;
+
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      padding: EdgeInsets.only(bottom: 6, right: rightInset),
+      child: KeyedSubtree(
+        key: const ValueKey<String>('voice_live_transcript_card'),
+        child: useGlass && glassProvider != null
+            ? LiquidGlassLens(
+                style: glassProvider.createStyle(
+                  context: context,
+                  cornerRadius: 16,
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.06)
+                      : Colors.white.withValues(alpha: 0.44),
+                  refractionIndex: isFullGlass ? 1.1 : 1.04,
+                  refractionWidth: 20.0,
+                ),
+                child: cardInner,
+              )
+            : ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: BackdropFilter.grouped(
+                  filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? p.surfaceElevated.withValues(alpha: 0.90)
+                          : Colors.white.withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: p.borderSubtle,
+                        width: 0.5,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.10),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: cardInner,
+                  ),
+                ),
+              ),
+      ),
     );
   }
 
@@ -695,18 +947,24 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
         ),
 
         // 4. Slide to cancel hint
-        Transform.translate(
-          offset: Offset(slideOffset, 0),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const iconoir.NavArrowLeft(width: 18, height: 18, color: Colors.grey),
-              const SizedBox(width: 4),
-              Text(
-                cancelHint,
-                style: const TextStyle(fontSize: 13, color: Colors.grey),
-              ),
-            ],
+        Flexible(
+          child: Transform.translate(
+            offset: Offset(slideOffset, 0),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const iconoir.NavArrowLeft(width: 18, height: 18, color: Colors.grey),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    cancelHint,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13, color: Colors.grey),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         const SizedBox(width: 10),
@@ -839,6 +1097,9 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
           onPressed: _cancelRecording,
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
           tooltip: 'Discard',
         ),
         const SizedBox(width: 4),
@@ -879,6 +1140,9 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
           ),
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
           onPressed: () {
             if (isPaused) {
               widget.recorderService.resumeRecording();
@@ -897,6 +1161,9 @@ class VoiceRecordingOverlayState extends State<VoiceRecordingOverlay>
           ),
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
           onPressed: _stopToPreview,
           tooltip: 'Preview',
         ),
