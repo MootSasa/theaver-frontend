@@ -444,19 +444,23 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                   },
                 )
               else
-                GestureDetector(
-                  onTap: _handlePlayPause,
-                  child: Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: widget.isMe
-                          ? Colors.white.withValues(alpha: 0.22)
-                          : btnColor.withValues(alpha: 0.15),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Center(
-                      child: _buildButtonIcon(btnColor),
+                MetaData(
+                  metaData: kNoDoubleTapReactionMeta,
+                  behavior: HitTestBehavior.translucent,
+                  child: GestureDetector(
+                    onTap: _handlePlayPause,
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: widget.isMe
+                            ? Colors.white.withValues(alpha: 0.22)
+                            : btnColor.withValues(alpha: 0.15),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Center(
+                        child: _buildButtonIcon(btnColor),
+                      ),
                     ),
                   ),
                 ),
@@ -555,50 +559,56 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                                   hasTranscript && _transcriptExpanded;
                               final fgColor =
                                   widget.isMe ? Colors.white : primaryColor;
-                              return Semantics(
-                                button: true,
-                                toggled: isTranscriptOpen,
-                                label: isTranscriptOpen
-                                    ? 'Скрыть расшифровку'
-                                    : 'Расшифровать',
-                                child: MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  child: GestureDetector(
-                                    key: const ValueKey<String>(
-                                      'voice_transcribe_toggle',
-                                    ),
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      if (hasTranscript) {
-                                        setState(
-                                          () => _transcriptExpanded =
-                                              !_transcriptExpanded,
-                                        );
-                                      } else if (!widget.isTranscribing) {
-                                        widget.onTranscribeTap?.call();
-                                      }
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
+                              return MetaData(
+                                metaData: kNoDoubleTapReactionMeta,
+                                behavior: HitTestBehavior.translucent,
+                                child: Semantics(
+                                  button: true,
+                                  toggled: isTranscriptOpen,
+                                  label: isTranscriptOpen
+                                      ? 'Скрыть расшифровку'
+                                      : 'Расшифровать',
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      key: const ValueKey<String>(
+                                        'voice_transcribe_toggle',
                                       ),
-                                      decoration: BoxDecoration(
-                                        color: widget.isMe
-                                            ? Colors.white
-                                                .withValues(alpha: 0.2)
-                                            : (isDark
-                                                ? Colors.white12
-                                                : Colors.black
-                                                    .withValues(alpha: 0.08)),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: TheavTranscribePillContent(
-                                        isExpanded: isTranscriptOpen,
-                                        isTranscribing: widget.isTranscribing,
-                                        foregroundColor: fgColor,
-                                        fontSize: 10.5,
-                                        iconSize: 13.5,
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        if (hasTranscript) {
+                                          setState(
+                                            () => _transcriptExpanded =
+                                                !_transcriptExpanded,
+                                          );
+                                        } else if (!widget.isTranscribing) {
+                                          widget.onTranscribeTap?.call();
+                                        }
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: widget.isMe
+                                              ? Colors.white
+                                                  .withValues(alpha: 0.2)
+                                              : (isDark
+                                                  ? Colors.white12
+                                                  : Colors.black
+                                                      .withValues(alpha: 0.08)),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: TheavTranscribePillContent(
+                                          isExpanded: isTranscriptOpen,
+                                          isTranscribing: widget.isTranscribing,
+                                          foregroundColor: fgColor,
+                                          fontSize: 10.5,
+                                          iconSize: 13.5,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -609,23 +619,27 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
 
                         // Playback Speed Toggle Pill (1X / 1.5X / 2X)
                         if (_isThisActive)
-                          GestureDetector(
-                            onTap: _playbackService.cyclePlaybackSpeed,
-                            child: Container(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                              decoration: BoxDecoration(
-                                color: widget.isMe
-                                    ? Colors.white.withValues(alpha: 0.2)
-                                    : (isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.08)),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                '${_playbackService.playbackSpeed.toString().replaceAll('.0', '')}X',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  color: widget.isMe ? Colors.white : primaryColor,
+                          MetaData(
+                            metaData: kNoDoubleTapReactionMeta,
+                            behavior: HitTestBehavior.translucent,
+                            child: GestureDetector(
+                              onTap: _playbackService.cyclePlaybackSpeed,
+                              child: Container(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                decoration: BoxDecoration(
+                                  color: widget.isMe
+                                      ? Colors.white.withValues(alpha: 0.2)
+                                      : (isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.08)),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  '${_playbackService.playbackSpeed.toString().replaceAll('.0', '')}X',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: widget.isMe ? Colors.white : primaryColor,
+                                  ),
                                 ),
                               ),
                             ),

@@ -1295,38 +1295,43 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
     final bool hasTranscript =
         widget.transcriptText != null && widget.transcriptText!.isNotEmpty;
     final bool isTranscriptOpen = hasTranscript && _transcriptExpanded;
-    return Semantics(
-      button: true,
-      toggled: isTranscriptOpen,
-      label: isTranscriptOpen ? 'Скрыть расшифровку' : 'Расшифровать',
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          key: const ValueKey<String>('video_transcribe_toggle'),
-          onTap: () {
-            HapticFeedback.selectionClick();
-            if (hasTranscript) {
-              setState(() => _transcriptExpanded = !_transcriptExpanded);
-            } else if (!widget.isTranscribing) {
-              widget.onTranscribeTap?.call();
-            }
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.15),
-                width: 0.8,
+    return MetaData(
+      metaData: kNoDoubleTapReactionMeta,
+      behavior: HitTestBehavior.translucent,
+      child: Semantics(
+        button: true,
+        toggled: isTranscriptOpen,
+        label: isTranscriptOpen ? 'Скрыть расшифровку' : 'Расшифровать',
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            key: const ValueKey<String>('video_transcribe_toggle'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              if (hasTranscript) {
+                setState(() => _transcriptExpanded = !_transcriptExpanded);
+              } else if (!widget.isTranscribing) {
+                widget.onTranscribeTap?.call();
+              }
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.55),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.15),
+                  width: 0.8,
+                ),
               ),
-            ),
-            child: TheavTranscribePillContent(
-              isExpanded: isTranscriptOpen,
-              isTranscribing: widget.isTranscribing,
-              foregroundColor: Colors.white,
-              fontSize: 11,
-              iconSize: 14,
+              child: TheavTranscribePillContent(
+                isExpanded: isTranscriptOpen,
+                isTranscribing: widget.isTranscribing,
+                foregroundColor: Colors.white,
+                fontSize: 11,
+                iconSize: 14,
+              ),
             ),
           ),
         ),

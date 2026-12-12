@@ -200,6 +200,13 @@ class TranscriptCacheService {
     }
   }
 
+  /// Returns `true` when disk cache hydration for [userId] has already completed
+  /// so callers can rely on synchronous [getSync] without an async hop.
+  bool isReadyFor([String? userId]) {
+    final uid = _resolveUserId(userId);
+    return _initialized && _activeUserId == uid && _inFlightInit == null;
+  }
+
   /// Synchronous lookup from the in-memory LRU cache.
   /// Returns `null` on miss or before [init] has hydrated disk state.
   String? getSync({

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/services/chat_service.dart';
 import 'package:theaver/services/transcript_cache_service.dart';
 import 'package:theaver/widgets/chat/bubble_shimmer_widgets.dart';
+import 'package:theaver/widgets/message/message_bubble.dart';
 import 'package:theaver/widgets/message/voice_message_widget.dart';
 
 Message _makeVoiceMessage({
@@ -314,6 +315,40 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('→A'), findsOneWidget);
       expect(find.byKey(TheavTranscribePillContent.collapseIconKey), findsNothing);
+    });
+
+    testWidgets('tapping ->A inside ScopedDoubleTapReactionDetector fires immediately with zero 300ms double-tap delay', (tester) async {
+      bool tappedTranscribe = false;
+      bool doubleTapped = false;
+      final rowKey = GlobalKey();
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          ScopedDoubleTapReactionDetector(
+            targetKey: rowKey,
+            enabled: true,
+            onDoubleTap: () => doubleTapped = true,
+            child: KeyedSubtree(
+              key: rowKey,
+              child: VoiceMessageWidget(
+                messageId: 'voice_nodelay_1',
+                audioUrl: 'https://cdn.example.com/voice_nodelay.m4a',
+                duration: const Duration(seconds: 6),
+                waveform: const [20, 40, 70, 50],
+                sendStatus: 1,
+                onTranscribeTap: () => tappedTranscribe = true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey<String>('voice_transcribe_toggle')));
+      // Single immediate pump (0ms elapsed, well under kDoubleTapTimeout = 300ms).
+      await tester.pump();
+      expect(tappedTranscribe, isTrue);
+      expect(doubleTapped, isFalse);
     });
   });
 }

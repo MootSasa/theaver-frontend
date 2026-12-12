@@ -8336,15 +8336,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         setState(() => _transcripts[msgId] = cachedSync);
         return;
       }
-      final cachedDisk = await TranscriptCacheService.instance.get(
-        messageId: msgId,
-        mediaUrl: mediaUrl,
-        userId: _currentUserId,
-      );
-      if (_isStaleChatSession(targetChatId, epoch)) return;
-      if (cachedDisk != null && cachedDisk.isNotEmpty) {
-        setState(() => _transcripts[msgId] = cachedDisk);
-        return;
+      if (!TranscriptCacheService.instance.isReadyFor(_currentUserId)) {
+        final cachedDisk = await TranscriptCacheService.instance.get(
+          messageId: msgId,
+          mediaUrl: mediaUrl,
+          userId: _currentUserId,
+        );
+        if (_isStaleChatSession(targetChatId, epoch)) return;
+        if (cachedDisk != null && cachedDisk.isNotEmpty) {
+          setState(() => _transcripts[msgId] = cachedDisk);
+          return;
+        }
       }
     }
 

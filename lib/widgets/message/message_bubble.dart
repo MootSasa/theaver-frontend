@@ -866,7 +866,7 @@ class MessageBubble extends StatelessWidget {
   /// big/animated/custom emoji-only blocks, dice/slots) where double-tap quick
   /// reactions must be suppressed so single/repeated taps fire immediately
   /// without a 300ms double-tap delay.
-  static const String noDoubleTapReactionMeta = 'no_double_tap_reaction';
+  static const String noDoubleTapReactionMeta = kNoDoubleTapReactionMeta;
 
   /// Checks whether [globalPosition] falls inside a widget tagged with
   /// [noDoubleTapReactionMeta].

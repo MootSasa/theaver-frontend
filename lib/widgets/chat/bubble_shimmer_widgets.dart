@@ -4,6 +4,11 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../services/power_saving_provider.dart';
 import '../design_system/theav_design_system.dart';
 
+/// Shared [MetaData] tag recognized by `ScopedDoubleTapReactionDetector`
+/// so interactive controls inside message bubbles (play, transcribe, speed,
+/// stickers, etc.) fire on frame 0 without waiting 300ms for double-tap.
+const String kNoDoubleTapReactionMeta = 'no_double_tap_reaction';
+
 /// Central motion policy for chat bubble morphing, crossfades, and shimmer
 /// placeholders. Respects both [PowerSavingProvider] and platform reduced-motion
 /// accessibility settings so every animated transition degrades cleanly to an
