@@ -654,13 +654,13 @@ class AppConfig {
   static const bool hasEnvBuildNumber = bool.hasEnvironment('APP_BUILD_NUMBER');
 
   /// Compile-time / default application version
-  static const String appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.19.0-beta.401');
+  static const String appVersion = String.fromEnvironment('APP_VERSION', defaultValue: '1.31.0-alpha.675');
 
   /// Compile-time / default application build number
-  static const int appBuildNumber = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 401);
+  static const int appBuildNumber = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 675);
 
   /// Compile-time / default build date
-  static const String _defaultBuildDate = '08.08.2026';
+  static const String _defaultBuildDate = '12.12.2026';
   static const String _envBuildDate = String.fromEnvironment('BUILD_DATE');
 
   /// Short Git commit hash injected during release builds (`--dart-define=GIT_COMMIT=...`)

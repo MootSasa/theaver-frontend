@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +18,24 @@ class VideoNoteRecorderService with ChangeNotifier {
   /// Retrieves and removes any multi-segment file paths associated with a recorded primary video note file.
   static List<String>? takeRecordedSegments(String primaryPath) {
     return _multiSegmentsByPrimaryPath.remove(primaryPath);
+  }
+
+  /// Deletes a primary recorded video file along with any multi-segment files
+  /// registered for it. Safe to call repeatedly or from any lifecycle cleanup.
+  static void deleteRecordedFileWithSegments(File? file) {
+    if (file == null || kIsWeb) return;
+    final segments = takeRecordedSegments(file.path);
+    if (segments != null) {
+      for (final segPath in segments) {
+        try {
+          final segFile = File(segPath);
+          if (segFile.existsSync()) segFile.deleteSync();
+        } catch (_) {}
+      }
+    }
+    try {
+      if (file.existsSync()) file.deleteSync();
+    } catch (_) {}
   }
 
   /// Peeks at any multi-segment file paths associated with a recorded primary video note file.
@@ -56,6 +75,9 @@ class VideoNoteRecorderService with ChangeNotifier {
   Duration _elapsed = Duration.zero;
   String? _errorMessage;
   double _zoomLevel = 1.0;
+  double _minHardwareZoom = 1.0;
+  double _maxHardwareZoom = 1.0;
+  bool _hardwareZoomActive = false;
   bool _disposed = false;
   int _startGen = 0;
 
@@ -78,16 +100,29 @@ class VideoNoteRecorderService with ChangeNotifier {
   String? get errorMessage => _errorMessage;
   String? get currentFilePath => _currentFilePath;
   double get zoomLevel => _zoomLevel;
+  bool get isHardwareZoomActive => _hardwareZoomActive;
+  double get maxSupportedZoom =>
+      _hardwareZoomActive ? math.min(3.0, _maxHardwareZoom) : 3.0;
 
-  /// Sets the zoom level between 1.0 and 3.0
+  /// Sets the zoom level within supported hardware or digital zoom range.
   Future<void> setZoom(double zoom) async {
-    _zoomLevel = zoom.clamp(1.0, 3.0);
+    final maxZ = maxSupportedZoom > 1.0 ? maxSupportedZoom : 1.0;
+    _zoomLevel = zoom.clamp(1.0, maxZ);
     notifyListeners();
-    if (_cameraController != null && _cameraController!.value.isInitialized) {
+    final ctrl = _cameraController;
+    if (ctrl != null &&
+        ctrl.value.isInitialized &&
+        _hardwareZoomActive) {
       try {
-        await _cameraController!.setZoomLevel(_zoomLevel);
+        await ctrl.setZoomLevel(
+          _zoomLevel.clamp(_minHardwareZoom, _maxHardwareZoom),
+        );
+        if (_disposed || !identical(ctrl, _cameraController)) return;
       } catch (_) {
-        // Unimplemented on camera_windows or unsupported by hardware
+        if (_disposed || !identical(ctrl, _cameraController)) return;
+        // Fallback to single digital zoom if hardware zoom fails mid-session
+        _hardwareZoomActive = false;
+        notifyListeners();
       }
     }
   }
@@ -314,6 +349,27 @@ class VideoNoteRecorderService with ChangeNotifier {
           } catch (_) {}
           return false;
         }
+        double minZ = 1.0;
+        double maxZ = 1.0;
+        bool hwZoom = false;
+        try {
+          minZ = await ctrl.getMinZoomLevel();
+          maxZ = await ctrl.getMaxZoomLevel();
+          hwZoom = maxZ > 1.05;
+        } catch (_) {
+          minZ = 1.0;
+          maxZ = 1.0;
+          hwZoom = false;
+        }
+        if (_disposed || (opGen != null && opGen != _startGen)) {
+          try {
+            await ctrl.dispose();
+          } catch (_) {}
+          return false;
+        }
+        _minHardwareZoom = minZ;
+        _maxHardwareZoom = maxZ;
+        _hardwareZoomActive = hwZoom;
         _cameraController = ctrl;
         return true;
       } catch (e) {
@@ -414,6 +470,7 @@ class VideoNoteRecorderService with ChangeNotifier {
     }
 
     try {
+      _isPaused = false;
       _isPreview = false;
       _previewFile = null;
       _recordedSegments.clear();
@@ -638,7 +695,10 @@ class VideoNoteRecorderService with ChangeNotifier {
 
   /// Toggle between front (selfie) and rear cameras during recording or preview
   Future<void> flipCamera() async {
-    if (_cameraController != null) {
+    if (_disposed) return;
+    final int flipGen = _startGen;
+    final oldCtrl = _cameraController;
+    if (oldCtrl != null) {
       try {
         if (_availableCameras.length > 1) {
           final targetDir = _isFrontCamera
@@ -647,33 +707,81 @@ class VideoNoteRecorderService with ChangeNotifier {
           final nextCam = _availableCameras.firstWhere(
             (c) => c.lensDirection == targetDir,
             orElse: () => _availableCameras.firstWhere(
-              (c) => c.name != _cameraController!.description.name,
+              (c) => c.name != oldCtrl.description.name,
               orElse: () => _availableCameras.first,
             ),
           );
           final wasRecording = _isRecording;
-          if (wasRecording && _cameraController!.value.isRecordingVideo) {
+          if (wasRecording && oldCtrl.value.isRecordingVideo) {
             try {
-              final segXFile = await _cameraController!.stopVideoRecording();
+              final segXFile = await oldCtrl.stopVideoRecording();
+              if (_disposed || flipGen != _startGen) {
+                final orphan = File(segXFile.path);
+                if (orphan.existsSync()) orphan.deleteSync();
+                return;
+              }
               final segFile = File(segXFile.path);
               if (await segFile.exists() && await segFile.length() > 0) {
-                final cleanSegPath = await _normalizeRecordedSegmentPath(segFile.path);
+                final cleanSegPath =
+                    await _normalizeRecordedSegmentPath(segFile.path);
+                if (_disposed || flipGen != _startGen) {
+                  final orphan = File(cleanSegPath);
+                  if (orphan.existsSync()) orphan.deleteSync();
+                  return;
+                }
                 _recordedSegments.add(cleanSegPath);
               }
             } catch (stopErr) {
               debugPrint('VideoNoteRecorderService: Segment stop on flip error: $stopErr');
             }
           }
-          await _cameraController!.dispose();
-          _cameraController = null;
-          final initialized = await _initCameraControllerWithFallback(nextCam);
-          if (initialized && wasRecording && _cameraController != null) {
-            await _cameraController!.startVideoRecording();
+          if (_disposed || flipGen != _startGen) return;
+          if (identical(_cameraController, oldCtrl)) {
+            _cameraController = null;
           }
-          _isFrontCamera = !_isFrontCamera;
+          await oldCtrl.dispose();
+          if (_disposed || flipGen != _startGen) return;
+
+          _zoomLevel = 1.0;
+          _minHardwareZoom = 1.0;
+          _maxHardwareZoom = 1.0;
+          _hardwareZoomActive = false;
+
+          final initialized = await _initCameraControllerWithFallback(
+            nextCam,
+            opGen: flipGen,
+          );
+          if (_disposed || flipGen != _startGen) {
+            if (_disposed) await _cleanupStream();
+            return;
+          }
+          if (initialized && _cameraController != null) {
+            _isFrontCamera = !_isFrontCamera;
+            if (wasRecording) {
+              await _cameraController!.startVideoRecording();
+              if (_disposed || flipGen != _startGen) {
+                try {
+                  if (_cameraController != null &&
+                      _cameraController!.value.isRecordingVideo) {
+                    final xf = await _cameraController!.stopVideoRecording();
+                    final f = File(xf.path);
+                    if (f.existsSync()) f.deleteSync();
+                  }
+                } catch (_) {}
+                if (_disposed) await _cleanupStream();
+                return;
+              }
+              if (_isPaused) {
+                try {
+                  await _cameraController!.pauseVideoRecording();
+                } catch (_) {}
+              }
+            }
+          }
           notifyListeners();
         }
       } catch (e) {
+        if (_disposed || flipGen != _startGen) return;
         debugPrint('VideoNoteRecorderService: Camera flip error: $e');
       }
       return;
@@ -710,6 +818,11 @@ class VideoNoteRecorderService with ChangeNotifier {
           _isFrontCamera = !_isFrontCamera;
         }
       }
+      if (_disposed || flipGen != _startGen) return;
+      _zoomLevel = 1.0;
+      _minHardwareZoom = 1.0;
+      _maxHardwareZoom = 1.0;
+      _hardwareZoomActive = false;
       notifyListeners();
     } catch (e) {
       debugPrint('VideoNoteRecorderService: Failed to flip camera: $e');
@@ -760,7 +873,13 @@ class VideoNoteRecorderService with ChangeNotifier {
   /// Stop recording and enter preview mode so the user can review before sending
   Future<File?> stopForPreview() async {
     if (_isPreview && _previewFile != null) return _previewFile;
+    if (!_isRecording) return null;
+    final int previewGen = _startGen + 1;
     final file = await _stopRecordingInternal();
+    if (_disposed || previewGen != _startGen) {
+      deleteRecordedFileWithSegments(file);
+      return null;
+    }
     if (file != null) {
       _previewFile = file;
       _isPreview = true;
@@ -784,6 +903,7 @@ class VideoNoteRecorderService with ChangeNotifier {
   Future<File?> _stopRecordingInternal() async {
     if (!_isRecording) return null;
 
+    _startGen++;
     _stopwatch.stop();
     _elapsed = _stopwatch.elapsed;
     _timer?.cancel();
@@ -792,15 +912,20 @@ class VideoNoteRecorderService with ChangeNotifier {
     _isPaused = false;
 
     // 1. CameraController path
-    if (_cameraController != null) {
+    if (_cameraController != null || _recordedSegments.isNotEmpty) {
       File? resultFile;
       try {
-        if (_cameraController!.value.isRecordingVideo) {
-          final xfile = await _cameraController!.stopVideoRecording();
-          final file = File(xfile.path);
-          if (await file.exists() && await file.length() > 0) {
-            final cleanSegPath = await _normalizeRecordedSegmentPath(file.path);
-            _recordedSegments.add(cleanSegPath);
+        if (_cameraController != null && _cameraController!.value.isRecordingVideo) {
+          try {
+            final xfile = await _cameraController!.stopVideoRecording();
+            final file = File(xfile.path);
+            if (await file.exists() && await file.length() > 0) {
+              final cleanSegPath = await _normalizeRecordedSegmentPath(file.path);
+              _recordedSegments.add(cleanSegPath);
+            }
+          } catch (e) {
+            debugPrint(
+                'VideoNoteRecorderService: CameraController stopVideoRecording error: $e');
           }
         }
         if (_recordedSegments.isNotEmpty) {
@@ -931,6 +1056,7 @@ class VideoNoteRecorderService with ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     _isRecording = false;
+    _isPaused = false;
     _isPreview = false;
     _deleteTempArtifactsSync();
     if (_disposed) return;
@@ -1047,8 +1173,12 @@ class VideoNoteRecorderService with ChangeNotifier {
     }
 
     _isRecording = false;
+    _isPaused = false;
     _isInitialized = false;
     _zoomLevel = 1.0;
+    _minHardwareZoom = 1.0;
+    _maxHardwareZoom = 1.0;
+    _hardwareZoomActive = false;
   }
 
   void _deleteTempArtifactsSync() {

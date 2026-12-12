@@ -8478,11 +8478,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       builder: (context, glassProvider, _) {
         final glassEnabled = glassProvider.enabled;
 
-        final bool isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+        final metrics = _preparePrivateChatLayoutMetrics(context);
+        final bool isKeyboardVisible = metrics.bottomInset > 0;
 
         return ChatScaffold(
           effectChatType: 'private',
           customBackground: buildChatAppearanceBackgroundWidget(_chatAppearance),
+          modalBackdropOverlay: _isVideoRecording
+              ? RoundVideoRecordingStage(
+                  controller: _recordingController,
+                )
+              : null,
+          floatingBottomOverlay: _buildPrivateFloatingBottomOverlay(metrics),
           swipeBackBlocked: _isSelectionMode ||
               _isVoiceRecording ||
               _isVideoRecording,
@@ -8657,19 +8664,25 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               );
             },
           ),
-          body: _buildChatContent(glassEnabled),
+          body: _buildChatContent(glassEnabled, metrics),
         );
       },
     );
   }
 
-  // Выделен метод для построения контента чата (сообщения + поле ввода)
-  Widget _buildChatContent(bool glassEnabled) {
+  ({
+    double topPadding,
+    double bottomInset,
+    double safeBottom,
+    double targetPanelHeight,
+    bool shouldShowPanel,
+    bool isSearchingInPanel,
+    double closedBottom,
+    double openBottom,
+  }) _preparePrivateChatLayoutMetrics(BuildContext context) {
     final topSafePadding = MediaQuery.paddingOf(context).top;
     final screenHeight = TileViewportScope.heightOf(context);
 
-    // В glass-режиме Scaffold без appBar, поэтому нужно учесть
-    // высоту статус-бара + AppBar для верхнего отступа контента
     final hasSavedFilterBar = _chatType == 'saved' &&
         !_isSavedPeersMode &&
         (_savedTags.isNotEmpty ||
@@ -8710,22 +8723,12 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         topBannersOffset;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
-    // Cap panel height to ensure it doesn't cover the entire chat in small windows
-    // but allow it to be as large as the keyboard if possible.
     final double maxPossibleHeight = math.max(200.0, screenHeight - topPadding - 120.0);
-    
-    // Update keyboard height only when it grows or is stable
-    if (bottomInset > 100) {
-      if (bottomInset > _keyboardHeight) {
-        // Update immediately to prevent jump when keyboard is taller than cache
-        _keyboardHeight = bottomInset;
-      }
+    if (bottomInset > 100 && bottomInset > _keyboardHeight) {
+      _keyboardHeight = bottomInset;
     }
-
-    // The panel height should exactly match our best knowledge of the keyboard height
     final double targetPanelHeight = _keyboardHeight.clamp(0.0, maxPossibleHeight);
 
-    // Keyboard-to-Emoji or Emoji-to-Keyboard stabilization:
     if (_isKeyboardFalling && bottomInset == 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _isKeyboardFalling) {
@@ -8738,7 +8741,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         bottomInset == 0 &&
         !_showEmojiPanel &&
         !_isKeyboardRising &&
-        !kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+        !kIsWeb &&
+        (Platform.isAndroid || Platform.isIOS)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted &&
             !_showEmojiPanel &&
@@ -8751,19 +8755,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
 
     if (_isKeyboardRising && _showEmojiPanel) {
-      // Hide panel only when keyboard is high enough or stable
       final bool keyboardCoveredPanel = bottomInset >= targetPanelHeight - 5;
-      final bool keyboardIsStable = bottomInset > 100 && bottomInset == _lastBottomInset;
-      
+      final bool keyboardIsStable =
+          bottomInset > 100 && bottomInset == _lastBottomInset;
       if (keyboardCoveredPanel || keyboardIsStable) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _isKeyboardRising) {
             _transitionTimer?.cancel();
             _emojiPanelController.value = 0.0;
             setState(() {
-              // Crucial: Update height to actual current inset to prevent any jump 
-              // at the moment of switching shouldShowPanel from true to false.
-              _keyboardHeight = bottomInset; 
+              _keyboardHeight = bottomInset;
               _isKeyboardRising = false;
               _showEmojiPanel = false;
             });
@@ -8772,20 +8773,169 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         });
       }
     }
-    
+
     _lastBottomInset = bottomInset;
 
     final bool shouldShowPanel = _showEmojiPanel || _isKeyboardRising;
-    
-    // If we are searching inside the panel (keyboard is up but not for main input), we lift the panel.
-    // We don't lift it if the keyboard is just falling from the main input.
-    final bool isSearchingInPanel = _showEmojiPanel && bottomInset > 0 && !_isKeyboardRising && !_isKeyboardFalling;
+    final bool isSearchingInPanel = _showEmojiPanel &&
+        bottomInset > 0 &&
+        !_isKeyboardRising &&
+        !_isKeyboardFalling;
 
     final double safeBottom = MediaQuery.paddingOf(context).bottom;
     final double closedBottom = bottomInset > 0 ? bottomInset : safeBottom;
     final double openBottom = isSearchingInPanel
         ? (targetPanelHeight + bottomInset)
         : math.max(targetPanelHeight, bottomInset);
+
+    return (
+      topPadding: topPadding,
+      bottomInset: bottomInset,
+      safeBottom: safeBottom,
+      targetPanelHeight: targetPanelHeight,
+      shouldShowPanel: shouldShowPanel,
+      isSearchingInPanel: isSearchingInPanel,
+      closedBottom: closedBottom,
+      openBottom: openBottom,
+    );
+  }
+
+  Widget _buildPrivateFloatingBottomOverlay(
+    ({
+      double topPadding,
+      double bottomInset,
+      double safeBottom,
+      double targetPanelHeight,
+      bool shouldShowPanel,
+      bool isSearchingInPanel,
+      double closedBottom,
+      double openBottom,
+    }) metrics,
+  ) {
+    final messageInput = _buildMessageInput();
+    return AnimatedBuilder(
+      animation: _emojiPanelAnimation,
+      builder: (context, _) {
+        final double panelProgress =
+            metrics.shouldShowPanel && !_emojiPanelController.isAnimating
+                ? 1.0
+                : _emojiPanelAnimation.value;
+        final bool isPanelRendered = metrics.shouldShowPanel ||
+            _emojiPanelController.isAnimating ||
+            panelProgress > 0.0;
+        if (isPanelRendered) {
+          _hasOpenedEmojiPanelOnce = true;
+        }
+        final double bottomOffset = metrics.closedBottom +
+            (metrics.openBottom - metrics.closedBottom) * panelProgress;
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_hasOpenedEmojiPanelOnce || isPanelRendered)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: metrics.isSearchingInPanel ? metrics.bottomInset : 0,
+                child: IgnorePointer(
+                  ignoring: !metrics.shouldShowPanel,
+                  child: ClipRect(
+                    clipBehavior:
+                        panelProgress < 0.999 ? Clip.hardEdge : Clip.none,
+                    child: Transform.translate(
+                      offset: Offset(
+                        0,
+                        (1.0 - panelProgress) * metrics.targetPanelHeight,
+                      ),
+                      child: RepaintBoundary(
+                        child: TickerMode(
+                          enabled: isPanelRendered,
+                          child: Offstage(
+                            offstage: !isPanelRendered,
+                            child: SizedBox(
+                              height: metrics.targetPanelHeight,
+                              child: EmojiStickerPanel(
+                                controller: _textController,
+                                focusNode: _inputFocusNode,
+                                onEmojiSelected: _insertEmojiText,
+                                onBackspace: _handleBackspace,
+                                onClose: _closeEmojiPanel,
+                                height: metrics.targetPanelHeight,
+                                isVisible: isPanelRendered,
+                                onCustomEmojiSelected: _insertCustomEmojiItem,
+                                onStickerSelected: _sendStickerMessage,
+                                onGifSelected: _sendGifMessage,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: bottomOffset,
+              child: Container(
+                key: _inputKey,
+                child: messageInput,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // Выделен метод для построения контента чата (сообщения + баннеры)
+  Widget _buildChatContent(
+    bool glassEnabled,
+    ({
+      double topPadding,
+      double bottomInset,
+      double safeBottom,
+      double targetPanelHeight,
+      bool shouldShowPanel,
+      bool isSearchingInPanel,
+      double closedBottom,
+      double openBottom,
+    }) metrics,
+  ) {
+    final topPadding = metrics.topPadding;
+    final safeBottom = metrics.safeBottom;
+    final shouldShowPanel = metrics.shouldShowPanel;
+    final closedBottom = metrics.closedBottom;
+    final openBottom = metrics.openBottom;
+    final bool showSearchBanner = _searchController.isActive;
+    final bool showNonContactBanner = _shouldShowNonContactBanner;
+    final bool showAutoTranslateBanner = !_isSavedChat &&
+        !_isSystemChat &&
+        !_translateController.isUnavailable &&
+        (_translateController.autoTranslateEnabled ||
+            _translateController.shouldOfferBanner(_messages));
+    final bool showOutboxBanner = _outboxController.hasQueuedMessages;
+    final bool hasAnyTopBanner = showSearchBanner ||
+        showNonContactBanner ||
+        showAutoTranslateBanner ||
+        showOutboxBanner;
+    final hasSavedFilterBar = _chatType == 'saved' &&
+        !_isSavedPeersMode &&
+        (_savedTags.isNotEmpty ||
+            _selectedSavedTag != null ||
+            _selectedSavedPeerKey != null);
+    final savedBarOffset = hasSavedFilterBar ? 44.0 : 0.0;
+    final pinnedOffset = _pinnedMessage != null ? 48.0 : 0.0;
+    final double estimatedBannersHeight = (showSearchBanner ? 96.0 : 0.0) +
+        (showNonContactBanner ? 88.0 : 0.0) +
+        (showAutoTranslateBanner ? 52.0 : 0.0) +
+        (showOutboxBanner ? 56.0 : 0.0);
+    final double topBannersOffset = hasAnyTopBanner
+        ? (_measuredTopBannersHeight > 0.0
+            ? _measuredTopBannersHeight
+            : estimatedBannersHeight)
+        : 0.0;
 
     Widget buildMessageList(double bottomOffset) {
       Widget listContent;
@@ -8941,7 +9091,6 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       );
     }
 
-    final messageInput = _buildMessageInput();
     final bool canAcceptDrop = _isDesktopPlatform &&
         !_isPeerDeleted &&
         !_isBlockedByMe &&
@@ -8965,7 +9114,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                   _hasOpenedEmojiPanelOnce = true;
                 }
 
-                // Total synchronized offset for message list, FAB, and input field.
+                // Synchronized offset for message list and scroll-to-bottom FABs.
                 final double bottomOffset =
                     closedBottom + (openBottom - closedBottom) * panelProgress;
 
@@ -9307,68 +9456,6 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                         ],
                       ),
                     ),
-                    // Слой записи видеокружочка под панелью ввода (чтобы панель оставалась чёткой сверху)
-                    if (_isVideoRecording)
-                      Positioned.fill(
-                        child: RoundVideoRecordingStage(
-                          controller: _recordingController,
-                        ),
-                      ),
-                    // Поле ввода внизу (внутри Stack над сообщениями и затемнением видеокружочка)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: bottomOffset,
-                      child: Container(
-                        key: _inputKey,
-                        child: messageInput,
-                      ),
-                    ),
-                    // Панель эмодзи/стикеров ВНУТРИ Stack (выезжает через Transform.translate с фиксированной высотой)
-                    if (_hasOpenedEmojiPanelOnce || isPanelRendered)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: isSearchingInPanel ? bottomInset : 0,
-                        child: IgnorePointer(
-                          ignoring: !shouldShowPanel,
-                          child: ClipRect(
-                            clipBehavior: panelProgress < 0.999
-                                ? Clip.hardEdge
-                                : Clip.none,
-                            child: Transform.translate(
-                              offset: Offset(
-                                0,
-                                (1.0 - panelProgress) * targetPanelHeight,
-                              ),
-                              child: RepaintBoundary(
-                                child: TickerMode(
-                                  enabled: isPanelRendered,
-                                  child: Offstage(
-                                    offstage: !isPanelRendered,
-                                    child: SizedBox(
-                                      height: targetPanelHeight,
-                                      child: EmojiStickerPanel(
-                                        controller: _textController,
-                                        focusNode: _inputFocusNode,
-                                        onEmojiSelected: _insertEmojiText,
-                                        onBackspace: _handleBackspace,
-                                        onClose: _closeEmojiPanel,
-                                        height: targetPanelHeight,
-                                        isVisible: isPanelRendered,
-                                        onCustomEmojiSelected:
-                                            _insertCustomEmojiItem,
-                                        onStickerSelected: _sendStickerMessage,
-                                        onGifSelected: _sendGifMessage,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
                     if (_isDraggingFiles && canAcceptDrop)
                       DesktopDropOverlay(
                         visible: true,

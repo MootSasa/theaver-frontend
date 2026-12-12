@@ -71,6 +71,8 @@ class ChatMediaRecordingController extends ChangeNotifier
   int _cameraFlipCounter = 0;
   bool _isStoppingToPreview = false;
   bool _pendingSendAfterStop = false;
+  bool _isFlippingCamera = false;
+  Future<void>? _activeFlipFuture;
   int _sessionGen = 0;
   bool _disposed = false;
 
@@ -292,7 +294,9 @@ class ChatMediaRecordingController extends ChangeNotifier
 
   /// Toggles pause/resume in hands-free Locked mode.
   Future<void> togglePause() async {
-    if (!isActive || _phase != ChatRecordingPhase.locked) return;
+    if (!isActive || _phase != ChatRecordingPhase.locked || _isFlippingCamera) {
+      return;
+    }
     HapticFeedback.selectionClick();
     if (isVoiceActive) {
       if (voiceRecorder.isPaused) {
@@ -312,17 +316,41 @@ class ChatMediaRecordingController extends ChangeNotifier
 
   /// Flips between front and back cameras during video note recording.
   Future<void> flipCamera() async {
-    if (!isVideoActive || _phase != ChatRecordingPhase.locked) return;
+    if (!isVideoActive ||
+        _phase != ChatRecordingPhase.locked ||
+        _isFlippingCamera ||
+        _isStoppingToPreview) {
+      return;
+    }
+    final int gen = _sessionGen;
+    _isFlippingCamera = true;
     HapticFeedback.selectionClick();
     _cameraFlipCounter++;
+    _videoZoom = 1.0;
     _safeNotify();
-    await videoRecorder.flipCamera();
+    final Future<void> flipFuture = videoRecorder.flipCamera();
+    _activeFlipFuture = flipFuture;
+    try {
+      await flipFuture;
+    } finally {
+      if (identical(_activeFlipFuture, flipFuture)) {
+        _activeFlipFuture = null;
+        if (!_disposed && gen == _sessionGen) {
+          _isFlippingCamera = false;
+        }
+      }
+      if (!_disposed && gen == _sessionGen) {
+        _videoZoom = 1.0;
+        _safeNotify();
+      }
+    }
   }
 
-  /// Sets camera zoom level (1.0 .. 3.0) during video note recording.
+  /// Sets camera zoom level within supported hardware/digital bounds.
   void setVideoZoom(double zoom) {
-    if (!isVideoActive || isPreview) return;
-    final clamped = zoom.clamp(1.0, 3.0);
+    if (!isVideoActive || isPreview || _isFlippingCamera) return;
+    final maxZ = videoRecorder.maxSupportedZoom;
+    final clamped = zoom.clamp(1.0, maxZ > 1.0 ? maxZ : 1.0);
     if ((clamped - _videoZoom).abs() > 0.005) {
       _videoZoom = clamped;
       _safeNotify();
@@ -330,26 +358,32 @@ class ChatMediaRecordingController extends ChangeNotifier
     }
   }
 
-  /// Cycles zoom presets 1.0x -> 2.0x -> 3.0x -> 1.0x.
+  /// Cycles zoom presets within hardware/digital range (e.g. 1.0x -> 2.0x -> 3.0x -> 1.0x).
   void cycleVideoZoom() {
-    if (!isVideoActive || isPreview) return;
+    if (!isVideoActive || isPreview || _isFlippingCamera) return;
     HapticFeedback.selectionClick();
+    final maxZ = videoRecorder.maxSupportedZoom;
+    if (maxZ <= 1.05) {
+      setVideoZoom(1.0);
+      return;
+    }
     double nextZoom;
-    if (_videoZoom < 1.8) {
-      nextZoom = 2.0;
-    } else if (_videoZoom < 2.8) {
-      nextZoom = 3.0;
+    if (maxZ >= 2.8) {
+      if (_videoZoom < 1.8) {
+        nextZoom = 2.0;
+      } else if (_videoZoom < 2.8) {
+        nextZoom = 3.0;
+      } else {
+        nextZoom = 1.0;
+      }
     } else {
-      nextZoom = 1.0;
+      nextZoom = _videoZoom < (maxZ - 0.15) ? maxZ : 1.0;
     }
     setVideoZoom(nextZoom);
   }
 
   void _deleteFileQuietly(File? file) {
-    if (file == null || kIsWeb) return;
-    try {
-      if (file.existsSync()) file.deleteSync();
-    } catch (_) {}
+    VideoNoteRecorderService.deleteRecordedFileWithSegments(file);
   }
 
   /// Stops active capture and prepares inline preview playback.
@@ -368,6 +402,15 @@ class ChatMediaRecordingController extends ChangeNotifier
     HapticFeedback.selectionClick();
     _isStoppingToPreview = true;
     _safeNotify();
+
+    if (_activeFlipFuture != null) {
+      try {
+        await _activeFlipFuture;
+      } catch (_) {}
+      if (_disposed || gen != _sessionGen || !isActive || isCancelling) {
+        return;
+      }
+    }
 
     if (isVoiceActive) {
       final res = await voiceRecorder.stopForPreview();
@@ -628,6 +671,12 @@ class ChatMediaRecordingController extends ChangeNotifier
     _safeNotify();
 
     try {
+      if (currentMode == ChatRecordingMode.video && _activeFlipFuture != null) {
+        try {
+          await _activeFlipFuture;
+        } catch (_) {}
+        if (_disposed || gen != _sessionGen) return;
+      }
       await _disposePreviewPlayers();
       if (_disposed || gen != _sessionGen) return;
       if (currentMode == ChatRecordingMode.voice) {
@@ -700,8 +749,12 @@ class ChatMediaRecordingController extends ChangeNotifier
     _sessionGen++;
     _isStoppingToPreview = false;
     _pendingSendAfterStop = false;
+    _isFlippingCamera = false;
     final int gen = _sessionGen;
     final currentMode = _mode;
+    final Future<void>? pendingFlip =
+        currentMode == ChatRecordingMode.video ? _activeFlipFuture : null;
+    _activeFlipFuture = null;
     _phase = ChatRecordingPhase.cancelling;
     HapticFeedback.lightImpact();
     _safeNotify();
@@ -710,6 +763,12 @@ class ChatMediaRecordingController extends ChangeNotifier
     if (_disposed || gen != _sessionGen) return;
     if (animateVideoFlyToTrash && currentMode == ChatRecordingMode.video) {
       await Future<void>.delayed(const Duration(milliseconds: 280));
+      if (_disposed || gen != _sessionGen) return;
+    }
+    if (pendingFlip != null) {
+      try {
+        await pendingFlip;
+      } catch (_) {}
       if (_disposed || gen != _sessionGen) return;
     }
 
@@ -730,13 +789,23 @@ class ChatMediaRecordingController extends ChangeNotifier
     _sessionGen++;
     _isStoppingToPreview = false;
     _pendingSendAfterStop = false;
+    _isFlippingCamera = false;
     final int gen = _sessionGen;
     final currentMode = _mode;
+    final Future<void>? pendingFlip =
+        currentMode == ChatRecordingMode.video ? _activeFlipFuture : null;
+    _activeFlipFuture = null;
     _phase = ChatRecordingPhase.cancelling;
     _safeNotify();
 
     await _disposePreviewPlayers();
     if (_disposed || gen != _sessionGen) return;
+    if (pendingFlip != null) {
+      try {
+        await pendingFlip;
+      } catch (_) {}
+      if (_disposed || gen != _sessionGen) return;
+    }
     if (currentMode == ChatRecordingMode.voice) {
       await voiceRecorder.cancelRecording();
       await _resetToIdle(gen: gen);
@@ -758,6 +827,8 @@ class ChatMediaRecordingController extends ChangeNotifier
   Future<void> resetForChatSwitch() async {
     final int gen = ++_sessionGen;
     final currentMode = _mode;
+    final Future<void>? pendingFlip =
+        currentMode == ChatRecordingMode.video ? _activeFlipFuture : null;
     _mode = ChatRecordingMode.none;
     _phase = ChatRecordingPhase.idle;
     _isPressingRecord = false;
@@ -766,10 +837,18 @@ class ChatMediaRecordingController extends ChangeNotifier
     _videoZoom = 1.0;
     _isStoppingToPreview = false;
     _pendingSendAfterStop = false;
+    _isFlippingCamera = false;
+    _activeFlipFuture = null;
     _safeNotify();
 
     await _disposePreviewPlayers();
     if (_disposed || gen != _sessionGen) return;
+    if (pendingFlip != null) {
+      try {
+        await pendingFlip;
+      } catch (_) {}
+      if (_disposed || gen != _sessionGen) return;
+    }
     if (currentMode == ChatRecordingMode.voice) {
       await voiceRecorder.cancelRecording();
     } else if (currentMode == ChatRecordingMode.video) {
@@ -789,6 +868,8 @@ class ChatMediaRecordingController extends ChangeNotifier
     _videoZoom = 1.0;
     _isStoppingToPreview = false;
     _pendingSendAfterStop = false;
+    _isFlippingCamera = false;
+    _activeFlipFuture = null;
     _safeNotify();
   }
 

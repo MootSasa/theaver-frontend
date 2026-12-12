@@ -6166,6 +6166,69 @@ class _ChannelScreenState extends State<ChannelScreen>
 
     return ChatScaffold(
       effectChatType: 'channel',
+      modalBackdropOverlay: _isVideoRecording
+          ? RoundVideoRecordingStage(
+              controller: _recordingController,
+            )
+          : null,
+      floatingBottomOverlay: AnimatedBuilder(
+        animation: _emojiPanelAnimation,
+        builder: (context, _) {
+          final emojiPanelHeight =
+              _emojiPanelAnimation.value * (_keyboardHeight + safeBottom);
+          final keyboardOrEmoji = (_isKeyboardFalling || _isKeyboardRising)
+              ? (_keyboardHeight + safeBottom)
+              : (bottomInset > emojiPanelHeight ? bottomInset : emojiPanelHeight);
+          final effectiveBottom = math.max(safeBottom, keyboardOrEmoji);
+
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              if (canCompose &&
+                  (_emojiPanelAnimation.value > 0 || _showEmojiPanel))
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: (_isKeyboardFalling || _isKeyboardRising)
+                      ? (_keyboardHeight + safeBottom)
+                      : emojiPanelHeight,
+                  child: ClipRect(
+                    clipBehavior: _emojiPanelAnimation.value < 0.999
+                        ? Clip.hardEdge
+                        : Clip.none,
+                    child: OverflowBox(
+                      alignment: Alignment.topCenter,
+                      maxHeight: _keyboardHeight + safeBottom,
+                      minHeight: _keyboardHeight + safeBottom,
+                      child: EmojiStickerPanel(
+                        controller: _messageController,
+                        focusNode: _inputFocusNode,
+                        onEmojiSelected: _insertEmojiText,
+                        onBackspace: _handleBackspace,
+                        onClose: _closeEmojiPanel,
+                        onCustomEmojiSelected: _insertCustomEmojiItem,
+                        onStickerSelected: _sendStickerMessage,
+                        onGifSelected: _sendGifMessage,
+                        height: _keyboardHeight + safeBottom,
+                        isVisible: _showEmojiPanel,
+                      ),
+                    ),
+                  ),
+                ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: effectiveBottom,
+                child: Container(
+                  key: _inputKey,
+                  child: _buildBottomBar(displayName),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
       swipeBackBlocked:
           _isSelectionMode || _isVoiceRecording || _isVideoRecording,
       canPop: !isKeyboardVisible &&
@@ -6627,53 +6690,6 @@ class _ChannelScreenState extends State<ChannelScreen>
                       }
                     }
                   },
-                ),
-              ),
-              if (canCompose &&
-                  (_emojiPanelAnimation.value > 0 || _showEmojiPanel))
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  height: (_isKeyboardFalling || _isKeyboardRising)
-                      ? (_keyboardHeight + safeBottom)
-                      : emojiPanelHeight,
-                  child: ClipRect(
-                    clipBehavior: _emojiPanelAnimation.value < 0.999
-                        ? Clip.hardEdge
-                        : Clip.none,
-                    child: OverflowBox(
-                      alignment: Alignment.topCenter,
-                      maxHeight: _keyboardHeight + safeBottom,
-                      minHeight: _keyboardHeight + safeBottom,
-                      child: EmojiStickerPanel(
-                        controller: _messageController,
-                        focusNode: _inputFocusNode,
-                        onEmojiSelected: _insertEmojiText,
-                        onBackspace: _handleBackspace,
-                        onClose: _closeEmojiPanel,
-                        onCustomEmojiSelected: _insertCustomEmojiItem,
-                        onStickerSelected: _sendStickerMessage,
-                        onGifSelected: _sendGifMessage,
-                        height: _keyboardHeight + safeBottom,
-                        isVisible: _showEmojiPanel,
-                      ),
-                    ),
-                  ),
-                ),
-              if (_isVideoRecording)
-                Positioned.fill(
-                  child: RoundVideoRecordingStage(
-                    controller: _recordingController,
-                  ),
-                ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: effectiveBottom,
-                child: Container(
-                  key: _inputKey,
-                  child: _buildBottomBar(displayName),
                 ),
               ),
             ],

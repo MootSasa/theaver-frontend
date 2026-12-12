@@ -13,7 +13,10 @@ import 'package:theaver/services/profile_theme_provider.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/video_note_recorder_service.dart';
 import 'package:theaver/services/voice_note_recorder_service.dart';
+import 'package:theaver/widgets/chat/chat_effect_layer.dart';
 import 'package:theaver/widgets/chat/chat_input_bar.dart';
+import 'package:theaver/widgets/chat/chat_scaffold.dart';
+import 'package:theaver/widgets/chat/chat_snow_shelf.dart';
 import 'package:theaver/widgets/chat/recording/chat_media_recording_controller.dart';
 import 'package:theaver/widgets/chat/recording/round_video_recording_stage.dart';
 import 'package:theaver/widgets/chat/recording/voice_mono_ring.dart';
@@ -180,7 +183,14 @@ class _MockVideoRecorder extends VideoNoteRecorderService {
   bool cancelCalled = false;
   bool stopCalled = false;
   bool flipCalled = false;
+  bool hardwareZoomActive = false;
   File? mockFile;
+
+  @override
+  bool get isHardwareZoomActive => hardwareZoomActive;
+
+  @override
+  double get maxSupportedZoom => 3.0;
 
   @override
   bool get isRecording => _recording;
@@ -845,6 +855,200 @@ void main() {
         await tester.tap(find.text('1.0x'));
         await tester.pump(const Duration(milliseconds: 180));
         expect(find.text('2.0x'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'keeps circular viewfinder vertically stationary on drag up, Lock, and Preview',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() async {
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        video.startMock(elapsed: const Duration(seconds: 4));
+        controller.beginVideoHolding();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: SizedBox(
+              height: 680,
+              child: RoundVideoRecordingStage(controller: controller),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+
+        final circleFinder = find.byKey(
+          const ValueKey<String>('video_stage_circle'),
+        );
+        final rectHoldZero = tester.getRect(circleFinder);
+
+        // Dragging vertically up before lock must NOT shift the circle upwards
+        controller.updateDragOffset(const Offset(0, -65));
+        await tester.pump(const Duration(milliseconds: 100));
+        final rectHoldDrag = tester.getRect(circleFinder);
+        expect(rectHoldDrag.top, closeTo(rectHoldZero.top, 0.1));
+        expect(rectHoldDrag.bottom, closeTo(rectHoldZero.bottom, 0.1));
+
+        // Locking must NOT shift the circle upwards
+        controller.lock();
+        await tester.pump(const Duration(milliseconds: 240));
+        final rectLocked = tester.getRect(circleFinder);
+        expect(rectLocked.top, closeTo(rectHoldZero.top, 0.1));
+        expect(rectLocked.bottom, closeTo(rectHoldZero.bottom, 0.1));
+
+        // Entering Preview keeps the exact same circle vertical position
+        await video.stopForPreview();
+        controller.debugEnterMode(
+          mode: ChatRecordingMode.video,
+          phase: ChatRecordingPhase.preview,
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+        final rectPreview = tester.getRect(circleFinder);
+        expect(rectPreview.top, closeTo(rectHoldZero.top, 0.1));
+        expect(rectPreview.bottom, closeTo(rectHoldZero.bottom, 0.1));
+      },
+    );
+
+    testWidgets(
+      'avoids double zoom by keeping digital Transform.scale at 1.0 when hardware zoom is active and 2.0 when digital-only',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder()..hardwareZoomActive = true;
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() async {
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        video.startMock(elapsed: const Duration(seconds: 4));
+        controller.beginVideoHolding();
+        controller.lock();
+        controller.setVideoZoom(2.0);
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: SizedBox(
+              height: 680,
+              child: RoundVideoRecordingStage(controller: controller),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+
+        Transform hwTransform = tester.widget<Transform>(
+          find.byKey(const ValueKey<String>('video_stage_digital_zoom')),
+        );
+        expect(hwTransform.transform.getMaxScaleOnAxis(), closeTo(1.0, 0.001));
+
+        // Desktop / Web digital-only mode still applies single zoom scale
+        video.hardwareZoomActive = false;
+        video.notifyListeners();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        hwTransform = tester.widget<Transform>(
+          find.byKey(const ValueKey<String>('video_stage_digital_zoom')),
+        );
+        expect(hwTransform.transform.getMaxScaleOnAxis(), closeTo(2.0, 0.001));
+      },
+    );
+
+    testWidgets(
+      'ChatScaffold places falling chat effects & background snow caps below modalBackdropOverlay and bottom input above it',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() async {
+          textCtrl.dispose();
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        video.startMock(elapsed: const Duration(seconds: 4));
+        controller.beginVideoHolding();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: SizedBox(
+              height: 700,
+              child: ChatScaffold(
+                effectChatType: 'private',
+                enableChatEffects: true,
+                body: const SizedBox.expand(),
+                modalBackdropOverlay: RoundVideoRecordingStage(
+                  controller: controller,
+                ),
+                floatingBottomOverlay: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: ChatInputBar(
+                    controller: textCtrl,
+                    recordingController: controller,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 220));
+
+        final stack = tester.widget<Stack>(
+          find.ancestor(
+            of: find.byType(RoundVideoRecordingStage),
+            matching: find.byType(Stack),
+          ).first,
+        );
+
+        int aboveEffectsIdx = -1;
+        int lowerSnowOverlayIdx = -1;
+        int stageIdx = -1;
+        int floatingBottomIdx = -1;
+        int upperSnowOverlayIdx = -1;
+
+        for (int i = 0; i < stack.children.length; i++) {
+          final child = stack.children[i];
+          if (child is! Positioned) continue;
+          final inner = child.child;
+          if (inner is ChatEffectLayer && inner.layer == 'above_messages') {
+            aboveEffectsIdx = i;
+          } else if (inner is ChatSnowShelfOverlay) {
+            if (inner.minZIndex == 10) {
+              upperSnowOverlayIdx = i;
+            } else {
+              lowerSnowOverlayIdx = i;
+            }
+          } else if (inner is RoundVideoRecordingStage) {
+            stageIdx = i;
+          } else if (inner is Align) {
+            floatingBottomIdx = i;
+          }
+        }
+
+        expect(aboveEffectsIdx, greaterThan(-1));
+        expect(lowerSnowOverlayIdx, greaterThan(aboveEffectsIdx));
+        expect(stageIdx, greaterThan(lowerSnowOverlayIdx));
+        expect(floatingBottomIdx, greaterThan(stageIdx));
+        expect(upperSnowOverlayIdx, greaterThan(floatingBottomIdx));
       },
     );
   });

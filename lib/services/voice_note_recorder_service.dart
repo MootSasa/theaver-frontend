@@ -766,6 +766,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
     if (_isPreview && _previewResult != null) return _previewResult;
     if (!_isRecording) return null;
 
+    final int opGen = ++_startGen;
     _stopwatch.stop();
     _elapsed = _stopwatch.elapsed;
     _timer?.cancel();
@@ -773,6 +774,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
     await _amplitudeSubscription?.cancel();
     _amplitudeSubscription = null;
     _setRingAmplitude(0.0);
+    if (_disposed || opGen != _startGen) return null;
 
     try {
       final wasStreaming = _isStreamingMode;
@@ -787,10 +789,28 @@ class VoiceNoteRecorderService with ChangeNotifier {
         path = recordedPath ?? _currentFilePath;
         _currentFilePath = null;
       }
+      if (_disposed || opGen != _startGen) {
+        if (path != null && !kIsWeb) {
+          try {
+            final f = File(path);
+            if (f.existsSync()) f.deleteSync();
+          } catch (_) {}
+        }
+        return null;
+      }
 
       final transcript = wasStreaming
           ? await _liveStt.finish(timeout: const Duration(milliseconds: 700))
           : '';
+      if (_disposed || opGen != _startGen) {
+        if (path != null && !kIsWeb) {
+          try {
+            final f = File(path);
+            if (f.existsSync()) f.deleteSync();
+          } catch (_) {}
+        }
+        return null;
+      }
 
       if (path == null) {
         _safeNotify();
@@ -800,6 +820,14 @@ class VoiceNoteRecorderService with ChangeNotifier {
       final file = File(path);
       if (!kIsWeb && (!await file.exists() || await file.length() == 0)) {
         _safeNotify();
+        return null;
+      }
+      if (_disposed || opGen != _startGen) {
+        if (!kIsWeb) {
+          try {
+            if (file.existsSync()) file.deleteSync();
+          } catch (_) {}
+        }
         return null;
       }
 
@@ -816,10 +844,12 @@ class VoiceNoteRecorderService with ChangeNotifier {
       return _previewResult;
     } catch (e) {
       debugPrint('[VoiceNoteRecorderService] stopForPreview error: $e');
-      _isRecording = false;
-      _currentFilePath = null;
-      await _liveStt.cancel();
-      _safeNotify();
+      if (!_disposed && opGen == _startGen) {
+        _isRecording = false;
+        _currentFilePath = null;
+        await _liveStt.cancel();
+        _safeNotify();
+      }
       return null;
     }
   }

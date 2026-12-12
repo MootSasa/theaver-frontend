@@ -36,6 +36,8 @@ class ChatScaffold extends StatelessWidget {
   final double? bottomScrollEdgeHeight;
   final String? effectChatType;
   final bool enableChatEffects;
+  final Widget? modalBackdropOverlay;
+  final Widget? floatingBottomOverlay;
 
   const ChatScaffold({
     Key? key,
@@ -53,6 +55,8 @@ class ChatScaffold extends StatelessWidget {
     this.bottomScrollEdgeHeight,
     this.effectChatType,
     this.enableChatEffects = true,
+    this.modalBackdropOverlay,
+    this.floatingBottomOverlay,
   }) : super(key: key);
 
   /// Helper to calculate standard top padding for chat message lists
@@ -137,10 +141,34 @@ class ChatScaffold extends StatelessWidget {
             ),
           ),
 
-        // 7. Settled snow rims & shaken micro-crystals on static UI capsules
+        // 7. Settled snow rims & shaken micro-crystals on background/header UI capsules
         if (enableChatEffects)
+          Positioned.fill(
+            child: ChatSnowShelfOverlay(
+              maxZIndex: floatingBottomOverlay != null ? 9 : null,
+              includeDislodgedFlakes: true,
+            ),
+          ),
+
+        // 8. Dimmed backdrop blur stage (e.g. round video recording) blurring messages, AppBar, falling snow, and lower snow caps
+        if (modalBackdropOverlay != null)
+          Positioned.fill(
+            child: modalBackdropOverlay!,
+          ),
+
+        // 9. Persistent floating bottom composer / emoji panel remaining crisp above any modal backdrop blur
+        if (floatingBottomOverlay != null)
+          Positioned.fill(
+            child: floatingBottomOverlay!,
+          ),
+
+        // 10. Settled snow rims for crisp bottom composer capsules above modal backdrop blur
+        if (enableChatEffects && floatingBottomOverlay != null)
           const Positioned.fill(
-            child: ChatSnowShelfOverlay(),
+            child: ChatSnowShelfOverlay(
+              minZIndex: 10,
+              includeDislodgedFlakes: false,
+            ),
           ),
       ],
     );

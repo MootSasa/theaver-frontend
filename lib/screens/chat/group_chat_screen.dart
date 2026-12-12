@@ -7970,9 +7970,21 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     }
 
     final String heroTag = 'chat_avatar_${widget.chatId}';
+    final double safeBottom = MediaQuery.paddingOf(context).bottom;
+    _syncGroupKeyboardState(bottomInset);
 
     return ChatScaffold(
       effectChatType: 'group',
+      modalBackdropOverlay: _isVideoRecording
+          ? RoundVideoRecordingStage(
+              controller: _recordingController,
+            )
+          : null,
+      floatingBottomOverlay: _buildGroupFloatingBottomOverlay(
+        displayName,
+        bottomInset,
+        safeBottom,
+      ),
       swipeBackBlocked:
           _isSelectionMode || _isVoiceRecording || _isVideoRecording,
       canPop: !_isSelectionMode && !_showEmojiPanel && !isKeyboardVisible && !_isVoiceRecording && !_isVideoRecording,
@@ -8282,13 +8294,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     );
   }
 
-  Widget _buildChatTab() {
-    final topPadding = MediaQuery.paddingOf(context).top +
-        kFloatingAppBarTotalHeight +
-        _topBannerHeight +
-        8.0;
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-
+  void _syncGroupKeyboardState(double bottomInset) {
     if (bottomInset > _keyboardHeight) {
       _keyboardHeight = bottomInset;
       _saveKeyboardHeight(bottomInset);
@@ -8344,6 +8350,79 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     }
 
     _lastBottomInset = bottomInset;
+  }
+
+  Widget _buildGroupFloatingBottomOverlay(
+    String displayName,
+    double bottomInset,
+    double safeBottom,
+  ) {
+    return AnimatedBuilder(
+      animation: _emojiPanelAnimation,
+      builder: (context, _) {
+        final animVal = _emojiPanelAnimation.value;
+        final double effectiveBottom;
+        if (_showEmojiPanel) {
+          final targetPanelHeight = _keyboardHeight + safeBottom;
+          final currentPanelHeight =
+              safeBottom + (targetPanelHeight - safeBottom) * animVal;
+          effectiveBottom = math.max(bottomInset, currentPanelHeight);
+        } else {
+          effectiveBottom = bottomInset > 0 ? bottomInset : safeBottom;
+        }
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_showEmojiPanel && _canSendMessages)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: (_keyboardHeight + safeBottom) * animVal,
+                child: ClipRect(
+                  clipBehavior: animVal < 0.999 ? Clip.hardEdge : Clip.none,
+                  child: OverflowBox(
+                    alignment: Alignment.topCenter,
+                    minHeight: _keyboardHeight + safeBottom,
+                    maxHeight: _keyboardHeight + safeBottom,
+                    child: EmojiStickerPanel(
+                      controller: _messageController,
+                      focusNode: _inputFocusNode,
+                      onEmojiSelected: _insertEmojiText,
+                      onBackspace: _handleBackspace,
+                      onClose: _closeEmojiPanel,
+                      onCustomEmojiSelected: _insertCustomEmojiItem,
+                      onStickerSelected: _sendStickerMessage,
+                      onGifSelected: _sendGifMessage,
+                      emojiOnly: !_effectivePermissions.canSendStickersGifs,
+                      height: _keyboardHeight + safeBottom,
+                      isVisible: _showEmojiPanel,
+                    ),
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: effectiveBottom,
+              child: Container(
+                key: _inputKey,
+                child: _buildBottomBar(displayName),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildChatTab() {
+    final topPadding = MediaQuery.paddingOf(context).top +
+        kFloatingAppBarTotalHeight +
+        _topBannerHeight +
+        8.0;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final safeBottom = MediaQuery.paddingOf(context).bottom;
 
     return AnimatedBuilder(
@@ -8436,35 +8515,6 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             ChatBottomScrollEdge(
               height: math.max(safeBottom + 52.0, 52.0),
             ),
-            if (_showEmojiPanel && _canSendMessages)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: (_keyboardHeight + safeBottom) * animVal,
-                child: ClipRect(
-                  clipBehavior:
-                      animVal < 0.999 ? Clip.hardEdge : Clip.none,
-                  child: OverflowBox(
-                    alignment: Alignment.topCenter,
-                    minHeight: _keyboardHeight + safeBottom,
-                    maxHeight: _keyboardHeight + safeBottom,
-                    child: EmojiStickerPanel(
-                      controller: _messageController,
-                      focusNode: _inputFocusNode,
-                      onEmojiSelected: _insertEmojiText,
-                      onBackspace: _handleBackspace,
-                      onClose: _closeEmojiPanel,
-                      onCustomEmojiSelected: _insertCustomEmojiItem,
-                      onStickerSelected: _sendStickerMessage,
-                      onGifSelected: _sendGifMessage,
-                      emojiOnly: !_effectivePermissions.canSendStickersGifs,
-                      height: _keyboardHeight + safeBottom,
-                      isVisible: _showEmojiPanel,
-                    ),
-                  ),
-                ),
-              ),
             Positioned(
               right: 14,
               bottom: _inputHeight + 10 + effectiveBottom,
@@ -8504,21 +8554,6 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                     ),
                   ),
                 ],
-              ),
-            ),
-            if (_isVideoRecording)
-              Positioned.fill(
-                child: RoundVideoRecordingStage(
-                  controller: _recordingController,
-                ),
-              ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: effectiveBottom,
-              child: Container(
-                key: _inputKey,
-                child: _buildBottomBar(displayName),
               ),
             ),
           ],

@@ -2385,26 +2385,50 @@ class _RenderChatSnowLiveMorphOccluder extends RenderProxyBox {
 class _SnowOverlayScene {
   final bool isDark;
   final double maxHeight;
+  final int? minZIndex;
+  final int? maxZIndex;
+  final bool includeDislodgedFlakes;
 
   const _SnowOverlayScene({
     required this.isDark,
     required this.maxHeight,
+    this.minZIndex,
+    this.maxZIndex,
+    this.includeDislodgedFlakes = true,
   });
 
   @override
   bool operator ==(Object other) =>
       other is _SnowOverlayScene &&
       other.isDark == isDark &&
-      other.maxHeight == maxHeight;
+      other.maxHeight == maxHeight &&
+      other.minZIndex == minZIndex &&
+      other.maxZIndex == maxZIndex &&
+      other.includeDislodgedFlakes == includeDislodgedFlakes;
 
   @override
-  int get hashCode => Object.hash(isDark, maxHeight);
+  int get hashCode => Object.hash(
+        isDark,
+        maxHeight,
+        minZIndex,
+        maxZIndex,
+        includeDislodgedFlakes,
+      );
 }
 
 /// Renders settled frost rims, resting surface sparkles, and shaken micro-flakes
 /// strictly above UI capsules inside an isolated `IgnorePointer` + `RepaintBoundary`.
 class ChatSnowShelfOverlay extends StatelessWidget {
-  const ChatSnowShelfOverlay({super.key});
+  final int? minZIndex;
+  final int? maxZIndex;
+  final bool includeDislodgedFlakes;
+
+  const ChatSnowShelfOverlay({
+    super.key,
+    this.minZIndex,
+    this.maxZIndex,
+    this.includeDislodgedFlakes = true,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -2436,6 +2460,9 @@ class ChatSnowShelfOverlay extends StatelessWidget {
                   scene: _SnowOverlayScene(
                     isDark: controller.isDark,
                     maxHeight: controller.maxHeight,
+                    minZIndex: minZIndex,
+                    maxZIndex: maxZIndex,
+                    includeDislodgedFlakes: includeDislodgedFlakes,
                   ),
                 ),
               ),
@@ -2557,6 +2584,10 @@ class _ChatSnowShelfPainter extends CustomPainter {
 
     for (int s = 0; s < shelves.length; s++) {
       final sh = shelves[s];
+      if ((scene.minZIndex != null && sh.zIndex < scene.minZIndex!) ||
+          (scene.maxZIndex != null && sh.zIndex > scene.maxZIndex!)) {
+        continue;
+      }
       final bool clipped = _applyOcclusionClips(canvas, size, sh) > 0;
       final dRect = sh.deformedRect;
       final double binW = dRect.width / sh.bins;
@@ -2682,27 +2713,33 @@ class _ChatSnowShelfPainter extends CustomPainter {
     }
 
     // Airborne dislodged micro-crystals from taps/send/shifts
-    final pool = controller._dislodgedPool;
-    for (int i = 0; i < pool.length; i++) {
-      final df = pool[i];
-      if (!df.alive) continue;
-      final t = (df.age / df.maxLife).clamp(0.0, 1.0);
-      final alpha = ((1.0 - t) * (isDark ? 0.84 : 0.76)).clamp(0.0, 1.0);
-      if (alpha <= 0.02) continue;
+    if (scene.includeDislodgedFlakes) {
+      final pool = controller._dislodgedPool;
+      for (int i = 0; i < pool.length; i++) {
+        final df = pool[i];
+        if (!df.alive) continue;
+        final t = (df.age / df.maxLife).clamp(0.0, 1.0);
+        final alpha = ((1.0 - t) * (isDark ? 0.84 : 0.76)).clamp(0.0, 1.0);
+        if (alpha <= 0.02) continue;
 
-      if (df.snowKind == 0) {
-        _sparkleDotPaint.color = df.color.withValues(alpha: alpha);
-        canvas.drawCircle(Offset(df.x, df.y), df.size * 0.65, _sparkleDotPaint);
-      } else {
-        canvas.save();
-        canvas.translate(df.x, df.y);
-        canvas.rotate(df.rotation);
-        canvas.scale(df.size);
-        _sparkleCrystalPaint
-          ..color = df.color.withValues(alpha: alpha)
-          ..strokeWidth = 1.05 / df.size;
-        canvas.drawPath(_unitCrystal, _sparkleCrystalPaint);
-        canvas.restore();
+        if (df.snowKind == 0) {
+          _sparkleDotPaint.color = df.color.withValues(alpha: alpha);
+          canvas.drawCircle(
+            Offset(df.x, df.y),
+            df.size * 0.65,
+            _sparkleDotPaint,
+          );
+        } else {
+          canvas.save();
+          canvas.translate(df.x, df.y);
+          canvas.rotate(df.rotation);
+          canvas.scale(df.size);
+          _sparkleCrystalPaint
+            ..color = df.color.withValues(alpha: alpha)
+            ..strokeWidth = 1.05 / df.size;
+          canvas.drawPath(_unitCrystal, _sparkleCrystalPaint);
+          canvas.restore();
+        }
       }
     }
   }

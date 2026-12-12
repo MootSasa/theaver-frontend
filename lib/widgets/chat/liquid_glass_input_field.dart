@@ -579,7 +579,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
     final Widget shelf = ChatSnowShelf(
       shelfId: 'chat_input_pill',
       cornerRadius: _kInputFillBorderRadius,
-      zIndex: 1,
+      zIndex: 10,
       shakeOnPointerDown: false,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(_kInputFillBorderRadius),
@@ -612,7 +612,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
     final Widget shelf = ChatSnowShelf(
       shelfId: 'chat_input_pill',
       cornerRadius: _kInputFillBorderRadius,
-      zIndex: 1,
+      zIndex: 10,
       shakeOnPointerDown: false,
       child: LiquidGlassLens(
         style: style,

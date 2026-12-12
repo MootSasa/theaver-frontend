@@ -173,7 +173,7 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
                   Positioned(
                     left: 0,
                     right: 0,
-                    bottom: size.height * 0.18 - (c.dragOffsetY * 0.4),
+                    bottom: size.height * 0.18,
                     child: Center(
                       child: Transform.translate(
                         offset: Offset(c.dragOffsetX * 0.4, 0),
@@ -191,7 +191,7 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
                       final dy = progress * 60.0;
 
                       return PositionedDirectional(
-                        bottom: math.max(0.0, size.height * 0.18 - dy),
+                        bottom: math.max(0.0, size.height * 0.18 + 36.0 - dy),
                         start: (size.width - diameter) / 2 + dx,
                         child: Transform.scale(
                           scale: scale,
@@ -226,6 +226,7 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
           const SizedBox(height: 10),
         ],
         Stack(
+          key: const ValueKey<String>('video_stage_circle'),
           alignment: Alignment.center,
           children: [
             _buildCameraCircle(context, c, diameter),
@@ -246,8 +247,15 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
               ),
           ],
         ),
-        const SizedBox(height: 10),
-        if (!c.isPreview) _buildZoomBadge(c),
+        SizedBox(
+          height: 36,
+          child: !c.isPreview
+              ? Align(
+                  alignment: Alignment.bottomCenter,
+                  child: _buildZoomBadge(c),
+                )
+              : null,
+        ),
       ],
     );
   }
@@ -447,6 +455,8 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
     }
 
     final videoRecorder = c.videoRecorder;
+    final double previewScale =
+        videoRecorder.isHardwareZoomActive ? 1.0 : c.videoZoom;
     return Listener(
       onPointerSignal: (event) {
         if (event is PointerScrollEvent) {
@@ -476,7 +486,8 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
           ),
           child: ClipOval(
             child: Transform.scale(
-              scale: c.videoZoom,
+              key: const ValueKey<String>('video_stage_digital_zoom'),
+              scale: previewScale,
               child: AnimatedBuilder(
                 animation: _flipController,
                 builder: (context, _) {

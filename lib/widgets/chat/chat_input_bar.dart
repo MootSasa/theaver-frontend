@@ -528,7 +528,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
           child: ChatSnowShelf(
             shelfId: 'chat_input_context_pill',
             cornerRadius: 16.0,
-            zIndex: 1,
+            zIndex: 10,
             child: LiquidGlassLens(
               style: style,
               child: child,
@@ -549,7 +549,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
       child: ChatSnowShelf(
         shelfId: 'chat_input_context_pill',
         cornerRadius: 16.0,
-        zIndex: 1,
+        zIndex: 10,
         child: FrostedBlurSurface(
           sigma: 10.0,
           enabled: blurEnabled,
@@ -709,7 +709,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
               ? ChatSnowShelf(
                   shelfId: 'chat_input_context_pill',
                   cornerRadius: 16.0,
-                  zIndex: 1,
+                  zIndex: 10,
                   inset: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                   child: LinkPreviewInputBar(
                     options: _effectiveLinkPreviewOptions!,
@@ -754,7 +754,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
               ? ChatSnowShelf(
                   shelfId: 'chat_input_context_pill',
                   cornerRadius: 16.0,
-                  zIndex: 1,
+                  zIndex: 10,
                   inset: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                   child: ReplyPreviewBar(
                     replyToMessage: widget.replyToMessage!,
