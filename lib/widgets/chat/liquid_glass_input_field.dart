@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
@@ -21,6 +22,7 @@ import '../../utils/entity_parser.dart';
 import '../../utils/haptic_utils.dart';
 import '../design_system/theav_design_system.dart';
 import '../message/spoiler_text_widget.dart';
+import 'chat_foreground_overlay_scope.dart';
 import 'chat_snow_shelf.dart';
 import 'recording/chat_media_recording_controller.dart';
 import 'recording/chat_recording_bar_content.dart';
@@ -168,6 +170,13 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
   bool _lastHasQuotes = false;
   bool _isVideoMode = false;
 
+  final LayerLink _actionSlotLink = LayerLink();
+  final Object _foregroundOverlayToken = Object();
+  ChatForegroundOverlayController? _foregroundOverlay;
+  ChatMediaRecordingController? _registeredRecController;
+  final ValueNotifier<int> _foregroundSyncVersion = ValueNotifier<int>(0);
+  bool _foregroundSyncScheduled = false;
+
   FocusNode get _effectiveFocusNode => widget.focusNode ?? _internalFocusNode;
 
   static bool get _isMobilePlatform =>
@@ -265,6 +274,75 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextOverlay = ChatForegroundOverlayScope.maybeOf(context);
+    if (!identical(_foregroundOverlay, nextOverlay)) {
+      _foregroundOverlay?.removeEntry(_foregroundOverlayToken);
+      _foregroundOverlay = nextOverlay;
+      _registeredRecController = null;
+    }
+    _syncForegroundOverlay();
+  }
+
+  void _syncForegroundOverlay() {
+    final overlay = _foregroundOverlay;
+    final rec = widget.recordingController;
+    if (overlay == null || rec == null) {
+      if (_registeredRecController != null) {
+        overlay?.removeEntry(_foregroundOverlayToken);
+        _registeredRecController = null;
+      }
+      return;
+    }
+    if (identical(_registeredRecController, rec)) {
+      return;
+    }
+    _registeredRecController = rec;
+    overlay.setEntry(_foregroundOverlayToken, (overlayContext) {
+      if (!mounted) return const SizedBox.shrink();
+      return Positioned(
+        left: 0,
+        top: 0,
+        width: 50,
+        height: 50,
+        child: CompositedTransformFollower(
+          link: _actionSlotLink,
+          showWhenUnlinked: false,
+          targetAnchor: Alignment.topLeft,
+          followerAnchor: Alignment.topLeft,
+          child: ListenableBuilder(
+            listenable: Listenable.merge([rec, _foregroundSyncVersion]),
+            builder: (followerContext, _) {
+              if (!mounted) return const SizedBox.shrink();
+              return _buildRecordingActionCluster(
+                followerContext,
+                rec: rec,
+              );
+            },
+          ),
+        ),
+      );
+    });
+  }
+
+  void _scheduleForegroundSync() {
+    if (_foregroundOverlay == null ||
+        widget.recordingController == null ||
+        _foregroundSyncScheduled ||
+        !mounted) {
+      return;
+    }
+    _foregroundSyncScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _foregroundSyncScheduled = false;
+      if (mounted) {
+        _foregroundSyncVersion.value++;
+      }
+    });
+  }
+
+  @override
   void didUpdateWidget(covariant LiquidGlassInputField oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
@@ -296,10 +374,16 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       }
       _onFocusChanged();
     }
+    _syncForegroundOverlay();
+    _scheduleForegroundSync();
   }
 
   @override
   void dispose() {
+    _foregroundOverlay?.removeEntry(_foregroundOverlayToken);
+    _foregroundOverlay = null;
+    _registeredRecController = null;
+    _foregroundSyncVersion.dispose();
     _italicBlinkResumeTimer?.cancel();
     widget.controller.removeListener(_onControllerChanged);
     _effectiveFocusNode.removeListener(_onFocusChanged);
@@ -321,6 +405,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
           _isVideoMode = true;
           _mediaFlipController.value = 1.0;
         });
+        _scheduleForegroundSync();
       }
     } catch (_) {}
   }
@@ -330,6 +415,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
     setState(() {
       _isVideoMode = !_isVideoMode;
     });
+    _scheduleForegroundSync();
     if (_isVideoMode) {
       _mediaFlipController.forward(from: 0.0);
     } else {
@@ -693,6 +779,77 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
     );
   }
 
+  Widget _buildRecordingActionCluster(
+    BuildContext context, {
+    required ChatMediaRecordingController rec,
+  }) {
+    final theme = Theme.of(context);
+    final themeExt = theme.extension<TheavThemeExtension>();
+    final rightButtonBg =
+        themeExt?.palette.chatSendButton ?? theme.colorScheme.primary;
+    final isDark = theme.brightness == Brightness.dark;
+    final double barHeight = _resolveSingleLineBarHeight(context);
+
+    final bool isHolding = rec.isHolding;
+    final bool showVoiceRing = rec.isVoiceActive &&
+        (rec.isHolding || (rec.isLocked && !rec.voiceRecorder.isPaused));
+    final double lockDismissFactor =
+        (1.0 - (rec.dragOffsetX.abs() / 60.0)).clamp(0.0, 1.0);
+    final double lockLiftOffset = rec.dragOffsetY.clamp(-90.0, 0.0) * -0.5;
+
+    return Stack(
+      clipBehavior: Clip.none,
+      alignment: Alignment.center,
+      children: [
+        if (rec.isVoiceActive)
+          Positioned(
+            key: const ValueKey<String>('input_voice_mono_ring_slot'),
+            left: -31,
+            top: -31,
+            width: 112,
+            height: 112,
+            child: IgnorePointer(
+              child: VoiceMonoRingView(
+                amplitudeListenable: rec.voiceRecorder.currentAmplitudeListenable,
+                accentColor: rightButtonBg,
+                isDark: isDark,
+                active: showVoiceRing,
+                targetScale: rec.isLocked ? 0.74 : 1.0,
+                size: 112.0,
+              ),
+            ),
+          ),
+        Positioned.fill(
+          key: const ValueKey<String>('input_unified_action_button_fill'),
+          child: OverflowBox(
+            minWidth: 0,
+            minHeight: 0,
+            maxWidth: 64,
+            maxHeight: 64,
+            alignment: Alignment.center,
+            child: _buildSendButton(
+              rightButtonBg,
+              recordingController: rec,
+            ),
+          ),
+        ),
+        if (rec.isActive && isHolding && lockDismissFactor > 0.02)
+          PositionedDirectional(
+            key: const ValueKey<String>('input_lock_pill_slot'),
+            end: 5,
+            bottom: (barHeight + 50.0) / 2.0 + 16.0 + lockLiftOffset,
+            child: IgnorePointer(
+              child: FloatingRecordLockPill(
+                dismissFactor: lockDismissFactor,
+                glassEnabled: widget.enabled,
+                isLite: widget.isLite,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildPillWithRecordingStack(BuildContext context, Widget capsule) {
     final rec = widget.recordingController;
     if (rec == null) {
@@ -705,6 +862,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       );
     }
 
+    final bool hasForegroundOverlay = _foregroundOverlay != null;
+
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: _kInputHorizontalPadding,
@@ -713,23 +872,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       child: ListenableBuilder(
         listenable: rec,
         builder: (context, _) {
-          final theme = Theme.of(context);
-          final themeExt = theme.extension<TheavThemeExtension>();
-          final rightButtonBg =
-              themeExt?.palette.chatSendButton ?? theme.colorScheme.primary;
-          final isDark = theme.brightness == Brightness.dark;
           final double barHeight = _resolveSingleLineBarHeight(context);
           final double slotBottomOffset = (barHeight - 50.0) / 2.0;
-          final double ringBottomOffset = (barHeight - 112.0) / 2.0;
-
-          final bool isHolding = rec.isHolding;
-          final bool showVoiceRing = rec.isVoiceActive &&
-              (rec.isHolding ||
-                  (rec.isLocked && !rec.voiceRecorder.isPaused));
-          final double lockDismissFactor =
-              (1.0 - (rec.dragOffsetX.abs() / 60.0)).clamp(0.0, 1.0);
-          final double lockLiftOffset =
-              rec.dragOffsetY.clamp(-90.0, 0.0) * -0.5;
 
           return Stack(
             clipBehavior: Clip.none,
@@ -738,49 +882,19 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
                 key: const ValueKey<String>('input_capsule_slot'),
                 child: capsule,
               ),
-              if (rec.isVoiceActive)
-                PositionedDirectional(
-                  key: const ValueKey<String>('input_voice_mono_ring_slot'),
-                  end: -31,
-                  bottom: ringBottomOffset,
-                  width: 112,
-                  height: 112,
-                  child: IgnorePointer(
-                    child: VoiceMonoRingView(
-                      amplitudeListenable:
-                          rec.voiceRecorder.currentAmplitudeListenable,
-                      accentColor: rightButtonBg,
-                      isDark: isDark,
-                      active: showVoiceRing,
-                      targetScale: rec.isLocked ? 0.74 : 1.0,
-                      size: 112.0,
-                    ),
-                  ),
-                ),
               PositionedDirectional(
                 key: const ValueKey<String>('input_unified_action_slot'),
                 end: 0,
                 bottom: slotBottomOffset,
                 width: 50,
                 height: 50,
-                child: Center(
-                  child: _buildSendButton(
-                    rightButtonBg,
-                    recordingController: rec,
-                  ),
-                ),
+                child: hasForegroundOverlay
+                    ? CompositedTransformTarget(
+                        link: _actionSlotLink,
+                        child: const SizedBox(width: 50, height: 50),
+                      )
+                    : _buildRecordingActionCluster(context, rec: rec),
               ),
-              if (rec.isActive && isHolding && lockDismissFactor > 0.02)
-                PositionedDirectional(
-                  key: const ValueKey<String>('input_lock_pill_slot'),
-                  end: 5,
-                  bottom: barHeight + 16.0 + lockLiftOffset,
-                  child: FloatingRecordLockPill(
-                    dismissFactor: lockDismissFactor,
-                    glassEnabled: widget.enabled,
-                    isLite: widget.isLite,
-                  ),
-                ),
             ],
           );
         },
@@ -1356,17 +1470,20 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
             ? Colors.grey
             : rightButtonBg;
 
+        final bool isEnlargedHold = isRecActive && rec.isHolding;
         final double buttonDiameter;
-        if (isRecActive && rec.isHolding) {
-          buttonDiameter = 50.0;
+        if (isEnlargedHold) {
+          buttonDiameter = 56.0;
         } else if (isRecActive) {
           buttonDiameter = 40.0;
         } else {
           buttonDiameter = _kActionButtonSize;
         }
 
+        final bool reducedMotion = MediaQuery.disableAnimationsOf(context);
+
         final BoxBorder? buttonBorder =
-            (isRecActive && rec.isHolding && rec.isVideoActive)
+            (isEnlargedHold && rec.isVideoActive)
                 ? Border.all(
                     color: Colors.white.withValues(alpha: 0.45),
                     width: 2.0,
@@ -1587,17 +1704,32 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
             },
             child: AnimatedScale(
               scale: isPressedIdle ? 0.92 : 1.0,
-              duration: const Duration(milliseconds: 90),
+              duration: reducedMotion
+                  ? Duration.zero
+                  : const Duration(milliseconds: 90),
               curve: Curves.easeOutCubic,
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
+                duration: reducedMotion
+                    ? Duration.zero
+                    : Duration(milliseconds: isEnlargedHold ? 220 : 180),
+                curve: isEnlargedHold
+                    ? Curves.easeOutBack
+                    : Curves.easeOutCubic,
                 width: buttonDiameter,
                 height: buttonDiameter,
                 decoration: BoxDecoration(
                   color: color,
                   shape: BoxShape.circle,
                   border: buttonBorder,
+                  boxShadow: isEnlargedHold
+                      ? [
+                          BoxShadow(
+                            color: color.withValues(alpha: 0.36),
+                            blurRadius: 16,
+                            spreadRadius: 1,
+                          ),
+                        ]
+                      : null,
                 ),
                 alignment: Alignment.center,
                 child: AnimatedSwitcher(

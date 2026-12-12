@@ -17,7 +17,7 @@ const double kUnifiedRecordingBarMinHeight = 50.0;
 
 /// Trailing width reserved for the overlaid record/send action button inside
 /// [LiquidGlassInputField].
-const double kUnifiedRecordingTrailingSlotWidth = 52.0;
+const double kUnifiedRecordingTrailingSlotWidth = 54.0;
 
 /// Formats [Duration] as `M:SS`.
 String formatRecordingDuration(Duration d) {

@@ -68,6 +68,9 @@ class ChatMediaRecordingController extends ChangeNotifier
   double _dragOffsetX = 0.0;
   double _dragOffsetY = 0.0;
   double _videoZoom = 1.0;
+  double _targetVideoZoom = 1.0;
+  int _zoomAnimationNonce = 0;
+  bool _zoomTrackingGesture = false;
   int _cameraFlipCounter = 0;
   bool _isStoppingToPreview = false;
   bool _pendingSendAfterStop = false;
@@ -106,6 +109,10 @@ class ChatMediaRecordingController extends ChangeNotifier
   double get dragOffsetX => _dragOffsetX;
   double get dragOffsetY => _dragOffsetY;
   double get videoZoom => _videoZoom;
+  double get targetVideoZoom => _targetVideoZoom;
+  int get zoomAnimationNonce => _zoomAnimationNonce;
+  bool get isZoomTrackingGesture => _zoomTrackingGesture;
+  bool get isFlippingCamera => _isFlippingCamera;
   int get cameraFlipCounter => _cameraFlipCounter;
   bool get isStoppingToPreview => _isStoppingToPreview;
 
@@ -209,6 +216,8 @@ class ChatMediaRecordingController extends ChangeNotifier
     _dragOffsetX = 0.0;
     _dragOffsetY = 0.0;
     _videoZoom = 1.0;
+    _targetVideoZoom = 1.0;
+    _zoomTrackingGesture = false;
     _isStoppingToPreview = false;
     HapticFeedback.mediumImpact();
     _safeNotify();
@@ -327,6 +336,8 @@ class ChatMediaRecordingController extends ChangeNotifier
     HapticFeedback.selectionClick();
     _cameraFlipCounter++;
     _videoZoom = 1.0;
+    _targetVideoZoom = 1.0;
+    _zoomTrackingGesture = false;
     _safeNotify();
     final Future<void> flipFuture = videoRecorder.flipCamera();
     _activeFlipFuture = flipFuture;
@@ -341,45 +352,86 @@ class ChatMediaRecordingController extends ChangeNotifier
       }
       if (!_disposed && gen == _sessionGen) {
         _videoZoom = 1.0;
+        _targetVideoZoom = 1.0;
+        _zoomTrackingGesture = false;
         _safeNotify();
       }
     }
   }
 
-  /// Sets camera zoom level within supported hardware/digital bounds.
-  void setVideoZoom(double zoom) {
-    if (!isVideoActive || isPreview || _isFlippingCamera) return;
+  /// Sets camera zoom level immediately (or updates the current interpolated frame).
+  void setVideoZoom(double zoom, {bool updateTarget = true}) {
+    if (!isVideoActive ||
+        isPreview ||
+        isSending ||
+        isCancelling ||
+        _isFlippingCamera) {
+      return;
+    }
     final maxZ = videoRecorder.maxSupportedZoom;
     final clamped = zoom.clamp(1.0, maxZ > 1.0 ? maxZ : 1.0);
-    if ((clamped - _videoZoom).abs() > 0.005) {
-      _videoZoom = clamped;
-      _safeNotify();
-      unawaited(videoRecorder.setZoom(clamped));
+    bool changed = false;
+    if (updateTarget &&
+        ((_targetVideoZoom - clamped).abs() > 0.002 || _zoomTrackingGesture)) {
+      _targetVideoZoom = clamped;
+      _zoomTrackingGesture = false;
+      changed = true;
     }
+    if ((clamped - _videoZoom).abs() > 0.002) {
+      _videoZoom = clamped;
+      changed = true;
+      unawaited(videoRecorder.setZoom(clamped, notify: false));
+    }
+    if (changed) {
+      _safeNotify();
+    }
+  }
+
+  /// Requests a smooth animated transition to [zoom].
+  void animateVideoZoomTo(double zoom, {bool gestureTracking = false}) {
+    if (!isVideoActive ||
+        isPreview ||
+        isSending ||
+        isCancelling ||
+        _isFlippingCamera) {
+      return;
+    }
+    final maxZ = videoRecorder.maxSupportedZoom;
+    final clamped = zoom.clamp(1.0, maxZ > 1.0 ? maxZ : 1.0);
+    _targetVideoZoom = clamped;
+    _zoomTrackingGesture = gestureTracking;
+    _zoomAnimationNonce++;
+    _safeNotify();
   }
 
   /// Cycles zoom presets within hardware/digital range (e.g. 1.0x -> 2.0x -> 3.0x -> 1.0x).
   void cycleVideoZoom() {
-    if (!isVideoActive || isPreview || _isFlippingCamera) return;
+    if (!isVideoActive ||
+        isPreview ||
+        isSending ||
+        isCancelling ||
+        _isFlippingCamera) {
+      return;
+    }
     HapticFeedback.selectionClick();
     final maxZ = videoRecorder.maxSupportedZoom;
     if (maxZ <= 1.05) {
-      setVideoZoom(1.0);
+      animateVideoZoomTo(1.0);
       return;
     }
     double nextZoom;
     if (maxZ >= 2.8) {
-      if (_videoZoom < 1.8) {
+      if (_targetVideoZoom < 1.8) {
         nextZoom = 2.0;
-      } else if (_videoZoom < 2.8) {
+      } else if (_targetVideoZoom < 2.8) {
         nextZoom = 3.0;
       } else {
         nextZoom = 1.0;
       }
     } else {
-      nextZoom = _videoZoom < (maxZ - 0.15) ? maxZ : 1.0;
+      nextZoom = _targetVideoZoom < (maxZ - 0.15) ? maxZ : 1.0;
     }
-    setVideoZoom(nextZoom);
+    animateVideoZoomTo(nextZoom);
   }
 
   void _deleteFileQuietly(File? file) {
@@ -442,6 +494,8 @@ class ChatMediaRecordingController extends ChangeNotifier
 
     // Video preview
     _videoZoom = 1.0;
+    _targetVideoZoom = 1.0;
+    _zoomTrackingGesture = false;
     final file = await videoRecorder.stopForPreview();
     if (_disposed || gen != _sessionGen) {
       _deleteFileQuietly(file);
@@ -835,6 +889,8 @@ class ChatMediaRecordingController extends ChangeNotifier
     _dragOffsetX = 0.0;
     _dragOffsetY = 0.0;
     _videoZoom = 1.0;
+    _targetVideoZoom = 1.0;
+    _zoomTrackingGesture = false;
     _isStoppingToPreview = false;
     _pendingSendAfterStop = false;
     _isFlippingCamera = false;
@@ -866,6 +922,8 @@ class ChatMediaRecordingController extends ChangeNotifier
     _dragOffsetX = 0.0;
     _dragOffsetY = 0.0;
     _videoZoom = 1.0;
+    _targetVideoZoom = 1.0;
+    _zoomTrackingGesture = false;
     _isStoppingToPreview = false;
     _pendingSendAfterStop = false;
     _isFlippingCamera = false;

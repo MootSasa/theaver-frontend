@@ -13,6 +13,7 @@ import '../theme/baked_chat_wallpaper.dart';
 import '../theme/motion_wallpaper_wrapper.dart';
 import '../tiling/tile_viewport_scope.dart';
 import 'chat_effect_layer.dart';
+import 'chat_foreground_overlay_scope.dart';
 import 'chat_snow_shelf.dart';
 
 
@@ -170,13 +171,20 @@ class ChatScaffold extends StatelessWidget {
               includeDislodgedFlakes: false,
             ),
           ),
+
+        // 11. Screen-local foreground recording controls (enlarging record button, 3D voice ring, lock pill) above all chat effects & snow overlays
+        const Positioned.fill(
+          child: ChatForegroundOverlayLayer(),
+        ),
       ],
     );
 
-    final Widget scopedStack = ChatSnowShelfScope(
-      surface: 'chat',
-      enabled: enableChatEffects,
-      child: stackContent,
+    final Widget scopedStack = ChatForegroundOverlayScope(
+      child: ChatSnowShelfScope(
+        surface: 'chat',
+        enabled: enableChatEffects,
+        child: stackContent,
+      ),
     );
 
     final Widget batchedStack = BlurBatch(child: scopedStack);

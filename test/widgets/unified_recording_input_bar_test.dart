@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/video_note_recorder_service.dart';
 import 'package:theaver/services/voice_note_recorder_service.dart';
 import 'package:theaver/widgets/chat/chat_effect_layer.dart';
+import 'package:theaver/widgets/chat/chat_foreground_overlay_scope.dart';
 import 'package:theaver/widgets/chat/chat_input_bar.dart';
 import 'package:theaver/widgets/chat/chat_scaffold.dart';
 import 'package:theaver/widgets/chat/chat_snow_shelf.dart';
@@ -184,6 +186,8 @@ class _MockVideoRecorder extends VideoNoteRecorderService {
   bool stopCalled = false;
   bool flipCalled = false;
   bool hardwareZoomActive = false;
+  Completer<void>? pendingFlipCompleter;
+  final List<double> setZoomCalls = <double>[];
   File? mockFile;
 
   @override
@@ -204,6 +208,12 @@ class _MockVideoRecorder extends VideoNoteRecorderService {
   @override
   Duration get elapsed => _elapsed;
 
+  @override
+  Future<void> setZoom(double zoom, {bool notify = true}) async {
+    setZoomCalls.add(zoom);
+    return super.setZoom(zoom, notify: notify);
+  }
+
   void startMock({
     Duration elapsed = const Duration(seconds: 4),
     File? file,
@@ -219,6 +229,9 @@ class _MockVideoRecorder extends VideoNoteRecorderService {
   @override
   Future<void> flipCamera() async {
     flipCalled = true;
+    if (pendingFlipCompleter != null) {
+      await pendingFlipCompleter!.future;
+    }
     notifyListeners();
   }
 
@@ -850,10 +863,11 @@ void main() {
         await tester.pump();
         expect(video.flipCalled, isTrue);
 
-        // Cycling zoom badge works cleanly
+        // Cycling zoom badge works cleanly with smooth 220ms interpolation
         expect(find.text('1.0x'), findsOneWidget);
         await tester.tap(find.text('1.0x'));
-        await tester.pump(const Duration(milliseconds: 180));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
         expect(find.text('2.0x'), findsOneWidget);
       },
     );
@@ -1024,6 +1038,7 @@ void main() {
         int stageIdx = -1;
         int floatingBottomIdx = -1;
         int upperSnowOverlayIdx = -1;
+        int foregroundOverlayIdx = -1;
 
         for (int i = 0; i < stack.children.length; i++) {
           final child = stack.children[i];
@@ -1041,6 +1056,8 @@ void main() {
             stageIdx = i;
           } else if (inner is Align) {
             floatingBottomIdx = i;
+          } else if (inner is ChatForegroundOverlayLayer) {
+            foregroundOverlayIdx = i;
           }
         }
 
@@ -1049,6 +1066,319 @@ void main() {
         expect(stageIdx, greaterThan(lowerSnowOverlayIdx));
         expect(floatingBottomIdx, greaterThan(stageIdx));
         expect(upperSnowOverlayIdx, greaterThan(floatingBottomIdx));
+        expect(foregroundOverlayIdx, greaterThan(upperSnowOverlayIdx));
+      },
+    );
+
+    testWidgets(
+      'smoothly interpolates zoom on badge tap & rapid double-tap, avoids double scaling with hardware zoom, and snaps cleanly under reduced motion',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder()..hardwareZoomActive = false;
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() async {
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        video.startMock(elapsed: const Duration(seconds: 4));
+        controller.beginVideoHolding();
+        controller.lock();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: SizedBox(
+              height: 680,
+              child: RoundVideoRecordingStage(controller: controller),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+
+        // Tap 1.0x -> smoothly interpolates through intermediate values toward 2.0x
+        await tester.tap(find.text('1.0x'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(controller.videoZoom, greaterThan(1.05));
+        expect(controller.videoZoom, lessThan(1.95));
+
+        // Double-tap mid-transition advances target to 3.0x smoothly
+        controller.cycleVideoZoom();
+        expect(controller.targetVideoZoom, closeTo(3.0, 0.001));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(controller.videoZoom, closeTo(3.0, 0.01));
+        expect(find.text('3.0x'), findsOneWidget);
+
+        // Hardware zoom active: digital Transform.scale stays 1.0 while recorder receives smooth steps
+        video.setZoomCalls.clear();
+        video.hardwareZoomActive = true;
+        await tester.tap(find.text('3.0x')); // cycles back to 1.0x
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(controller.videoZoom, closeTo(1.0, 0.01));
+        expect(video.setZoomCalls.length, greaterThanOrEqualTo(2));
+        expect(video.setZoomCalls.last, closeTo(1.0, 0.01));
+        final hwTransform = tester.widget<Transform>(
+          find.byKey(const ValueKey<String>('video_stage_digital_zoom')),
+        );
+        expect(hwTransform.transform.getMaxScaleOnAxis(), closeTo(1.0, 0.001));
+
+        // Continuous pinch-tracking updates across frames advance smoothly without stalling
+        video.hardwareZoomActive = false;
+        controller.animateVideoZoomTo(1.4, gestureTracking: true);
+        await tester.pump();
+        controller.animateVideoZoomTo(1.9, gestureTracking: true);
+        await tester.pump(const Duration(milliseconds: 16));
+        final pinchStep1 = controller.videoZoom;
+        controller.animateVideoZoomTo(2.4, gestureTracking: true);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(pinchStep1, greaterThan(1.05));
+        expect(controller.videoZoom, greaterThan(pinchStep1));
+        for (int i = 0; i < 16; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(controller.videoZoom, closeTo(2.4, 0.01));
+        controller.setVideoZoom(1.0);
+        await tester.pump();
+
+        // Reduced motion: immediate snap without ticker frames
+        await tester.pumpWidget(
+          _wrapTestApp(
+            disableAnimations: true,
+            child: SizedBox(
+              height: 680,
+              child: RoundVideoRecordingStage(controller: controller),
+            ),
+          ),
+        );
+        await tester.pump();
+        controller.cycleVideoZoom();
+        await tester.pump();
+        expect(controller.videoZoom, closeTo(2.0, 0.01));
+      },
+    );
+
+    testWidgets(
+      'transitions camera flip through Gaussian blur without 3D spin or spinner flash, holds while pending, and skips under reduced motion',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() async {
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        video.startMock(elapsed: const Duration(seconds: 4));
+        controller.beginVideoHolding();
+        controller.lock();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: SizedBox(
+              height: 680,
+              child: RoundVideoRecordingStage(controller: controller),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+
+        // Start async flip and pause mid-flip
+        video.pendingFlipCompleter = Completer<void>();
+        unawaited(controller.flipCamera());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+
+        expect(
+          find.byKey(const ValueKey<String>('video_stage_flip_blur')),
+          findsOneWidget,
+        );
+        // Must not show loading spinner flash inside circle during camera flip
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('video_stage_circle')),
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsNothing,
+        );
+        // Must not apply perspective 3D rotateY spin
+        final transformsInCircle = tester.widgetList<Transform>(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('video_stage_circle')),
+            matching: find.byType(Transform),
+          ),
+        );
+        for (final t in transformsInCircle) {
+          expect(t.transform.entry(3, 2), closeTo(0.0, 1e-6));
+        }
+
+        // Advance past peak blur while flip is still pending -> blur remains active
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(
+          find.byKey(const ValueKey<String>('video_stage_flip_blur')),
+          findsOneWidget,
+        );
+
+        // Complete flip -> waits brief stabilize delay + smoothly clears blur
+        video.pendingFlipCompleter!.complete();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 70));
+        await tester.pump(const Duration(milliseconds: 260));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('video_stage_flip_blur')),
+          findsNothing,
+        );
+
+        // Mid-flip switch to reduced motion immediately clears active blur
+        video.pendingFlipCompleter = Completer<void>();
+        unawaited(controller.flipCamera());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+        expect(
+          find.byKey(const ValueKey<String>('video_stage_flip_blur')),
+          findsOneWidget,
+        );
+        await tester.pumpWidget(
+          _wrapTestApp(
+            disableAnimations: true,
+            child: SizedBox(
+              height: 680,
+              child: RoundVideoRecordingStage(controller: controller),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('video_stage_flip_blur')),
+          findsNothing,
+        );
+        video.pendingFlipCompleter!.complete();
+        await tester.pump();
+        video.pendingFlipCompleter = null;
+
+        // Reduced motion: blur overlay stays unmounted on flip
+        await controller.flipCamera();
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('video_stage_flip_blur')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'renders enlarging 56px action button, VoiceMonoRingView, and lock pill inside ChatForegroundOverlayLayer above snow caps with continuous gestures',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        bool voiceSent = false;
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVoice: (_) async {
+            voiceSent = true;
+          },
+        );
+        addTearDown(() async {
+          textCtrl.dispose();
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: SizedBox(
+              height: 700,
+              child: ChatScaffold(
+                effectChatType: 'private',
+                enableChatEffects: true,
+                body: const SizedBox.expand(),
+                floatingBottomOverlay: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: ChatInputBar(
+                    controller: textCtrl,
+                    recordingController: controller,
+                    onStartVoiceRecord: () {
+                      voice.startMock(elapsed: const Duration(seconds: 3));
+                      controller.beginVoiceHolding();
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final layerFinder = find.byType(ChatForegroundOverlayLayer);
+        expect(layerFinder, findsOneWidget);
+
+        // Idle button sits inside ChatForegroundOverlayLayer and starts at 38x38
+        final btnFinder = find.descendant(
+          of: layerFinder,
+          matching: find.byKey(const ValueKey<String>('input_unified_action_button')),
+        );
+        expect(btnFinder, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('input_unified_action_button')),
+          findsOneWidget,
+        );
+        expect(tester.getSize(btnFinder).width, closeTo(38.0, 0.5));
+
+        final center = tester.getCenter(btnFinder);
+        final TestGesture gesture = await tester.startGesture(center);
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(controller.isHolding, isTrue);
+
+        // Wait for 220ms easeOutBack enlarge animation
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.getSize(btnFinder).width, closeTo(56.0, 0.5));
+        expect(tester.getSize(btnFinder).height, closeTo(56.0, 0.5));
+
+        // 3D ring and lock pill render inside ChatForegroundOverlayLayer (above snow) without duplicates
+        expect(
+          find.descendant(
+            of: layerFinder,
+            matching: find.byType(VoiceMonoRingView),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byType(VoiceMonoRingView), findsOneWidget);
+        expect(
+          find.descendant(
+            of: layerFinder,
+            matching: find.byKey(const ValueKey<String>('input_lock_pill_slot')),
+          ),
+          findsOneWidget,
+        );
+
+        // Continuous swipe UP to Lock -> release -> tap to send
+        await gesture.moveBy(const Offset(0, -85));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.isLocked, isTrue);
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(tester.getSize(btnFinder).width, closeTo(40.0, 0.5));
+
+        await tester.tap(btnFinder);
+        await tester.pumpAndSettle();
+        expect(voiceSent, isTrue);
+        expect(controller.isActive, isFalse);
       },
     );
   });

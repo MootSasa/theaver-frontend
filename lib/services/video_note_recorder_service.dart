@@ -78,6 +78,10 @@ class VideoNoteRecorderService with ChangeNotifier {
   double _minHardwareZoom = 1.0;
   double _maxHardwareZoom = 1.0;
   bool _hardwareZoomActive = false;
+  double? _pendingHardwareZoom;
+  bool _hardwareZoomInFlight = false;
+  int _hardwareZoomQueueGen = 0;
+  double? _lastAppliedHardwareZoom;
   bool _disposed = false;
   int _startGen = 0;
 
@@ -105,24 +109,68 @@ class VideoNoteRecorderService with ChangeNotifier {
       _hardwareZoomActive ? math.min(3.0, _maxHardwareZoom) : 3.0;
 
   /// Sets the zoom level within supported hardware or digital zoom range.
-  Future<void> setZoom(double zoom) async {
+  Future<void> setZoom(double zoom, {bool notify = true}) async {
     final maxZ = maxSupportedZoom > 1.0 ? maxSupportedZoom : 1.0;
     _zoomLevel = zoom.clamp(1.0, maxZ);
-    notifyListeners();
+    if (notify) {
+      notifyListeners();
+    }
     final ctrl = _cameraController;
     if (ctrl != null &&
         ctrl.value.isInitialized &&
         _hardwareZoomActive) {
-      try {
-        await ctrl.setZoomLevel(
-          _zoomLevel.clamp(_minHardwareZoom, _maxHardwareZoom),
-        );
-        if (_disposed || !identical(ctrl, _cameraController)) return;
-      } catch (_) {
-        if (_disposed || !identical(ctrl, _cameraController)) return;
-        // Fallback to single digital zoom if hardware zoom fails mid-session
-        _hardwareZoomActive = false;
-        notifyListeners();
+      _pendingHardwareZoom =
+          _zoomLevel.clamp(_minHardwareZoom, _maxHardwareZoom);
+      if (!_hardwareZoomInFlight) {
+        await _drainHardwareZoomQueue();
+      }
+    }
+  }
+
+  Future<void> _drainHardwareZoomQueue() async {
+    if (_hardwareZoomInFlight) return;
+    final int queueGen = _hardwareZoomQueueGen;
+    _hardwareZoomInFlight = true;
+    try {
+      while (!_disposed &&
+          queueGen == _hardwareZoomQueueGen &&
+          _pendingHardwareZoom != null) {
+        final double target = _pendingHardwareZoom!;
+        _pendingHardwareZoom = null;
+        final ctrl = _cameraController;
+        if (ctrl == null || !ctrl.value.isInitialized || !_hardwareZoomActive) {
+          break;
+        }
+        if (_lastAppliedHardwareZoom != null &&
+            (target - _lastAppliedHardwareZoom!).abs() < 0.004) {
+          continue;
+        }
+        try {
+          await ctrl.setZoomLevel(target);
+          if (_disposed ||
+              queueGen != _hardwareZoomQueueGen ||
+              !identical(ctrl, _cameraController) ||
+              !_hardwareZoomActive) {
+            break;
+          }
+          _lastAppliedHardwareZoom = target;
+        } catch (_) {
+          if (_disposed ||
+              queueGen != _hardwareZoomQueueGen ||
+              !identical(ctrl, _cameraController)) {
+            break;
+          }
+          // Fallback to single digital zoom if hardware zoom fails mid-session
+          _hardwareZoomActive = false;
+          _pendingHardwareZoom = null;
+          _lastAppliedHardwareZoom = null;
+          notifyListeners();
+          break;
+        }
+      }
+    } finally {
+      if (queueGen == _hardwareZoomQueueGen) {
+        _hardwareZoomInFlight = false;
       }
     }
   }
@@ -370,6 +418,10 @@ class VideoNoteRecorderService with ChangeNotifier {
         _minHardwareZoom = minZ;
         _maxHardwareZoom = maxZ;
         _hardwareZoomActive = hwZoom;
+        _hardwareZoomQueueGen++;
+        _pendingHardwareZoom = null;
+        _hardwareZoomInFlight = false;
+        _lastAppliedHardwareZoom = null;
         _cameraController = ctrl;
         return true;
       } catch (e) {
@@ -746,6 +798,10 @@ class VideoNoteRecorderService with ChangeNotifier {
           _minHardwareZoom = 1.0;
           _maxHardwareZoom = 1.0;
           _hardwareZoomActive = false;
+          _hardwareZoomQueueGen++;
+          _pendingHardwareZoom = null;
+          _hardwareZoomInFlight = false;
+          _lastAppliedHardwareZoom = null;
 
           final initialized = await _initCameraControllerWithFallback(
             nextCam,
@@ -779,6 +835,11 @@ class VideoNoteRecorderService with ChangeNotifier {
             }
           }
           notifyListeners();
+        } else {
+          await setZoom(1.0, notify: false);
+          if (!_disposed && flipGen == _startGen) {
+            notifyListeners();
+          }
         }
       } catch (e) {
         if (_disposed || flipGen != _startGen) return;
@@ -823,6 +884,10 @@ class VideoNoteRecorderService with ChangeNotifier {
       _minHardwareZoom = 1.0;
       _maxHardwareZoom = 1.0;
       _hardwareZoomActive = false;
+      _hardwareZoomQueueGen++;
+      _pendingHardwareZoom = null;
+      _hardwareZoomInFlight = false;
+      _lastAppliedHardwareZoom = null;
       notifyListeners();
     } catch (e) {
       debugPrint('VideoNoteRecorderService: Failed to flip camera: $e');
@@ -1179,6 +1244,10 @@ class VideoNoteRecorderService with ChangeNotifier {
     _minHardwareZoom = 1.0;
     _maxHardwareZoom = 1.0;
     _hardwareZoomActive = false;
+    _hardwareZoomQueueGen++;
+    _pendingHardwareZoom = null;
+    _hardwareZoomInFlight = false;
+    _lastAppliedHardwareZoom = null;
   }
 
   void _deleteTempArtifactsSync() {
