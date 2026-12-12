@@ -8376,6 +8376,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           children: [
             if (_showEmojiPanel && _canSendMessages)
               Positioned(
+                key: const ValueKey<String>('group_emoji_panel_slot'),
                 left: 0,
                 right: 0,
                 bottom: 0,
@@ -8403,6 +8404,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                 ),
               ),
             Positioned(
+              key: const ValueKey<String>('group_input_slot'),
               left: 0,
               right: 0,
               bottom: effectiveBottom,
@@ -10883,18 +10885,22 @@ class _GroupChatScreenState extends State<GroupChatScreen>
 
   bool _isVideoPointerDown = false;
   int _videoStartPressGen = 0;
+  Offset? _pendingVideoDragOffset;
   bool _isVoicePointerDown = false;
   int _voiceStartPressGen = 0;
+  Offset? _pendingVoiceDragOffset;
 
   Future<void> _onStartVideoRecord() async {
     if (!_canSendMessages || !_effectivePermissions.canSendMedia) return;
     final int pressGen = ++_videoStartPressGen;
     _isVideoPointerDown = true;
+    _pendingVideoDragOffset = null;
     _dismissKeyboardAndEmoji();
     final hasPerms = await _videoRecorderService.hasPermissions();
     if (!mounted || pressGen != _videoStartPressGen) return;
     if (!hasPerms) {
       _isVideoPointerDown = false;
+      _pendingVideoDragOffset = null;
       final permanentlyDenied =
           await _videoRecorderService.isPermanentlyDenied();
       if (permanentlyDenied) {
@@ -10955,9 +10961,20 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       return;
     }
     if (ok) {
+      final Offset? pendingOffset = _pendingVideoDragOffset;
+      _pendingVideoDragOffset = null;
       _recordingController.beginVideoHolding();
-      _startRecordingActionBroadcast('record_round');
+      if (pendingOffset != null) {
+        _recordingController.updateDragOffset(pendingOffset);
+      }
+      if (_recordingController.isVideoActive &&
+          !_recordingController.isCancelling &&
+          !_recordingController.isSending) {
+        _startRecordingActionBroadcast('record_round');
+      }
     } else {
+      _isVideoPointerDown = false;
+      _pendingVideoDragOffset = null;
       final isPermDenied =
           _videoRecorderService.errorMessage == 'permission_denied';
       GlassToastService().show(
@@ -10974,18 +10991,25 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   }
 
   void _onVideoRecordMove(Offset offset) {
-    if (!_recordingController.isVideoActive) return;
+    if (!_recordingController.isVideoActive) {
+      if (_isVideoPointerDown) {
+        _pendingVideoDragOffset = offset;
+      }
+      return;
+    }
     _recordingController.updateDragOffset(offset);
   }
 
   void _onVideoRecordEnd() {
     _isVideoPointerDown = false;
+    _pendingVideoDragOffset = null;
     if (!_recordingController.isVideoActive) return;
     _recordingController.handlePointerUp();
   }
 
   void _onVideoRecordCancel() {
     _isVideoPointerDown = false;
+    _pendingVideoDragOffset = null;
     if (!_recordingController.isVideoActive ||
         _recordingController.isLocked ||
         _recordingController.isPreview) {
@@ -11010,11 +11034,13 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     if (!_canSendMessages || !_effectivePermissions.canSendMedia) return;
     final int pressGen = ++_voiceStartPressGen;
     _isVoicePointerDown = true;
+    _pendingVoiceDragOffset = null;
     _dismissKeyboardAndEmoji();
     final hasPerm = await _voiceRecorderService.hasPermission();
     if (!mounted || pressGen != _voiceStartPressGen) return;
     if (!hasPerm) {
       _isVoicePointerDown = false;
+      _pendingVoiceDragOffset = null;
       final isPermanentlyDenied = await _voiceRecorderService.isPermanentlyDenied();
       if (!mounted || pressGen != _voiceStartPressGen) return;
       if (isPermanentlyDenied) {
@@ -11057,24 +11083,43 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       return;
     }
     if (started) {
+      final Offset? pendingOffset = _pendingVoiceDragOffset;
+      _pendingVoiceDragOffset = null;
       _recordingController.beginVoiceHolding();
-      _startRecordingActionBroadcast('record_voice');
+      if (pendingOffset != null) {
+        _recordingController.updateDragOffset(pendingOffset);
+      }
+      if (_recordingController.isVoiceActive &&
+          !_recordingController.isCancelling &&
+          !_recordingController.isSending) {
+        _startRecordingActionBroadcast('record_voice');
+      }
+    } else {
+      _isVoicePointerDown = false;
+      _pendingVoiceDragOffset = null;
     }
   }
 
   void _onVoiceRecordMove(Offset offset) {
-    if (!_recordingController.isVoiceActive) return;
+    if (!_recordingController.isVoiceActive) {
+      if (_isVoicePointerDown) {
+        _pendingVoiceDragOffset = offset;
+      }
+      return;
+    }
     _recordingController.updateDragOffset(offset);
   }
 
   void _onVoiceRecordEnd() {
     _isVoicePointerDown = false;
+    _pendingVoiceDragOffset = null;
     if (!_recordingController.isVoiceActive) return;
     _recordingController.handlePointerUp();
   }
 
   void _onVoiceRecordCancel() {
     _isVoicePointerDown = false;
+    _pendingVoiceDragOffset = null;
     if (!_recordingController.isVoiceActive ||
         _recordingController.isLocked ||
         _recordingController.isPreview) {

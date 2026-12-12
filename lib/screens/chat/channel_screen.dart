@@ -768,8 +768,10 @@ class _ChannelScreenState extends State<ChannelScreen>
   bool get _isVoiceRecording => _recordingController.isVoiceActive;
   bool _isVideoPointerDown = false;
   int _videoStartPressGen = 0;
+  Offset? _pendingVideoDragOffset;
   bool _isVoicePointerDown = false;
   int _voiceStartPressGen = 0;
+  Offset? _pendingVoiceDragOffset;
 
   // WebSocket & Realtime
   final WebSocketService _wsService = WebSocketService();
@@ -6187,6 +6189,7 @@ class _ChannelScreenState extends State<ChannelScreen>
               if (canCompose &&
                   (_emojiPanelAnimation.value > 0 || _showEmojiPanel))
                 Positioned(
+                  key: const ValueKey<String>('channel_emoji_panel_slot'),
                   left: 0,
                   right: 0,
                   bottom: 0,
@@ -6217,6 +6220,7 @@ class _ChannelScreenState extends State<ChannelScreen>
                   ),
                 ),
               Positioned(
+                key: const ValueKey<String>('channel_input_slot'),
                 left: 0,
                 right: 0,
                 bottom: effectiveBottom,
@@ -8393,11 +8397,13 @@ class _ChannelScreenState extends State<ChannelScreen>
   Future<void> _onStartVideoRecord() async {
     final int pressGen = ++_videoStartPressGen;
     _isVideoPointerDown = true;
+    _pendingVideoDragOffset = null;
     _dismissKeyboardAndEmoji();
     final hasPerms = await _videoRecorderService.hasPermissions();
     if (!mounted || pressGen != _videoStartPressGen) return;
     if (!hasPerms) {
       _isVideoPointerDown = false;
+      _pendingVideoDragOffset = null;
       final permanentlyDenied =
           await _videoRecorderService.isPermanentlyDenied();
       if (permanentlyDenied) {
@@ -8458,8 +8464,15 @@ class _ChannelScreenState extends State<ChannelScreen>
       return;
     }
     if (ok) {
+      final Offset? pendingOffset = _pendingVideoDragOffset;
+      _pendingVideoDragOffset = null;
       _recordingController.beginVideoHolding();
+      if (pendingOffset != null) {
+        _recordingController.updateDragOffset(pendingOffset);
+      }
     } else {
+      _isVideoPointerDown = false;
+      _pendingVideoDragOffset = null;
       final isPermDenied =
           _videoRecorderService.errorMessage == 'permission_denied';
       GlassToastService().show(
@@ -8476,18 +8489,25 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   void _onVideoRecordMove(Offset offset) {
-    if (!_recordingController.isVideoActive) return;
+    if (!_recordingController.isVideoActive) {
+      if (_isVideoPointerDown) {
+        _pendingVideoDragOffset = offset;
+      }
+      return;
+    }
     _recordingController.updateDragOffset(offset);
   }
 
   void _onVideoRecordEnd() {
     _isVideoPointerDown = false;
+    _pendingVideoDragOffset = null;
     if (!_recordingController.isVideoActive) return;
     _recordingController.handlePointerUp();
   }
 
   void _onVideoRecordCancel() {
     _isVideoPointerDown = false;
+    _pendingVideoDragOffset = null;
     if (!_recordingController.isVideoActive ||
         _recordingController.isLocked ||
         _recordingController.isPreview) {
@@ -8509,11 +8529,13 @@ class _ChannelScreenState extends State<ChannelScreen>
   Future<void> _onStartVoiceRecord() async {
     final int pressGen = ++_voiceStartPressGen;
     _isVoicePointerDown = true;
+    _pendingVoiceDragOffset = null;
     _dismissKeyboardAndEmoji();
     final hasPerm = await _voiceRecorderService.hasPermission();
     if (!mounted || pressGen != _voiceStartPressGen) return;
     if (!hasPerm) {
       _isVoicePointerDown = false;
+      _pendingVoiceDragOffset = null;
       final isPermanentlyDenied =
           await _voiceRecorderService.isPermanentlyDenied();
       if (!mounted || pressGen != _voiceStartPressGen) return;
@@ -8557,23 +8579,38 @@ class _ChannelScreenState extends State<ChannelScreen>
       return;
     }
     if (started) {
+      final Offset? pendingOffset = _pendingVoiceDragOffset;
+      _pendingVoiceDragOffset = null;
       _recordingController.beginVoiceHolding();
+      if (pendingOffset != null) {
+        _recordingController.updateDragOffset(pendingOffset);
+      }
+    } else {
+      _isVoicePointerDown = false;
+      _pendingVoiceDragOffset = null;
     }
   }
 
   void _onVoiceRecordMove(Offset offset) {
-    if (!_recordingController.isVoiceActive) return;
+    if (!_recordingController.isVoiceActive) {
+      if (_isVoicePointerDown) {
+        _pendingVoiceDragOffset = offset;
+      }
+      return;
+    }
     _recordingController.updateDragOffset(offset);
   }
 
   void _onVoiceRecordEnd() {
     _isVoicePointerDown = false;
+    _pendingVoiceDragOffset = null;
     if (!_recordingController.isVoiceActive) return;
     _recordingController.handlePointerUp();
   }
 
   void _onVoiceRecordCancel() {
     _isVoicePointerDown = false;
+    _pendingVoiceDragOffset = null;
     if (!_recordingController.isVoiceActive ||
         _recordingController.isLocked ||
         _recordingController.isPreview) {

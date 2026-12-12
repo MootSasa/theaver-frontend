@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:camera/camera.dart' show CameraController, CameraValue;
 import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart' show DeviceOrientation;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:video_player/video_player.dart';
 
@@ -16,6 +18,97 @@ import '../../tiling/tile_viewport_scope.dart';
 import '../message_context_menu.dart';
 import 'chat_media_recording_controller.dart';
 import 'chat_recording_bar_content.dart';
+
+/// Quarter turns to counteract `camera_android_camerax`'s pre-applied
+/// `CameraPreview` rotation subtraction for [orientation] even when capture
+/// orientation is locked to portrait.
+@visibleForTesting
+int resolveAndroidCameraPreviewQuarterTurns(DeviceOrientation orientation) {
+  return switch (orientation) {
+    DeviceOrientation.portraitUp => 0,
+    DeviceOrientation.landscapeRight => 1,
+    DeviceOrientation.portraitDown => 2,
+    DeviceOrientation.landscapeLeft => 3,
+  };
+}
+
+/// Resolves logical preview dimensions matching the upright preview orientation
+/// on mobile (where sensor `previewSize` is typically landscape).
+@visibleForTesting
+Size resolveCameraPreviewDimensions({
+  required Size? previewSize,
+  required double fallbackDiameter,
+  required bool isMobile,
+  required bool isLandscapePreview,
+}) {
+  final double rawW = (previewSize != null && previewSize.width > 0)
+      ? previewSize.width
+      : fallbackDiameter;
+  final double rawH = (previewSize != null && previewSize.height > 0)
+      ? previewSize.height
+      : fallbackDiameter;
+  final bool shouldSwap = isMobile &&
+      ((!isLandscapePreview && rawW > rawH) ||
+          (isLandscapePreview && rawH > rawW));
+  return shouldSwap ? Size(rawH, rawW) : Size(rawW, rawH);
+}
+
+/// Builds an upright [CameraController] preview wrapped in [FittedBox.cover],
+/// adding Android `deviceOrientation` compensation even when capture orientation
+/// is locked to portrait.
+Widget buildOrientedCameraPreview({
+  required CameraController controller,
+  required double fallbackDiameter,
+  required bool isFrontCamera,
+  required Key androidRotationKey,
+}) {
+  return ValueListenableBuilder<CameraValue>(
+    key: ObjectKey(controller),
+    valueListenable: controller,
+    builder: (context, camValue, _) {
+      if (!camValue.isInitialized) {
+        return const SizedBox.shrink();
+      }
+      final bool isAndroid =
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      final bool isMobile = isAndroid ||
+          (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS);
+      final bool isLandscapePreview =
+          MediaQuery.orientationOf(context) == Orientation.landscape;
+      final Size dims = resolveCameraPreviewDimensions(
+        previewSize: camValue.previewSize,
+        fallbackDiameter: fallbackDiameter,
+        isMobile: isMobile,
+        isLandscapePreview: isLandscapePreview,
+      );
+      final double mirrorScaleX =
+          (!isMobile && isFrontCamera) ? -1.0 : 1.0;
+
+      Widget cameraView = controller.buildPreview();
+      if (isAndroid) {
+        cameraView = RotatedBox(
+          key: androidRotationKey,
+          quarterTurns: resolveAndroidCameraPreviewQuarterTurns(
+            camValue.deviceOrientation,
+          ),
+          child: cameraView,
+        );
+      }
+
+      return FittedBox(
+        fit: BoxFit.cover,
+        child: SizedBox(
+          width: dims.width,
+          height: dims.height,
+          child: Transform.scale(
+            scaleX: mirrorScaleX,
+            child: cameraView,
+          ),
+        ),
+      );
+    },
+  );
+}
 
 /// Dimmed blur backdrop + circular camera viewfinder stage mounted underneath
 /// [ChatInputBar] during round-video recording.
@@ -696,47 +789,18 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
     }
 
     final videoRecorder = c.videoRecorder;
+    final camCtrl = videoRecorder.cameraController;
     final double previewScale =
         videoRecorder.isHardwareZoomActive ? 1.0 : c.videoZoom;
     final Widget previewContent =
-        videoRecorder.cameraController != null &&
-                videoRecorder.cameraController!.value.isInitialized
-            ? Builder(
-                builder: (context) {
-                  final ctrl = videoRecorder.cameraController!;
-                  final previewSize = ctrl.value.previewSize;
-                  final bool isMobile = !kIsWeb &&
-                      (defaultTargetPlatform == TargetPlatform.android ||
-                          defaultTargetPlatform == TargetPlatform.iOS);
-                  final bool isPortrait =
-                      MediaQuery.orientationOf(context) == Orientation.portrait;
-                  final double rawW =
-                      (previewSize != null && previewSize.width > 0)
-                          ? previewSize.width
-                          : diameter;
-                  final double rawH =
-                      (previewSize != null && previewSize.height > 0)
-                          ? previewSize.height
-                          : diameter;
-                  final double previewW =
-                      (isMobile && isPortrait && rawW > rawH) ? rawH : rawW;
-                  final double previewH =
-                      (isMobile && isPortrait && rawW > rawH) ? rawW : rawH;
-                  final double mirrorScaleX =
-                      (!isMobile && videoRecorder.isFrontCamera) ? -1.0 : 1.0;
-
-                  return FittedBox(
-                    fit: BoxFit.cover,
-                    child: SizedBox(
-                      width: previewW,
-                      height: previewH,
-                      child: Transform.scale(
-                        scaleX: mirrorScaleX,
-                        child: ctrl.buildPreview(),
-                      ),
-                    ),
-                  );
-                },
+        camCtrl != null && camCtrl.value.isInitialized
+            ? buildOrientedCameraPreview(
+                controller: camCtrl,
+                fallbackDiameter: diameter,
+                isFrontCamera: videoRecorder.isFrontCamera,
+                androidRotationKey: const ValueKey<String>(
+                  'video_stage_android_rotation',
+                ),
               )
             : (videoRecorder.renderer != null && videoRecorder.isInitialized
                 ? FittedBox(

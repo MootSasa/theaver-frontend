@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -177,6 +180,25 @@ class _MockVoiceRecorder extends VoiceNoteRecorderService {
   }
 }
 
+class _FakeCameraController extends CameraController {
+  _FakeCameraController(CameraValue initialValue)
+      : super(initialValue.description, ResolutionPreset.medium) {
+    value = initialValue;
+  }
+
+  int buildPreviewCount = 0;
+
+  @override
+  Widget buildPreview() {
+    buildPreviewCount++;
+    return const SizedBox(
+      key: ValueKey<String>('fake_camera_preview_texture'),
+      width: 100,
+      height: 100,
+    );
+  }
+}
+
 class _MockVideoRecorder extends VideoNoteRecorderService {
   bool _recording = false;
   bool _paused = false;
@@ -188,7 +210,11 @@ class _MockVideoRecorder extends VideoNoteRecorderService {
   bool hardwareZoomActive = false;
   Completer<void>? pendingFlipCompleter;
   final List<double> setZoomCalls = <double>[];
+  CameraController? mockCameraController;
   File? mockFile;
+
+  @override
+  CameraController? get cameraController => mockCameraController;
 
   @override
   bool get isHardwareZoomActive => hardwareZoomActive;
@@ -1379,6 +1405,393 @@ void main() {
         await tester.pumpAndSettle();
         expect(voiceSent, isTrue);
         expect(controller.isActive, isFalse);
+      },
+    );
+
+    testWidgets(
+      'preserves continuous long-press swipe-to-lock for round video when ChatScaffold mounts modalBackdropOverlay mid-gesture',
+      (WidgetTester tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{
+          'chat_input_media_mode': 'video',
+        });
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        bool videoSent = false;
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVideo: (_) async {
+            videoSent = true;
+          },
+        );
+        addTearDown(() async {
+          textCtrl.dispose();
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) {
+                final bool isVideoRec = controller.isVideoActive;
+                return SizedBox(
+                  height: 700,
+                  child: ChatScaffold(
+                    effectChatType: 'private',
+                    enableChatEffects: true,
+                    modalBackdropOverlay: isVideoRec
+                        ? RoundVideoRecordingStage(controller: controller)
+                        : null,
+                    body: const SizedBox.expand(),
+                    floatingBottomOverlay: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: ChatInputBar(
+                        controller: textCtrl,
+                        recordingController: controller,
+                        onStartVideoRecord: () {
+                          video.startMock(
+                            elapsed: const Duration(seconds: 3),
+                          );
+                          controller.beginVideoHolding();
+                        },
+                        onVideoRecordMove: controller.updateDragOffset,
+                        onVideoRecordEnd: controller.handlePointerUp,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final layerFinder = find.byType(ChatForegroundOverlayLayer);
+        final btnFinder = find.descendant(
+          of: layerFinder,
+          matching:
+              find.byKey(const ValueKey<String>('input_unified_action_button')),
+        );
+        expect(btnFinder, findsOneWidget);
+
+        // Start long-press on the video record button.
+        final TestGesture gesture =
+            await tester.startGesture(tester.getCenter(btnFinder));
+        await tester.pump(const Duration(milliseconds: 600));
+
+        // RoundVideoRecordingStage just mounted into ChatScaffold Layer 8 mid-press!
+        expect(controller.isVideoActive, isTrue);
+        expect(controller.isHolding, isTrue);
+        expect(find.byType(RoundVideoRecordingStage), findsOneWidget);
+
+        // Continue swiping UP using the exact same pointer -> must lock hands-free.
+        await gesture.moveBy(const Offset(0, -85));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(controller.isLocked, isTrue);
+
+        // Release pointer -> stays locked in hands-free mode, then tap Send.
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(controller.isLocked, isTrue);
+
+        await tester.tap(btnFinder);
+        await tester.pumpAndSettle();
+        expect(videoSent, isTrue);
+        expect(controller.isActive, isFalse);
+      },
+    );
+
+    testWidgets(
+      'preserves continuous long-press swipe-left-to-cancel for round video when ChatScaffold mounts modalBackdropOverlay mid-gesture',
+      (WidgetTester tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{
+          'chat_input_media_mode': 'video',
+        });
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        bool cancelled = false;
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onCancelled: () {
+            cancelled = true;
+          },
+        );
+        addTearDown(() async {
+          textCtrl.dispose();
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) {
+                final bool isVideoRec = controller.isVideoActive;
+                return SizedBox(
+                  height: 700,
+                  child: ChatScaffold(
+                    effectChatType: 'private',
+                    enableChatEffects: true,
+                    modalBackdropOverlay: isVideoRec
+                        ? RoundVideoRecordingStage(controller: controller)
+                        : null,
+                    body: const SizedBox.expand(),
+                    floatingBottomOverlay: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: ChatInputBar(
+                        controller: textCtrl,
+                        recordingController: controller,
+                        onStartVideoRecord: () {
+                          video.startMock(
+                            elapsed: const Duration(seconds: 3),
+                          );
+                          controller.beginVideoHolding();
+                        },
+                        onVideoRecordMove: controller.updateDragOffset,
+                        onVideoRecordEnd: controller.handlePointerUp,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final btnFinder = find.descendant(
+          of: find.byType(ChatForegroundOverlayLayer),
+          matching:
+              find.byKey(const ValueKey<String>('input_unified_action_button')),
+        );
+        final TestGesture gesture =
+            await tester.startGesture(tester.getCenter(btnFinder));
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(controller.isHolding, isTrue);
+        expect(find.byType(RoundVideoRecordingStage), findsOneWidget);
+
+        await gesture.moveBy(const Offset(-130, 0));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+
+        expect(cancelled, isTrue);
+        expect(controller.phase, ChatRecordingPhase.idle);
+        expect(controller.isActive, isFalse);
+        expect(video.cancelCalled, isTrue);
+        await gesture.up();
+      },
+    );
+
+    test(
+      'resolveAndroidCameraPreviewQuarterTurns and resolveCameraPreviewDimensions map orientations cleanly',
+      () {
+        expect(
+          resolveAndroidCameraPreviewQuarterTurns(DeviceOrientation.portraitUp),
+          0,
+        );
+        expect(
+          resolveAndroidCameraPreviewQuarterTurns(
+            DeviceOrientation.landscapeRight,
+          ),
+          1,
+        );
+        expect(
+          resolveAndroidCameraPreviewQuarterTurns(
+            DeviceOrientation.portraitDown,
+          ),
+          2,
+        );
+        expect(
+          resolveAndroidCameraPreviewQuarterTurns(
+            DeviceOrientation.landscapeLeft,
+          ),
+          3,
+        );
+
+        expect(
+          resolveCameraPreviewDimensions(
+            previewSize: const Size(1280, 720),
+            fallbackDiameter: 240,
+            isMobile: true,
+            isLandscapePreview: false,
+          ),
+          const Size(720, 1280),
+        );
+        expect(
+          resolveCameraPreviewDimensions(
+            previewSize: const Size(1280, 720),
+            fallbackDiameter: 240,
+            isMobile: true,
+            isLandscapePreview: true,
+          ),
+          const Size(1280, 720),
+        );
+        expect(
+          resolveCameraPreviewDimensions(
+            previewSize: const Size(720, 1280),
+            fallbackDiameter: 240,
+            isMobile: true,
+            isLandscapePreview: true,
+          ),
+          const Size(1280, 720),
+        );
+        expect(
+          resolveCameraPreviewDimensions(
+            previewSize: const Size(1280, 720),
+            fallbackDiameter: 240,
+            isMobile: false,
+            isLandscapePreview: false,
+          ),
+          const Size(1280, 720),
+        );
+      },
+    );
+
+    testWidgets(
+      'RoundVideoRecordingStage compensates Android camera deviceOrientation dynamically with RotatedBox and portrait/landscape aspect dimensions',
+      (WidgetTester tester) async {
+        const CameraDescription desc = CameraDescription(
+          name: 'front',
+          lensDirection: CameraLensDirection.front,
+          sensorOrientation: 270,
+        );
+        final fakeCam = _FakeCameraController(
+          const CameraValue(
+            isInitialized: true,
+            previewSize: Size(1280, 720),
+            isRecordingVideo: true,
+            isTakingPicture: false,
+            isStreamingImages: false,
+            isRecordingPaused: false,
+            flashMode: FlashMode.off,
+            exposureMode: ExposureMode.auto,
+            focusMode: FocusMode.auto,
+            exposurePointSupported: true,
+            focusPointSupported: true,
+            deviceOrientation: DeviceOrientation.portraitUp,
+            lockedCaptureOrientation: DeviceOrientation.portraitUp,
+            description: desc,
+          ),
+        );
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder()..mockCameraController = fakeCam;
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+        );
+        addTearDown(() async {
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+          await fakeCam.dispose();
+        });
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        try {
+          video.startMock(elapsed: const Duration(seconds: 2));
+          controller.beginVideoHolding();
+
+          await tester.pumpWidget(
+            _wrapTestApp(
+              child: SizedBox(
+                height: 680,
+                child: RoundVideoRecordingStage(controller: controller),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+
+          final rotFinder = find.byKey(
+            const ValueKey<String>('video_stage_android_rotation'),
+          );
+          expect(rotFinder, findsOneWidget);
+          expect(tester.widget<RotatedBox>(rotFinder).quarterTurns, 0);
+
+          final Element initialPreviewElement = tester.element(
+            find.byKey(const ValueKey<String>('fake_camera_preview_texture')),
+          );
+          final SizedBox portraitBox = tester.widget<SizedBox>(
+            find
+                .ancestor(
+                  of: rotFinder,
+                  matching: find.byType(SizedBox),
+                )
+                .first,
+          );
+          expect(portraitBox.width, 720);
+          expect(portraitBox.height, 1280);
+
+          // Device reports landscapeRight while UI/capture remain portrait -> quarterTurns == 1
+          // to cancel CameraX subtraction while dims MUST stay 720x1280 (no 3.16x stretch).
+          fakeCam.value = fakeCam.value.copyWith(
+            deviceOrientation: DeviceOrientation.landscapeRight,
+          );
+          await tester.pump();
+          expect(tester.widget<RotatedBox>(rotFinder).quarterTurns, 1);
+          final SizedBox tiltedPortraitBox = tester.widget<SizedBox>(
+            find
+                .ancestor(
+                  of: rotFinder,
+                  matching: find.byType(SizedBox),
+                )
+                .first,
+          );
+          expect(tiltedPortraitBox.width, 720);
+          expect(tiltedPortraitBox.height, 1280);
+          // Same inner preview Element preserved (zero remount across orientation changes).
+          expect(
+            tester.element(
+              find.byKey(const ValueKey<String>('fake_camera_preview_texture')),
+            ),
+            same(initialPreviewElement),
+          );
+
+          fakeCam.value = fakeCam.value.copyWith(
+            deviceOrientation: DeviceOrientation.landscapeLeft,
+          );
+          await tester.pump();
+          expect(tester.widget<RotatedBox>(rotFinder).quarterTurns, 3);
+
+          fakeCam.value = fakeCam.value.copyWith(
+            deviceOrientation: DeviceOrientation.portraitDown,
+          );
+          await tester.pump();
+          expect(tester.widget<RotatedBox>(rotFinder).quarterTurns, 2);
+
+          // When the UI itself is laid out in landscape (e.g. tablet/split-screen), dims swap to 1280x720.
+          await tester.pumpWidget(
+            _wrapTestApp(
+              child: MediaQuery(
+                data: const MediaQueryData(size: Size(800, 480)),
+                child: SizedBox(
+                  height: 480,
+                  child: RoundVideoRecordingStage(controller: controller),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          final SizedBox uiLandscapeBox = tester.widget<SizedBox>(
+            find
+                .ancestor(
+                  of: rotFinder,
+                  matching: find.byType(SizedBox),
+                )
+                .first,
+          );
+          expect(uiLandscapeBox.width, 1280);
+          expect(uiLandscapeBox.height, 720);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
       },
     );
   });

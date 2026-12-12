@@ -76,11 +76,15 @@ class ChatScaffold extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         // 1. Wallpaper background layer
-        _buildBackground(context),
+        KeyedSubtree(
+          key: const ValueKey<String>('chat_scaffold_background'),
+          child: _buildBackground(context),
+        ),
 
         // 1b. Server-driven seasonal/event animations behind messages
         if (enableChatEffects)
           Positioned.fill(
+            key: const ValueKey<String>('chat_scaffold_effects_behind'),
             child: ChatEffectLayer(
               surface: 'chat',
               layer: 'behind_messages',
@@ -91,6 +95,7 @@ class ChatScaffold extends StatelessWidget {
 
         // 2. Main content layer
         Positioned.fill(
+          key: const ValueKey<String>('chat_scaffold_body'),
           child: Column(
             children: [
               Expanded(child: body),
@@ -105,6 +110,7 @@ class ChatScaffold extends StatelessWidget {
 
         // 3. Top scroll edge / status bar blur
         Positioned(
+          key: const ValueKey<String>('chat_scaffold_status_bar_blur'),
           top: 0,
           left: 0,
           right: 0,
@@ -118,6 +124,7 @@ class ChatScaffold extends StatelessWidget {
         // 4. Floating AppBar layer
         if (appBar != null)
           Positioned(
+            key: const ValueKey<String>('chat_scaffold_app_bar'),
             top: 0,
             left: 0,
             right: 0,
@@ -127,6 +134,7 @@ class ChatScaffold extends StatelessWidget {
         // 5. Floating Action Button layer
         if (floatingActionButton != null)
           Positioned(
+            key: const ValueKey<String>('chat_scaffold_fab'),
             right: 16,
             bottom: bottomInset + 80,
             child: floatingActionButton!,
@@ -135,6 +143,7 @@ class ChatScaffold extends StatelessWidget {
         // 6. Server-driven burst/foreground animations strictly non-interactive
         if (enableChatEffects)
           Positioned.fill(
+            key: const ValueKey<String>('chat_scaffold_effects_above'),
             child: ChatEffectLayer(
               surface: 'chat',
               layer: 'above_messages',
@@ -145,6 +154,7 @@ class ChatScaffold extends StatelessWidget {
         // 7. Settled snow rims & shaken micro-crystals on background/header UI capsules
         if (enableChatEffects)
           Positioned.fill(
+            key: const ValueKey<String>('chat_scaffold_snow_lower'),
             child: ChatSnowShelfOverlay(
               maxZIndex: floatingBottomOverlay != null ? 9 : null,
               includeDislodgedFlakes: true,
@@ -154,18 +164,21 @@ class ChatScaffold extends StatelessWidget {
         // 8. Dimmed backdrop blur stage (e.g. round video recording) blurring messages, AppBar, falling snow, and lower snow caps
         if (modalBackdropOverlay != null)
           Positioned.fill(
+            key: const ValueKey<String>('chat_scaffold_modal_backdrop'),
             child: modalBackdropOverlay!,
           ),
 
         // 9. Persistent floating bottom composer / emoji panel remaining crisp above any modal backdrop blur
         if (floatingBottomOverlay != null)
           Positioned.fill(
+            key: const ValueKey<String>('chat_scaffold_floating_bottom'),
             child: floatingBottomOverlay!,
           ),
 
         // 10. Settled snow rims for crisp bottom composer capsules above modal backdrop blur
         if (enableChatEffects && floatingBottomOverlay != null)
           const Positioned.fill(
+            key: ValueKey<String>('chat_scaffold_snow_upper'),
             child: ChatSnowShelfOverlay(
               minZIndex: 10,
               includeDislodgedFlakes: false,
@@ -174,6 +187,7 @@ class ChatScaffold extends StatelessWidget {
 
         // 11. Screen-local foreground recording controls (enlarging record button, 3D voice ring, lock pill) above all chat effects & snow overlays
         const Positioned.fill(
+          key: ValueKey<String>('chat_scaffold_foreground_overlay'),
           child: ChatForegroundOverlayLayer(),
         ),
       ],

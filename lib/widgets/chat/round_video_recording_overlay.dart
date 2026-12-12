@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'package:flutter/foundation.dart'
-    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +16,8 @@ import '../../services/video_note_recorder_service.dart';
 import '../tiling/static_tile_cache_boundary.dart';
 import '../tiling/tile_viewport_scope.dart';
 import 'message_context_menu.dart';
+import 'recording/round_video_recording_stage.dart'
+    show buildOrientedCameraPreview;
 
 /// Full-screen Theaver overlay for recording circular video notes («кружочки»).
 /// Features:
@@ -677,44 +678,13 @@ class _RoundVideoRecordingOverlayState extends State<RoundVideoRecordingOverlay>
                 ..rotateY(angle + (isBack ? math.pi : 0)),
               child: widget.recorderService.cameraController != null &&
                       widget.recorderService.cameraController!.value.isInitialized
-                  ? Builder(
-                      builder: (context) {
-                        final ctrl = widget.recorderService.cameraController!;
-                        final previewSize = ctrl.value.previewSize;
-                        final bool isMobile = !kIsWeb &&
-                            (defaultTargetPlatform == TargetPlatform.android ||
-                             defaultTargetPlatform == TargetPlatform.iOS);
-                        final bool isPortrait =
-                            MediaQuery.orientationOf(context) == Orientation.portrait;
-                        final double rawW = (previewSize != null && previewSize.width > 0)
-                            ? previewSize.width
-                            : diameter;
-                        final double rawH = (previewSize != null && previewSize.height > 0)
-                            ? previewSize.height
-                            : diameter;
-                        // On Android & iOS, CameraController.value.previewSize is reported
-                        // in landscape sensor coordinates (width > height). Swap in portrait
-                        // so the portrait camera texture is not stretched horizontally.
-                        final double previewW =
-                            (isMobile && isPortrait && rawW > rawH) ? rawH : rawW;
-                        final double previewH =
-                            (isMobile && isPortrait && rawW > rawH) ? rawW : rawH;
-                        // Mobile platforms mirror the front camera preview natively; only mirror manually on desktop.
-                        final double mirrorScaleX =
-                            (!isMobile && widget.recorderService.isFrontCamera) ? -1.0 : 1.0;
-
-                        return FittedBox(
-                          fit: BoxFit.cover,
-                          child: SizedBox(
-                            width: previewW,
-                            height: previewH,
-                            child: Transform.scale(
-                              scaleX: mirrorScaleX,
-                              child: ctrl.buildPreview(),
-                            ),
-                          ),
-                        );
-                      },
+                  ? buildOrientedCameraPreview(
+                      controller: widget.recorderService.cameraController!,
+                      fallbackDiameter: diameter,
+                      isFrontCamera: widget.recorderService.isFrontCamera,
+                      androidRotationKey: const ValueKey<String>(
+                        'video_overlay_android_rotation',
+                      ),
                     )
                   : (widget.recorderService.renderer != null &&
                           widget.recorderService.isInitialized
