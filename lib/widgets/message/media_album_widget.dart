@@ -11,6 +11,7 @@ import '../../models/theav_theme.dart';
 import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/database/app_database.dart';
+import '../../services/glass_toast_service.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
 import '../media_viewer/theav_media_viewer.dart';
@@ -258,7 +259,15 @@ class MediaAlbumWidget extends StatelessWidget {
         onReactionTap: onReactionTap,
         hasAvatarGutter: hasAvatarGutter,
         formatTime: formatTime,
-        onFileTap: onFileTap,
+        onFileTap: hasProtectedContent
+            ? (_, __, ___) {
+                GlassToastService().show(
+                  context,
+                  'Сохранение и пересылка запрещены в этом чате',
+                  icon: Icons.lock_outline_rounded,
+                );
+              }
+            : onFileTap,
         isHighlighted: isHighlighted,
         isSelected: isSelected,
         isSelectionMode: isSelectionMode,
@@ -275,6 +284,7 @@ class MediaAlbumWidget extends StatelessWidget {
         onMentionTap: onMentionTap,
         onCommandTap: onCommandTap,
         onHashtagTap: onHashtagTap,
+        hasProtectedContent: hasProtectedContent,
       );
     }
 
@@ -759,7 +769,7 @@ class MediaAlbumWidget extends StatelessWidget {
       pos: pos,
       index: index,
       chatType: chatType,
-      saveToGallery: !isMe,
+      saveToGallery: !isMe && !hasProtectedContent,
       isHighlighted: highlightItemId != null && item.id == highlightItemId,
       isSelectionMode: perTileSelect,
       isTileSelected: isTileSelected,

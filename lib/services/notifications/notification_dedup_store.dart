@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../database/app_database.dart';
+
 /// Cross-isolate de-duplication of shown notifications.
 ///
 /// The same message can arrive via WebSocket and via push (FCM/HMS foreground
@@ -7,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// SharedPreferences so the main and background isolates see each other's entries.
 class NotificationDedupStore {
   NotificationDedupStore({this.capacity = 200, this.ttl = const Duration(minutes: 10)});
+
+  static final NotificationDedupStore instance = NotificationDedupStore();
 
   static const String _prefsKey = 'notif_dedup_ring_v1';
 
@@ -21,6 +25,12 @@ class NotificationDedupStore {
   /// passing the memory check before either finishes writing.
   final Set<String> _inFlight = <String>{};
 
+  /// Clears in-memory deduplication caches (called on account switch / logout).
+  void clear() {
+    _memory.clear();
+    _inFlight.clear();
+  }
+
   /// Deterministic 32-bit hash matching Java/Kotlin String.hashCode() so
   /// fallback dedup keys stay consistent between Dart and Android native code.
   static int stableStringHash32(String input) {
@@ -31,9 +41,28 @@ class NotificationDedupStore {
     return h.toSigned(32);
   }
 
-  /// Builds a dedup key. Message IDs are preferred; text is a fallback for
-  /// payloads without an ID.
+  /// Builds a dedup key scoped by active user ID so multi-account messages
+  /// never collide across accounts. Message IDs are preferred; text is a
+  /// fallback for payloads without an ID.
   static String keyFor({
+    required String kind,
+    required String chatId,
+    String? messageId,
+    String? fallbackText,
+    String? userId,
+  }) {
+    final uid = (userId != null && userId.trim().isNotEmpty)
+        ? userId.trim()
+        : AppDatabase.activeUserId.trim();
+    final prefix = uid.isNotEmpty ? '$uid:' : '';
+    if (messageId != null && messageId.isNotEmpty) {
+      return '$prefix$kind:$chatId:$messageId';
+    }
+    return '$prefix$kind:$chatId:t:${stableStringHash32(fallbackText ?? '')}';
+  }
+
+  /// Unscoped variant matching Android native dedup keys (`kind:chatId:messageId`).
+  static String unscopedKeyFor({
     required String kind,
     required String chatId,
     String? messageId,

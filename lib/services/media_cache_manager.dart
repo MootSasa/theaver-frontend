@@ -149,11 +149,54 @@ class MediaCacheManager {
   /// Resolves the best streaming target `(uri, httpHeaders)` for network video
   /// playback, obtaining a short-lived presigned MinIO URL (or authenticated
   /// `/api/files/download/...` fallback) when pointing at the private media bucket.
+  ///
+  /// When [ephemeral] is `true` or the URL carries a view-once ticket (`?vt=...`),
+  /// bypasses disk/presigned caches and `/api/files/download-presigned/` and
+  /// returns a direct authenticated streaming target preserving `?vt=...`.
   Future<({Uri uri, Map<String, String> headers})?> resolveStreamableVideoTarget(
-    String rawOrResolvedUrl,
-  ) async {
+    String rawOrResolvedUrl, {
+    bool ephemeral = false,
+  }) async {
     final resolved = AppConfig.resolveMediaUrl(rawOrResolvedUrl) ?? rawOrResolvedUrl;
     if (resolved.isEmpty) return null;
+
+    final resolvedUri = Uri.tryParse(resolved);
+    final hasViewOnceToken =
+        (resolvedUri?.queryParameters['vt'] ?? '').isNotEmpty ||
+        (Uri.tryParse(rawOrResolvedUrl)?.queryParameters['vt'] ?? '').isNotEmpty;
+    if (ephemeral || hasViewOnceToken) {
+      if (resolvedUri == null) return null;
+      final token = await AuthService.getToken();
+      if (!hasViewOnceToken &&
+          !resolvedUri.path.contains('/api/files/download/')) {
+        final protectedObj = extractProtectedObjectName(resolved);
+        if (protectedObj != null && protectedObj.isNotEmpty) {
+          final directApiUrl =
+              '${AppConfig.baseUrl}/api/files/download/$protectedObj';
+          final directApiUri = Uri.tryParse(directApiUrl);
+          if (directApiUri != null) {
+            final headers = AppConfig.authHeadersForUrl(
+                  directApiUrl,
+                  tokenOverride: token,
+                ) ??
+                ((token != null && token.isNotEmpty)
+                    ? <String, String>{'Authorization': 'Bearer $token'}
+                    : const <String, String>{});
+            return (uri: directApiUri, headers: headers);
+          }
+        }
+      }
+      final headers = AppConfig.authHeadersForUrl(
+            resolved,
+            tokenOverride: token,
+          ) ??
+          ((resolvedUri.path.toLowerCase().contains('/api/') &&
+                  token != null &&
+                  token.isNotEmpty)
+              ? <String, String>{'Authorization': 'Bearer $token'}
+              : const <String, String>{});
+      return (uri: resolvedUri, headers: headers);
+    }
 
     final objectName = extractProtectedObjectName(resolved);
     if (objectName != null) {

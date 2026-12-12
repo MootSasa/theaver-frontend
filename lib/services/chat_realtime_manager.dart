@@ -2,19 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter/foundation.dart';
+import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/community_models.dart';
 import '../models/profile_customization.dart';
 import 'auth_service.dart';
+import 'chat_folder_service.dart';
 import 'chat_instant_cache.dart';
 import 'chat_service.dart';
 import 'community_service.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
+import 'deep_link_service.dart';
+import 'dm_parity_service.dart';
 import 'notification_service.dart';
 import 'peer_customization_cache.dart';
 import 'presence_store.dart';
+import 'privacy_settings_provider.dart';
 import 'profile_instant_cache.dart';
 import 'sync_service.dart';
 import 'unread_count_provider.dart';
@@ -53,6 +58,10 @@ class ChatSubscription {
   final void Function(WebSocketEvent event)? onScreenshotTaken;
   final void Function(WebSocketEvent event)? onForumTopicUpdated;
   final void Function(WebSocketEvent event)? onUnreadBadgesUpdated;
+  final void Function(WebSocketEvent event)? onChatPinned;
+  final void Function(WebSocketEvent event)? onUserProfileUpdated;
+  final void Function(WebSocketEvent event)? onUserBlocked;
+  final void Function(WebSocketEvent event)? onUserUnblocked;
   final VoidCallback? onReconnect;
 
   ChatSubscription({
@@ -87,6 +96,10 @@ class ChatSubscription {
     this.onScreenshotTaken,
     this.onForumTopicUpdated,
     this.onUnreadBadgesUpdated,
+    this.onChatPinned,
+    this.onUserProfileUpdated,
+    this.onUserBlocked,
+    this.onUserUnblocked,
     this.onReconnect,
   });
 
@@ -107,6 +120,10 @@ class ChatRealtimeManager {
   final Map<String, Set<ChatSubscription>> _subscriptions = {};
 
   bool _isInitialized = false;
+
+  bool _isStaleAccount(int epoch, String uid) =>
+      ChatInstantCache.instance.accountEpoch != epoch ||
+      AppDatabase.activeUserId != uid;
 
   /// Initializes the real-time manager and begins listening to WebSocket events.
   void init() {
@@ -157,6 +174,10 @@ class ChatRealtimeManager {
     void Function(WebSocketEvent event)? onScreenshotTaken,
     void Function(WebSocketEvent event)? onForumTopicUpdated,
     void Function(WebSocketEvent event)? onUnreadBadgesUpdated,
+    void Function(WebSocketEvent event)? onChatPinned,
+    void Function(WebSocketEvent event)? onUserProfileUpdated,
+    void Function(WebSocketEvent event)? onUserBlocked,
+    void Function(WebSocketEvent event)? onUserUnblocked,
     VoidCallback? onReconnect,
   }) {
     if (!_isInitialized) {
@@ -195,6 +216,10 @@ class ChatRealtimeManager {
       onScreenshotTaken: onScreenshotTaken,
       onForumTopicUpdated: onForumTopicUpdated,
       onUnreadBadgesUpdated: onUnreadBadgesUpdated,
+      onChatPinned: onChatPinned,
+      onUserProfileUpdated: onUserProfileUpdated,
+      onUserBlocked: onUserBlocked,
+      onUserUnblocked: onUserUnblocked,
       onReconnect: onReconnect,
     );
 
@@ -215,6 +240,8 @@ class ChatRealtimeManager {
 
   /// Internal handler for incoming WebSocket events.
   Future<void> _handleWebSocketEvent(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     switch (event.type) {
       case WebSocketEventType.connected:
         _handleConnected();
@@ -284,6 +311,7 @@ class ChatRealtimeManager {
             }
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(readChatId, (s) => s.onMessageRead?.call(event));
         break;
 
@@ -301,6 +329,7 @@ class ChatRealtimeManager {
             );
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
             listenedChatId, (s) => s.onMessageListened?.call(event));
         break;
@@ -338,11 +367,13 @@ class ChatRealtimeManager {
             try {
               if (inboxHwm != null && inboxHwm > 0) {
                 final myUid = await AuthService.getUserId();
+                if (_isStaleAccount(epoch, uid)) return;
                 await AppDatabase().updateChatReadHwm(
                   unreadChatId,
                   lastReadInboxMessageId: inboxHwm,
                   unreadCount: unreadCount,
                 );
+                if (_isStaleAccount(epoch, uid)) return;
                 await AppDatabase().markIncomingMessagesReadUpTo(
                   unreadChatId,
                   myUid,
@@ -355,6 +386,7 @@ class ChatRealtimeManager {
             } catch (_) {}
           }
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(unreadChatId,
             (s) => s.onUnreadCountUpdated?.call(event));
         break;
@@ -378,6 +410,7 @@ class ChatRealtimeManager {
             );
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(pinChatId, (s) => s.onMessagePinned?.call(event));
         break;
 
@@ -399,6 +432,7 @@ class ChatRealtimeManager {
             );
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
             unpinChatId, (s) => s.onMessageUnpinned?.call(event));
         break;
@@ -452,11 +486,13 @@ class ChatRealtimeManager {
             );
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchGlobal((s) => s.onUserStatus?.call(event));
         break;
 
       case WebSocketEventType.userAvatarUpdated:
         final resolvedAvatarEvent = await _handleUserAvatarUpdated(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchGlobal(
           (s) => s.onUserAvatarUpdated?.call(resolvedAvatarEvent),
         );
@@ -472,11 +508,13 @@ class ChatRealtimeManager {
             await AppDatabase().updateUserCustomizationJson(appUserId, cachedJson);
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchGlobal((s) => s.onUserAppearanceUpdated?.call(event));
         break;
 
       case WebSocketEventType.messageViewsUpdated:
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           event.data['chat_id']?.toString(),
           (s) => s.onMessageViewsUpdated?.call(event),
@@ -485,6 +523,7 @@ class ChatRealtimeManager {
 
       case WebSocketEventType.postCommentsUpdated:
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           event.data['chat_id']?.toString(),
           (s) => s.onPostCommentsUpdated?.call(event),
@@ -493,6 +532,7 @@ class ChatRealtimeManager {
 
       case WebSocketEventType.chatSettingsUpdated:
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           (event.data['chat_id'] ?? event.data['id'])?.toString(),
           (s) => s.onChatSettingsUpdated?.call(event),
@@ -501,6 +541,7 @@ class ChatRealtimeManager {
 
       case WebSocketEventType.memberUpdated:
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           event.data['chat_id']?.toString(),
           (s) => s.onMemberUpdated?.call(event),
@@ -509,6 +550,7 @@ class ChatRealtimeManager {
 
       case WebSocketEventType.chatDeleted:
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           (event.data['chat_id'] ?? event.data['id'])?.toString(),
           (s) => s.onChatDeleted?.call(event),
@@ -521,23 +563,28 @@ class ChatRealtimeManager {
         if (clearedChatId != null && clearedChatId.isNotEmpty) {
           try {
             await AppDatabase().deleteMessagesForChat(clearedChatId);
+            if (_isStaleAccount(epoch, uid)) return;
             await AppDatabase().updateChatPinnedMessageId(
               clearedChatId,
               null,
               pinnedMessageIds: const [],
               updatePinnedMessageIds: true,
             );
+            if (_isStaleAccount(epoch, uid)) return;
             await AppDatabase().updateUnreadCount(clearedChatId, 0);
+            if (_isStaleAccount(epoch, uid)) return;
             await AppDatabase().updateChatUnreadBadges(
               clearedChatId,
               unreadMentionsCount: 0,
               unreadReactionsCount: 0,
             );
+            if (_isStaleAccount(epoch, uid)) return;
             await AppDatabase().refreshChatLastMessageFromDb(
               clearedChatId,
               allowClear: true,
             );
           } catch (_) {}
+          if (_isStaleAccount(epoch, uid)) return;
           if (CommunityService.isCommunityChannelId(clearedChatId)) {
             CommunityService.clearChannelAllUnread(clearedChatId);
           } else {
@@ -546,6 +593,7 @@ class ChatRealtimeManager {
           ChatInstantCache.instance.clearChat(clearedChatId);
           unawaited(NotificationService().cancelChatNotifications(clearedChatId));
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           clearedChatId,
           (s) => s.onChatHistoryCleared?.call(event),
@@ -554,6 +602,7 @@ class ChatRealtimeManager {
 
       case WebSocketEventType.scheduledMessagesUpdated:
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           (event.data['chat_id'] ?? event.data['id'])?.toString(),
           (s) => s.onScheduledMessagesUpdated?.call(event),
@@ -562,6 +611,7 @@ class ChatRealtimeManager {
 
       case WebSocketEventType.joinRequestsUpdated:
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           (event.data['chat_id'] ?? event.data['id'])?.toString(),
           (s) => s.onJoinRequestsUpdated?.call(event),
@@ -579,6 +629,7 @@ class ChatRealtimeManager {
         if (markChatId != null && markChatId.isNotEmpty) {
           try {
             final dbChat = await AppDatabase().getChat(markChatId);
+            if (_isStaleAccount(epoch, uid)) return;
             if (isMarked && (dbChat == null || dbChat.unreadCount == 0)) {
               await AppDatabase().updateUnreadCount(markChatId, -1);
             } else if (!isMarked && dbChat?.unreadCount == -1) {
@@ -593,16 +644,30 @@ class ChatRealtimeManager {
       case WebSocketEventType.messageBurned:
         final burnChatId = event.data['chat_id']?.toString();
         final burnMsgId = event.data['message_id']?.toString();
+        final isBurnedFlag = event.data['is_burned'] == true;
         if (burnMsgId != null && burnMsgId.isNotEmpty) {
           try {
             await AppDatabase().markMessageBurned(
               burnMsgId,
               viewedAt: event.data['viewed_at']?.toString(),
               expiresAt: event.data['expires_at']?.toString(),
-              isBurned: event.data['is_burned'] == true,
+              isBurned: isBurnedFlag,
             );
+            if (_isStaleAccount(epoch, uid)) return;
+            if (burnChatId != null && burnChatId.isNotEmpty) {
+              final updatedRow =
+                  await AppDatabase().getMessageByServerId(burnMsgId);
+              if (_isStaleAccount(epoch, uid)) return;
+              if (updatedRow != null) {
+                ChatInstantCache.instance.upsertMessage(
+                  burnChatId,
+                  Message.fromDbMessage(updatedRow),
+                );
+              }
+            }
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(burnChatId, (s) => s.onMessageBurned?.call(event));
         break;
 
@@ -618,6 +683,7 @@ class ChatRealtimeManager {
             await AppDatabase().updateChatAutoDeleteTime(autoChatId, ttlSec);
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           autoChatId,
           (s) => s.onChatAutoDeleteUpdated?.call(event),
@@ -633,8 +699,21 @@ class ChatRealtimeManager {
               appChatId,
               rawApp is Map ? jsonEncode(rawApp) : null,
             );
+            if (_isStaleAccount(epoch, uid)) return;
+            if (rawApp is Map) {
+              final cfg = ChatAppearanceConfig.fromJson(
+                Map<String, dynamic>.from(rawApp),
+              );
+              ChatInstantCache.instance.putAppearance(
+                appChatId,
+                cfg.isEmpty ? null : cfg,
+              );
+            } else {
+              ChatInstantCache.instance.putAppearance(appChatId, null);
+            }
           } catch (_) {}
         }
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           appChatId,
           (s) => s.onChatAppearanceUpdated?.call(event),
@@ -649,6 +728,7 @@ class ChatRealtimeManager {
       case WebSocketEventType.forumTopicUpdated:
         final topicChatId = event.data['chat_id']?.toString();
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           topicChatId,
           (s) => s.onForumTopicUpdated?.call(event),
@@ -658,6 +738,7 @@ class ChatRealtimeManager {
       case WebSocketEventType.unreadBadgesUpdated:
         final badgeChatId = event.data['chat_id']?.toString();
         await ChatService.handleWebSocketEvent(event);
+        if (_isStaleAccount(epoch, uid)) return;
         _dispatchForChat(
           badgeChatId,
           (s) => s.onUnreadBadgesUpdated?.call(event),
@@ -667,10 +748,28 @@ class ChatRealtimeManager {
       case WebSocketEventType.contactUpdated:
       case WebSocketEventType.contactDeleted:
         await ContactsService.applyRemoteContactEvent(event.type, event.data);
+        if (_isStaleAccount(epoch, uid)) return;
         await SyncService.syncInstantCachesAfterContactEvent(
           event.type,
           event.data,
         );
+        break;
+
+      case WebSocketEventType.chatPinned:
+        await _handleChatPinned(event);
+        break;
+
+      case WebSocketEventType.foldersUpdated:
+        unawaited(ChatFolderService().syncFromCloud());
+        break;
+
+      case WebSocketEventType.userProfileUpdated:
+        await _handleUserProfileUpdated(event);
+        break;
+
+      case WebSocketEventType.userBlocked:
+      case WebSocketEventType.userUnblocked:
+        await _handleUserBlockStatusUpdated(event);
         break;
 
       default:
@@ -903,6 +1002,8 @@ class ChatRealtimeManager {
   }
 
   Future<void> _handleNewMessage(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     final chatId = event.data['chat_id']?.toString();
     final rawMessageData =
         event.data['message'] as Map<String, dynamic>? ?? event.data;
@@ -927,10 +1028,11 @@ class ChatRealtimeManager {
 
     try {
       await _persistMessageToDrift(chatId, messageData);
+      if (_isStaleAccount(epoch, uid)) return;
 
       final content = messageData['content']?.toString() ?? '';
       final createdAt = messageData['created_at']?.toString() ??
-          DateTime.now().toIso8601String();
+          DateTime.now().toUtc().toIso8601String();
       final messageType = messageData['message_type']?.toString() ?? 'text';
       final isRound = messageData['is_round'] == true || messageType == 'round';
       final fileUrl = messageData['file_url']?.toString();
@@ -946,13 +1048,16 @@ class ChatRealtimeManager {
       final isThreadComment = threadRootId != null && threadRootId.isNotEmpty;
 
       final existing = await AppDatabase().getChat(chatId);
+      if (_isStaleAccount(epoch, uid)) return;
       if (isCommunityChannel) {
         if (existing != null) {
           await AppDatabase().deleteChat(chatId);
+          if (_isStaleAccount(epoch, uid)) return;
         }
         final isChatVisible = NotificationService().isChatActive(chatId);
         final senderId = messageData['sender_id']?.toString() ?? '';
         final currentUserId = await AuthService.getUserId();
+        if (_isStaleAccount(epoch, uid)) return;
         final isOwnMsg = messageData['is_own'] == true ||
             messageData['is_own'] == 1 ||
             (currentUserId != null &&
@@ -965,12 +1070,57 @@ class ChatRealtimeManager {
           CommunityService.incrementChannelUnread(chatId);
         }
       } else if (existing == null && !isThreadComment) {
-        final chatType = event.data['chat_type']?.toString() ?? 'private';
+        final rawType = (event.data['chat_type'] ?? messageData['chat_type'])
+                ?.toString()
+                .trim() ??
+            '';
+        final chatType = rawType.isNotEmpty ? rawType : 'private';
+        final senderId = messageData['sender_id']?.toString().trim() ?? '';
+        final currentUserId =
+            WebSocketService().currentUserId ?? await AuthService.getUserId();
+        if (_isStaleAccount(epoch, uid)) return;
+        final isOwnMsg = messageData['is_own'] == true ||
+            messageData['is_own'] == 1 ||
+            (currentUserId != null &&
+                currentUserId.isNotEmpty &&
+                senderId == currentUserId);
+        final payloadOtherUid =
+            (event.data['other_user_id'] ?? messageData['other_user_id'])
+                ?.toString()
+                .trim();
+        final String? safeOtherUserId = chatType == 'private'
+            ? ((payloadOtherUid != null &&
+                    payloadOtherUid.isNotEmpty &&
+                    payloadOtherUid != currentUserId)
+                ? payloadOtherUid
+                : (!isOwnMsg && senderId.isNotEmpty && senderId != currentUserId
+                    ? senderId
+                    : null))
+            : null;
+        final payloadChatName =
+            (event.data['chat_name'] ?? messageData['chat_name'])
+                ?.toString()
+                .trim();
+        final stubName = (payloadChatName != null && payloadChatName.isNotEmpty)
+            ? payloadChatName
+            : (chatType == 'private' && !isOwnMsg
+                ? (messageData['sender_name']?.toString() ?? '')
+                : 'Чат');
+        final payloadChatAvatar =
+            (event.data['chat_avatar_url'] ?? messageData['chat_avatar_url'])
+                ?.toString()
+                .trim();
+        final String? stubAvatar =
+            (payloadChatAvatar != null && payloadChatAvatar.isNotEmpty)
+                ? payloadChatAvatar
+                : (chatType == 'private' && !isOwnMsg
+                    ? messageData['sender_avatar_url']?.toString()
+                    : null);
         await AppDatabase().saveChat(ChatsCompanion(
           chatId: drift.Value(chatId),
           chatType: drift.Value(chatType),
-          name: drift.Value(messageData['sender_name']?.toString() ?? ''),
-          avatarUrl: drift.Value(messageData['sender_avatar_url']?.toString()),
+          name: drift.Value(stubName),
+          avatarUrl: drift.Value(stubAvatar),
           lastMessage: drift.Value(content),
           lastMessageTime: drift.Value(createdAt),
           lastMessageType: drift.Value(messageType),
@@ -978,17 +1128,23 @@ class ChatRealtimeManager {
           lastMessageFileUrl: drift.Value(fileUrl),
           lastMessageGroupedId: drift.Value(groupedId),
           lastMessageSenderId:
-              drift.Value(messageData['sender_id']?.toString()),
+              drift.Value(senderId.isNotEmpty ? senderId : null),
           lastMessageSenderName:
               drift.Value(messageData['sender_name']?.toString()),
-          otherUserId: drift.Value(messageData['sender_id']?.toString()),
+          otherUserId: drift.Value(safeOtherUserId),
           updatedAt: drift.Value(createdAt),
           unreadCount: const drift.Value(0),
           isOnline: const drift.Value(false),
           isPinned: const drift.Value(false),
           showAuthorProfiles: drift.Value(chatType != 'channel'),
         ));
-      } else if (existing != null) {
+        if (_isStaleAccount(epoch, uid)) return;
+        _hydrateStubChatInBackground(
+          chatId,
+          expectedEpoch: epoch,
+          expectedUserId: uid,
+        );
+      } else if (existing != null && !isThreadComment) {
         await AppDatabase().updateChatLastMessage(
           chatId: chatId,
           content: content,
@@ -1001,21 +1157,26 @@ class ChatRealtimeManager {
           senderName: messageData['sender_name']?.toString(),
           incrementUnread: false,
         );
+        if (_isStaleAccount(epoch, uid)) return;
       }
     } catch (e) {
       debugPrint('ChatRealtimeManager: Error saving message to Drift: $e');
     }
 
+    if (_isStaleAccount(epoch, uid)) return;
     _dispatchForChat(chatId, (s) => s.onNewMessage?.call(resolvedEvent));
   }
 
   Future<void> _handleNewAlbum(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     final chatId = event.data['chat_id']?.toString();
     final rawList = event.data['messages'];
     if (chatId == null || rawList is! List || rawList.isEmpty) return;
 
     final resolvedMessages = <Map<String, dynamic>>[];
     for (final rawItem in rawList) {
+      if (_isStaleAccount(epoch, uid)) return;
       if (rawItem is! Map) continue;
       final msgData = _resolveIncomingMessageData(
         Map<String, dynamic>.from(rawItem),
@@ -1026,8 +1187,9 @@ class ChatRealtimeManager {
       } catch (e) {
         debugPrint('ChatRealtimeManager: Error saving album item to Drift: $e');
       }
+      if (_isStaleAccount(epoch, uid)) return;
     }
-    if (resolvedMessages.isEmpty) return;
+    if (resolvedMessages.isEmpty || _isStaleAccount(epoch, uid)) return;
 
     try {
       final lastMsg = resolvedMessages.last;
@@ -1037,7 +1199,7 @@ class ChatRealtimeManager {
       );
       final content = captionMsg['content']?.toString() ?? '';
       final createdAt = lastMsg['created_at']?.toString() ??
-          DateTime.now().toIso8601String();
+          DateTime.now().toUtc().toIso8601String();
       final messageType = lastMsg['message_type']?.toString() ?? 'image';
       final isRound = lastMsg['is_round'] == true || messageType == 'round';
       final fileUrl = lastMsg['file_url']?.toString();
@@ -1053,35 +1215,87 @@ class ChatRealtimeManager {
       final isThreadComment = threadRootId != null && threadRootId.isNotEmpty;
 
       final existing = await AppDatabase().getChat(chatId);
+      if (_isStaleAccount(epoch, uid)) return;
       if (isCommunityChannel) {
         if (existing != null) {
           await AppDatabase().deleteChat(chatId);
+          if (_isStaleAccount(epoch, uid)) return;
         }
         // Note: backend also emits individual new_message frames right after
         // new_album; channel unread is updated when those arrive or via
         // unread_count_updated so we avoid double-counting here.
       } else if (existing == null && !isThreadComment) {
-        final chatType = event.data['chat_type']?.toString() ?? 'private';
+        final rawType = (event.data['chat_type'] ?? lastMsg['chat_type'])
+                ?.toString()
+                .trim() ??
+            '';
+        final chatType = rawType.isNotEmpty ? rawType : 'private';
+        final senderId = lastMsg['sender_id']?.toString().trim() ?? '';
+        final currentUserId =
+            WebSocketService().currentUserId ?? await AuthService.getUserId();
+        if (_isStaleAccount(epoch, uid)) return;
+        final isOwnMsg = lastMsg['is_own'] == true ||
+            lastMsg['is_own'] == 1 ||
+            (currentUserId != null &&
+                currentUserId.isNotEmpty &&
+                senderId == currentUserId);
+        final payloadOtherUid =
+            (event.data['other_user_id'] ?? lastMsg['other_user_id'])
+                ?.toString()
+                .trim();
+        final String? safeOtherUserId = chatType == 'private'
+            ? ((payloadOtherUid != null &&
+                    payloadOtherUid.isNotEmpty &&
+                    payloadOtherUid != currentUserId)
+                ? payloadOtherUid
+                : (!isOwnMsg && senderId.isNotEmpty && senderId != currentUserId
+                    ? senderId
+                    : null))
+            : null;
+        final payloadChatName =
+            (event.data['chat_name'] ?? lastMsg['chat_name'])?.toString().trim();
+        final stubName = (payloadChatName != null && payloadChatName.isNotEmpty)
+            ? payloadChatName
+            : (chatType == 'private' && !isOwnMsg
+                ? (lastMsg['sender_name']?.toString() ?? '')
+                : 'Чат');
+        final payloadChatAvatar =
+            (event.data['chat_avatar_url'] ?? lastMsg['chat_avatar_url'])
+                ?.toString()
+                .trim();
+        final String? stubAvatar =
+            (payloadChatAvatar != null && payloadChatAvatar.isNotEmpty)
+                ? payloadChatAvatar
+                : (chatType == 'private' && !isOwnMsg
+                    ? lastMsg['sender_avatar_url']?.toString()
+                    : null);
         await AppDatabase().saveChat(ChatsCompanion(
           chatId: drift.Value(chatId),
           chatType: drift.Value(chatType),
-          name: drift.Value(lastMsg['sender_name']?.toString() ?? ''),
-          avatarUrl: drift.Value(lastMsg['sender_avatar_url']?.toString()),
+          name: drift.Value(stubName),
+          avatarUrl: drift.Value(stubAvatar),
           lastMessage: drift.Value(content),
           lastMessageTime: drift.Value(createdAt),
           lastMessageType: drift.Value(messageType),
           lastMessageIsRound: drift.Value(isRound),
           lastMessageFileUrl: drift.Value(fileUrl),
           lastMessageGroupedId: drift.Value(groupedId),
-          lastMessageSenderId: drift.Value(lastMsg['sender_id']?.toString()),
+          lastMessageSenderId:
+              drift.Value(senderId.isNotEmpty ? senderId : null),
           lastMessageSenderName: drift.Value(lastMsg['sender_name']?.toString()),
-          otherUserId: drift.Value(lastMsg['sender_id']?.toString()),
+          otherUserId: drift.Value(safeOtherUserId),
           updatedAt: drift.Value(createdAt),
           unreadCount: const drift.Value(0),
           isOnline: const drift.Value(false),
           isPinned: const drift.Value(false),
           showAuthorProfiles: drift.Value(chatType != 'channel'),
         ));
+        if (_isStaleAccount(epoch, uid)) return;
+        _hydrateStubChatInBackground(
+          chatId,
+          expectedEpoch: epoch,
+          expectedUserId: uid,
+        );
       } else if (existing != null && !isThreadComment) {
         await AppDatabase().updateChatLastMessage(
           chatId: chatId,
@@ -1095,11 +1309,13 @@ class ChatRealtimeManager {
           senderName: lastMsg['sender_name']?.toString(),
           incrementUnread: false,
         );
+        if (_isStaleAccount(epoch, uid)) return;
       }
     } catch (e) {
       debugPrint('ChatRealtimeManager: Error updating chat for new_album: $e');
     }
 
+    if (_isStaleAccount(epoch, uid)) return;
     final resolvedAlbumEvent = WebSocketEvent(
       type: event.type,
       rawType: event.rawType,
@@ -1140,6 +1356,8 @@ class ChatRealtimeManager {
   }
 
   Future<void> _handleMessageEdited(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     final chatId = event.data['chat_id']?.toString();
     final messageId =
         event.data['message_id']?.toString() ?? event.data['id']?.toString();
@@ -1171,6 +1389,7 @@ class ChatRealtimeManager {
       try {
         existingMsg = await AppDatabase().getMessageByServerId(messageId);
       } catch (_) {}
+      if (_isStaleAccount(epoch, uid)) return;
 
       Map<String, dynamic>? existingMediaMap;
       if (existingMsg?.mediaPayload != null &&
@@ -1229,18 +1448,23 @@ class ChatRealtimeManager {
           editedMessageType,
           invertMedia,
         );
+        if (_isStaleAccount(epoch, uid)) return;
         if (chatId != null) {
           await AppDatabase().refreshChatLastMessageFromDb(chatId);
+          if (_isStaleAccount(epoch, uid)) return;
         }
       } catch (e) {
         debugPrint('ChatRealtimeManager: Error updating message in Drift: $e');
       }
     }
 
+    if (_isStaleAccount(epoch, uid)) return;
     _dispatchForChat(chatId, (s) => s.onMessageEdited?.call(event));
   }
 
   Future<void> _handleMessageDeleted(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     final chatId = event.data['chat_id']?.toString();
     final messageId =
         event.data['message_id']?.toString() ?? event.data['id']?.toString();
@@ -1258,8 +1482,16 @@ class ChatRealtimeManager {
         } else {
           await AppDatabase().deleteMessagesBatch(batchIds);
         }
+        if (_isStaleAccount(epoch, uid)) return;
         if (chatId != null) {
-          await AppDatabase().refreshChatLastMessageFromDb(chatId);
+          await AppDatabase().refreshChatLastMessageFromDb(chatId, allowClear: true);
+          if (_isStaleAccount(epoch, uid)) return;
+          ChatInstantCache.instance.removeMessages(chatId, batchIds);
+          final updatedChat = await AppDatabase().getChat(chatId);
+          if (_isStaleAccount(epoch, uid)) return;
+          if (updatedChat != null) {
+            ChatInstantCache.instance.putChatSummaries([Chat.fromDbChat(updatedChat)]);
+          }
         }
       } catch (e) {
         debugPrint(
@@ -1267,10 +1499,56 @@ class ChatRealtimeManager {
       }
     }
 
+    if (_isStaleAccount(epoch, uid)) return;
     _dispatchForChat(chatId, (s) => s.onMessageDeleted?.call(event));
   }
 
+  void _hydrateStubChatInBackground(
+    String chatId, {
+    int? expectedEpoch,
+    String? expectedUserId,
+  }) {
+    final epoch = expectedEpoch ?? ChatInstantCache.instance.accountEpoch;
+    final uid = expectedUserId ?? AppDatabase.activeUserId;
+    unawaited(() async {
+      try {
+        if (_isStaleAccount(epoch, uid)) return;
+        final res = await ChatService.getChat(chatId);
+        if (_isStaleAccount(epoch, uid)) return;
+        if (res['success'] == true && res['chat'] is ChatDetails) {
+          final details = res['chat'] as ChatDetails;
+          final existing = await AppDatabase().getChat(chatId);
+          if (_isStaleAccount(epoch, uid)) return;
+          if (existing == null) return;
+          ChatInstantCache.instance.putChatDetails(details);
+          String? peerUid;
+          if (details.chatType == 'private') {
+            for (final p in details.participants) {
+              if (p.id.isNotEmpty && p.id != uid) {
+                peerUid = p.id;
+                break;
+              }
+            }
+          }
+          await AppDatabase().updateChat(
+            chatId,
+            ChatsCompanion(
+              chatType: drift.Value(details.chatType),
+              name: drift.Value(details.name),
+              avatarUrl: drift.Value(details.avatarUrl),
+              otherUserId: peerUid != null
+                  ? drift.Value(peerUid)
+                  : const drift.Value.absent(),
+            ),
+          );
+        }
+      } catch (_) {}
+    }());
+  }
+
   Future<void> _handleNewChat(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     final chatData = event.data['chat'] as Map<String, dynamic>? ?? event.data;
     final chatId = chatData['chat_id']?.toString() ?? chatData['id']?.toString();
     if (chatId == null) return;
@@ -1317,6 +1595,7 @@ class ChatRealtimeManager {
           : rawLastSenderName;
 
       final existing = await AppDatabase().getChat(chatId);
+      if (_isStaleAccount(epoch, uid)) return;
       final parsedUnread = chatData['unread_count'] is num
           ? (chatData['unread_count'] as num).toInt()
           : (int.tryParse(chatData['unread_count']?.toString() ?? '') ?? 0);
@@ -1408,6 +1687,7 @@ class ChatRealtimeManager {
                 _extractPinnedIds(chatData['pinned_message_ids'])))
             : const drift.Value.absent(),
       ));
+      if (_isStaleAccount(epoch, uid)) return;
       if (chatType != 'community') {
         UnreadCountProvider.activeInstance?.setArchived(chatId, isArchived);
         // Never zero-out an existing chat or cancel active notifications on a
@@ -1426,10 +1706,13 @@ class ChatRealtimeManager {
   }
 
   Future<void> _handleChatUpdate(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     final chatId = event.data['chat_id']?.toString() ?? event.data['id']?.toString();
     if (chatId == null) return;
     try {
       final existing = await AppDatabase().getChat(chatId);
+      if (_isStaleAccount(epoch, uid)) return;
       if (existing == null) return;
 
       final perms = GroupDefaultPermissions.tryParse(
@@ -1539,6 +1822,7 @@ class ChatRealtimeManager {
             : drift.Value(existing.pinnedMessageIdsJson),
       );
       await AppDatabase().updateChat(chatId, companion);
+      if (_isStaleAccount(epoch, uid)) return;
       if (event.data.containsKey('unread_count') &&
           !CommunityService.isCommunityChannelId(chatId)) {
         UnreadCountProvider.activeInstance?.setCount(chatId, parsedUnreadCount);
@@ -1555,6 +1839,8 @@ class ChatRealtimeManager {
   }
 
   Future<WebSocketEvent> _handleUserAvatarUpdated(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     final userId = event.data['user_id']?.toString();
     final rawAvatarUrl = event.data['avatar_url']?.toString();
     if (userId == null) return event;
@@ -1568,15 +1854,20 @@ class ChatRealtimeManager {
     );
     try {
       await AppDatabase().updateUserAvatarInChats(userId, effectiveAvatar);
+      if (_isStaleAccount(epoch, uid)) return event;
       final allChats = await AppDatabase().getChats();
+      if (_isStaleAccount(epoch, uid)) return event;
       for (final chat in allChats) {
+        if (_isStaleAccount(epoch, uid)) return event;
         if (chat.chatType == 'private' && chat.otherUserId == userId) {
           await AppDatabase().updateChatAvatar(chat.chatId, effectiveAvatar);
+          if (_isStaleAccount(epoch, uid)) return event;
         }
       }
     } catch (e) {
       debugPrint('ChatRealtimeManager: Error updating user avatar in Drift: $e');
     }
+    if (_isStaleAccount(epoch, uid)) return event;
     if (effectiveAvatar != rawAvatarUrl) {
       return WebSocketEvent(
         type: event.type,
@@ -1592,28 +1883,316 @@ class ChatRealtimeManager {
     return event;
   }
 
+  Future<void> _handleChatPinned(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
+    final pinChatId =
+        (event.data['chat_id'] ?? event.data['id'])?.toString().trim();
+    if (pinChatId == null || pinChatId.isEmpty) return;
+    final isPinned =
+        event.data['is_pinned'] == true || event.data['is_pinned'] == 1;
+    final pinnedAt = event.data['pinned_at']?.toString().trim();
+    try {
+      await AppDatabase().updateChat(
+        pinChatId,
+        ChatsCompanion(
+          isPinned: drift.Value(isPinned),
+          updatedAt: (pinnedAt != null && pinnedAt.isNotEmpty)
+              ? drift.Value(pinnedAt)
+              : const drift.Value.absent(),
+        ),
+      );
+      if (_isStaleAccount(epoch, uid)) return;
+      final existingSnap = ChatInstantCache.instance.getSync(pinChatId);
+      if (existingSnap?.chat != null) {
+        ChatInstantCache.instance.putChatSummaries([
+          existingSnap!.chat!.copyWith(
+            isPinned: isPinned,
+            updatedAt: (pinnedAt != null && pinnedAt.isNotEmpty)
+                ? pinnedAt
+                : existingSnap.chat!.updatedAt,
+          ),
+        ]);
+      } else {
+        final dbChat = await AppDatabase().getChat(pinChatId);
+        if (_isStaleAccount(epoch, uid)) return;
+        if (dbChat != null) {
+          ChatInstantCache.instance.putChatSummaries([Chat.fromDbChat(dbChat)]);
+        }
+      }
+    } catch (e) {
+      debugPrint('ChatRealtimeManager: Error updating chat pin in Drift: $e');
+    }
+    if (_isStaleAccount(epoch, uid)) return;
+    ChatService.emitRealtimeUpdate(
+      ChatRealtimeUpdate(
+        type: WebSocketEventType.chatPinned,
+        chatId: pinChatId,
+        data: Map<String, dynamic>.from(event.data),
+      ),
+    );
+    _dispatchForChat(pinChatId, (s) => s.onChatPinned?.call(event));
+  }
+
+  Future<void> _handleUserProfileUpdated(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
+    final updatedUid =
+        (event.data['user_id'] ?? event.data['id'])?.toString().trim();
+    if (updatedUid == null || updatedUid.isEmpty) return;
+
+    final isDeleted =
+        event.data['is_deleted'] == true || event.data['is_deleted'] == 1;
+    final hasAvatar = event.data.containsKey('avatar_url') || isDeleted;
+    final rawAvatar = isDeleted ? '' : event.data['avatar_url']?.toString();
+    final rawDisplayName =
+        (event.data['display_name'] ?? event.data['name'])?.toString().trim();
+    final rawFirstName = event.data['first_name']?.toString().trim();
+    final rawLastName = event.data['last_name']?.toString().trim();
+    final rawUsername = event.data['username']?.toString().trim();
+    final hasUsername = event.data.containsKey('username') && rawUsername != null;
+    final hasBio = event.data.containsKey('bio') || isDeleted;
+    final rawBio = isDeleted ? '' : event.data['bio']?.toString();
+
+    final combinedFirstLast = [
+      if (rawFirstName != null && rawFirstName.isNotEmpty) rawFirstName,
+      if (rawLastName != null && rawLastName.isNotEmpty) rawLastName,
+    ].join(' ').trim();
+    final computedName = (rawDisplayName != null && rawDisplayName.isNotEmpty)
+        ? rawDisplayName
+        : (combinedFirstLast.isNotEmpty
+            ? combinedFirstLast
+            : (isDeleted ? 'Удалённый аккаунт' : ''));
+
+    // 1. Update ProfileInstantCache
+    final existingProfile =
+        ProfileInstantCache.instance.getUserSnapshotSync(updatedUid);
+    if (isDeleted) {
+      final deletedSnap = (existingProfile ??
+              CachedUserProfileSnapshot(userId: updatedUid))
+          .copyWith(
+        name: (rawFirstName != null && rawFirstName.isNotEmpty)
+            ? rawFirstName
+            : 'Удалённый',
+        surname: (rawLastName != null && rawLastName.isNotEmpty)
+            ? rawLastName
+            : 'аккаунт',
+        username: rawUsername ?? existingProfile?.username ?? '',
+        bio: '',
+        clearAvatarUrl: true,
+        avatarUrls: const <String>[],
+        isOnline: false,
+        clearLastSeen: true,
+        lastSeenStatus: 'long_time_ago',
+      );
+      ProfileInstantCache.instance.putUserSnapshot(deletedSnap);
+      ProfileInstantCache.instance.updateUserAvatar(updatedUid, '');
+      ProfileInstantCache.instance.updateUserPresence(
+        updatedUid,
+        isOnline: false,
+        lastSeenUtc: null,
+        lastSeenStatus: 'long_time_ago',
+      );
+      PresenceStore.instance.ingest(
+        updatedUid,
+        isOnline: false,
+        lastSeen: null,
+        lastSeenStatus: 'long_time_ago',
+      );
+    } else {
+      if (hasAvatar) {
+        ContactsService.applyRemoteUserAvatarUpdate(updatedUid, rawAvatar);
+        ProfileInstantCache.instance.updateUserAvatar(updatedUid, rawAvatar);
+      }
+      final contactOverride = ContactsService.getCached(updatedUid);
+      final hasCustomName =
+          contactOverride != null && contactOverride.hasCustomName;
+      if (existingProfile != null ||
+          computedName.isNotEmpty ||
+          hasUsername ||
+          hasBio) {
+        String nextName = existingProfile?.name ?? '';
+        String nextSurname = existingProfile?.surname ?? '';
+        if (!hasCustomName) {
+          if ((rawFirstName != null && rawFirstName.isNotEmpty) ||
+              (rawLastName != null && rawLastName.isNotEmpty)) {
+            nextName = rawFirstName ?? '';
+            nextSurname = rawLastName ?? '';
+          } else if (computedName.isNotEmpty) {
+            final parts = computedName.split(RegExp(r'\s+'));
+            nextName = parts.first;
+            nextSurname = parts.length > 1 ? parts.sublist(1).join(' ') : '';
+          }
+        }
+        final updatedProfile = (existingProfile ??
+                CachedUserProfileSnapshot(userId: updatedUid))
+            .copyWith(
+          name: nextName,
+          surname: nextSurname,
+          username: hasUsername ? rawUsername : existingProfile?.username,
+          bio: hasBio ? rawBio : existingProfile?.bio,
+        );
+        ProfileInstantCache.instance.putUserSnapshot(updatedProfile);
+      }
+    }
+
+    // 2. Update Drift private chat & message avatars + ChatInstantCache
+    final effectiveName = computedName.isNotEmpty
+        ? (isDeleted
+            ? computedName
+            : ContactsService.resolvePeerName(updatedUid, computedName))
+        : '';
+    final effectiveAvatar = isDeleted
+        ? ''
+        : ContactsService.resolvePeerAvatarUrl(updatedUid, rawAvatar);
+
+    String? privateChatId;
+    try {
+      if (hasAvatar) {
+        await AppDatabase().updateUserAvatarInChats(updatedUid, effectiveAvatar);
+        if (_isStaleAccount(epoch, uid)) return;
+      }
+      final privateChat = await AppDatabase().getPrivateChatWithUser(updatedUid);
+      if (_isStaleAccount(epoch, uid)) return;
+      if (privateChat != null) {
+        privateChatId = privateChat.chatId;
+        await AppDatabase().updateChat(
+          privateChat.chatId,
+          ChatsCompanion(
+            name: effectiveName.isNotEmpty
+                ? drift.Value(effectiveName)
+                : const drift.Value.absent(),
+            avatarUrl: hasAvatar
+                ? drift.Value(
+                    (effectiveAvatar != null && effectiveAvatar.isNotEmpty)
+                        ? effectiveAvatar
+                        : null,
+                  )
+                : const drift.Value.absent(),
+            username: hasUsername
+                ? drift.Value(rawUsername.isNotEmpty ? rawUsername : null)
+                : const drift.Value.absent(),
+            isOnline:
+                isDeleted ? const drift.Value(false) : const drift.Value.absent(),
+            lastSeen:
+                isDeleted ? const drift.Value(null) : const drift.Value.absent(),
+            lastSeenStatus: isDeleted
+                ? const drift.Value('long_time_ago')
+                : const drift.Value.absent(),
+          ),
+        );
+        if (_isStaleAccount(epoch, uid)) return;
+      }
+    } catch (e) {
+      debugPrint(
+        'ChatRealtimeManager: Error updating user profile in Drift: $e',
+      );
+    }
+
+    if (_isStaleAccount(epoch, uid)) return;
+    if (effectiveName.isNotEmpty || hasAvatar) {
+      ChatInstantCache.instance.applyUserContactOverride(
+        updatedUid,
+        effectiveName: effectiveName.isNotEmpty ? effectiveName : null,
+        effectiveAvatarUrl: hasAvatar ? (effectiveAvatar ?? '') : null,
+        updateAvatar: hasAvatar,
+      );
+    }
+    ChatInstantCache.instance.updatePrivatePeerState(
+      updatedUid,
+      chatId: privateChatId,
+      username: hasUsername ? rawUsername : null,
+      bio: hasBio ? rawBio : null,
+      otherUserIsDeleted: isDeleted ? true : null,
+      canSendMessages: isDeleted ? false : null,
+    );
+
+    ChatService.emitRealtimeUpdate(
+      ChatRealtimeUpdate(
+        type: WebSocketEventType.userProfileUpdated,
+        chatId: privateChatId ?? '',
+        data: Map<String, dynamic>.from(event.data),
+      ),
+    );
+    _dispatchGlobal((s) => s.onUserProfileUpdated?.call(event));
+  }
+
+  Future<void> _handleUserBlockStatusUpdated(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
+    final blockedUid = (event.data['blocked_user_id'] ??
+            event.data['target_user_id'] ??
+            event.data['user_id'])
+        ?.toString()
+        .trim();
+    if (blockedUid == null || blockedUid.isEmpty) return;
+    final isBlocked = event.type == WebSocketEventType.userBlocked;
+
+    ProfileInstantCache.instance.setUserBlocked(blockedUid, isBlocked);
+
+    String? privateChatId;
+    try {
+      final privateChat = await AppDatabase().getPrivateChatWithUser(blockedUid);
+      if (_isStaleAccount(epoch, uid)) return;
+      privateChatId = privateChat?.chatId;
+    } catch (_) {}
+
+    if (_isStaleAccount(epoch, uid)) return;
+    ChatInstantCache.instance.updatePrivatePeerState(
+      blockedUid,
+      chatId: privateChatId,
+      isBlockedByMe: isBlocked,
+    );
+
+    final ctx = DeepLinkService().navigatorKey.currentContext;
+    if (ctx != null && ctx.mounted) {
+      try {
+        unawaited(ctx.read<PrivacySettingsProvider>().loadBlockedUsers());
+      } catch (_) {}
+    }
+
+    ChatService.emitRealtimeUpdate(
+      ChatRealtimeUpdate(
+        type: event.type,
+        chatId: privateChatId ?? '',
+        data: Map<String, dynamic>.from(event.data),
+      ),
+    );
+    _dispatchGlobal(
+      (s) => isBlocked
+          ? s.onUserBlocked?.call(event)
+          : s.onUserUnblocked?.call(event),
+    );
+  }
+
   Future<void> _handleReactionUpdated(WebSocketEvent event) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     final chatId = event.data['chat_id']?.toString();
     final messageId = event.data['message_id']?.toString();
 
     if (messageId != null && messageId.isNotEmpty) {
       try {
-        final db = AppDatabase();
         final currentUserId =
             WebSocketService().currentUserId ?? await AuthService.getUserId();
-        final existingMine = await db.getMessageMyReactions(messageId);
+        if (_isStaleAccount(epoch, uid)) return;
+        final existingMine =
+            await AppDatabase().getMessageMyReactions(messageId);
+        if (_isStaleAccount(epoch, uid)) return;
         final merged = ParsedMessageReactions.mergeFromWebSocket(
           event.data,
           currentUserId: currentUserId,
           existingMyReactions: existingMine,
         );
-        await db.updateMessageReactionsJson(messageId, merged.toDriftJson());
+        await AppDatabase()
+            .updateMessageReactionsJson(messageId, merged.toDriftJson());
       } catch (e) {
         debugPrint(
             'ChatRealtimeManager: Error updating reactions in Drift: $e');
       }
     }
 
+    if (_isStaleAccount(epoch, uid)) return;
     _dispatchForChat(chatId, (s) => s.onReactionUpdated?.call(event));
   }
 
@@ -1762,7 +2341,7 @@ class ChatRealtimeManager {
       senderName: drift.Value(msgData['sender_name']?.toString()),
       senderAvatarUrl: drift.Value(msgData['sender_avatar_url']?.toString()),
       createdAt: drift.Value(msgData['created_at']?.toString() ??
-          DateTime.now().toIso8601String()),
+          DateTime.now().toUtc().toIso8601String()),
       isForward: drift.Value(msgData['is_forward'] == true ||
           msgData['is_forwarded'] == true ||
           msgData['forward_from_id'] != null ||

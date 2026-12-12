@@ -37,6 +37,14 @@ Future<FlutterLocalNotificationsPlugin> initBackgroundNotificationsPlugin() asyn
         // On iOS AppDelegate registers localized categories; passing [] avoids overwriting them.
         notificationCategories: <DarwinNotificationCategory>[],
       ),
+      macOS: DarwinInitializationSettings(
+        requestAlertPermission: false,
+        requestBadgePermission: false,
+        requestSoundPermission: false,
+      ),
+      linux: LinuxInitializationSettings(
+        defaultActionName: 'Open',
+      ),
     ),
   );
   await NotificationChannels.ensureBaseChannels(plugin);
@@ -104,8 +112,15 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
   }
 
   final plugin = await initBackgroundNotificationsPlugin();
+  final targetUserId = payloadString(data, const ['target_user_id']).trim();
+  final effectiveUserId = await _resolveEffectiveBackgroundUserId(
+    targetUserId: targetUserId,
+  );
   try {
     await SettingsService().init();
+    if (effectiveUserId != null && effectiveUserId.isNotEmpty) {
+      await SettingsService().reloadForUser(effectiveUserId);
+    }
   } catch (_) {}
   final gs = SettingsService().notificationSettings;
   final isEnBg = Platform.localeName.toLowerCase().startsWith('en');
@@ -139,21 +154,30 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
         isChannel: true,
         messageType: 'system',
         notificationType: 'channel_live_started',
+        targetUserId:
+            (effectiveUserId != null && effectiveUserId.isNotEmpty)
+                ? effectiveUserId
+                : null,
       );
       final liveKey = NotificationDedupStore.keyFor(
         kind: 'live',
         chatId: liveNotif.chatId,
         messageId: data['call_id']?.toString(),
         fallbackText: liveNotif.text,
+        userId: effectiveUserId,
       );
       if (await NotificationDedupStore().checkAndMark(liveKey)) return;
-      await MessageNotificationPresenter(plugin).present(liveNotif);
+      final liveToken = await _authToken(targetUserId: effectiveUserId ?? '');
+      await MessageNotificationPresenter(plugin).present(
+        liveNotif,
+        authToken: liveToken,
+      );
       return;
     case 'incoming_call':
       if (!gs.notificationsEnabled || !gs.callNotifications) return;
       final callId = data['call_id']?.toString() ?? '';
       if (!await CallNotifications.markCallShown(callId)) return;
-      await _initContactsForBackground();
+      await _initContactsForBackground(targetUserId: effectiveUserId ?? '');
       final callerId = payloadString(data, const ['caller_id']).trim();
       final rawCallerName = payloadString(
         data,
@@ -213,7 +237,10 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
       final badgeCountRaw = data['badge_count']?.toString();
       final badgeCount = int.tryParse(badgeCountRaw ?? '');
       if (!badgeOnly) {
-        await MessageNotificationPresenter(plugin).cancelChat(chatId);
+        await MessageNotificationPresenter(plugin).cancelChat(
+          chatId,
+          userId: effectiveUserId,
+        );
         if (Platform.isAndroid) {
           try {
             await const MethodChannel('app.theaver.messenger/native_notifications')
@@ -263,9 +290,16 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
           });
         } catch (_) {}
       }
-      final remaining = await NotificationHistoryStore.removeMessages(delChatId, ids);
+      final remaining = await NotificationHistoryStore.removeMessages(
+        delChatId,
+        ids,
+        userId: effectiveUserId,
+      );
       if (remaining != null && remaining.isEmpty) {
-        await MessageNotificationPresenter(plugin).cancelChat(delChatId);
+        await MessageNotificationPresenter(plugin).cancelChat(
+          delChatId,
+          userId: effectiveUserId,
+        );
       }
       return;
     case 'message_edited':
@@ -291,7 +325,12 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
           });
         } catch (_) {}
       }
-      await NotificationHistoryStore.editMessage(editChatId, editMsgId, editText);
+      await NotificationHistoryStore.editMessage(
+        editChatId,
+        editMsgId,
+        editText,
+        userId: effectiveUserId,
+      );
       return;
     case 'new_message':
     case 'reaction':
@@ -315,14 +354,23 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
           !(rawMsg.isMention && gs.mentionsNotifications)) {
         return;
       }
-      await _initContactsForBackground();
-      final m = _applyBackgroundContactOverrides(rawMsg, rawData: data);
+      await _initContactsForBackground(targetUserId: effectiveUserId ?? '');
+      final overridden = _applyBackgroundContactOverrides(rawMsg, rawData: data);
+      final m = (effectiveUserId != null &&
+              effectiveUserId.isNotEmpty &&
+              (overridden.targetUserId == null ||
+                  overridden.targetUserId!.isEmpty))
+          ? overridden.copyWith(targetUserId: effectiveUserId)
+          : overridden;
       final key = NotificationDedupStore.keyFor(
-          kind: msgType == 'reaction' ? 'react' : 'msg',
-          chatId: m.chatId,
-          messageId: m.messageId,
-          fallbackText: m.text);
+        kind: msgType == 'reaction' ? 'react' : 'msg',
+        chatId: m.chatId,
+        messageId: m.messageId,
+        fallbackText: m.text,
+        userId: effectiveUserId,
+      );
       if (await NotificationDedupStore().checkAndMark(key)) return;
+      final bgToken = await _authToken(targetUserId: effectiveUserId ?? '');
       await MessageNotificationPresenter(plugin).present(
         m,
         options: MessagePresentationOptions(
@@ -330,6 +378,7 @@ Future<void> processBackgroundPushData(Map<String, dynamic> data) async {
           soundEnabled: !m.isSilent && !m.soundDisabled && eff.soundEnabled,
           vibrationEnabled: !m.isSilent && eff.vibration != VibrationPattern.none,
         ),
+        authToken: bgToken,
       );
       return;
     case 'app_update':
@@ -391,7 +440,11 @@ Future<void> notificationActionBackgroundHandler(NotificationResponse response) 
 }
 
 /// Returns true if the response was a message action and was handled.
-Future<bool> handleMessageNotificationAction(NotificationResponse response) async {
+Future<bool> handleMessageNotificationAction(
+  NotificationResponse response, {
+  bool isBackgroundIsolate = true,
+  FlutterLocalNotificationsPlugin? plugin,
+}) async {
   final actionId = response.actionId;
   if (actionId != MessageNotificationPresenter.actionReply &&
       actionId != MessageNotificationPresenter.actionMarkRead) {
@@ -401,10 +454,32 @@ Future<bool> handleMessageNotificationAction(NotificationResponse response) asyn
   final chatId = payload['chat_id']?.toString() ?? '';
   if (chatId.isEmpty) return true;
 
-  final plugin = await initBackgroundNotificationsPlugin();
-  final presenter = MessageNotificationPresenter(plugin);
+  // In the live foreground isolate, NEVER re-initialize the singleton plugin
+  // via initBackgroundNotificationsPlugin(), which would wipe the foreground
+  // onDidReceiveNotificationResponse callback to null.
+  final resolvedPlugin = isBackgroundIsolate
+      ? (plugin ?? await initBackgroundNotificationsPlugin())
+      : (plugin ?? FlutterLocalNotificationsPlugin());
+  final presenter = MessageNotificationPresenter(resolvedPlugin);
   final targetUserId = payload['target_user_id']?.toString().trim() ?? '';
-  final token = await _authToken(targetUserId: targetUserId);
+  final effectiveUserId = await _resolveEffectiveBackgroundUserId(
+    targetUserId: targetUserId,
+  );
+  // When executing inside the live foreground isolate for a non-active saved
+  // account, NEVER reload global foreground singletons (SettingsService /
+  // ContactsService) for that other account — use its token directly for HTTP.
+  final isCrossAccountForeground = !isBackgroundIsolate &&
+      effectiveUserId != AccountManager().currentAccount?.userId;
+  if (!isCrossAccountForeground) {
+    try {
+      await SettingsService().init();
+      if (effectiveUserId != null && effectiveUserId.isNotEmpty) {
+        await SettingsService().reloadForUser(effectiveUserId);
+      }
+    } catch (_) {}
+    await _initContactsForBackground(targetUserId: effectiveUserId ?? '');
+  }
+  final token = await _authToken(targetUserId: effectiveUserId ?? '');
   if (token == null) {
     debugPrint('NotificationActions: not logged in, ignoring $actionId');
     return true;
@@ -447,7 +522,12 @@ Future<bool> handleMessageNotificationAction(NotificationResponse response) asyn
         null,
         deviceId: deviceId,
       );
-      await presenter.appendOwnReply(tapPayload: payload, text: text);
+      await presenter.appendOwnReply(
+        tapPayload: payload,
+        text: text,
+        authToken: token,
+        userId: effectiveUserId,
+      );
     }
     return true;
   }
@@ -460,18 +540,41 @@ Future<bool> handleMessageNotificationAction(NotificationResponse response) asyn
     deviceId: deviceId,
   );
   if (marked) {
-    await presenter.cancelChat(chatId);
+    await presenter.cancelChat(chatId, userId: effectiveUserId);
   }
   return true;
 }
 
-Future<void> _initContactsForBackground() async {
+Future<String?> _resolveEffectiveBackgroundUserId({
+  String targetUserId = '',
+}) async {
+  final trimmed = targetUserId.trim();
   try {
     final manager = AccountManager();
-    if (manager.currentAccount == null) {
+    if (manager.accounts.isEmpty && manager.currentAccount == null) {
       await manager.init();
     }
-    await ContactsService.init(userId: manager.currentAccount?.userId);
+    if (trimmed.isNotEmpty) {
+      return trimmed;
+    }
+    final currentId = manager.currentAccount?.userId;
+    return (currentId != null && currentId.isNotEmpty) ? currentId : null;
+  } catch (e) {
+    debugPrint('BackgroundPush: account init failed: $e');
+    return trimmed.isNotEmpty ? trimmed : null;
+  }
+}
+
+Future<void> _initContactsForBackground({String targetUserId = ''}) async {
+  try {
+    final manager = AccountManager();
+    if (manager.accounts.isEmpty && manager.currentAccount == null) {
+      await manager.init();
+    }
+    final resolvedUserId = targetUserId.trim().isNotEmpty
+        ? targetUserId.trim()
+        : manager.currentAccount?.userId;
+    await ContactsService.init(userId: resolvedUserId);
   } catch (e) {
     debugPrint('BackgroundPush: ContactsService init failed: $e');
   }
@@ -583,7 +686,7 @@ ChatMessageNotification _applyBackgroundContactOverrides(
 Future<String?> _authToken({String targetUserId = ''}) async {
   try {
     final manager = AccountManager();
-    if (manager.currentAccount == null) {
+    if (manager.accounts.isEmpty && manager.currentAccount == null) {
       await manager.init();
     }
     if (targetUserId.isNotEmpty) {
@@ -592,6 +695,8 @@ Future<String?> _authToken({String targetUserId = ''}) async {
           return acct.token;
         }
       }
+      // Never fall back to another account's token when a specific targetUserId was requested.
+      return null;
     }
     final token = manager.currentAccount?.token;
     return (token == null || token.isEmpty) ? null : token;

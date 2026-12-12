@@ -27,6 +27,10 @@ class VoicePlaybackService with ChangeNotifier {
   StreamSubscription<void>? _becomingNoisySub;
   bool _audioSessionConfigured = false;
   bool _wasInterruptedWhilePlaying = false;
+  int _playRequestGen = 0;
+  bool _isLoading = false;
+  bool _pauseRequestedWhileLoading = false;
+  bool _completedCurrentTrack = false;
   DateTime _lastMediaSessionPosUpdate = DateTime.fromMillisecondsSinceEpoch(0);
 
   String? _activeMessageId;
@@ -59,10 +63,53 @@ class VoicePlaybackService with ChangeNotifier {
   String? get activeChatType => _activeChatType;
   String? get activeChatTitle => _activeChatTitle;
   bool get isPlaying => _isPlaying;
+  bool get isLoading => _isLoading;
   Duration get position => _position;
   Duration get duration => _duration;
   double get playbackSpeed => _playbackSpeed;
   bool get hasActiveAudio => _activeMessageId != null;
+
+  @visibleForTesting
+  bool get debugPauseRequestedWhileLoading => _pauseRequestedWhileLoading;
+
+  @visibleForTesting
+  bool get debugWasInterruptedWhilePlaying => _wasInterruptedWhilePlaying;
+
+  @visibleForTesting
+  void handleAudioInterruption(AudioInterruptionEvent event) {
+    if (event.begin) {
+      switch (event.type) {
+        case AudioInterruptionType.duck:
+        case AudioInterruptionType.pause:
+          if (_isPlaying || _player.playing || _isLoading) {
+            final shouldResumeAfter = _isPlaying || _player.playing;
+            _wasInterruptedWhilePlaying = shouldResumeAfter;
+            unawaited(pauseVoice(clearInterruption: false));
+          }
+          break;
+        case AudioInterruptionType.unknown:
+          // Permanent audio focus loss: never auto-resume later.
+          _wasInterruptedWhilePlaying = false;
+          if (_isPlaying || _player.playing || _isLoading) {
+            unawaited(pauseVoice());
+          }
+          break;
+      }
+    } else {
+      switch (event.type) {
+        case AudioInterruptionType.duck:
+        case AudioInterruptionType.pause:
+          if (_wasInterruptedWhilePlaying) {
+            _wasInterruptedWhilePlaying = false;
+            unawaited(resumeVoice());
+          }
+          break;
+        case AudioInterruptionType.unknown:
+          _wasInterruptedWhilePlaying = false;
+          break;
+      }
+    }
+  }
 
   bool get _isMobilePlatform =>
       !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -90,38 +137,13 @@ class VoicePlaybackService with ChangeNotifier {
       );
 
       _interruptionSub?.cancel();
-      _interruptionSub = session.interruptionEventStream.listen((event) {
-        if (event.begin) {
-          switch (event.type) {
-            case AudioInterruptionType.duck:
-            case AudioInterruptionType.pause:
-            case AudioInterruptionType.unknown:
-              if (_isPlaying) {
-                _wasInterruptedWhilePlaying = true;
-                pauseVoice();
-              }
-              break;
-          }
-        } else {
-          switch (event.type) {
-            case AudioInterruptionType.duck:
-            case AudioInterruptionType.pause:
-              if (_wasInterruptedWhilePlaying) {
-                _wasInterruptedWhilePlaying = false;
-                resumeVoice();
-              }
-              break;
-            case AudioInterruptionType.unknown:
-              _wasInterruptedWhilePlaying = false;
-              break;
-          }
-        }
-      });
+      _interruptionSub =
+          session.interruptionEventStream.listen(handleAudioInterruption);
 
       _becomingNoisySub?.cancel();
       _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
         // Headphones unplugged -> pause immediately
-        if (_isPlaying) {
+        if (_isPlaying || _player.playing || _isLoading) {
           pauseVoice();
         }
       });
@@ -207,13 +229,24 @@ class VoicePlaybackService with ChangeNotifier {
       final playing = state.playing && state.processingState != ProcessingState.completed;
       final completed = state.processingState == ProcessingState.completed;
 
+      if (_pauseRequestedWhileLoading && playing) {
+        _player.pause().catchError((_) {});
+        if (_isPlaying) {
+          _isPlaying = false;
+          _syncMediaSession(force: true);
+          notifyListeners();
+        }
+        return;
+      }
+
       if (_isPlaying != playing) {
         _isPlaying = playing;
         _syncMediaSession(force: true);
         notifyListeners();
       }
 
-      if (completed) {
+      if (completed && !_isLoading && !_completedCurrentTrack) {
+        _completedCurrentTrack = true;
         final finishedId = _activeMessageId;
         _position = Duration.zero;
         _isPlaying = false;
@@ -257,33 +290,67 @@ class VoicePlaybackService with ChangeNotifier {
     String? chatType,
     String? chatTitle,
   }) async {
+    final int reqGen = ++_playRequestGen;
+    _pauseRequestedWhileLoading = false;
+    _completedCurrentTrack = false;
+    final bool isSameLoadedTrack =
+        !_isLoading &&
+        _activeMessageId == messageId &&
+        _activeAudioUrl == audioUrl &&
+        _player.audioSource != null &&
+        _player.processingState != ProcessingState.completed;
+    if (!isSameLoadedTrack) {
+      _activeMessageId = messageId;
+      _activeAudioUrl = audioUrl;
+      _activeSenderId = senderId;
+      _activeSenderName = senderName;
+      if (chatId != null) _activeChatId = chatId;
+      if (chatType != null) _activeChatType = chatType;
+      if (chatTitle != null) _activeChatTitle = chatTitle;
+      if (initialDuration != null) _duration = initialDuration;
+      _position = Duration.zero;
+      _isLoading = true;
+      _isPlaying = false;
+      _syncMediaSession(force: true);
+      notifyListeners();
+
+      if (_isPlaying || _player.playing) {
+        try {
+          await _player.pause();
+        } catch (_) {}
+        if (reqGen != _playRequestGen || _activeMessageId != messageId) {
+          if (reqGen == _playRequestGen) _isLoading = false;
+          return;
+        }
+      }
+    }
+
     // 1. Mute/stop any active round video note to prevent audio clash
     VideoNotePlaybackService().stopActivePlayback();
     await _ensureAudioSessionConfigured();
-
-    if (_activeMessageId == messageId && _player.audioSource != null) {
-      if (!_isPlaying) {
-        await _player.play();
-      }
+    if (reqGen != _playRequestGen || _activeMessageId != messageId) {
+      if (reqGen == _playRequestGen) _isLoading = false;
       return;
     }
 
-    _activeMessageId = messageId;
-    _activeAudioUrl = audioUrl;
-    _activeSenderId = senderId;
-    _activeSenderName = senderName;
-    if (chatId != null) _activeChatId = chatId;
-    if (chatType != null) _activeChatType = chatType;
-    if (chatTitle != null) _activeChatTitle = chatTitle;
-    if (initialDuration != null) _duration = initialDuration;
-    _position = Duration.zero;
-    _syncMediaSession(force: true);
-    notifyListeners();
+    if (isSameLoadedTrack) {
+      _isLoading = false;
+      if (!_isPlaying && !_player.playing && !_pauseRequestedWhileLoading) {
+        unawaited(
+          _player.play().catchError((Object e) {
+            debugPrint('[VoicePlaybackService] play error: $e');
+          }),
+        );
+        _syncMediaSession(force: true);
+      }
+      return;
+    }
 
     try {
       if (!kIsWeb) {
         final session = await AudioSession.instance;
         await session.setActive(true);
+        if (reqGen != _playRequestGen || _activeMessageId != messageId) return;
       }
 
       String playPath = audioUrl;
@@ -296,12 +363,15 @@ class VoicePlaybackService with ChangeNotifier {
       if (!kIsWeb && isRemote) {
         final cached =
             await MediaCacheManager.instance.getCachedFile(audioUrl);
+        if (reqGen != _playRequestGen || _activeMessageId != messageId) return;
         if (cached != null && await cached.exists()) {
           playPath = cached.path;
         } else {
           final downloaded =
               await MediaCacheManager.instance.downloadMedia(audioUrl);
-          if (_activeMessageId != messageId) return;
+          if (reqGen != _playRequestGen || _activeMessageId != messageId) {
+            return;
+          }
           if (downloaded != null && await downloaded.exists()) {
             playPath = downloaded.path;
           } else {
@@ -318,33 +388,76 @@ class VoicePlaybackService with ChangeNotifier {
             : playPath;
         if (!await File(localFile).exists()) {
           debugPrint('[VoicePlaybackService] Local voice file not found: $localFile');
-          stopVoice(messageId);
+          if (reqGen == _playRequestGen && _activeMessageId == messageId) {
+            stopVoice(messageId);
+          }
           return;
         }
         await _player.setFilePath(localFile);
       }
+      if (reqGen != _playRequestGen || _activeMessageId != messageId) return;
       await _player.setSpeed(_playbackSpeed);
-      await _player.play();
+      if (reqGen != _playRequestGen || _activeMessageId != messageId) return;
+      _isLoading = false;
+      if (_pauseRequestedWhileLoading) {
+        _syncMediaSession(force: true);
+        notifyListeners();
+        return;
+      }
+      unawaited(
+        _player.play().catchError((Object e) {
+          debugPrint('[VoicePlaybackService] play error: $e');
+        }),
+      );
       _syncMediaSession(force: true);
     } catch (e) {
       debugPrint('[VoicePlaybackService] playVoice error: $e');
-      stopVoice(messageId);
+      if (reqGen == _playRequestGen && _activeMessageId == messageId) {
+        stopVoice(messageId);
+      }
+    } finally {
+      if (reqGen == _playRequestGen) {
+        _isLoading = false;
+      }
     }
   }
 
   /// Pauses the current voice note playback.
-  Future<void> pauseVoice() async {
-    _wasInterruptedWhilePlaying = false;
+  Future<void> pauseVoice({bool clearInterruption = true}) async {
+    if (clearInterruption) {
+      _wasInterruptedWhilePlaying = false;
+    }
+    _pauseRequestedWhileLoading = true;
+    final bool shouldPausePlayer =
+        _isPlaying || _player.playing || (_activeMessageId != null && !_isLoading);
     if (_isPlaying) {
-      await _player.pause();
+      _isPlaying = false;
+      _syncMediaSession(force: true);
+      notifyListeners();
+    }
+    if (shouldPausePlayer) {
+      try {
+        await _player.pause();
+      } catch (e) {
+        debugPrint('[VoicePlaybackService] pauseVoice error: $e');
+      }
       _syncMediaSession(force: true);
     }
   }
 
   /// Resumes playback.
   Future<void> resumeVoice() async {
-    if (_activeMessageId != null && !_isPlaying) {
-      await _player.play();
+    _pauseRequestedWhileLoading = false;
+    _completedCurrentTrack = false;
+    if (_isLoading) {
+      return;
+    }
+    if (_activeMessageId != null && !_isPlaying && !_player.playing) {
+      unawaited(
+        _player.play().catchError((Object e) {
+          debugPrint('[VoicePlaybackService] resume error: $e');
+        }),
+      );
       _syncMediaSession(force: true);
     }
   }
@@ -361,6 +474,7 @@ class VoicePlaybackService with ChangeNotifier {
   /// Seeks to a specified position.
   Future<void> seekVoice(Duration targetPosition) async {
     _position = targetPosition;
+    _completedCurrentTrack = false;
     _syncMediaSession(force: true);
     notifyListeners();
     try {
@@ -401,6 +515,10 @@ class VoicePlaybackService with ChangeNotifier {
   Future<void> stopVoice([String? messageId]) async {
     if (messageId != null && _activeMessageId != messageId) return;
 
+    _playRequestGen++;
+    _isLoading = false;
+    _pauseRequestedWhileLoading = false;
+    _completedCurrentTrack = false;
     _activeMessageId = null;
     _activeAudioUrl = null;
     _activeSenderId = null;

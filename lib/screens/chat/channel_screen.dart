@@ -68,6 +68,8 @@ import '../../widgets/chat/send_options_popup.dart';
 import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import 'pinned_messages_screen.dart';
 import 'scheduled_messages_screen.dart';
+import 'controllers/private_chat_translate_controller.dart';
+import 'widgets/private_chat_banners.dart';
 import '../../services/message_context_menu_service.dart';
 import '../../services/notification_settings_provider.dart';
 import '../../services/screen_protection_service.dart';
@@ -200,6 +202,9 @@ class _ChannelScreenState extends State<ChannelScreen>
   final InlineQueryController _inlineQueryController = InlineQueryController();
   final Map<String, TranslationResult> _translationsByMsgId = {};
   final Set<String> _translatingMsgIds = {};
+  final PrivateChatTranslateController _translateController =
+      PrivateChatTranslateController();
+  int _translateSessionEpoch = 0;
   List<ChatParticipant> _participants = [];
   Message? _pinnedMessage;
   List<Message> _pinnedMessages = [];
@@ -357,6 +362,87 @@ class _ChannelScreenState extends State<ChannelScreen>
       _messageKeys.removeWhere((id, _) => !activeIds.contains(id));
     }
     _scheduleStickyDateUpdate();
+    if (!_translateController.isUnavailable && _messages.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _maybeScheduleLanguageDetection();
+        if (_translateController.autoTranslateEnabled &&
+            !_translateController.showOriginal) {
+          _maybeRequestAutoTranslation();
+        }
+      });
+    }
+  }
+
+  void _onTranslateControllerChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  void _onTranslationSettingsChanged() {
+    if (!mounted) return;
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    _translateController.onSettingsChanged(activeUiLang: uiLang);
+    _maybeScheduleLanguageDetection();
+    if (_translateController.autoTranslateEnabled &&
+        !_translateController.showOriginal) {
+      _maybeRequestAutoTranslation();
+    }
+    setState(() {});
+  }
+
+  Future<void> _initTranslateController(String targetLang) async {
+    final epoch = ++_translateSessionEpoch;
+    final chatId = widget.channelId;
+    await _translateController.initForSession(
+      chatId: chatId,
+      targetLang: targetLang,
+      userId: _currentUserId,
+      accountEpoch: epoch,
+    );
+    if (!mounted ||
+        widget.channelId != chatId ||
+        _translateSessionEpoch != epoch) {
+      return;
+    }
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
+  }
+
+  void _maybeScheduleLanguageDetection() {
+    if (!mounted || _translateController.isUnavailable || _messages.isEmpty) {
+      return;
+    }
+    _translateController.scheduleLanguageDetection(_messages);
+  }
+
+  void _maybeRequestAutoTranslation() {
+    if (!mounted ||
+        !_translateController.autoTranslateEnabled ||
+        _translateController.showOriginal ||
+        _translateController.isUnavailable ||
+        _messages.isEmpty) {
+      return;
+    }
+    unawaited(_translateController.requestBatchTranslation(_messages));
+  }
+
+  Future<void> _selectTranslateTargetLanguage() async {
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode ??
+        _translateController.uiLang;
+    final picked = await showTranslateTargetLanguageSheet(
+      context,
+      currentTargetLang: _translateController.targetLang,
+      uiLocale: uiLang,
+    );
+    if (!mounted || picked == null || picked.isEmpty) return;
+    _translateController.setTargetLang(picked);
+    if (!_translateController.autoTranslateEnabled) {
+      await _translateController.setAutoTranslateEnabled(true);
+    }
+    if (!mounted) return;
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
   }
 
   void _syncReactionCacheFromMessages(List<Message> msgs) {
@@ -526,7 +612,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   Future<void> _flushPendingViews() async {
-    if (_pendingViewIds.isEmpty) return;
+    if (!_isSameAccountSession || _pendingViewIds.isEmpty) return;
     final batch = _pendingViewIds.toList(growable: false);
     _pendingViewIds.clear();
     try {
@@ -534,6 +620,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         chatId: widget.channelId,
         messageIds: batch,
       );
+      if (!_isSameAccountSession) return;
       if (ok) {
         _viewedPostIdsThisSession.addAll(batch);
       } else {
@@ -545,9 +632,11 @@ class _ChannelScreenState extends State<ChannelScreen>
       }
     } catch (e) {
       debugPrint('ChannelScreen: recordMessageViews error: $e');
-      for (final id in batch) {
-        if (!_viewedPostIdsThisSession.contains(id)) {
-          _pendingViewIds.add(id);
+      if (_isSameAccountSession) {
+        for (final id in batch) {
+          if (!_viewedPostIdsThisSession.contains(id)) {
+            _pendingViewIds.add(id);
+          }
         }
       }
     }
@@ -686,13 +775,57 @@ class _ChannelScreenState extends State<ChannelScreen>
   StreamSubscription<MediaSendEvent>? _mediaSendSub;
   UnreadCountProvider? _unreadCountProvider;
   String? _registeredTileId;
+  late final String? _ownerAccountId;
+  late final int _ownerCacheEpoch;
+
+  bool get _isSameAccountSession {
+    if (_ownerCacheEpoch != ChatInstantCache.instance.accountEpoch) {
+      return false;
+    }
+    final activeDbUid = AppDatabase.activeUserId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        activeDbUid.isNotEmpty &&
+        activeDbUid != _ownerAccountId) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        currentAccUid != _ownerAccountId) {
+      return false;
+    }
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
+    final activeDbUid = AppDatabase.activeUserId;
+    _ownerAccountId = activeDbUid.isNotEmpty
+        ? activeDbUid
+        : AccountManager().currentAccount?.userId;
+    _ownerCacheEpoch = ChatInstantCache.instance.accountEpoch;
     WidgetsBinding.instance.addObserver(this);
     _currentUserId = AccountManager().currentAccount?.userId;
     _unreadCountProvider = UnreadCountProvider.activeInstance;
+    _translateController.addListener(_onTranslateControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .addListener(_onTranslationSettingsChanged);
+    unawaited(
+      _initTranslateController(
+        WidgetsBinding.instance.platformDispatcher.locale.languageCode,
+      ),
+    );
     _highlightMessageId = widget.highlightMessageId;
     final instant = ChatInstantCache.instance.getSync(widget.channelId);
     final chanSnap = ProfileInstantCache.instance.getGroupSnapshotSync(widget.channelId);
@@ -1107,7 +1240,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   void _flushVisibleUnreadOnExitOrPause() {
-    if (!_isMember) {
+    if (!_isSameAccountSession || !_isMember) {
       _markReadTimer?.cancel();
       return;
     }
@@ -1192,6 +1325,7 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   void _applyServerUnreadToGlobalState(int serverUnread) {
+    if (!_isSameAccountSession) return;
     if (CommunityService.isCommunityChannelId(widget.channelId)) {
       CommunityService.incrementChannelUnread(
         widget.channelId,
@@ -1208,7 +1342,12 @@ class _ChannelScreenState extends State<ChannelScreen>
   Future<void> _autoUnmarkManualUnreadIfNeeded({
     bool forceFromServer = false,
   }) async {
-    if (!_isMember || !_isTileVisible || !_isAppResumed) return;
+    if (!_isSameAccountSession ||
+        !_isMember ||
+        !_isTileVisible ||
+        !_isAppResumed) {
+      return;
+    }
     final providerMarked =
         _unreadCountProvider?.isMarkedUnread(widget.channelId) ?? false;
     if (!forceFromServer && !providerMarked && _unreadCount != -1) return;
@@ -1223,6 +1362,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     try {
       await AppDatabase().updateUnreadCount(widget.channelId, 0);
     } catch (_) {}
+    if (!_isSameAccountSession) return;
     if (mounted && _unreadCount == -1) {
       setState(() => _unreadCount = 0);
     }
@@ -1243,7 +1383,8 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   Future<void> _flushMarkRead({bool force = false}) async {
-    if (!_isMember ||
+    if (!_isSameAccountSession ||
+        !_isMember ||
         (!force && !_canActivelyRead) ||
         _pendingMarkRead.isEmpty) {
       return;
@@ -1280,6 +1421,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         chatId: widget.channelId,
         messageId: maxServerId.toString(),
       );
+      if (!_isSameAccountSession) return;
 
       if (result['success'] == true) {
         succeeded = true;
@@ -1325,12 +1467,16 @@ class _ChannelScreenState extends State<ChannelScreen>
         _pendingMarkRead.addAll(batch);
       }
     } catch (_) {
-      _pendingMarkRead.addAll(batch);
+      if (_isSameAccountSession) {
+        _pendingMarkRead.addAll(batch);
+      }
     } finally {
       _isMarkingRead = false;
       final drainForced = _forceFlushReadAfterCurrent;
       _forceFlushReadAfterCurrent = false;
-      if (succeeded && _pendingMarkRead.isNotEmpty) {
+      if (!_isSameAccountSession) {
+        _pendingMarkRead.clear();
+      } else if (succeeded && _pendingMarkRead.isNotEmpty) {
         if (mounted && (_canActivelyRead || drainForced)) {
           _markReadTimer?.cancel();
           if (drainForced && !_canActivelyRead) {
@@ -1341,7 +1487,7 @@ class _ChannelScreenState extends State<ChannelScreen>
               () => unawaited(_flushMarkRead()),
             );
           }
-        } else if (!mounted) {
+        } else if (!mounted && _isSameAccountSession) {
           int remainingMax = 0;
           for (final id in _pendingMarkRead) {
             final parsed = int.tryParse(id);
@@ -1918,6 +2064,15 @@ class _ChannelScreenState extends State<ChannelScreen>
           _handleTileJumpToMessage,
         );
       }
+    }
+    final localeLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    if (localeLang != null &&
+        localeLang.isNotEmpty &&
+        localeLang.toLowerCase() != _translateController.uiLang) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_initTranslateController(localeLang));
+      });
     }
   }
 
@@ -3187,7 +3342,11 @@ class _ChannelScreenState extends State<ChannelScreen>
   }
 
   Future<void> _markMessagesAsRead() async {
-    if (!_isMember || !_isTileVisible || !_isAppResumed || _isMarkingRead) {
+    if (!_isSameAccountSession ||
+        !_isMember ||
+        !_isTileVisible ||
+        !_isAppResumed ||
+        _isMarkingRead) {
       return;
     }
     _isMarkingRead = true;
@@ -3198,6 +3357,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         chatId: widget.channelId,
         chatTitle: widget.channelName,
       );
+      if (!_isSameAccountSession) return;
       final markedCount = result['marked_count'] as int? ?? 0;
       if (result['success'] == true || markedCount > 0) {
         succeeded = true;
@@ -3228,7 +3388,9 @@ class _ChannelScreenState extends State<ChannelScreen>
       _isMarkingRead = false;
       final drainForced = _forceFlushReadAfterCurrent;
       _forceFlushReadAfterCurrent = false;
-      if (_pendingMarkRead.isNotEmpty) {
+      if (!_isSameAccountSession) {
+        _pendingMarkRead.clear();
+      } else if (_pendingMarkRead.isNotEmpty) {
         if (drainForced) {
           unawaited(_flushMarkRead(force: true));
         } else if (succeeded && mounted && _canActivelyRead) {
@@ -3237,7 +3399,7 @@ class _ChannelScreenState extends State<ChannelScreen>
             const Duration(milliseconds: 400),
             () => unawaited(_flushMarkRead()),
           );
-        } else if (succeeded && !mounted) {
+        } else if (succeeded && !mounted && _isSameAccountSession) {
           int remainingMax = 0;
           for (final id in _pendingMarkRead) {
             final parsed = int.tryParse(id);
@@ -3507,6 +3669,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         return m;
       }).toList();
 
+      if (!mounted || !_isSameAccountSession) return;
       final parsedLocal =
           fixedMessages.map((m) => Message.fromDbMessage(m)).toList();
       _sortMessagesDescending(parsedLocal);
@@ -3624,6 +3787,7 @@ class _ChannelScreenState extends State<ChannelScreen>
             }
           }
 
+          if (!mounted || !_isSameAccountSession) return;
           final mergedList = mergedById.values.toList();
           _sortMessagesDescending(mergedList);
           ChatInstantCache.instance.putMessages(widget.channelId, mergedList);
@@ -4442,7 +4606,7 @@ class _ChannelScreenState extends State<ChannelScreen>
     return 'document';
   }
 
-  Future<void> _sendMessage({
+  Future<bool> _sendMessage({
     String? cleanText,
     List<MessageEntity>? entities,
     LinkPreviewOptions? linkPreviewOptions,
@@ -4468,7 +4632,10 @@ class _ChannelScreenState extends State<ChannelScreen>
             !hasIncomingFiles &&
             _stagedForward == null) ||
         (!hasIncomingFiles && _isSending)) {
-      return;
+      return false;
+    }
+    if (!_isEditing && !_canPostInChannel) {
+      return false;
     }
     final bool effectiveSilent = isSilent || _isSilentBroadcast;
 
@@ -4495,7 +4662,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         );
       }
       if (text.trim().isEmpty && !hasIncomingFiles) {
-        return;
+        return fwdRes['success'] == true;
       }
     }
 
@@ -4532,7 +4699,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         content: effectiveContent,
         entities: effectiveEntities,
       );
-      return;
+      return false;
     }
 
     final filesToSend = filesOverride != null
@@ -4637,7 +4804,7 @@ class _ChannelScreenState extends State<ChannelScreen>
           );
         }
       }
-      return;
+      return true;
     }
 
     final syncService = SyncService();
@@ -4823,6 +4990,7 @@ class _ChannelScreenState extends State<ChannelScreen>
         }
       }
     }
+    return true;
   }
 
   /// Show attachment picker bottom sheet (media/files/polls)
@@ -5724,17 +5892,20 @@ class _ChannelScreenState extends State<ChannelScreen>
     _entrySettleTimer?.cancel();
     _transitionTimer?.cancel();
     _syncDebounceTimer?.cancel();
-    if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
-      ChatInstantCache.instance.putMessages(widget.channelId, _messages);
-    }
-    _flushVisibleUnreadOnExitOrPause();
+    _markReadTimer?.cancel();
     _viewsFlushTimer?.cancel();
-    unawaited(_flushPendingViews());
+    if (_isSameAccountSession) {
+      if (!_isDetachedHistoryWindow && _messages.isNotEmpty) {
+        ChatInstantCache.instance.putMessages(widget.channelId, _messages);
+      }
+      _flushVisibleUnreadOnExitOrPause();
+      unawaited(_flushPendingViews());
+      if (!_isEditing && _canPostInChannel) {
+        DraftService().flushDraft(_draftKey);
+      }
+    }
     _realtimeUpdateSub?.cancel();
     _mediaSendSub?.cancel();
-    if (!_isEditing && _canPostInChannel) {
-      DraftService().flushDraft(_draftKey);
-    }
     _draftRemoteSub?.cancel();
     StickerService.instance.unregisterInputTarget(_stickerInputTarget);
     _messageController.removeListener(_onControllerDraftSync);
@@ -5745,6 +5916,17 @@ class _ChannelScreenState extends State<ChannelScreen>
     _messageController.dispose();
     _scrollController.dispose();
     _stickyDateStateNotifier.dispose();
+    _translateController.removeListener(_onTranslateControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    _translateController.dispose();
     _chatSubscription?.cancel();
 
     TilingLayoutController.instance.removeListener(_onTilingLayoutChanged);
@@ -6160,9 +6342,14 @@ class _ChannelScreenState extends State<ChannelScreen>
               ? (_keyboardHeight + safeBottom)
               : (bottomInset > emojiPanelHeight ? bottomInset : emojiPanelHeight);
           final effectiveBottom = math.max(safeBottom, keyboardOrEmoji);
+          final bool showAutoTranslateBanner =
+              !_translateController.isUnavailable &&
+                  (_translateController.autoTranslateEnabled ||
+                      _translateController.shouldOfferBanner(_messages));
           final double bannersOffset =
               (_pinnedMessage != null ? 52.0 : 0.0) +
-                  (_hasActiveCall ? 60.0 : 0.0);
+                  (_hasActiveCall ? 60.0 : 0.0) +
+                  (showAutoTranslateBanner ? 52.0 : 0.0);
 
           final int listItemCount = _isLoading
               ? 0
@@ -6306,6 +6493,45 @@ class _ChannelScreenState extends State<ChannelScreen>
                         }
                       },
                     ),
+                    if (showAutoTranslateBanner)
+                      ChatAutoTranslateBanner(
+                        isEnabled: _translateController.autoTranslateEnabled,
+                        langLabel:
+                            _translateController.targetLang.toUpperCase(),
+                        targetLangCode: _translateController.targetLang,
+                        detectedLangCode:
+                            _translateController.detectedDominantLang,
+                        uiLocale: _translateController.uiLang,
+                        showingOriginal: _translateController.showOriginal,
+                        isTranslating: _translateController.isTranslating,
+                        onTranslateTap: () {
+                          unawaited(() async {
+                            await _translateController
+                                .setAutoTranslateEnabled(true);
+                            if (mounted) _maybeRequestAutoTranslation();
+                          }());
+                        },
+                        onToggleOriginalTap: () {
+                          _translateController.toggleShowOriginal();
+                          if (!_translateController.showOriginal) {
+                            _maybeRequestAutoTranslation();
+                          }
+                        },
+                        onDisableTap: () => unawaited(
+                          _translateController.setAutoTranslateEnabled(false),
+                        ),
+                        onDismissTap: _translateController.dismissOffer,
+                        onSelectTargetLanguageTap: () =>
+                            unawaited(_selectTranslateTargetLanguage()),
+                        onDoNotTranslateLangTap: _translateController
+                                .detectedDominantLang.isNotEmpty
+                            ? () => unawaited(
+                                  _translateController.excludeLanguage(
+                                    _translateController.detectedDominantLang,
+                                  ),
+                                )
+                            : null,
+                      ),
                   ],
                 ),
               ),
@@ -6847,10 +7073,26 @@ class _ChannelScreenState extends State<ChannelScreen>
       onRetry: (msg) => _retryMessage(msg),
       hasProtectedContent: _hasProtectedContent,
       onInsertInlineQuery: _canPostInChannel ? _insertInlineQueryText : null,
-      translation: _translationsByMsgId[message.id],
+      translation: _translationsByMsgId[message.id] ??
+          ((!_translateController.showOriginal &&
+                  _translateController.autoTranslateEnabled)
+              ? _translateController.translationFor(message.id)
+              : null),
+      isAutoTranslation: !_translationsByMsgId.containsKey(message.id) &&
+          !_translateController.showOriginal &&
+          _translateController.autoTranslateEnabled &&
+          _translateController.translationFor(message.id) != null,
+      isAutoTranslating: !_translationsByMsgId.containsKey(message.id) &&
+          !_translateController.showOriginal &&
+          _translateController.autoTranslateEnabled &&
+          _translateController.isMessageInFlight(message.id),
       isTranslating: _translatingMsgIds.contains(message.id),
       onHideTranslation: () {
-        setState(() => _translationsByMsgId.remove(message.id));
+        if (_translationsByMsgId.containsKey(message.id)) {
+          setState(() => _translationsByMsgId.remove(message.id));
+        } else if (_translateController.autoTranslateEnabled) {
+          _translateController.toggleShowOriginal();
+        }
       },
       onHashtagTap: (_) {
         if (_isSelectionMode) {
@@ -7435,7 +7677,9 @@ class _ChannelScreenState extends State<ChannelScreen>
                 previewText: message.content,
               )
           : null,
-      onTranslate: message.content.trim().isNotEmpty
+      onTranslate: message.content.trim().isNotEmpty &&
+              (SettingsService().showTranslateButton ||
+                  _translationsByMsgId.containsKey(message.id))
           ? () => unawaited(_toggleTranslateMessage(message))
           : null,
       isTranslated: _translationsByMsgId.containsKey(message.id),
@@ -7983,7 +8227,7 @@ class _ChannelScreenState extends State<ChannelScreen>
       onAttach: _showAttachmentPicker,
       onSend: _sendMessage,
       onSendDetailed: (cleanText, entities, linkPreviewOptions, invertMedia) {
-        _sendMessage(
+        return _sendMessage(
           cleanText: cleanText,
           entities: entities,
           linkPreviewOptions: linkPreviewOptions,

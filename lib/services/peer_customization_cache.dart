@@ -8,6 +8,7 @@ import '../config/app_config.dart';
 import '../l10n/app_localizations.dart';
 import '../models/profile_customization.dart';
 import 'auth_service.dart';
+import 'database/app_database.dart';
 
 /// Singleton synchronous cache + SharedPreferences LRU store (max 500 peers)
 /// for peer avatar decorations, emoji statuses, badges, and customization catalogs.
@@ -17,7 +18,8 @@ class PeerCustomizationCache extends ChangeNotifier {
   PeerCustomizationCache._internal();
 
   static const int maxEntries = 500;
-  static const String _prefsKey = 'peer_customizations_lru_v1';
+  static const String _legacyPrefsKey = 'peer_customizations_lru_v1';
+  static String _prefsKeyFor(String uid) => 'peer_customizations_lru_v2_$uid';
 
   final Map<String, PeerCustomization> _peers = <String, PeerCustomization>{};
   List<AvatarDecorationPreset> _decorations = AvatarDecorationPreset.builtInDefaults;
@@ -26,33 +28,85 @@ class PeerCustomizationCache extends ChangeNotifier {
   bool _initialized = false;
   bool _catalogsFetched = false;
   Timer? _persistDebounce;
+  String? _activeUserId;
+  int _accountEpoch = 0;
 
   List<AvatarDecorationPreset> get decorationsCatalog => List.unmodifiable(_decorations);
   List<UserBadge> get badgesCatalog => List.unmodifiable(_badgesCatalog);
 
-  Future<void> init() async {
-    if (_initialized) return;
+  String _resolveUserId([String? explicit]) {
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final dbUid = AppDatabase.activeUserId;
+    if (dbUid.isNotEmpty && dbUid != 'default') return dbUid;
+    return _activeUserId ?? 'default';
+  }
+
+  Future<void> init({String? userId}) async {
+    final uid = _resolveUserId(userId);
+    if (_initialized && _activeUserId == uid) return;
+    if (_activeUserId != null && _activeUserId != uid) {
+      _accountEpoch++;
+      _persistDebounce?.cancel();
+      _peers.clear();
+    }
     _initialized = true;
+    _activeUserId = uid;
+    final epoch = _accountEpoch;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_prefsKey);
+      if (epoch != _accountEpoch ||
+          _activeUserId != uid ||
+          _resolveUserId() != uid) {
+        return;
+      }
+      final raw = prefs.getString(_prefsKeyFor(uid));
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is Map) {
+          final liveKeys = _peers.keys.toList();
           decoded.forEach((key, value) {
             if (key != null && value is Map) {
-              _putInternal(
-                key.toString(),
-                PeerCustomization.fromJson(Map<String, dynamic>.from(value)),
+              final peerId = key.toString();
+              if (peerId.isEmpty ||
+                  _peers.containsKey(peerId) ||
+                  _peers.length >= maxEntries) {
+                return;
+              }
+              _peers[peerId] = PeerCustomization.fromJson(
+                Map<String, dynamic>.from(value),
               );
             }
           });
+          for (final liveId in liveKeys) {
+            final liveVal = _peers.remove(liveId);
+            if (liveVal != null) {
+              _peers[liveId] = liveVal;
+            }
+          }
         }
       }
       notifyListeners();
     } catch (e) {
       debugPrint('[PeerCustomizationCache] Failed to load cache: $e');
     }
+  }
+
+  void clearMemory() {
+    _accountEpoch++;
+    _persistDebounce?.cancel();
+    _peers.clear();
+    _initialized = false;
+    _activeUserId = null;
+    notifyListeners();
+  }
+
+  Future<void> clearUserDisk(String userId) async {
+    if (userId.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefsKeyFor(userId));
+      await prefs.remove(_legacyPrefsKey);
+    } catch (_) {}
   }
 
   void _putInternal(String userId, PeerCustomization value) {
@@ -135,19 +189,26 @@ class PeerCustomizationCache extends ChangeNotifier {
 
   void _schedulePersist() {
     _persistDebounce?.cancel();
+    final epoch = _accountEpoch;
+    final uid = _resolveUserId();
     _persistDebounce = Timer(const Duration(milliseconds: 500), () {
-      _persistNow();
+      _persistNow(expectedEpoch: epoch, expectedUserId: uid);
     });
   }
 
-  Future<void> _persistNow() async {
+  Future<void> _persistNow({int? expectedEpoch, String? expectedUserId}) async {
+    final uid = expectedUserId ?? _resolveUserId();
+    if (expectedEpoch != null && expectedEpoch != _accountEpoch) return;
+    if (_resolveUserId() != uid) return;
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (expectedEpoch != null && expectedEpoch != _accountEpoch) return;
+      if (_resolveUserId() != uid) return;
       final serialized = <String, dynamic>{};
-      _peers.forEach((uid, cust) {
-        serialized[uid] = cust.toJson();
+      _peers.forEach((peerUid, cust) {
+        serialized[peerUid] = cust.toJson();
       });
-      await prefs.setString(_prefsKey, jsonEncode(serialized));
+      await prefs.setString(_prefsKeyFor(uid), jsonEncode(serialized));
     } catch (e) {
       debugPrint('[PeerCustomizationCache] Failed to persist LRU: $e');
     }

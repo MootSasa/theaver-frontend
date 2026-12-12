@@ -95,6 +95,7 @@ class LiquidGlassInputField extends StatefulWidget {
   final bool isSilentBroadcast;
   final VoidCallback? onToggleSilentBroadcast;
   final bool isEditing;
+  final bool allowEmptySend;
 
   const LiquidGlassInputField({
     Key? key,
@@ -138,6 +139,7 @@ class LiquidGlassInputField extends StatefulWidget {
     this.isSilentBroadcast = false,
     this.onToggleSilentBroadcast,
     this.isEditing = false,
+    this.allowEmptySend = false,
   }) : super(key: key);
 
   @override
@@ -433,7 +435,9 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       final sendByEnter = SettingsService().sendByEnter;
       if (sendByEnter) {
         if (!isShift && !isCtrl && !isAlt) {
-          if (event is KeyDownEvent && !widget.isSending) {
+          if (event is KeyDownEvent &&
+              !widget.isSending &&
+              widget.slowmodeRemainingSeconds <= 0) {
             widget.onSend?.call();
           }
           return KeyEventResult.handled;
@@ -444,7 +448,9 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         }
       } else {
         if (isCtrl && !isShift && !isAlt) {
-          if (event is KeyDownEvent && !widget.isSending) {
+          if (event is KeyDownEvent &&
+              !widget.isSending &&
+              widget.slowmodeRemainingSeconds <= 0) {
             widget.onSend?.call();
           }
           return KeyEventResult.handled;
@@ -1175,7 +1181,9 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       valueListenable: widget.controller,
       builder: (context, value, child) {
         final isSlowmodeLocked = widget.slowmodeRemainingSeconds > 0;
-        final canSend = value.text.isNotEmpty || widget.hasAttachments;
+        final canSend = value.text.trim().isNotEmpty ||
+            widget.hasAttachments ||
+            widget.allowEmptySend;
         final color = (widget.isSending || isSlowmodeLocked)
             ? Colors.grey
             : rightButtonBg;

@@ -28,6 +28,7 @@ class DocumentMessageWidget extends StatefulWidget {
   final Color? textColor;
   final bool isMe;
   final String? thumbBase64;
+  final bool hasProtectedContent;
   final VoidCallback? onCancelUpload;
   final VoidCallback? onRetry;
 
@@ -42,6 +43,7 @@ class DocumentMessageWidget extends StatefulWidget {
     this.textColor,
     this.isMe = false,
     this.thumbBase64,
+    this.hasProtectedContent = false,
     this.onCancelUpload,
     this.onRetry,
   }) : super(key: key);
@@ -56,6 +58,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   String? _downloadedFilePath;
   double _resolvedFileSize = 0.0;
   ValueNotifier<DownloadByteProgress>? _byteNotifier;
+  Uint8List? _cachedThumbBytes;
 
   bool get _isUploadingOrFailed => widget.sendStatus != 1;
 
@@ -63,6 +66,7 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   void initState() {
     super.initState();
     _resolvedFileSize = widget.fileSize;
+    _cachedThumbBytes = _decodeThumb(widget.thumbBase64);
     if (!_isUploadingOrFailed) {
       _syncCacheImmediate();
       _checkFileExists();
@@ -72,6 +76,9 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   @override
   void didUpdateWidget(DocumentMessageWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.thumbBase64 != widget.thumbBase64) {
+      _cachedThumbBytes = _decodeThumb(widget.thumbBase64);
+    }
     if (widget.fileSize > 0 && widget.fileSize != _resolvedFileSize) {
       _resolvedFileSize = widget.fileSize;
     }
@@ -192,13 +199,13 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
       final effectiveSize =
           widget.fileSize > 0 ? widget.fileSize : _resolvedFileSize;
       final int? sizeInt = effectiveSize > 0 ? effectiveSize.round() : null;
-      final bool autoDownload =
+      final bool autoDownload = !widget.hasProtectedContent &&
           !MediaCacheManager.instance.wasCancelledByUser(checkedUrl) &&
-              MediaCacheManager.instance.shouldAutoDownload(
-                messageType: 'file',
-                fileSize: sizeInt,
-                chatType: widget.chatType,
-              );
+          MediaCacheManager.instance.shouldAutoDownload(
+            messageType: 'file',
+            fileSize: sizeInt,
+            chatType: widget.chatType,
+          );
       if (autoDownload) {
         unawaited(_startDownload(autoTriggered: true));
       } else if (_status == DownloadStatus.downloaded) {
@@ -270,8 +277,8 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
     }
   }
 
-  Uint8List? _decodeThumb() {
-    final raw = widget.thumbBase64?.trim() ?? '';
+  Uint8List? _decodeThumb(String? thumbBase64) {
+    final raw = thumbBase64?.trim() ?? '';
     if (raw.isEmpty) return null;
     try {
       final clean = raw.contains(',') ? raw.split(',').last : raw;
@@ -281,10 +288,19 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
     }
   }
 
+  void _showProtectedContentToast() {
+    if (!mounted) return;
+    GlassToastService().show(
+      context,
+      'Сохранение и пересылка запрещены в этом чате',
+      icon: Icons.lock_outline_rounded,
+    );
+  }
+
   Widget _buildLeadingBadge(Color resolvedTextColor) {
     final extRaw = p.extension(widget.fileName).replaceFirst('.', '').toUpperCase();
     final ext = extRaw.length > 4 ? extRaw.substring(0, 4) : extRaw;
-    final thumbBytes = _decodeThumb();
+    final thumbBytes = _cachedThumbBytes;
 
     if (thumbBytes != null) {
       return ClipRRect(
@@ -558,6 +574,12 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   }
 
   Future<void> _startDownload({bool autoTriggered = false}) async {
+    if (widget.hasProtectedContent) {
+      if (!autoTriggered) {
+        _showProtectedContentToast();
+      }
+      return;
+    }
     if (_status == DownloadStatus.downloading) return;
     if (!kIsWeb) {
       _attachByteNotifier();
@@ -609,6 +631,16 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   }
 
   Future<void> _downloadWeb() async {
+    if (widget.hasProtectedContent) {
+      _showProtectedContentToast();
+      if (mounted) {
+        setState(() {
+          _status = DownloadStatus.idle;
+          _progress = 0.0;
+        });
+      }
+      return;
+    }
     final uri = Uri.tryParse(widget.fileUrl);
     if (uri != null) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -676,6 +708,10 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   }
 
   Future<void> _openDownloadedFile() async {
+    if (widget.hasProtectedContent) {
+      _showProtectedContentToast();
+      return;
+    }
     if (_downloadedFilePath == null) {
       GlassToastService().show(context, 'File not downloaded yet');
       return;
@@ -699,6 +735,10 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   }
 
   Future<void> _saveToDownloads() async {
+    if (widget.hasProtectedContent) {
+      _showProtectedContentToast();
+      return;
+    }
     try {
       await FileService().downloadToDownloads(widget.fileUrl, widget.fileName);
       if (mounted) {
@@ -718,6 +758,10 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
   }
 
   void _showFileOptions() {
+    if (widget.hasProtectedContent) {
+      _showProtectedContentToast();
+      return;
+    }
     final parentContext = context;
     showTheavModalSheet<void>(
       context: parentContext,
@@ -761,6 +805,10 @@ class _DocumentMessageWidgetState extends State<DocumentMessageWidget> {
 
   /// Share the downloaded file using the system share sheet
   Future<void> _shareFile() async {
+    if (widget.hasProtectedContent) {
+      _showProtectedContentToast();
+      return;
+    }
     if (_downloadedFilePath == null) {
       GlassToastService().show(context, 'Сначала скачайте файл');
       return;

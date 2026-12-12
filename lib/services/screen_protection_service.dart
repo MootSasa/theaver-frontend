@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Ref-counted native screen protection controller (`WindowManager.LayoutParams.FLAG_SECURE`
-/// on Android) for chats/channels with `hasProtectedContent == true`.
+/// on Android, secure layer + capture curtain on iOS) and OS screenshot event bridge
+/// for chats/channels with `hasProtectedContent == true` and view-once media.
 class ScreenProtectionService {
   ScreenProtectionService._();
   static final ScreenProtectionService instance = ScreenProtectionService._();
@@ -11,7 +14,39 @@ class ScreenProtectionService {
       MethodChannel('app.theaver.messenger/screen_security');
 
   final Set<String> _activeOwners = <String>{};
+  final StreamController<void> _screenshotController =
+      StreamController<void>.broadcast();
   bool _isSecured = false;
+  bool _handlerRegistered = false;
+
+  void _ensureMethodCallHandler() {
+    if (_handlerRegistered || kIsWeb) return;
+    try {
+      _channel.setMethodCallHandler((MethodCall call) async {
+        if (call.method == 'onScreenshotTaken') {
+          if (!_screenshotController.isClosed) {
+            _screenshotController.add(null);
+          }
+        }
+      });
+      _handlerRegistered = true;
+    } catch (_) {
+      // Safe no-op when invoked before Flutter binding initialization in tests.
+    }
+  }
+
+  /// Broadcast stream emitting whenever Android (API 34+) or iOS reports a screenshot.
+  Stream<void> get onScreenshotTaken {
+    _ensureMethodCallHandler();
+    return _screenshotController.stream;
+  }
+
+  @visibleForTesting
+  void debugEmitScreenshotForTesting() {
+    if (!_screenshotController.isClosed) {
+      _screenshotController.add(null);
+    }
+  }
 
   @visibleForTesting
   bool get isSecured => _isSecured;
@@ -22,13 +57,14 @@ class ScreenProtectionService {
   /// Acquires screenshot/screen-recording protection for [ownerKey].
   Future<void> acquire(String ownerKey) async {
     if (ownerKey.isEmpty) return;
+    _ensureMethodCallHandler();
     final added = _activeOwners.add(ownerKey);
     if (added && !_isSecured) {
       await _applyPlatformFlag(true);
     }
   }
 
-  /// Releases protection for [ownerKey]; clears `FLAG_SECURE` only when no owners remain.
+  /// Releases protection for [ownerKey]; clears secure flag only when no owners remain.
   Future<void> release(String ownerKey) async {
     if (ownerKey.isEmpty) return;
     _activeOwners.remove(ownerKey);
@@ -56,7 +92,10 @@ class ScreenProtectionService {
 
   Future<void> _applyPlatformFlag(bool enabled) async {
     _isSecured = enabled;
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+    _ensureMethodCallHandler();
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS)) {
       return;
     }
     try {

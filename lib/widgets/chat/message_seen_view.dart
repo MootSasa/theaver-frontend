@@ -94,6 +94,9 @@ class _MessageSeenViewState extends State<MessageSeenView> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.chatType == 'saved' || widget.message.sendStatus != 1) {
+      return const SizedBox.shrink();
+    }
     final style = TheavSurfaceStyle.of(context, listen: false);
     final palette = style.palette;
 

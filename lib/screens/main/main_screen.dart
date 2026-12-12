@@ -26,6 +26,7 @@ import '../../services/auth_service.dart';
 import '../../services/chat_service.dart';
 import '../../services/contacts_service.dart';
 import '../../services/draft_service.dart';
+import '../../services/glass_toast_service.dart';
 import '../../services/websocket_service.dart';
 import '../../services/local_storage_service.dart';
 import '../../services/account_manager.dart';
@@ -105,9 +106,11 @@ class _MainScreenState extends State<MainScreen>
   Timer? _saveChatsDebounceTimer;
 
   void _scheduleSaveChats() {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
     _saveChatsDebounceTimer?.cancel();
     _saveChatsDebounceTimer = Timer(const Duration(milliseconds: 650), () {
-      if (mounted) {
+      if (_isCurrentAccount(epoch, ownerUid)) {
         _localStorage.saveChats(_chats);
       }
     });
@@ -120,7 +123,8 @@ class _MainScreenState extends State<MainScreen>
   void _onTilingUpdate() {
     if (!mounted) return;
     final tiling = TilingLayoutController.instance;
-    if (_markedUnreadCommunityIds.isNotEmpty) {
+    if (_markedUnreadCommunityIds.isNotEmpty &&
+        _isCurrentAccount(_accountSwitchEpoch, _currentUserId)) {
       bool removedAny = false;
       for (final tile in tiling.chatTiles) {
         if (tile.chatType == 'community' &&
@@ -187,11 +191,15 @@ class _MainScreenState extends State<MainScreen>
       'marked_unread_communities_${_currentUserId ?? 'default'}';
 
   Future<void> _loadMarkedUnreadCommunities() async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    final prefsKey = _markedUnreadCommunitiesPrefsKey;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getStringList(_markedUnreadCommunitiesPrefsKey) ??
-          const <String>[];
-      if (!mounted) return;
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
+      final saved = prefs.getStringList(prefsKey) ?? const <String>[];
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       setState(() {
         _markedUnreadCommunityIds
           ..clear()
@@ -202,17 +210,20 @@ class _MainScreenState extends State<MainScreen>
   }
 
   Future<void> _saveMarkedUnreadCommunities() async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    final prefsKey = _markedUnreadCommunitiesPrefsKey;
+    final snapshotList = _markedUnreadCommunityIds.toList();
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setStringList(
-        _markedUnreadCommunitiesPrefsKey,
-        _markedUnreadCommunityIds.toList(),
-      );
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
+      await prefs.setStringList(prefsKey, snapshotList);
     } catch (_) {}
   }
 
   void _onCommunityUnreadChanged() {
-    if (!mounted) return;
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     final cached = CommunityService.getCachedCommunitiesList();
     setState(() {
       _communities = cached;
@@ -257,6 +268,28 @@ class _MainScreenState extends State<MainScreen>
   StreamSubscription<List<DbChat>>? _archivedChatsStreamSubscription;
   int _chatsStreamSeq = 0;
   String? _currentUserId;
+  int _accountSwitchEpoch = 0;
+  String? _accountUidAtSwitch;
+
+  bool _isCurrentAccount(int expectedEpoch, String? expectedUid) {
+    if (!mounted) return false;
+    if (expectedEpoch != _accountSwitchEpoch) return false;
+    if (_currentUserId != expectedUid) return false;
+    final liveAccUid = _accountManager.currentAccount?.userId;
+    if (liveAccUid != _accountUidAtSwitch) return false;
+    if (expectedUid != null &&
+        liveAccUid != null &&
+        liveAccUid != expectedUid) {
+      return false;
+    }
+    if (expectedUid != null && expectedUid.isNotEmpty) {
+      final dbUid = AppDatabase.activeUserId;
+      if (dbUid.isNotEmpty && dbUid != 'default' && dbUid != expectedUid) {
+        return false;
+      }
+    }
+    return true;
+  }
   UnreadCountProvider? _boundUnreadProvider;
   NotificationSettingsProvider? _boundNotifProvider;
   DateTime? _appPausedAt;
@@ -280,18 +313,21 @@ class _MainScreenState extends State<MainScreen>
       chat.unreadReactionsCount > 0;
 
   Future<void> _loadCommunities() async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final list = await CommunityService.getCommunities();
-    if (!mounted) return;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final staleChannelIds = _chats
         .where((c) => CommunityService.isCommunityChannelId(c.id))
         .map((c) => c.id)
         .toList();
     if (staleChannelIds.isNotEmpty) {
       try {
-        await AppDatabase(_currentUserId).batchDeleteChats(staleChannelIds);
+        await AppDatabase(ownerUid).batchDeleteChats(staleChannelIds);
       } catch (_) {}
     }
-    if (!mounted) return;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     setState(() {
       _communities = list.where((c) => c.isMember).toList();
       _communitiesLoaded = true;
@@ -376,6 +412,8 @@ class _MainScreenState extends State<MainScreen>
   }
 
   Future<void> _showCreateCommunityDialog({bool initialJoinMode = false}) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
     await Navigator.push(
       context,
       SwipeBackPageRoute(
@@ -385,7 +423,7 @@ class _MainScreenState extends State<MainScreen>
         ),
       ),
     );
-    if (mounted) {
+    if (_isCurrentAccount(epoch, ownerUid)) {
       _loadCommunities();
     }
   }
@@ -393,10 +431,12 @@ class _MainScreenState extends State<MainScreen>
   void _initChatsStream() {
     _chatsStreamSubscription?.cancel();
     _archivedChatsStreamSubscription?.cancel();
-    _currentUserId ??= _accountManager.currentAccount?.userId;
-    final db = AppDatabase(_currentUserId);
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
+    final db = AppDatabase(ownerUid);
     _archivedChatsStreamSubscription = db.watchArchivedChats().listen((dbArchived) {
-      if (!mounted) return;
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       final archived = dbArchived
           .where((c) =>
               c.chatType != 'community' &&
@@ -409,7 +449,7 @@ class _MainScreenState extends State<MainScreen>
     });
     _chatsStreamSubscription = db.watchChats().listen((dbChats) async {
       final seq = ++_chatsStreamSeq;
-      if (!mounted) return;
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       final mappedChats = <Chat>[];
       final nextEntities = <String, List<MessageEntity>>{};
       final nextLastMsgIsRead = <String, bool>{};
@@ -428,7 +468,9 @@ class _MainScreenState extends State<MainScreen>
         }
         try {
           final lastMsg = await db.getLastMessageForChat(dbChat.chatId);
-          if (seq != _chatsStreamSeq || !mounted) return;
+          if (seq != _chatsStreamSeq || !_isCurrentAccount(epoch, ownerUid)) {
+            return;
+          }
           if (lastMsg != null) {
             final matchesTime = dbChat.lastMessageTime != null &&
                 dbChat.lastMessageTime!.isNotEmpty &&
@@ -484,7 +526,7 @@ class _MainScreenState extends State<MainScreen>
         }
         mappedChats.add(chat);
       }
-      if (!mounted || seq != _chatsStreamSeq) return;
+      if (!_isCurrentAccount(epoch, ownerUid) || seq != _chatsStreamSeq) return;
       _chatLastMessageEntities.addAll(nextEntities);
       _chatLastMessageIsRead.addAll(nextLastMsgIsRead);
       _chatLastMessageIds.addAll(nextLastMsgIds);
@@ -498,7 +540,7 @@ class _MainScreenState extends State<MainScreen>
       ChatInstantCache.instance.putChatSummaries(_chats);
       unawaited(
         ChatInstantCache.instance.prewarmFromDatabase(
-          _currentUserId,
+          ownerUid,
           chatIds: _chats.take(20).map((c) => c.id),
         ),
       );
@@ -547,6 +589,8 @@ class _MainScreenState extends State<MainScreen>
   @override
   void initState() {
     super.initState();
+    _currentUserId = _accountManager.currentAccount?.userId;
+    _accountUidAtSwitch = _currentUserId;
     _selectModeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 260),
@@ -656,27 +700,33 @@ class _MainScreenState extends State<MainScreen>
 
   /// Последовательная инициализация: Drift → стрим чатов → чаты с сервера → WebSocket
   Future<void> _initApp() async {
+    final initEpoch = _accountSwitchEpoch;
     _currentUserId = _accountManager.currentAccount?.userId;
-    AppDatabase.setActiveUser(_currentUserId);
-    await ContactsService.init(userId: _currentUserId);
-    unawaited(
-      ContactsService.getContacts(forceRefresh: true, includeOverrides: true),
-    );
-    unawaited(ArchivePreferencesService().init());
+    _accountUidAtSwitch = _currentUserId;
+    final ownerUid = _currentUserId;
+    AppDatabase.setActiveUser(ownerUid);
+    await ContactsService.init(userId: ownerUid);
+    if (!mounted) return;
+    if (_isCurrentAccount(initEpoch, ownerUid)) {
+      unawaited(
+        ContactsService.getContacts(forceRefresh: true, includeOverrides: true),
+      );
+      unawaited(ArchivePreferencesService().init());
 
-    // 1. Немедленно подписываемся на локальный стрим SQLite (UI мгновенно получает кэш)
-    _initChatsStream();
+      // 1. Немедленно подписываемся на локальный стрим SQLite (UI мгновенно получает кэш)
+      _initChatsStream();
+
+      // 3. Загрузка чатов и сообществ (фоновый запрос к серверу)
+      _loadChats();
+      unawaited(_loadMarkedUnreadCommunities());
+      _loadCommunities();
+
+      // 3. WebSocket (параллельно, не блокирует UI)
+      _initWebSocket();
+    }
 
     // 2. Инициализация Drift и фоновая синхронизация (не блокирует первичную загрузку чатов)
     unawaited(_initOfflineFirst());
-
-    // 3. Загрузка чатов и сообществ (фоновый запрос к серверу)
-    _loadChats();
-    unawaited(_loadMarkedUnreadCommunities());
-    _loadCommunities();
-
-    // 3. WebSocket (параллельно, не блокирует UI)
-    _initWebSocket();
     _startConnectionCheck();
     ProximityAudioService.instance.registerListeners();
 
@@ -799,6 +849,9 @@ class _MainScreenState extends State<MainScreen>
   }
 
   Future<void> _initWebSocket() async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     _wsSubscription?.cancel();
     // Subscribe to WebSocket events BEFORE connecting,
     // so we don't miss the 'connected' event from the broadcast stream.
@@ -820,22 +873,32 @@ class _MainScreenState extends State<MainScreen>
     _wsService.subscribe(WebSocketEventType.chatArchiveUpdated, _onChatArchiveUpdated);
     _wsService.subscribe(WebSocketEventType.typing, _onChatTyping);
 
-    // Now connect — the 'connected' event will be caught by our listeners
-    await _wsService.connect();
+    // Now connect — the 'connected' event will be caught by our listeners.
+    // Use updateUserId when an active user exists so switching away from a
+    // remotely-terminated account clears _isSessionTerminated and reconnects.
+    final activeUserId = ownerUid ?? _accountManager.currentAccount?.userId;
+    if (activeUserId != null && activeUserId.isNotEmpty) {
+      await _wsService.updateUserId(activeUserId);
+    } else {
+      await _wsService.connect();
+    }
 
     // If already connected after connect(), sync state immediately
     // (in case the broadcast event was still missed)
-    if (_wsService.isConnected && mounted) {
+    if (_wsService.isConnected && _isCurrentAccount(epoch, ownerUid)) {
       setState(() => _isWsConnected = true);
     }
   }
 
   void _onChatTyping(WebSocketEvent event) {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final chatId = event.data['chat_id']?.toString();
     if (chatId == null || chatId.isEmpty) return;
 
     final typingUserId = event.data['user_id']?.toString();
-    if (typingUserId != null && typingUserId == _currentUserId) return;
+    if (typingUserId != null && typingUserId == ownerUid) return;
 
     final action = event.data['action']?.toString() ?? 'typing';
     final bool isTyping = event.data['is_typing'] != false && action != 'stop';
@@ -855,10 +918,9 @@ class _MainScreenState extends State<MainScreen>
         : rawUserName;
     _chatTypingStates[chatId]?.timer.cancel();
     final timer = Timer(const Duration(seconds: 4), () {
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       _chatTypingStates.remove(chatId);
-      if (mounted) {
-        setState(() {});
-      }
+      setState(() {});
     });
     _chatTypingStates[chatId] = (
       action: action,
@@ -875,6 +937,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _handleWebSocketEvent(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     // Update connection status
     if (event.type == WebSocketEventType.connected) {
       setState(() => _isWsConnected = true);
@@ -889,7 +952,7 @@ class _MainScreenState extends State<MainScreen>
 
   void _onWsConnected(WebSocketEvent event) {
     debugPrint('WebSocket connected: ${event.data}');
-    if (mounted) {
+    if (_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) {
       setState(() => _isWsConnected = true);
       _loadChats();
       _loadCommunities();
@@ -902,6 +965,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onNewChat(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     debugPrint('New chat received: ${event.data}');
     // The event data contains the chat info directly (chat_id, name, chat_type, etc.)
     // or wrapped in a 'chat' field
@@ -968,6 +1032,8 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onNewMessage(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
+    final ownerUid = _currentUserId;
     debugPrint('New message received: ${event.data}');
     final chatId = event.data['chat_id']?.toString();
     final messageData = event.data['message'] as Map<String, dynamic>?;
@@ -1082,7 +1148,7 @@ class _MainScreenState extends State<MainScreen>
         }
 
         // Сохранить в Drift только поля последнего сообщения (чтобы не затереть unreadCount и isOnline)
-        final db = AppDatabase(_currentUserId);
+        final db = AppDatabase(ownerUid);
         if (updatedChat != null) {
           try {
             db.updateChatLastMessage(
@@ -1113,6 +1179,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onChatArchiveUpdated(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     final chatId =
         event.data['chat_id']?.toString() ?? event.data['id']?.toString();
     if (chatId == null || chatId.isEmpty) return;
@@ -1122,6 +1189,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onChatUpdate(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     debugPrint('Chat update received: ${event.data}');
     final chatData = event.data['chat'] as Map<String, dynamic>?;
     final chatId = event.data['chat_id']?.toString();
@@ -1195,6 +1263,7 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onMessageRead(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     // This event is sent to the SENDER of messages to notify that their messages were read.
     // It should NOT be used to update unread_count on the chat list.
     // Unread count is updated via the unreadCountUpdated event instead.
@@ -1269,6 +1338,7 @@ class _MainScreenState extends State<MainScreen>
 
   /// Handle unread count updates from the server — the authoritative source for unread counts
   void _onUnreadCountUpdated(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     debugPrint('Unread count updated: ${event.data}');
     final chatId = event.data['chat_id']?.toString();
     final rawUnread = event.data['unread_count'];
@@ -1298,6 +1368,7 @@ class _MainScreenState extends State<MainScreen>
 
   /// Handle real-time presence changes for mutual contacts in chat list
   void _onUserStatus(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     final updated = PresenceStore.instance.applyWebSocketStatus(event.data);
     if (updated == null) return;
     final userId = updated.userId;
@@ -1332,6 +1403,8 @@ class _MainScreenState extends State<MainScreen>
 
   /// Handle real-time avatar updates for current user or contacts
   void _onUserAvatarUpdated(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
+    final ownerUid = _currentUserId;
     final userId = event.data['user_id']?.toString();
     final rawAvatarUrl = event.data['avatar_url']?.toString();
     if (userId == null) return;
@@ -1341,12 +1414,33 @@ class _MainScreenState extends State<MainScreen>
 
     debugPrint('[MainScreen] user_avatar_updated for user $userId: $avatarUrl');
 
-    // Evict cached images from memory for immediate visual update
-    PaintingBinding.instance.imageCache.clear();
-    PaintingBinding.instance.imageCache.clearLiveImages();
-
     final currentAccount = _accountManager.currentAccount;
     final isMe = currentAccount != null && currentAccount.userId == userId;
+
+    // Targeted cache eviction for this user's old and new avatar URLs
+    final urlsToEvict = <String>{};
+    if (avatarUrl != null && avatarUrl.isNotEmpty) {
+      urlsToEvict.add(avatarUrl);
+    }
+    if (isMe &&
+        currentAccount.avatarUrl != null &&
+        currentAccount.avatarUrl!.isNotEmpty) {
+      urlsToEvict.add(currentAccount.avatarUrl!);
+    }
+    for (final c in [..._chats, ..._archivedChats]) {
+      if ((c.chatType == 'private' && c.otherUserId == userId) ||
+          (isMe && c.chatType == 'saved')) {
+        if (c.avatarUrl != null && c.avatarUrl!.isNotEmpty) {
+          urlsToEvict.add(c.avatarUrl!);
+        }
+      }
+    }
+    for (final url in urlsToEvict) {
+      final provider = avatarImageProvider(url);
+      if (provider != null) {
+        unawaited(provider.evict());
+      }
+    }
 
     if (isMe) {
       _accountManager.updateAccountProfile(
@@ -1375,12 +1469,15 @@ class _MainScreenState extends State<MainScreen>
     try {
       final effectiveAvatar =
           ContactsService.resolveAvatarUrl(userId, avatarUrl);
-      unawaited(AppDatabase().updateUserAvatarInChats(userId, effectiveAvatar));
+      unawaited(
+        AppDatabase(ownerUid).updateUserAvatarInChats(userId, effectiveAvatar),
+      );
     } catch (_) {}
   }
 
   /// Handle real-time appearance settings changes (sync across devices)
   void _onUserAppearanceUpdated(WebSocketEvent event) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     final userId = event.data['user_id']?.toString();
     if (userId != null && userId.isNotEmpty) {
       PeerCustomizationCache.instance.mergeFromJson(userId, event.data);
@@ -1408,33 +1505,81 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onMessageDeleted(WebSocketEvent event) async {
+    final switchEpoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(switchEpoch, ownerUid)) return;
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
     debugPrint('Message deleted received in MainScreen: ${event.data}');
     final chatId = event.data['chat_id']?.toString();
-    final messageId =
+    if (chatId == null || chatId.isEmpty) return;
+
+    final deletedIds = <String>{};
+    final singleId =
         (event.data['message_id'] ?? event.data['messageId'])?.toString();
-    if (chatId != null) {
-      if (messageId != null) {
-        ChatInstantCache.instance.removeMessages(chatId, [messageId]);
-        try {
-          await AppDatabase().deleteMessage(messageId);
-        } catch (_) {}
-      }
-      if (mounted) {
-        await _refreshChatLastMessage(chatId, allowClear: true);
+    if (singleId != null && singleId.isNotEmpty) {
+      deletedIds.add(singleId);
+    }
+    final rawBatch = event.data['message_ids'] ?? event.data['messageIds'];
+    if (rawBatch is List) {
+      for (final item in rawBatch) {
+        final id = item?.toString() ?? '';
+        if (id.isNotEmpty) deletedIds.add(id);
       }
     }
+
+    if (deletedIds.isNotEmpty) {
+      ChatInstantCache.instance.removeMessages(chatId, deletedIds.toList());
+      final db = AppDatabase(ownerUid);
+      for (final id in deletedIds) {
+        if (!_isCurrentAccount(switchEpoch, ownerUid) ||
+            ChatInstantCache.instance.accountEpoch != epoch ||
+            AppDatabase.activeUserId != uid) {
+          return;
+        }
+        try {
+          await db.deleteMessage(id);
+        } catch (_) {}
+        if (!_isCurrentAccount(switchEpoch, ownerUid) ||
+            ChatInstantCache.instance.accountEpoch != epoch ||
+            AppDatabase.activeUserId != uid) {
+          return;
+        }
+      }
+    }
+    if (!_isCurrentAccount(switchEpoch, ownerUid) ||
+        ChatInstantCache.instance.accountEpoch != epoch ||
+        AppDatabase.activeUserId != uid) {
+      return;
+    }
+    await _refreshChatLastMessage(chatId, allowClear: true);
   }
 
   Future<void> _refreshChatLastMessage(String chatId, {bool allowClear = false}) async {
+    final switchEpoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(switchEpoch, ownerUid)) return;
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final uid = AppDatabase.activeUserId;
+    final db = AppDatabase(ownerUid);
     try {
-      final db = AppDatabase();
       final lastMsg = await db.getLastMessageForChat(chatId);
+      if (!_isCurrentAccount(switchEpoch, ownerUid) ||
+          ChatInstantCache.instance.accountEpoch != epoch ||
+          AppDatabase.activeUserId != uid) {
+        return;
+      }
       if (lastMsg != null) {
         _chatLastMessageEntities[chatId] = Message.fromDbMessage(lastMsg).entities;
       } else if (allowClear) {
         _chatLastMessageEntities.remove(chatId);
       }
       await db.refreshChatLastMessageFromDb(chatId, allowClear: allowClear);
+      if (!_isCurrentAccount(switchEpoch, ownerUid) ||
+          ChatInstantCache.instance.accountEpoch != epoch ||
+          AppDatabase.activeUserId != uid) {
+        return;
+      }
     } catch (e) {
       debugPrint('Error refreshing last message for chat $chatId: $e');
     }
@@ -1479,7 +1624,7 @@ class _MainScreenState extends State<MainScreen>
   /// Sync unread count from UnreadCountProvider to _chats and _archivedChats lists.
   /// Called when the provider changes (e.g. user reads messages in a chat).
   void _onUnreadCountProviderChanged() {
-    if (!mounted) return;
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     _syncOsUnreadBadge();
     try {
       final provider =
@@ -1529,6 +1674,8 @@ class _MainScreenState extends State<MainScreen>
     int unreadCount, {
     int? lastReadInboxMessageId,
   }) {
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
+    final ownerUid = _currentUserId;
     setState(() {
       final chatIndex = _chats.indexWhere((c) => c.id == chatId);
       if (chatIndex != -1) {
@@ -1540,7 +1687,7 @@ class _MainScreenState extends State<MainScreen>
     });
 
     // Сохранить в Drift
-    final db = AppDatabase();
+    final db = AppDatabase(ownerUid);
     try {
       if (lastReadInboxMessageId != null && lastReadInboxMessageId > 0) {
         db.updateChatReadHwm(
@@ -1590,111 +1737,130 @@ class _MainScreenState extends State<MainScreen>
   final LocalStorageService _localStorage = LocalStorageService();
 
   Future<void> _loadChats({bool silent = false}) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final bool isInitialLoad = _chats.isEmpty;
     if (isInitialLoad && !silent && !_isLoadingChats) {
       setState(() => _isLoadingChats = true);
     }
 
-    _currentUserId ??= _accountManager.currentAccount?.userId;
-    final db = AppDatabase(_currentUserId);
+    final db = AppDatabase(ownerUid);
     await db.ensureInitialized();
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
 
     // Фоновая загрузка с сервера (бесшовное обновление локальной БД)
     try {
       final result = await ChatService.getChats();
+      if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
 
-      if (mounted) {
-        if (result['success'] == true && result['chats'] is List<Chat>) {
-          final serverChats = (result['chats'] as List<Chat>)
-              .where((c) => !c.isCommunityChannel)
+      if (result['success'] == true && result['chats'] is List<Chat>) {
+        final serverChats = (result['chats'] as List<Chat>)
+            .where((c) => !c.isCommunityChannel)
+            .toList();
+        DraftService().populateFromChats(serverChats, authoritative: true);
+        ChatInstantCache.instance.putChatSummaries(serverChats);
+
+        for (final chat in serverChats) {
+          _chatLastMessageEntities[chat.id] = chat.lastMessageEntities;
+          final lastMsgIdInt = int.tryParse(chat.lastMessageId ?? '');
+          if (lastMsgIdInt != null && lastMsgIdInt > 0) {
+            _chatLastMessageIds[chat.id] = lastMsgIdInt;
+          }
+          if (chat.lastMessageIsRead != null) {
+            _chatLastMessageIsRead[chat.id] = chat.lastMessageIsRead!;
+          } else if (chat.chatType == 'saved') {
+            _chatLastMessageIsRead[chat.id] = true;
+          }
+        }
+
+        // Обновить провайдер ДО сохранения в Drift, чтобы при срабатывании
+        // реактивного стрима watchChats() провайдер уже имел актуальные значения
+        try {
+          context.read<UnreadCountProvider>().loadFromChats(serverChats);
+        } catch (_) {}
+        _syncMarkedUnreadCommunitiesToProvider();
+
+        // Удалить из локальной БД устаревшие чаты (например, каналы сообществ),
+        // которых больше нет в списке чатов сервера
+        try {
+          final serverIds = serverChats.map((c) => c.id).toSet();
+          final staleIds = [..._chats, ..._archivedChats]
+              .where(
+                (c) =>
+                    c.chatType != 'saved' &&
+                    !c.id.startsWith('saved_') &&
+                    (c.isCommunityChannel ||
+                        !serverIds.contains(c.id)),
+              )
+              .map((c) => c.id)
               .toList();
-          DraftService().populateFromChats(serverChats, authoritative: true);
-          ChatInstantCache.instance.putChatSummaries(serverChats);
-
-          for (final chat in serverChats) {
-            _chatLastMessageEntities[chat.id] = chat.lastMessageEntities;
-            final lastMsgIdInt = int.tryParse(chat.lastMessageId ?? '');
-            if (lastMsgIdInt != null && lastMsgIdInt > 0) {
-              _chatLastMessageIds[chat.id] = lastMsgIdInt;
-            }
-            if (chat.lastMessageIsRead != null) {
-              _chatLastMessageIsRead[chat.id] = chat.lastMessageIsRead!;
-            } else if (chat.chatType == 'saved') {
-              _chatLastMessageIsRead[chat.id] = true;
-            }
+          if (staleIds.isNotEmpty) {
+            await db.batchDeleteChats(staleIds);
+            if (!_isCurrentAccount(epoch, ownerUid)) return;
           }
+        } catch (_) {}
 
-          // Обновить провайдер ДО сохранения в Drift, чтобы при срабатывании
-          // реактивного стрима watchChats() провайдер уже имел актуальные значения
-          try {
-            context.read<UnreadCountProvider>().loadFromChats(serverChats);
-          } catch (_) {}
-          _syncMarkedUnreadCommunitiesToProvider();
+        // Сохранить в Drift — это автоматически обновит _chats через reactive stream!
+        try {
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
+          final chatModels = serverChats.map(_chatToCompanion).toList();
+          await db.saveChats(chatModels);
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
+        } catch (e) {
+          debugPrint('MainScreen: Error saving to Drift: $e');
+        }
 
-          // Удалить из локальной БД устаревшие чаты (например, каналы сообществ),
-          // которых больше нет в списке чатов сервера
-          try {
-            final serverIds = serverChats.map((c) => c.id).toSet();
-            final staleIds = [..._chats, ..._archivedChats]
-                .where(
-                  (c) =>
-                      c.chatType != 'saved' &&
-                      !c.id.startsWith('saved_') &&
-                      (c.isCommunityChannel ||
-                          !serverIds.contains(c.id)),
-                )
-                .map((c) => c.id)
-                .toList();
-            if (staleIds.isNotEmpty) {
-              await db.batchDeleteChats(staleIds);
-            }
-          } catch (_) {}
-
-          // Сохранить в Drift — это автоматически обновит _chats через reactive stream!
-          try {
-            final chatModels = serverChats.map(_chatToCompanion).toList();
-            await db.saveChats(chatModels);
-          } catch (e) {
-            debugPrint('MainScreen: Error saving to Drift: $e');
-          }
-
-          // Фоновый предзагруз сообщений для топ-10 активных чатов в Drift
-          _prefetchRecentMessages(serverChats);
-        } else {
-          debugPrint('Failed to load chats: ${result['message']}');
-          if (result['message'] == 'Not authenticated') {
-            _localStorage.clearUserData();
-          }
+        // Фоновый предзагруз сообщений для топ-10 активных чатов в Drift
+        _prefetchRecentMessages(
+          serverChats,
+          expectedEpoch: epoch,
+          expectedUserId: ownerUid,
+        );
+      } else {
+        debugPrint('Failed to load chats: ${result['message']}');
+        if (result['message'] == 'Not authenticated') {
+          _localStorage.clearUserData();
         }
       }
     } catch (e) {
       debugPrint('MainScreen: Error loading from server: $e');
     } finally {
-      if (mounted) {
+      if (_isCurrentAccount(epoch, ownerUid)) {
         setState(() => _isLoadingChats = false);
       }
     }
 
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     // Всегда проверять существование Избранного локально (даже оффлайн)
-    await _ensureSavedChatExists();
+    await _ensureSavedChatExists(
+      expectedEpoch: epoch,
+      expectedUserId: ownerUid,
+    );
   }
 
   /// Параллельная предзагрузка сообщений для всех чатов пользователя батчами,
   /// чтобы при открытии любого чата сообщения отображались мгновенно без lazy-задержки.
-  void _prefetchRecentMessages(List<Chat> chats) {
+  void _prefetchRecentMessages(
+    List<Chat> chats, {
+    required int expectedEpoch,
+    required String? expectedUserId,
+  }) {
     unawaited(() async {
+      if (!_isCurrentAccount(expectedEpoch, expectedUserId)) return;
       try {
-        final db = AppDatabase(_currentUserId);
+        final db = AppDatabase(expectedUserId);
         const int batchSize = 8;
         for (int i = 0; i < chats.length; i += batchSize) {
-          if (!mounted) break;
+          if (!_isCurrentAccount(expectedEpoch, expectedUserId)) break;
           final end = (i + batchSize < chats.length) ? i + batchSize : chats.length;
           final batch = chats.sublist(i, end);
           await Future.wait(
             batch.map((chat) async {
-              if (!mounted) return;
+              if (!_isCurrentAccount(expectedEpoch, expectedUserId)) return;
               try {
                 final res = await ChatService.getMessages(chatId: chat.id, limit: 50);
+                if (!_isCurrentAccount(expectedEpoch, expectedUserId)) return;
                 if (res['success'] == true && res['messages'] is List<Message>) {
                   final msgs = res['messages'] as List<Message>;
                   if (msgs.isNotEmpty) {
@@ -1702,6 +1868,7 @@ class _MainScreenState extends State<MainScreen>
                     await db.saveMessages(
                       msgs.map((m) => m.toCompanion(fallbackChatId: chat.id)).toList(),
                     );
+                    if (!_isCurrentAccount(expectedEpoch, expectedUserId)) return;
                     await db.refreshChatLastMessageFromDb(chat.id);
                   }
                 }
@@ -1716,23 +1883,33 @@ class _MainScreenState extends State<MainScreen>
   }
 
   /// Ensure "Saved Messages" / "Favorites" chat exists
-  Future<void> _ensureSavedChatExists() async {
+  Future<void> _ensureSavedChatExists({
+    int? expectedEpoch,
+    String? expectedUserId,
+  }) async {
+    final epoch = expectedEpoch ?? _accountSwitchEpoch;
+    final ownerUid = expectedUserId ?? _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     try {
-      final userId = await AuthService.getUserId();
+      final userId = ownerUid ?? await AuthService.getUserId();
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       final db = AppDatabase(userId);
       if (userId != null) {
         await db.ensureSavedChatExists(userId);
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
       }
 
       // Secondary sync: Request saved chat from server
       debugPrint('Requesting saved chat from server for sync...');
       final result = await ChatService.getOrCreateSavedChat();
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
 
       if (result['success'] == true && result['chat'] != null) {
         final savedChat = result['chat'] as Chat;
         _chatLastMessageEntities[savedChat.id] = savedChat.lastMessageEntities;
         if (userId != null) {
           await db.migrateSavedChatId('saved_$userId', savedChat.id);
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
         }
         await db.saveChat(_chatToCompanion(savedChat));
       }
@@ -1877,7 +2054,9 @@ class _MainScreenState extends State<MainScreen>
     _wsService.unsubscribe(WebSocketEventType.typing, _onChatTyping);
     if (_saveChatsDebounceTimer?.isActive ?? false) {
       _saveChatsDebounceTimer!.cancel();
-      _localStorage.saveChats(_chats);
+      if (_accountManager.currentAccount?.userId == _accountUidAtSwitch) {
+        _localStorage.saveChats(_chats);
+      }
     }
     for (final state in _chatTypingStates.values) {
       state.timer.cancel();
@@ -1895,12 +2074,19 @@ class _MainScreenState extends State<MainScreen>
     if (!mounted) return;
     final newUserId = _accountManager.currentAccount?.userId;
     if (newUserId == _currentUserId) {
+      if (_accountUidAtSwitch != newUserId) {
+        _accountUidAtSwitch = newUserId;
+      }
       // Profile, token, or settings updated for current account in background.
       // Do NOT clear chats or reconnect WebSocket!
       return;
     }
     debugPrint('[MainScreen] Active account changed: $_currentUserId -> $newUserId. Refreshing state and WS...');
+    _accountSwitchEpoch++;
+    _chatsStreamSeq++;
     _currentUserId = newUserId;
+    _accountUidAtSwitch = newUserId;
+    final switchEpoch = _accountSwitchEpoch;
     TilingLayoutController.instance.closeAllChats();
     try {
       VoicePlaybackService().stopVoice();
@@ -1911,18 +2097,22 @@ class _MainScreenState extends State<MainScreen>
     }
     PresenceStore.instance.clear();
     _saveChatsDebounceTimer?.cancel();
+    _searchDebounce?.cancel();
     for (final state in _chatTypingStates.values) {
       state.timer.cancel();
     }
     _chatTypingStates.clear();
     AppDatabase.setActiveUser(newUserId);
-    unawaited(() async {
-      await ContactsService.init(userId: newUserId);
-      await ContactsService.getContacts(
-        forceRefresh: true,
-        includeOverrides: true,
-      );
-    }());
+    if (newUserId != null && newUserId.isNotEmpty) {
+      unawaited(() async {
+        await ContactsService.init(userId: newUserId);
+        if (!_isCurrentAccount(switchEpoch, newUserId)) return;
+        await ContactsService.getContacts(
+          forceRefresh: true,
+          includeOverrides: true,
+        );
+      }());
+    }
     unawaited(ArchivePreferencesService().init());
     CommunityService.clearMemoryCache();
     ChatInstantCache.instance.clearMemory();
@@ -1931,6 +2121,8 @@ class _MainScreenState extends State<MainScreen>
     _chatLastMessageIsRead.clear();
     _chatLastMessageIds.clear();
     _lastReportedBadgeCount = null;
+    _searchQuery = '';
+    _searchController.clear();
     setState(() {
       _activeFilter = 0;
       _chats = [];
@@ -1938,16 +2130,27 @@ class _MainScreenState extends State<MainScreen>
       _communities = [];
       _communitiesLoaded = false;
       _markedUnreadCommunityIds.clear();
-      _isLoadingChats = true;
+      _unifiedSearchResult = UnifiedSearchResult.empty;
+      _joiningPeerIds.clear();
+      _isLoading = false;
+      _isLoadingChats = newUserId != null && newUserId.isNotEmpty;
+      _isWsConnected = false;
     });
     _syncOsUnreadBadge();
     if (_currentIndex != 1) {
       _onTabTapped(1);
     }
+    if (newUserId == null || newUserId.isEmpty) {
+      _chatsStreamSubscription?.cancel();
+      _archivedChatsStreamSubscription?.cancel();
+      _wsService.disconnect();
+      return;
+    }
     _initChatsStream();
-    // Disconnect old WebSocket, reconnect with new account token, reload chats
+    // Disconnect old WebSocket and re-bind via updateUserId(newUserId) inside
+    // _initWebSocket so any prior _isSessionTerminated flag is cleared.
     _wsService.disconnect();
-    _initWebSocket();
+    unawaited(_initWebSocket());
     _loadChats();
     unawaited(_loadMarkedUnreadCommunities());
     _loadCommunities();
@@ -1957,43 +2160,50 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onContactsRevisionChanged() {
-    if (!mounted) return;
+    if (!_isCurrentAccount(_accountSwitchEpoch, _currentUserId)) return;
     bool changed = false;
-    for (int i = 0; i < _chats.length; i++) {
-      final c = _chats[i];
-      if (c.chatType == 'private' &&
-          !c.isBot &&
-          c.otherUserId != null &&
-          c.otherUserId!.isNotEmpty) {
-        final uid = c.otherUserId!;
-        final contact = ContactsService.getCached(uid);
-        final baseName =
-            (contact?.originalDisplayName?.trim().isNotEmpty ?? false)
-                ? contact!.originalDisplayName!.trim()
-                : ((contact?.displayName.trim().isNotEmpty ?? false)
-                    ? contact!.displayName.trim()
-                    : c.name);
-        final nextName = ContactsService.resolvePeerName(
-          uid,
-          baseName,
-          isBot: c.isBot,
-        );
-        final baseAvatar = (contact != null &&
-                !contact.hasCustomAvatar &&
-                (contact.originalAvatarUrl?.trim().isNotEmpty ?? false))
-            ? contact.originalAvatarUrl!.trim()
-            : c.avatarUrl;
-        final nextAvatar = ContactsService.resolvePeerAvatarUrl(
-          uid,
-          baseAvatar,
-          isBot: c.isBot,
-        );
-        if (nextName != c.name || nextAvatar != c.avatarUrl) {
-          _chats[i] = c.copyWith(name: nextName, avatarUrl: nextAvatar);
-          changed = true;
+    bool applyContactOverrides(List<Chat> list) {
+      bool listChanged = false;
+      for (int i = 0; i < list.length; i++) {
+        final c = list[i];
+        if (c.chatType == 'private' &&
+            !c.isBot &&
+            c.otherUserId != null &&
+            c.otherUserId!.isNotEmpty) {
+          final uid = c.otherUserId!;
+          final contact = ContactsService.getCached(uid);
+          final baseName =
+              (contact?.originalDisplayName?.trim().isNotEmpty ?? false)
+                  ? contact!.originalDisplayName!.trim()
+                  : ((contact?.displayName.trim().isNotEmpty ?? false)
+                      ? contact!.displayName.trim()
+                      : c.name);
+          final nextName = ContactsService.resolvePeerName(
+            uid,
+            baseName,
+            isBot: c.isBot,
+          );
+          final baseAvatar = (contact != null &&
+                  !contact.hasCustomAvatar &&
+                  (contact.originalAvatarUrl?.trim().isNotEmpty ?? false))
+              ? contact.originalAvatarUrl!.trim()
+              : c.avatarUrl;
+          final nextAvatar = ContactsService.resolvePeerAvatarUrl(
+            uid,
+            baseAvatar,
+            isBot: c.isBot,
+          );
+          if (nextName != c.name || nextAvatar != c.avatarUrl) {
+            list[i] = c.copyWith(name: nextName, avatarUrl: nextAvatar);
+            listChanged = true;
+          }
         }
       }
+      return listChanged;
     }
+
+    if (applyContactOverrides(_chats)) changed = true;
+    if (applyContactOverrides(_archivedChats)) changed = true;
     if (_chatTypingStates.isNotEmpty) {
       final keys = _chatTypingStates.keys.toList();
       for (final k in keys) {
@@ -2016,7 +2226,7 @@ class _MainScreenState extends State<MainScreen>
       }
     }
     if (changed) {
-      ChatInstantCache.instance.putChatSummaries(_chats);
+      ChatInstantCache.instance.putChatSummaries([..._chats, ..._archivedChats]);
     }
     setState(() {});
   }
@@ -2053,8 +2263,11 @@ class _MainScreenState extends State<MainScreen>
   }
 
   Future<void> _performLocalMainSearch(String q) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final localRes = await SearchService.searchLocal(query: q);
-    if (mounted && _searchQuery.trim() == q) {
+    if (_isCurrentAccount(epoch, ownerUid) && _searchQuery.trim() == q) {
       setState(() {
         _unifiedSearchResult = localRes;
       });
@@ -2062,6 +2275,9 @@ class _MainScreenState extends State<MainScreen>
   }
 
   Future<void> _performSearch() async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final q = _searchQuery.trim();
     if (q.isEmpty) {
       setState(() {
@@ -2076,14 +2292,14 @@ class _MainScreenState extends State<MainScreen>
     try {
       final result = await SearchService.search(query: q);
 
-      if (mounted && _searchQuery.trim() == q) {
+      if (_isCurrentAccount(epoch, ownerUid) && _searchQuery.trim() == q) {
         setState(() {
           _unifiedSearchResult = _unifiedSearchResult.mergeWithServer(result);
           _isLoading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (_isCurrentAccount(epoch, ownerUid)) {
         setState(() => _isLoading = false);
       }
     }
@@ -2853,10 +3069,13 @@ class _MainScreenState extends State<MainScreen>
   }
 
   Future<void> _markAllArchivedRead() async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final unread = _archivedChats.where(_hasAnyUnread).toList();
     if (unread.isEmpty) return;
 
-    final db = AppDatabase(_currentUserId);
+    final db = AppDatabase(ownerUid);
     final ids = unread.map((c) => c.id).toList();
     UnreadCountProvider? unreadProvider;
     try {
@@ -2864,6 +3083,7 @@ class _MainScreenState extends State<MainScreen>
     } catch (_) {}
 
     await db.batchMarkAsRead(ids);
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     for (final id in ids) {
       unreadProvider?.clear(id);
     }
@@ -3588,20 +3808,21 @@ class _MainScreenState extends State<MainScreen>
               ],
             ),
           ),
-        PopupMenuItem<String>(
-          value: 'read',
-          child: Row(
-            children: [
-              iconoir.DoubleCheck(width: 18, height: 18, color: onSurface),
-              const SizedBox(width: 10),
-              Text(
-                l10n.translate(
-                  hasUnread ? 'selection_mark_read' : 'selection_mark_unread',
+        if (chat.chatType != 'saved')
+          PopupMenuItem<String>(
+            value: 'read',
+            child: Row(
+              children: [
+                iconoir.DoubleCheck(width: 18, height: 18, color: onSurface),
+                const SizedBox(width: 10),
+                Text(
+                  l10n.translate(
+                    hasUnread ? 'selection_mark_read' : 'selection_mark_unread',
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
         if (chat.chatType != 'saved' && chat.chatType != 'community')
           PopupMenuItem<String>(
             value: 'archive',
@@ -3724,6 +3945,9 @@ class _MainScreenState extends State<MainScreen>
   }
 
   Future<void> _toggleReadChat(Chat chat) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     if (chat.chatType == 'community') {
       final commId = chat.otherUserId ??
           (chat.id.startsWith('community_')
@@ -3789,18 +4013,22 @@ class _MainScreenState extends State<MainScreen>
     try {
       unreadProvider = context.read<UnreadCountProvider>();
     } catch (_) {}
-    final db = AppDatabase(_currentUserId);
+    final db = AppDatabase(ownerUid);
     if (_hasAnyUnread(chat)) {
       await db.batchMarkAsRead([chat.id]);
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       unreadProvider?.clear(chat.id);
       if (chat.unreadCount > 0) {
         await ChatService.markMessagesAsRead(chatId: chat.id);
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
       } else {
         if (chat.unreadCount == -1) {
           await ChatService.unmarkChatUnread(chat.id);
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
         }
         if (chat.unreadMentionsCount > 0) {
           await GroupsChannelsParityService.markUnreadMentionsRead(chat.id);
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
         }
       }
       if (chat.unreadReactionsCount > 0) {
@@ -3808,26 +4036,43 @@ class _MainScreenState extends State<MainScreen>
       }
     } else {
       await db.updateUnreadCount(chat.id, -1);
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       unreadProvider?.setCount(chat.id, -1);
       unawaited(ChatService.markChatUnread(chat.id));
     }
   }
 
   Future<void> _togglePinChat(Chat chat) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     if (chat.chatType == 'saved' || chat.chatType == 'community') return;
     final newPinned = !chat.isPinned;
-    await AppDatabase(_currentUserId).batchSetPinned([chat.id], newPinned);
-    if (newPinned) {
-      await ChatService.pinChat(chatId: chat.id);
-    } else {
-      await ChatService.unpinChat(chatId: chat.id);
+    final db = AppDatabase(ownerUid);
+    await db.batchSetPinned([chat.id], newPinned);
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
+    final res = newPinned
+        ? await ChatService.pinChat(chatId: chat.id)
+        : await ChatService.unpinChat(chatId: chat.id);
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
+    if (res['success'] != true) {
+      await db.batchSetPinned([chat.id], !newPinned);
+      if (mounted && _isCurrentAccount(epoch, ownerUid)) {
+        GlassToastService().showError(
+          context,
+          res['message']?.toString() ?? 'Не удалось обновить закрепление',
+        );
+      }
     }
   }
 
   Future<void> _toggleArchiveChat(Chat chat) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     if (chat.chatType == 'saved' || chat.chatType == 'community') return;
     final targetArchived = !chat.isArchived;
-    final db = AppDatabase(_currentUserId);
+    final db = AppDatabase(ownerUid);
     UnreadCountProvider? unreadProvider;
     try {
       unreadProvider = context.read<UnreadCountProvider>();
@@ -3835,49 +4080,52 @@ class _MainScreenState extends State<MainScreen>
       unreadProvider = UnreadCountProvider.activeInstance;
     }
     await db.setChatArchived(chat.id, targetArchived);
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     unreadProvider?.setArchived(chat.id, targetArchived);
 
     final res = targetArchived
         ? await ChatService.archiveChat(chatId: chat.id)
         : await ChatService.unarchiveChat(chatId: chat.id);
+    if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
 
     if (res['success'] != true) {
       await db.setChatArchived(chat.id, !targetArchived);
+      if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
       unreadProvider?.setArchived(chat.id, !targetArchived);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              res['message']?.toString() ?? 'Не удалось обновить архив',
-            ),
-          ),
-        );
-      }
-      return;
-    }
-
-    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            targetArchived
-                ? '${chat.name} перемещён в архив'
-                : '${chat.name} возвращён из архива',
-          ),
-          action: SnackBarAction(
-            label: 'Отменить',
-            onPressed: () {
-              unawaited(
-                _toggleArchiveChat(chat.copyWith(isArchived: targetArchived)),
-              );
-            },
+            res['message']?.toString() ?? 'Не удалось обновить архив',
           ),
         ),
       );
+      return;
     }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          targetArchived
+              ? '${chat.name} перемещён в архив'
+              : '${chat.name} возвращён из архива',
+        ),
+        action: SnackBarAction(
+          label: 'Отменить',
+          onPressed: () {
+            if (!_isCurrentAccount(epoch, ownerUid)) return;
+            unawaited(
+              _toggleArchiveChat(chat.copyWith(isArchived: targetArchived)),
+            );
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _toggleMuteChat(Chat chat) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     if (chat.chatType == 'saved' || chat.chatType == 'community') return;
     final notifProvider = context.read<NotificationSettingsProvider>();
     final currentlyMuted =
@@ -3886,7 +4134,7 @@ class _MainScreenState extends State<MainScreen>
       chat.id,
       currentlyMuted ? MuteState.notMuted : MuteState.muted,
     );
-    if (mounted) {
+    if (mounted && _isCurrentAccount(epoch, ownerUid)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -3954,6 +4202,9 @@ class _MainScreenState extends State<MainScreen>
 
   /// Batch toggle pin status for selected chats
   Future<void> _batchTogglePin(List<Chat> chats) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final pinnable = chats
         .where((c) => c.chatType != 'saved' && c.chatType != 'community')
         .toList();
@@ -3961,21 +4212,53 @@ class _MainScreenState extends State<MainScreen>
 
     final allPinned = pinnable.every((c) => c.isPinned);
     final newPinned = !allPinned;
-    final db = AppDatabase(_currentUserId);
+    final prevPinnedById = <String, bool>{
+      for (final c in pinnable) c.id: c.isPinned,
+    };
+    final db = AppDatabase(ownerUid);
     final messenger = ScaffoldMessenger.maybeOf(context);
 
     await db.batchSetPinned(pinnable.map((c) => c.id).toList(), newPinned);
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     _exitSelectMode();
 
     int successCount = 0;
+    final rollbackToPinned = <String>[];
+    final rollbackToUnpinned = <String>[];
+    String? lastError;
     for (final chat in pinnable) {
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       final result = newPinned
           ? await ChatService.pinChat(chatId: chat.id)
           : await ChatService.unpinChat(chatId: chat.id);
-      if (result['success'] == true) successCount++;
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
+      if (result['success'] == true) {
+        successCount++;
+      } else {
+        lastError = result['message']?.toString();
+        if (prevPinnedById[chat.id] == true) {
+          rollbackToPinned.add(chat.id);
+        } else {
+          rollbackToUnpinned.add(chat.id);
+        }
+      }
     }
 
-    if (mounted) {
+    if (rollbackToPinned.isNotEmpty) {
+      await db.batchSetPinned(rollbackToPinned, true);
+    }
+    if (rollbackToUnpinned.isNotEmpty) {
+      await db.batchSetPinned(rollbackToUnpinned, false);
+    }
+
+    if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
+    final failedCount = rollbackToPinned.length + rollbackToUnpinned.length;
+    if (failedCount > 0) {
+      GlassToastService().showError(
+        context,
+        lastError ?? 'Не удалось обновить закрепление ($failedCount)',
+      );
+    } else {
       messenger?.showSnackBar(
         SnackBar(content: Text('Обновлено $successCount чатов')),
       );
@@ -3984,6 +4267,9 @@ class _MainScreenState extends State<MainScreen>
 
   /// Batch toggle mute state for selected chats
   Future<void> _batchToggleMute(List<Chat> chats) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final muteable = chats
         .where((c) => c.chatType != 'saved' && c.chatType != 'community')
         .toList();
@@ -3996,15 +4282,19 @@ class _MainScreenState extends State<MainScreen>
     final targetState = allMuted ? MuteState.notMuted : MuteState.muted;
 
     for (final chat in muteable) {
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       await notifProvider.setMuteState(chat.id, targetState);
     }
-    if (mounted) {
+    if (_isCurrentAccount(epoch, ownerUid)) {
       _exitSelectMode();
     }
   }
 
   /// Batch move selected chats to archive with Undo snackbar
   Future<void> _batchArchiveChats(List<Chat> chats) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final targets = chats
         .where((c) => c.chatType != 'saved' && c.chatType != 'community')
         .toList();
@@ -4017,7 +4307,7 @@ class _MainScreenState extends State<MainScreen>
         .replaceAll('{count}', '${targets.length}');
     final undoLabel = l10n.translate('common_undo');
 
-    final db = AppDatabase(_currentUserId);
+    final db = AppDatabase(ownerUid);
     final ids = targets.map((c) => c.id).toList();
     UnreadCountProvider? unreadProvider;
     try {
@@ -4026,6 +4316,7 @@ class _MainScreenState extends State<MainScreen>
       unreadProvider = UnreadCountProvider.activeInstance;
     }
     await db.batchSetArchived(ids, true);
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     for (final id in ids) {
       unreadProvider?.setArchived(id, true);
     }
@@ -4033,7 +4324,9 @@ class _MainScreenState extends State<MainScreen>
 
     final failedIds = <String>[];
     for (final chat in targets) {
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       final res = await ChatService.archiveChat(chatId: chat.id);
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       if (res['success'] != true) {
         failedIds.add(chat.id);
       }
@@ -4041,11 +4334,13 @@ class _MainScreenState extends State<MainScreen>
 
     if (failedIds.isNotEmpty) {
       await db.batchSetArchived(failedIds, false);
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       for (final id in failedIds) {
         unreadProvider?.setArchived(id, false);
       }
     }
 
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final succeededIds =
         ids.where((id) => !failedIds.contains(id)).toList();
     if (succeededIds.isEmpty) return;
@@ -4057,11 +4352,14 @@ class _MainScreenState extends State<MainScreen>
           label: undoLabel,
           onPressed: () {
             unawaited(() async {
+              if (!_isCurrentAccount(epoch, ownerUid)) return;
               await db.batchSetArchived(succeededIds, false);
+              if (!_isCurrentAccount(epoch, ownerUid)) return;
               for (final id in succeededIds) {
                 unreadProvider?.setArchived(id, false);
               }
               for (final id in succeededIds) {
+                if (!_isCurrentAccount(epoch, ownerUid)) return;
                 await ChatService.unarchiveChat(chatId: id);
               }
             }());
@@ -4073,6 +4371,9 @@ class _MainScreenState extends State<MainScreen>
 
   /// Batch toggle read / unread status for selected chats (including communities)
   Future<void> _batchToggleRead(List<Chat> chats) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final actionable = chats.where((c) => c.chatType != 'saved').toList();
     if (actionable.isEmpty) {
       _exitSelectMode();
@@ -4095,22 +4396,22 @@ class _MainScreenState extends State<MainScreen>
         actionable.where((c) => c.chatType == 'community').toList();
 
     if (regular.isNotEmpty) {
-      final db = AppDatabase(_currentUserId);
+      final db = AppDatabase(ownerUid);
       final ids = regular.map((c) => c.id).toList();
       await db.batchMarkAsUnread(ids);
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       for (final id in ids) {
         unreadProvider?.setCount(id, -1);
         unawaited(ChatService.markChatUnread(id));
       }
     }
     if (communities.isNotEmpty) {
-      if (mounted) {
-        setState(() {
-          for (final comm in communities) {
-            _markedUnreadCommunityIds.add(comm.id);
-          }
-        });
-      }
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
+      setState(() {
+        for (final comm in communities) {
+          _markedUnreadCommunityIds.add(comm.id);
+        }
+      });
       _isSyncingMarkedCommunities = true;
       try {
         for (final comm in communities) {
@@ -4126,6 +4427,9 @@ class _MainScreenState extends State<MainScreen>
 
   /// Batch mark selected chats (and communities) as read
   Future<void> _batchMarkAsRead(List<Chat> chats) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     UnreadCountProvider? unreadProvider;
     try {
       unreadProvider = context.read<UnreadCountProvider>();
@@ -4133,12 +4437,13 @@ class _MainScreenState extends State<MainScreen>
 
     final regular = chats.where((c) => c.chatType != 'community').toList();
     final communities = chats.where((c) => c.chatType == 'community').toList();
-    final db = AppDatabase(_currentUserId);
+    final db = AppDatabase(ownerUid);
     final regularIds = regular.map((c) => c.id).toList();
 
     // Оптимистичное обновление SQLite и провайдера — стрим мгновенно обновит UI
     if (regularIds.isNotEmpty) {
       await db.batchMarkAsRead(regularIds);
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       for (final id in regularIds) {
         unreadProvider?.clear(id);
       }
@@ -4196,6 +4501,7 @@ class _MainScreenState extends State<MainScreen>
     _exitSelectMode();
 
     for (final chat in regular) {
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       bool ok = true;
       if (chat.unreadCount > 0) {
         final result = await ChatService.markMessagesAsRead(chatId: chat.id);
@@ -4206,16 +4512,19 @@ class _MainScreenState extends State<MainScreen>
           ok = result['success'] == true;
         }
         if (ok && chat.unreadMentionsCount > 0) {
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
           final rem =
               await GroupsChannelsParityService.markUnreadMentionsRead(chat.id);
           ok = rem != null;
         }
       }
       if (ok && chat.unreadReactionsCount > 0) {
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
         final rem =
             await GroupsChannelsParityService.markUnreadReactionsRead(chat.id);
         ok = rem != null;
       }
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       if (ok) {
         successCount++;
       } else {
@@ -4231,11 +4540,12 @@ class _MainScreenState extends State<MainScreen>
             );
           }
         } catch (_) {}
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
         unreadProvider?.setCount(chat.id, chat.unreadCount);
       }
     }
 
-    if (mounted) {
+    if (mounted && _isCurrentAccount(epoch, ownerUid)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -4250,6 +4560,9 @@ class _MainScreenState extends State<MainScreen>
 
   /// Batch delete or leave selected chats with tailored confirmation dialog
   Future<void> _batchDeleteChats(List<Chat> chats) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     final deletable = chats.where((c) => c.chatType != 'saved').toList();
     if (deletable.isEmpty) return;
 
@@ -4258,26 +4571,38 @@ class _MainScreenState extends State<MainScreen>
       deletable,
     );
 
-    if (delRes.confirmed && mounted) {
-      final db = AppDatabase(_currentUserId);
+    if (delRes.confirmed && mounted && _isCurrentAccount(epoch, ownerUid)) {
+      final db = AppDatabase(ownerUid);
       final nonCommunityChats =
           deletable.where((c) => c.chatType != 'community').toList();
       final communityChats =
           deletable.where((c) => c.chatType == 'community').toList();
       final ids = nonCommunityChats.map((c) => c.id).toList();
+      final prevDbRows = <String, DbChat>{};
+      for (final id in ids) {
+        final row = await db.getChat(id);
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
+        if (row != null) prevDbRows[id] = row;
+      }
+      final prevCommunities = List<Community>.from(_communities);
+      final prevMarkedUnreadCommunities =
+          Set<String>.from(_markedUnreadCommunityIds);
+      if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
 
-      // Оптимистичное удаление из SQLite — стрим мгновенно обновит UI
+      // Оптимистичное удаление строк чатов из SQLite — сообщения удаляются только после ответа сервера
       UnreadCountProvider? unreadProvider;
       try {
         unreadProvider = context.read<UnreadCountProvider>();
       } catch (_) {}
       if (ids.isNotEmpty) {
         for (final id in ids) {
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
           DraftService().cancelPendingPublish(id);
           unreadProvider?.clear(id);
+          await db.deleteChat(id);
         }
-        await db.batchDeleteChats(ids);
       }
+      if (!_isCurrentAccount(epoch, ownerUid)) return;
       if (communityChats.isNotEmpty) {
         final removedCommIds = <String>{};
         for (final commChat in communityChats) {
@@ -4296,46 +4621,101 @@ class _MainScreenState extends State<MainScreen>
       }
       _exitSelectMode();
 
+      void closeOpenTilesForChat(String chatId) {
+        final tilesToClose = TilingLayoutController.instance.chatTiles
+            .where((t) => t.chatId == chatId)
+            .map((t) => t.tileId)
+            .toList();
+        for (final tileId in tilesToClose) {
+          TilingLayoutController.instance.closeChatTile(tileId);
+        }
+      }
+
       int deleted = 0;
       int failed = 0;
+      String? lastError;
       for (final chat in nonCommunityChats) {
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
         final result = await ChatService.deleteChat(
           chat.id,
           revoke: chat.chatType == 'private' && delRes.revoke,
         );
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
         if (result['success'] == true) {
           deleted++;
+          await db.deleteMessagesForChat(chat.id);
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
+          closeOpenTilesForChat(chat.id);
         } else {
           failed++;
+          lastError = result['message']?.toString();
+          final prevRow = prevDbRows[chat.id];
+          if (prevRow != null) {
+            await db.saveChat(prevRow.toCompanion(true));
+          } else {
+            await db.saveChat(chat.toCompanion());
+          }
+          if (!_isCurrentAccount(epoch, ownerUid)) return;
+          if (chat.unreadCount != 0) {
+            unreadProvider?.setCount(chat.id, chat.unreadCount);
+          }
         }
       }
+      final failedCommIds = <String>{};
       for (final commChat in communityChats) {
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
         final commId = commChat.otherUserId ??
             (commChat.id.startsWith('community_')
                 ? commChat.id.substring('community_'.length)
                 : commChat.id);
         final left = await CommunityService.leaveCommunity(commId);
+        if (!_isCurrentAccount(epoch, ownerUid)) return;
         if (left) {
           deleted++;
+          closeOpenTilesForChat(commChat.id);
         } else {
           failed++;
+          failedCommIds.add(commId);
+          if (prevMarkedUnreadCommunities.contains(commChat.id)) {
+            _markedUnreadCommunityIds.add(commChat.id);
+          }
+          if (commChat.unreadCount != 0) {
+            unreadProvider?.setCount(commChat.id, commChat.unreadCount);
+          }
         }
       }
+      if (failedCommIds.isNotEmpty && _isCurrentAccount(epoch, ownerUid)) {
+        setState(() {
+          for (final prev in prevCommunities) {
+            if (failedCommIds.contains(prev.id) &&
+                !_communities.any((c) => c.id == prev.id)) {
+              _communities.add(prev);
+            }
+          }
+        });
+        unawaited(_saveMarkedUnreadCommunities());
+      }
 
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(
-          failed > 0
-              ? 'Удалено: $deleted, ошибка: $failed'
-              : 'Удалено чатов: $deleted',
-        )),
-      );
+      if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
+      if (failed > 0) {
+        GlassToastService().showError(
+          context,
+          lastError ?? 'Удалено: $deleted, ошибка: $failed',
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Удалено чатов: $deleted')),
+        );
+      }
     }
   }
 
   void _openChat(Chat chat, {bool inAdjacentTile = false}) {
+    final openEpoch = _accountSwitchEpoch;
+    final openOwnerUid = _currentUserId;
+    if (!_isCurrentAccount(openEpoch, openOwnerUid)) return;
     if (chat.unreadCount == -1 && chat.chatType != 'community') {
-      final db = AppDatabase(_currentUserId);
+      final db = AppDatabase(openOwnerUid);
       db.updateUnreadCount(chat.id, 0);
       try {
         context.read<UnreadCountProvider>().clear(chat.id);
@@ -4408,12 +4788,17 @@ class _MainScreenState extends State<MainScreen>
               onCommunityLeft: _loadCommunities,
             ),
           ),
-        ).then((_) => _loadCommunities());
+        ).then((_) {
+          if (_isCurrentAccount(openEpoch, openOwnerUid)) {
+            _loadCommunities();
+          }
+        });
         return;
       }
     }
 
     if (TilingLayoutController.instance.isWorkspaceMounted) {
+      ChatInstantCache.instance.putChatSummaries([chat]);
       if (inAdjacentTile) {
         TilingLayoutController.instance.openChatInAdjacentTile(
           chatId: chat.id,
@@ -4443,10 +4828,11 @@ class _MainScreenState extends State<MainScreen>
     } catch (_) {}
 
     final VoidCallback onReturn = () {
+      if (!_isCurrentAccount(openEpoch, openOwnerUid)) return;
       try {
         context.read<UnreadCountProvider>().closeChat(chat.id);
       } catch (_) {}
-      if (mounted) _refreshChatLastMessage(chat.id);
+      _refreshChatLastMessage(chat.id);
     };
 
     switch (chat.chatType) {
@@ -4463,6 +4849,7 @@ class _MainScreenState extends State<MainScreen>
                   DateTimeUtils.parseUtcDateTime(chat.lastSeen),
               otherUserLastSeenStatus: chat.lastSeenStatus,
               otherUserId: chat.otherUserId,
+              initialChatType: 'private',
             ),
           ),
         ).then((_) => onReturn());
@@ -4476,6 +4863,7 @@ class _MainScreenState extends State<MainScreen>
               chatId: chat.id,
               otherUserName: displayName,
               otherUserAvatar: effectiveSavedAvatar,
+              initialChatType: 'saved',
             ),
           ),
         ).then((_) => onReturn());
@@ -5586,15 +5974,19 @@ class _MainScreenState extends State<MainScreen>
   }
 
   Future<void> _joinPublicSearchPeer(SearchPeer peer) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     if (_joiningPeerIds.contains(peer.id)) return;
     setState(() => _joiningPeerIds.add(peer.id));
     try {
       if (peer.type == 'community') {
         final joined = await CommunityService.joinCommunity(peer.id);
-        if (!mounted) return;
+        if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
         if (joined != null) {
           _onCommunityCreated(joined);
           await _loadChats(silent: true);
+          if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
           _onSearchPeerTap(peer.copyWith(isMember: true));
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -5604,9 +5996,10 @@ class _MainScreenState extends State<MainScreen>
         return;
       }
       final res = await ChatService.joinPublicChat(peer.id);
-      if (!mounted) return;
+      if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
       if (res['success'] == true) {
         await _loadChats(silent: true);
+        if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
         _onSearchPeerTap(peer.copyWith(isMember: true));
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -5614,7 +6007,7 @@ class _MainScreenState extends State<MainScreen>
         );
       }
     } finally {
-      if (mounted) {
+      if (_isCurrentAccount(epoch, ownerUid)) {
         setState(() => _joiningPeerIds.remove(peer.id));
       }
     }
@@ -5753,13 +6146,16 @@ class _MainScreenState extends State<MainScreen>
       subtitleParts.add(peer.description);
     }
 
+    final peerAvatarProvider =
+        validAvatar != null ? avatarImageProvider(effectiveAvatar) : null;
     return ListTile(
       leading: CircleAvatar(
         backgroundColor:
             Theme.of(context).colorScheme.primary.withValues(alpha: 0.16),
-        backgroundImage:
-            validAvatar != null ? avatarImageProvider(effectiveAvatar) : null,
-        child: validAvatar == null
+        backgroundImage: peerAvatarProvider,
+        onBackgroundImageError:
+            peerAvatarProvider != null ? (_, __) {} : null,
+        child: peerAvatarProvider == null
             ? (peer.type == 'channel'
                 ? iconoir.Megaphone(
                     width: 22,
@@ -5779,8 +6175,10 @@ class _MainScreenState extends State<MainScreen>
                             color: Theme.of(context).colorScheme.primary,
                           )
                         : Text(
-                            effectiveTitle.isNotEmpty
-                                ? effectiveTitle[0].toUpperCase()
+                            effectiveTitle.trim().isNotEmpty
+                                ? Characters(effectiveTitle.trim())
+                                    .first
+                                    .toUpperCase()
                                 : '?',
                             style: TextStyle(
                               color: Theme.of(context).colorScheme.primary,
@@ -5838,16 +6236,52 @@ class _MainScreenState extends State<MainScreen>
   Widget _buildSearchMessageTile(
       BuildContext context, SearchResultMessage m) {
     final l10n = context.l10n;
-    final header = m.chatName.isNotEmpty
-        ? m.chatName
-        : (m.senderName.isNotEmpty
-            ? m.senderName
+    final senderUid = m.senderId.isNotEmpty ? m.senderId : m.userId;
+    final resolvedSender = m.senderName.isNotEmpty
+        ? ContactsService.resolveName(senderUid, m.senderName)
+        : '';
+    final matchingChat = [..._chats, ..._archivedChats]
+        .where((c) => c.id == m.chatId)
+        .firstOrNull;
+    final String resolvedChatName;
+    if (m.chatType == 'saved' || matchingChat?.chatType == 'saved') {
+      final trSaved = l10n.translate('chat_saved_messages');
+      resolvedChatName =
+          trSaved != 'chat_saved_messages' ? trSaved : 'Избранное';
+    } else if (m.chatType == 'system' || matchingChat?.chatType == 'system') {
+      resolvedChatName = PrivateChatScreen.resolveSystemChatTitle(
+        context,
+        matchingChat?.name ?? m.chatName,
+      );
+    } else if (matchingChat != null &&
+        matchingChat.chatType == 'private' &&
+        !matchingChat.isBot &&
+        matchingChat.otherUserId != null &&
+        matchingChat.otherUserId!.isNotEmpty) {
+      resolvedChatName = ContactsService.resolveName(
+        matchingChat.otherUserId,
+        m.chatName.isNotEmpty ? m.chatName : matchingChat.name,
+      );
+    } else if (m.chatType == 'private' && senderUid.isNotEmpty) {
+      resolvedChatName = ContactsService.resolveName(
+        senderUid,
+        m.chatName.isNotEmpty ? m.chatName : m.senderName,
+      );
+    } else {
+      resolvedChatName = m.chatName;
+    }
+
+    final header = resolvedChatName.isNotEmpty
+        ? resolvedChatName
+        : (resolvedSender.isNotEmpty
+            ? resolvedSender
             : l10n
                 .translate('search_from_user')
                 .replaceAll('{user}', m.userId));
-    final senderPrefix = m.senderName.isNotEmpty && m.senderName != m.chatName
-        ? '${m.senderName}: '
-        : '';
+    final senderPrefix =
+        resolvedSender.isNotEmpty && resolvedSender != resolvedChatName
+            ? '$resolvedSender: '
+            : '';
 
     return ListTile(
       leading: iconoir.Message(
@@ -5918,6 +6352,9 @@ class _MainScreenState extends State<MainScreen>
   }
 
   void _onSearchResultTap(dynamic result, String type) async {
+    final epoch = _accountSwitchEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentAccount(epoch, ownerUid)) return;
     switch (type) {
       case 'user':
         if (result is SearchResultUser) {
@@ -5926,7 +6363,8 @@ class _MainScreenState extends State<MainScreen>
             chatType: 'private',
             participantIds: [result.id],
           );
-          if (chatResult['success'] == true && mounted) {
+          if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
+          if (chatResult['success'] == true) {
             final chat = chatResult['chat'] as Chat;
             final peerName = ContactsService.resolveName(result.id, result.name);
             final peerAvatar =
@@ -5952,9 +6390,11 @@ class _MainScreenState extends State<MainScreen>
                 ),
               ),
             ).then((_) {
-              if (mounted) _refreshChatLastMessage(chat.id);
+              if (_isCurrentAccount(epoch, ownerUid)) {
+                _refreshChatLastMessage(chat.id);
+              }
             });
-          } else if (mounted) {
+          } else {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                   content:
@@ -5984,7 +6424,9 @@ class _MainScreenState extends State<MainScreen>
               ),
             ),
           ).then((_) {
-            if (mounted) _refreshChatLastMessage(result.id);
+            if (_isCurrentAccount(epoch, ownerUid)) {
+              _refreshChatLastMessage(result.id);
+            }
           });
         }
         break;
@@ -6009,7 +6451,9 @@ class _MainScreenState extends State<MainScreen>
               ),
             ),
           ).then((_) {
-            if (mounted) _refreshChatLastMessage(result.id);
+            if (_isCurrentAccount(epoch, ownerUid)) {
+              _refreshChatLastMessage(result.id);
+            }
           });
         }
         break;
@@ -6028,7 +6472,9 @@ class _MainScreenState extends State<MainScreen>
                   onCommunityLeft: _loadCommunities,
                 ),
               ),
-            ).then((_) => _loadCommunities());
+            ).then((_) {
+              if (_isCurrentAccount(epoch, ownerUid)) _loadCommunities();
+            });
           }
         }
         break;
@@ -6039,23 +6485,62 @@ class _MainScreenState extends State<MainScreen>
               : (result.channelId.isNotEmpty
                   ? result.channelId
                   : result.groupId);
-          final dbChat = await AppDatabase().getChat(targetChatId);
+          final dbChat = await AppDatabase(ownerUid).getChat(targetChatId);
+          if (!mounted || !_isCurrentAccount(epoch, ownerUid)) return;
           final chatType = dbChat?.chatType ??
               (result.chatType.isNotEmpty
                   ? result.chatType
                   : (result.channelId.isNotEmpty ? 'channel' : 'group'));
-          final effectiveChatName = dbChat?.name.isNotEmpty == true
+          final rawChatName = dbChat?.name.isNotEmpty == true
               ? dbChat!.name
               : result.chatName;
+          final otherUserId = dbChat?.otherUserId ??
+              (chatType == 'private' &&
+                      result.senderId.isNotEmpty &&
+                      result.senderId != ownerUid
+                  ? result.senderId
+                  : null);
+          final effectiveSavedAvatar = dbChat?.avatarUrl ??
+              _accountManager.currentAccount?.avatarUrl ??
+              _accountManager.currentAccount?.localAvatarPath;
+          final translatedSaved = context.l10n.translate('chat_saved_messages');
+          final effectiveChatName = chatType == 'saved'
+              ? (translatedSaved != 'chat_saved_messages'
+                  ? translatedSaved
+                  : 'Избранное')
+              : (chatType == 'system'
+                  ? PrivateChatScreen.resolveSystemChatTitle(
+                      context,
+                      rawChatName,
+                    )
+                  : (chatType == 'private' &&
+                          !(dbChat?.isBot ?? false) &&
+                          otherUserId != null &&
+                          otherUserId.isNotEmpty
+                      ? ContactsService.resolveName(otherUserId, rawChatName)
+                      : rawChatName));
+          final effectiveAvatar = chatType == 'saved'
+              ? effectiveSavedAvatar
+              : (chatType == 'private' &&
+                      !(dbChat?.isBot ?? false) &&
+                      otherUserId != null &&
+                      otherUserId.isNotEmpty
+                  ? ContactsService.resolveAvatarUrl(
+                      otherUserId,
+                      dbChat?.avatarUrl ?? result.senderAvatar,
+                    )
+                  : dbChat?.avatarUrl);
 
-          if (!mounted) return;
           if (TilingLayoutController.instance.isWorkspaceMounted) {
+            if (dbChat != null) {
+              ChatInstantCache.instance.putChatSummaries([Chat.fromDbChat(dbChat)]);
+            }
             TilingLayoutController.instance.openChatInActiveTile(
               chatId: targetChatId,
               chatType: chatType,
               chatName: effectiveChatName,
-              avatarUrl: dbChat?.avatarUrl,
-              otherUserId: dbChat?.otherUserId,
+              avatarUrl: effectiveAvatar,
+              otherUserId: otherUserId,
               otherUserOnline: dbChat?.isOnline ?? false,
               otherUserLastSeen:
                   DateTimeUtils.parseUtcDateTime(dbChat?.lastSeen),
@@ -6063,24 +6548,34 @@ class _MainScreenState extends State<MainScreen>
             );
             return;
           }
-          if (chatType == 'private') {
+          if (chatType == 'private' ||
+              chatType == 'saved' ||
+              chatType == 'system') {
             Navigator.push(
               context,
               SwipeBackPageRoute(
                 builder: (_) => PrivateChatScreen(
                   chatId: targetChatId,
                   otherUserName: effectiveChatName,
+                  otherUserAvatar: effectiveAvatar,
+                  otherUserOnline: dbChat?.isOnline ?? false,
+                  otherUserLastSeen:
+                      DateTimeUtils.parseUtcDateTime(dbChat?.lastSeen),
+                  otherUserLastSeenStatus: dbChat?.lastSeenStatus,
+                  otherUserId: otherUserId,
                   initialMessageId: result.id,
+                  initialChatType: chatType,
                 ),
               ),
             );
-          } else if (chatType == 'group') {
+          } else if (chatType == 'group' || chatType == 'supergroup') {
             Navigator.push(
               context,
               SwipeBackPageRoute(
                 builder: (_) => GroupChatScreen(
                   chatId: targetChatId,
                   groupName: effectiveChatName,
+                  groupAvatar: effectiveAvatar,
                   initialMessageId: result.id,
                 ),
               ),
@@ -6092,7 +6587,7 @@ class _MainScreenState extends State<MainScreen>
                 builder: (_) => ChannelScreen(
                   channelId: targetChatId,
                   channelName: effectiveChatName,
-                  channelAvatar: dbChat?.avatarUrl,
+                  channelAvatar: effectiveAvatar,
                   highlightMessageId: result.id,
                 ),
               ),

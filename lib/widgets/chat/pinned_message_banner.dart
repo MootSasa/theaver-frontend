@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
@@ -59,11 +60,38 @@ class _PinnedMessageBannerState extends State<PinnedMessageBanner>
   Message? _cachedMessage;
   int _lastIndex = 0;
   int _slideDirection = 1; // 1 = scrolling down to next pin, -1 = scrolling up
+  String? _cachedThumbSource;
+  Uint8List? _cachedThumbBytes;
+
+  bool _shouldHideMediaThumb(Message msg) =>
+      msg.isViewOnce ||
+      msg.isBurned ||
+      msg.ttlSeconds > 0 ||
+      msg.hasMediaSpoiler;
+
+  void _syncCachedThumb(Message? msg) {
+    final b64 = (msg != null && !_shouldHideMediaThumb(msg))
+        ? msg.thumbBase64?.trim()
+        : null;
+    if (b64 == _cachedThumbSource) return;
+    _cachedThumbSource = b64;
+    if (b64 == null || b64.isEmpty) {
+      _cachedThumbBytes = null;
+      return;
+    }
+    try {
+      final raw = b64.contains(',') ? b64.split(',').last : b64;
+      _cachedThumbBytes = base64Decode(raw);
+    } catch (_) {
+      _cachedThumbBytes = null;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _cachedMessage = widget.message;
+    _syncCachedThumb(widget.message);
     _lastIndex = widget.currentPinnedIndex;
 
     _appearController = AnimationController(
@@ -92,7 +120,9 @@ class _PinnedMessageBannerState extends State<PinnedMessageBanner>
     }
     if (widget.message != null) {
       _cachedMessage = widget.message;
-      if (!_appearController.isAnimating && _appearController.value < 1.0) {
+      _syncCachedThumb(widget.message);
+      if (_appearController.status != AnimationStatus.forward &&
+          _appearController.status != AnimationStatus.completed) {
         _appearController.forward();
       }
     } else if (oldWidget.message != null && widget.message == null) {
@@ -135,28 +165,28 @@ class _PinnedMessageBannerState extends State<PinnedMessageBanner>
 
   Widget? _buildLeadingMediaBadge(Message msg, Color iconColor) {
     final type = msg.messageType;
-    final b64 = msg.thumbBase64;
-    if (!msg.hasMediaSpoiler &&
+    final b64 = msg.thumbBase64?.trim();
+    if (!_shouldHideMediaThumb(msg) &&
         (type == 'image' || type == 'photo' || type == 'video' || type == 'gif')) {
-      if (b64 != null && b64.isNotEmpty) {
-        try {
-          final raw = b64.contains(',') ? b64.split(',').last : b64;
-          final bytes = base64Decode(raw);
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: Image.memory(
-              bytes,
-              width: 18,
-              height: 18,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => iconoir.MediaImage(
-                width: 14,
-                height: 14,
-                color: iconColor,
-              ),
+      if (b64 != null &&
+          b64.isNotEmpty &&
+          b64 == _cachedThumbSource &&
+          _cachedThumbBytes != null) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: Image.memory(
+            _cachedThumbBytes!,
+            width: 18,
+            height: 18,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, __, ___) => iconoir.MediaImage(
+              width: 14,
+              height: 14,
+              color: iconColor,
             ),
-          );
-        } catch (_) {}
+          ),
+        );
       }
       final thumbUrl = msg.thumbUrl;
       if (thumbUrl != null && thumbUrl.isNotEmpty) {

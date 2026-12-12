@@ -5,26 +5,47 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
+import 'live_stt_service.dart';
+import 'settings_service.dart';
 
 /// Result data of a completed voice recording.
 class VoiceRecordResult {
   final File file;
   final Duration duration;
   final List<int> waveform;
+  final String? liveTranscript;
 
   VoiceRecordResult({
     required this.file,
     required this.duration,
     required this.waveform,
+    this.liveTranscript,
   });
 }
 
-/// Service managing audio recording, live amplitude streaming, and hands-free locking.
+/// Service managing audio recording, live amplitude streaming, real-time STT,
+/// and hands-free locking.
 class VoiceNoteRecorderService with ChangeNotifier {
+  VoiceNoteRecorderService({LiveSttService? liveStt})
+      : _liveStt = liveStt ?? LiveSttService() {
+    _liveStt.addListener(_onLiveSttChanged);
+  }
+
+  static const int _streamSampleRate = 16000;
+  static const int _streamChannels = 1;
+  static const int _streamBitsPerSample = 16;
+
   final AudioRecorder _recorder = AudioRecorder();
+  final LiveSttService _liveStt;
   final Stopwatch _stopwatch = Stopwatch();
   Timer? _timer;
   StreamSubscription<Amplitude>? _amplitudeSubscription;
+  StreamSubscription<Uint8List>? _pcmSubscription;
+  RandomAccessFile? _wavRaf;
+  int _pcmBytesWritten = 0;
+  bool _isStreamingMode = false;
+  DateTime _lastPcmAmpAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _disposed = false;
 
   bool _isRecording = false;
   bool _isPaused = false;
@@ -46,6 +67,98 @@ class VoiceNoteRecorderService with ChangeNotifier {
   String? get currentFilePath => _currentFilePath;
   List<double> get liveAmplitudes => List.unmodifiable(_liveAmplitudes);
   String? get errorMessage => _errorMessage;
+
+  LiveSttService get liveSttService => _liveStt;
+  String get liveTranscriptFinal => _liveStt.finalText;
+  String get liveTranscriptPartial => _liveStt.partialText;
+  String get liveTranscriptText => _liveStt.combinedText;
+  bool get isLiveTranscriptConnecting => _liveStt.isConnecting;
+  bool get isLiveTranscriptConnected => _liveStt.isConnected;
+  bool get isLiveTranscriptActive => _liveStt.isActive;
+
+  @visibleForTesting
+  void debugSetPreviewForTest({
+    required VoiceRecordResult result,
+    bool locked = true,
+  }) {
+    _previewResult = result;
+    _isPreview = true;
+    _isLocked = locked;
+    _isRecording = false;
+    _elapsed = result.duration;
+    _safeNotify();
+  }
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void _onLiveSttChanged() {
+    _safeNotify();
+  }
+
+  /// Builds a standard 44-byte RIFF/WAVE PCM header.
+  static Uint8List buildWavHeader(
+    int dataLength, {
+    int sampleRate = _streamSampleRate,
+    int channels = _streamChannels,
+    int bitsPerSample = _streamBitsPerSample,
+  }) {
+    final byteRate = sampleRate * channels * (bitsPerSample ~/ 8);
+    final blockAlign = channels * (bitsPerSample ~/ 8);
+    final chunkSize = 36 + dataLength;
+    final header = ByteData(44);
+
+    // "RIFF"
+    header.setUint8(0, 0x52);
+    header.setUint8(1, 0x49);
+    header.setUint8(2, 0x46);
+    header.setUint8(3, 0x46);
+    header.setUint32(4, chunkSize, Endian.little);
+    // "WAVE"
+    header.setUint8(8, 0x57);
+    header.setUint8(9, 0x41);
+    header.setUint8(10, 0x56);
+    header.setUint8(11, 0x45);
+    // "fmt "
+    header.setUint8(12, 0x66);
+    header.setUint8(13, 0x6D);
+    header.setUint8(14, 0x74);
+    header.setUint8(15, 0x20);
+    header.setUint32(16, 16, Endian.little); // Subchunk1Size (PCM)
+    header.setUint16(20, 1, Endian.little); // AudioFormat (1 = PCM)
+    header.setUint16(22, channels, Endian.little);
+    header.setUint32(24, sampleRate, Endian.little);
+    header.setUint32(28, byteRate, Endian.little);
+    header.setUint16(32, blockAlign, Endian.little);
+    header.setUint16(34, bitsPerSample, Endian.little);
+    // "data"
+    header.setUint8(36, 0x64);
+    header.setUint8(37, 0x61);
+    header.setUint8(38, 0x74);
+    header.setUint8(39, 0x61);
+    header.setUint32(40, dataLength, Endian.little);
+
+    return header.buffer.asUint8List();
+  }
+
+  /// Computes a normalized waveform amplitude (0.06..1.0) from s16le PCM bytes.
+  static double computePcmAmplitude(Uint8List pcmBytes) {
+    final sampleCount = pcmBytes.length ~/ 2;
+    if (sampleCount <= 0) return 0.06;
+    final bd = ByteData.sublistView(pcmBytes);
+    double sumSquares = 0.0;
+    for (int i = 0; i < sampleCount; i++) {
+      final sample = bd.getInt16(i * 2, Endian.little) / 32768.0;
+      sumSquares += sample * sample;
+    }
+    final rms = math.sqrt(sumSquares / sampleCount);
+    if (rms <= 1e-6) return 0.06;
+    final dbfs = 20.0 * math.log(rms) / math.ln10;
+    return ((dbfs.clamp(-55.0, 0.0) + 55.0) / 55.0).clamp(0.06, 1.0);
+  }
 
   /// Checks whether microphone permission is granted.
   Future<bool> hasPermissions() async {
@@ -95,20 +208,27 @@ class VoiceNoteRecorderService with ChangeNotifier {
     }
   }
 
-  /// Starts voice recording to a temporary audio file with automatic hardware encoder fallbacks.
-  Future<bool> startRecording() async {
+  /// Starts voice recording with optional real-time server transcription via PCM stream,
+  /// automatically falling back to hardware AAC/WAV file encoders if needed.
+  Future<bool> startRecording({
+    bool? enableLiveTranscript,
+    String? liveTranscriptLang,
+  }) async {
     if (_isRecording) return true;
 
     try {
       _errorMessage = null;
       _isPreview = false;
       _previewResult = null;
+      _isStreamingMode = false;
+      await _liveStt.cancel();
+
       final ok = await hasPermissions();
       if (!ok) {
         final granted = await requestPermissions();
         if (!granted) {
           _errorMessage = 'Microphone permission denied';
-          notifyListeners();
+          _safeNotify();
           return false;
         }
       }
@@ -116,80 +236,98 @@ class VoiceNoteRecorderService with ChangeNotifier {
       final dir = await getTemporaryDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
 
-      // Multi-stage fallback chain for picky Android hardware MediaCodec encoders
-      final candidates = <({RecordConfig config, String ext})>[
-        (
-          config: const RecordConfig(
-            encoder: AudioEncoder.aacLc,
-            bitRate: 96000,
-            sampleRate: 44100,
-            numChannels: 1,
-          ),
-          ext: 'm4a',
-        ),
-        (
-          config: const RecordConfig(
-            encoder: AudioEncoder.aacLc,
-            bitRate: 64000,
-            sampleRate: 44100,
-            numChannels: 1,
-          ),
-          ext: 'm4a',
-        ),
-        (
-          config: const RecordConfig(
-            encoder: AudioEncoder.aacLc,
-            bitRate: 64000,
-            sampleRate: 16000,
-            numChannels: 1,
-          ),
-          ext: 'm4a',
-        ),
-        (
-          config: const RecordConfig(
-            encoder: AudioEncoder.aacLc,
-          ),
-          ext: 'm4a',
-        ),
-        (
-          config: const RecordConfig(
-            encoder: AudioEncoder.wav,
-            sampleRate: 16000,
-            numChannels: 1,
-          ),
-          ext: 'wav',
-        ),
-      ];
+      final wantLive = !kIsWeb &&
+          (enableLiveTranscript ?? SettingsService().liveVoiceTranscription);
 
-      Object? lastErr;
       bool started = false;
-      for (final candidate in candidates) {
-        final candidatePath = '${dir.path}/voice_note_$timestamp.${candidate.ext}';
-        try {
-          if (kIsWeb) {
-            _currentFilePath = '${dir.path}/voice_note_$timestamp.m4a';
-            await _recorder.start(candidate.config, path: _currentFilePath!);
-            started = true;
-            break;
-          }
-          final supported = await _recorder.isEncoderSupported(candidate.config.encoder);
-          if (!supported && candidate != candidates.last) continue;
-          _currentFilePath = candidatePath;
-          await _recorder.start(candidate.config, path: _currentFilePath!);
-          started = true;
-          break;
-        } catch (err) {
-          lastErr = err;
-          debugPrint('[VoiceNoteRecorderService] candidate ${candidate.config.encoder} (${candidate.config.bitRate}) failed: $err');
-          try {
-            final f = File(candidatePath);
-            if (f.existsSync()) f.deleteSync();
-          } catch (_) {}
-        }
+      if (wantLive) {
+        started = await _tryStartStreamingRecording(
+          dirPath: dir.path,
+          timestamp: timestamp,
+          lang: liveTranscriptLang,
+        );
       }
 
       if (!started) {
-        throw lastErr ?? StateError('All audio recording configurations failed');
+        // Multi-stage fallback chain for picky Android hardware MediaCodec encoders
+        final candidates = <({RecordConfig config, String ext})>[
+          (
+            config: const RecordConfig(
+              encoder: AudioEncoder.aacLc,
+              bitRate: 96000,
+              sampleRate: 44100,
+              numChannels: 1,
+            ),
+            ext: 'm4a',
+          ),
+          (
+            config: const RecordConfig(
+              encoder: AudioEncoder.aacLc,
+              bitRate: 64000,
+              sampleRate: 44100,
+              numChannels: 1,
+            ),
+            ext: 'm4a',
+          ),
+          (
+            config: const RecordConfig(
+              encoder: AudioEncoder.aacLc,
+              bitRate: 64000,
+              sampleRate: 16000,
+              numChannels: 1,
+            ),
+            ext: 'm4a',
+          ),
+          (
+            config: const RecordConfig(
+              encoder: AudioEncoder.aacLc,
+            ),
+            ext: 'm4a',
+          ),
+          (
+            config: const RecordConfig(
+              encoder: AudioEncoder.wav,
+              sampleRate: 16000,
+              numChannels: 1,
+            ),
+            ext: 'wav',
+          ),
+        ];
+
+        Object? lastErr;
+        for (final candidate in candidates) {
+          final candidatePath =
+              '${dir.path}/voice_note_$timestamp.${candidate.ext}';
+          try {
+            if (kIsWeb) {
+              _currentFilePath = '${dir.path}/voice_note_$timestamp.m4a';
+              await _recorder.start(candidate.config, path: _currentFilePath!);
+              started = true;
+              break;
+            }
+            final supported =
+                await _recorder.isEncoderSupported(candidate.config.encoder);
+            if (!supported && candidate != candidates.last) continue;
+            _currentFilePath = candidatePath;
+            await _recorder.start(candidate.config, path: _currentFilePath!);
+            started = true;
+            break;
+          } catch (err) {
+            lastErr = err;
+            debugPrint(
+              '[VoiceNoteRecorderService] candidate ${candidate.config.encoder} (${candidate.config.bitRate}) failed: $err',
+            );
+            try {
+              final f = File(candidatePath);
+              if (f.existsSync()) f.deleteSync();
+            } catch (_) {}
+          }
+        }
+
+        if (!started) {
+          throw lastErr ??
+              StateError('All audio recording configurations failed');
+        }
       }
 
       _isRecording = true;
@@ -203,14 +341,18 @@ class VoiceNoteRecorderService with ChangeNotifier {
       _allAmplitudes.clear();
 
       _startTimer();
-      _startAmplitudeSampling();
-      notifyListeners();
+      if (!_isStreamingMode) {
+        _startAmplitudeSampling();
+      }
+      _safeNotify();
       return true;
     } catch (e) {
       debugPrint('[VoiceNoteRecorderService] startRecording error: $e');
       _errorMessage = e.toString();
       _isRecording = false;
+      _isStreamingMode = false;
       _stopwatch.stop();
+      await _cleanupStreamingResources(deleteFile: true);
       if (_currentFilePath != null) {
         try {
           final file = File(_currentFilePath!);
@@ -220,8 +362,152 @@ class VoiceNoteRecorderService with ChangeNotifier {
         } catch (_) {}
         _currentFilePath = null;
       }
-      notifyListeners();
+      _safeNotify();
       return false;
+    }
+  }
+
+  Future<bool> _tryStartStreamingRecording({
+    required String dirPath,
+    required int timestamp,
+    String? lang,
+  }) async {
+    final wavPath = '$dirPath/voice_note_$timestamp.wav';
+    RandomAccessFile? raf;
+    try {
+      final supported =
+          await _recorder.isEncoderSupported(AudioEncoder.pcm16bits);
+      if (!supported) return false;
+
+      final stream = await _recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: _streamSampleRate,
+          numChannels: _streamChannels,
+        ),
+      );
+
+      final wavFile = File(wavPath);
+      raf = wavFile.openSync(mode: FileMode.write);
+      raf.writeFromSync(buildWavHeader(0));
+
+      _wavRaf = raf;
+      _pcmBytesWritten = 0;
+      _currentFilePath = wavPath;
+      _isStreamingMode = true;
+      _lastPcmAmpAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+      // Start server live STT session without blocking local audio capture.
+      unawaited(_liveStt.start(lang: lang));
+
+      _pcmSubscription = stream.listen(
+        (Uint8List chunk) {
+          if (!_isRecording || _isPaused || chunk.isEmpty) return;
+          final activeRaf = _wavRaf;
+          if (activeRaf != null) {
+            try {
+              activeRaf.writeFromSync(chunk);
+              _pcmBytesWritten += chunk.length;
+            } catch (e) {
+              debugPrint('[VoiceNoteRecorderService] WAV write error: $e');
+            }
+          }
+          _liveStt.addPcmChunk(chunk);
+
+          final now = DateTime.now();
+          if (now.difference(_lastPcmAmpAt).inMilliseconds >= 90) {
+            _lastPcmAmpAt = now;
+            final normalized = computePcmAmplitude(chunk);
+            _liveAmplitudes.add(normalized);
+            if (_liveAmplitudes.length > 35) {
+              _liveAmplitudes.removeAt(0);
+            }
+            _allAmplitudes.add(normalized);
+            _safeNotify();
+          }
+        },
+        onError: (Object err) {
+          debugPrint('[VoiceNoteRecorderService] PCM stream error: $err');
+        },
+      );
+      return true;
+    } catch (err) {
+      debugPrint(
+        '[VoiceNoteRecorderService] PCM startStream unavailable, falling back to file encoder: $err',
+      );
+      try {
+        raf?.closeSync();
+      } catch (_) {}
+      _wavRaf = null;
+      _isStreamingMode = false;
+      _currentFilePath = null;
+      await _liveStt.cancel();
+      try {
+        final f = File(wavPath);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+      try {
+        await _recorder.stop();
+      } catch (_) {}
+      return false;
+    }
+  }
+
+  Future<String?> _finalizeStreamingFile() async {
+    await _pcmSubscription?.cancel();
+    _pcmSubscription = null;
+    try {
+      await _recorder.stop();
+    } catch (_) {}
+
+    final raf = _wavRaf;
+    _wavRaf = null;
+    final path = _currentFilePath;
+    _currentFilePath = null;
+    _isStreamingMode = false;
+
+    if (raf != null) {
+      try {
+        raf.setPositionSync(0);
+        raf.writeFromSync(buildWavHeader(_pcmBytesWritten));
+        raf.flushSync();
+        raf.closeSync();
+      } catch (e) {
+        debugPrint('[VoiceNoteRecorderService] WAV finalize error: $e');
+        try {
+          raf.closeSync();
+        } catch (_) {}
+      }
+    }
+    if (_pcmBytesWritten <= 0) {
+      if (path != null) {
+        try {
+          final f = File(path);
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+      }
+      return null;
+    }
+    return path;
+  }
+
+  Future<void> _cleanupStreamingResources({bool deleteFile = false}) async {
+    await _pcmSubscription?.cancel();
+    _pcmSubscription = null;
+    final raf = _wavRaf;
+    _wavRaf = null;
+    if (raf != null) {
+      try {
+        raf.closeSync();
+      } catch (_) {}
+    }
+    _pcmBytesWritten = 0;
+    _isStreamingMode = false;
+    if (deleteFile && _currentFilePath != null) {
+      try {
+        final f = File(_currentFilePath!);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
     }
   }
 
@@ -230,7 +516,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _timer = Timer.periodic(const Duration(milliseconds: 200), (_) {
       if (_isRecording && !_isPaused) {
         _elapsed = _stopwatch.elapsed;
-        notifyListeners();
+        _safeNotify();
       }
     });
   }
@@ -252,7 +538,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
       }
 
       _allAmplitudes.add(normalized);
-      notifyListeners();
+      _safeNotify();
     });
   }
 
@@ -260,7 +546,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
   void setLocked(bool locked) {
     if (_isLocked != locked) {
       _isLocked = locked;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
@@ -268,11 +554,13 @@ class VoiceNoteRecorderService with ChangeNotifier {
   Future<void> pauseRecording() async {
     if (!_isRecording || _isPaused) return;
     try {
-      await _recorder.pause();
+      if (!_isStreamingMode) {
+        await _recorder.pause();
+      }
       _stopwatch.stop();
       _elapsed = _stopwatch.elapsed;
       _isPaused = true;
-      notifyListeners();
+      _safeNotify();
     } catch (e) {
       debugPrint('[VoiceNoteRecorderService] pauseRecording error: $e');
     }
@@ -282,10 +570,12 @@ class VoiceNoteRecorderService with ChangeNotifier {
   Future<void> resumeRecording() async {
     if (!_isRecording || !_isPaused) return;
     try {
-      await _recorder.resume();
+      if (!_isStreamingMode) {
+        await _recorder.resume();
+      }
       _stopwatch.start();
       _isPaused = false;
-      notifyListeners();
+      _safeNotify();
     } catch (e) {
       debugPrint('[VoiceNoteRecorderService] resumeRecording error: $e');
     }
@@ -304,20 +594,31 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _amplitudeSubscription = null;
 
     try {
-      final recordedPath = await _recorder.stop();
+      final wasStreaming = _isStreamingMode;
       _isRecording = false;
       _isPaused = false;
 
-      final path = recordedPath ?? _currentFilePath;
-      _currentFilePath = null;
+      String? path;
+      if (wasStreaming) {
+        path = await _finalizeStreamingFile();
+      } else {
+        final recordedPath = await _recorder.stop();
+        path = recordedPath ?? _currentFilePath;
+        _currentFilePath = null;
+      }
+
+      final transcript = wasStreaming
+          ? await _liveStt.finish(timeout: const Duration(milliseconds: 700))
+          : '';
+
       if (path == null) {
-        notifyListeners();
+        _safeNotify();
         return null;
       }
 
       final file = File(path);
       if (!kIsWeb && (!await file.exists() || await file.length() == 0)) {
-        notifyListeners();
+        _safeNotify();
         return null;
       }
 
@@ -327,27 +628,30 @@ class VoiceNoteRecorderService with ChangeNotifier {
         file: file,
         duration: duration,
         waveform: waveform,
+        liveTranscript: transcript.isNotEmpty ? transcript : null,
       );
       _isPreview = true;
-      notifyListeners();
+      _safeNotify();
       return _previewResult;
     } catch (e) {
       debugPrint('[VoiceNoteRecorderService] stopForPreview error: $e');
       _isRecording = false;
       _currentFilePath = null;
-      notifyListeners();
+      await _liveStt.cancel();
+      _safeNotify();
       return null;
     }
   }
 
-  /// Stops recording and returns the file, duration, and sampled waveform.
+  /// Stops recording and returns the file, duration, sampled waveform, and optional live transcript.
   Future<VoiceRecordResult?> stopRecording() async {
     if (_isPreview && _previewResult != null) {
       final res = _previewResult;
       _previewResult = null;
       _isPreview = false;
       _isLocked = false;
-      notifyListeners();
+      await _liveStt.cancel();
+      _safeNotify();
       return res;
     }
     if (!_isRecording) return null;
@@ -360,39 +664,53 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _amplitudeSubscription = null;
 
     try {
-      final recordedPath = await _recorder.stop();
+      final wasStreaming = _isStreamingMode;
       _isRecording = false;
       _isPaused = false;
       _isLocked = false;
       _isPreview = false;
 
-      final path = recordedPath ?? _currentFilePath;
-      _currentFilePath = null;
+      String? path;
+      if (wasStreaming) {
+        path = await _finalizeStreamingFile();
+      } else {
+        final recordedPath = await _recorder.stop();
+        path = recordedPath ?? _currentFilePath;
+        _currentFilePath = null;
+      }
+
+      final transcript = wasStreaming
+          ? await _liveStt.finish(timeout: const Duration(milliseconds: 450))
+          : '';
+      await _liveStt.cancel();
+
       if (path == null) {
-        notifyListeners();
+        _safeNotify();
         return null;
       }
 
       final file = File(path);
-      if (!await file.exists() || await file.length() == 0) {
-        notifyListeners();
+      if (!kIsWeb && (!await file.exists() || await file.length() == 0)) {
+        _safeNotify();
         return null;
       }
 
       final duration = _elapsed;
       final waveform = _generateWaveformSamples(_allAmplitudes, targetCount: 36);
 
-      notifyListeners();
+      _safeNotify();
       return VoiceRecordResult(
         file: file,
         duration: duration,
         waveform: waveform,
+        liveTranscript: transcript.isNotEmpty ? transcript : null,
       );
     } catch (e) {
       debugPrint('[VoiceNoteRecorderService] stopRecording error: $e');
       _isRecording = false;
       _currentFilePath = null;
-      notifyListeners();
+      await _liveStt.cancel();
+      _safeNotify();
       return null;
     }
   }
@@ -403,8 +721,11 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _timer = null;
     await _amplitudeSubscription?.cancel();
     _amplitudeSubscription = null;
+    final wasStreaming = _isStreamingMode;
+    await _cleanupStreamingResources(deleteFile: false);
+    await _liveStt.cancel();
 
-    if (_isRecording) {
+    if (_isRecording || wasStreaming) {
       try {
         await _recorder.stop();
       } catch (_) {}
@@ -412,8 +733,8 @@ class VoiceNoteRecorderService with ChangeNotifier {
 
     if (_previewResult != null && !kIsWeb) {
       try {
-        if (await _previewResult!.file.exists()) {
-          await _previewResult!.file.delete();
+        if (_previewResult!.file.existsSync()) {
+          _previewResult!.file.deleteSync();
         }
       } catch (_) {}
     }
@@ -423,8 +744,8 @@ class VoiceNoteRecorderService with ChangeNotifier {
     if (_currentFilePath != null) {
       try {
         final file = File(_currentFilePath!);
-        if (await file.exists()) {
-          await file.delete();
+        if (file.existsSync()) {
+          file.deleteSync();
         }
       } catch (_) {}
     }
@@ -436,7 +757,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
     _liveAmplitudes.clear();
     _allAmplitudes.clear();
     _currentFilePath = null;
-    notifyListeners();
+    _safeNotify();
   }
 
   /// Resamples recorded amplitudes into a fixed number of integer values (0..31).
@@ -473,12 +794,24 @@ class VoiceNoteRecorderService with ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _liveStt.removeListener(_onLiveSttChanged);
     _timer?.cancel();
     _timer = null;
     _amplitudeSubscription?.cancel();
     _amplitudeSubscription = null;
-    if (_isRecording) {
+    _pcmSubscription?.cancel();
+    _pcmSubscription = null;
+    final raf = _wavRaf;
+    _wavRaf = null;
+    if (raf != null) {
+      try {
+        raf.closeSync();
+      } catch (_) {}
+    }
+    if (_isRecording || _isStreamingMode) {
       _isRecording = false;
+      _isStreamingMode = false;
       try {
         _recorder.stop();
       } catch (_) {}
@@ -492,6 +825,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
       } catch (_) {}
       _currentFilePath = null;
     }
+    _liveStt.dispose();
     try {
       _recorder.dispose();
     } catch (_) {}

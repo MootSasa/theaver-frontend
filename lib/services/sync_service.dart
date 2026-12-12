@@ -6,6 +6,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:uuid/uuid.dart';
 import 'auth_service.dart';
 import 'avatar_sync_service.dart';
+import 'chat_folder_service.dart';
 import 'chat_instant_cache.dart';
 import 'chat_service.dart';
 import 'community_service.dart';
@@ -17,6 +18,7 @@ import 'media_send_coordinator.dart';
 import 'notification_service.dart';
 import 'notification_settings_provider.dart';
 import 'peer_customization_cache.dart';
+import 'presence_store.dart';
 import 'profile_instant_cache.dart';
 import 'unread_count_provider.dart';
 import 'websocket_service.dart';
@@ -39,6 +41,21 @@ class SyncService {
   bool _pendingNotifSettingsExceptions = false;
   Future<void>? _syncInFlight;
   bool _syncPendingAgain = false;
+  int _accountEpoch = 0;
+
+  /// Invalidates in-flight delta syncs and timers on account switch or logout.
+  void onAccountSwitch() {
+    _accountEpoch++;
+    _notifSettingsSyncTimer?.cancel();
+    _notifSettingsSyncTimer = null;
+    _pendingNotifSettingsGlobal = false;
+    _pendingNotifSettingsExceptions = false;
+    _syncPendingAgain = false;
+    _syncInFlight = null;
+  }
+
+  bool _isStaleSync(int epoch, String userId) =>
+      epoch != _accountEpoch || AppDatabase.activeUserId != userId;
 
   void _scheduleNotificationSettingsRefresh(String scope) {
     if (scope == 'global' || scope == 'all') {
@@ -47,8 +64,10 @@ class SyncService {
     if (scope == 'chat' || scope == 'exceptions' || scope == 'all') {
       _pendingNotifSettingsExceptions = true;
     }
+    final epoch = _accountEpoch;
     _notifSettingsSyncTimer?.cancel();
     _notifSettingsSyncTimer = Timer(const Duration(milliseconds: 300), () {
+      if (epoch != _accountEpoch) return;
       final loadGlobal = _pendingNotifSettingsGlobal;
       final loadExceptions = _pendingNotifSettingsExceptions;
       _pendingNotifSettingsGlobal = false;
@@ -158,9 +177,15 @@ class SyncService {
           (data['original_avatar_url'] ?? data['avatar_url'] ?? '')
               .toString()
               .trim();
+      final cacheEpoch = ChatInstantCache.instance.accountEpoch;
+      final activeUid = AppDatabase.activeUserId;
       if (origName.isEmpty || origAvatar.isEmpty) {
         try {
           final dbChat = await AppDatabase().getPrivateChatWithUser(uid);
+          if (ChatInstantCache.instance.accountEpoch != cacheEpoch ||
+              AppDatabase.activeUserId != activeUid) {
+            return;
+          }
           if (dbChat != null) {
             if (origName.isEmpty && dbChat.name.trim().isNotEmpty) {
               origName = dbChat.name.trim();
@@ -172,6 +197,10 @@ class SyncService {
             }
           }
         } catch (_) {}
+      }
+      if (ChatInstantCache.instance.accountEpoch != cacheEpoch ||
+          AppDatabase.activeUserId != activeUid) {
+        return;
       }
       ChatInstantCache.instance.applyUserContactOverride(
         uid,
@@ -214,10 +243,11 @@ class SyncService {
       _syncPendingAgain = true;
       return existing;
     }
+    final launchEpoch = _accountEpoch;
     final future = _runSyncLoop();
     _syncInFlight = future;
     future.whenComplete(() {
-      if (identical(_syncInFlight, future)) {
+      if (identical(_syncInFlight, future) && launchEpoch == _accountEpoch) {
         _syncInFlight = null;
       }
     });
@@ -225,24 +255,35 @@ class SyncService {
   }
 
   Future<void> _runSyncLoop() async {
-    do {
-      _syncPendingAgain = false;
-      await _doDeltaSync();
-    } while (_syncPendingAgain);
+    final loopEpoch = _accountEpoch;
+    try {
+      do {
+        if (loopEpoch != _accountEpoch) return;
+        _syncPendingAgain = false;
+        await _doDeltaSync();
+      } while (_syncPendingAgain && loopEpoch == _accountEpoch);
+    } finally {
+      if (loopEpoch == _accountEpoch) {
+        _syncPendingAgain = false;
+      }
+    }
   }
 
   Future<void> _doDeltaSync() async {
+    final epoch = _accountEpoch;
     final userId = await AuthService.getUserId();
-    if (userId == null) return;
+    if (userId == null || _isStaleSync(epoch, userId)) return;
 
     // Запуск отложенной синхронизации аватарок
     AvatarSyncService().syncPendingAvatar(userId);
 
     final lastUsn = await _db.getLastKnownUsn(userId);
+    if (_isStaleSync(epoch, userId)) return;
     debugPrint('SyncService: Starting delta sync from USN $lastUsn');
 
     try {
       final result = await ChatService.getUpdates(sinceUsn: lastUsn);
+      if (_isStaleSync(epoch, userId)) return;
       if (result['success'] != true) {
         debugPrint('SyncService: Delta sync failed: ${result['message']}');
         return;
@@ -261,12 +302,14 @@ class SyncService {
         var refreshedChats = false;
         try {
           final chatsRes = await ChatService.getChats();
+          if (_isStaleSync(epoch, userId)) return;
           if (chatsRes['success'] == true && chatsRes['chats'] is List<Chat>) {
             final serverChats = (chatsRes['chats'] as List<Chat>)
                 .where((c) => !c.isCommunityChannel)
                 .toList();
             final serverIds = serverChats.map((c) => c.id).toSet();
             final existingLocal = await _db.getChats();
+            if (_isStaleSync(epoch, userId)) return;
             final staleIds = existingLocal
                 .where((c) =>
                     !serverIds.contains(c.chatId) &&
@@ -275,41 +318,52 @@ class SyncService {
                 .map((c) => c.chatId)
                 .toList();
             if (staleIds.isNotEmpty) {
+              if (_isStaleSync(epoch, userId)) return;
               await _db.batchDeleteChats(staleIds);
             }
             if (serverChats.isNotEmpty) {
+              if (_isStaleSync(epoch, userId)) return;
               await _db.saveChats(
                 serverChats.map((c) => c.toCompanion()).toList(),
               );
             }
+            if (_isStaleSync(epoch, userId)) return;
             UnreadCountProvider.activeInstance?.loadFromChats(serverChats);
             refreshedChats = true;
           }
+          if (_isStaleSync(epoch, userId)) return;
           await CommunityService.getCommunities();
         } catch (e) {
           debugPrint('SyncService: too_long getChats refresh failed: $e');
         }
-        if (refreshedChats) {
+        if (refreshedChats && !_isStaleSync(epoch, userId)) {
           await _db.setLastKnownUsn(userId, maxUsn);
         }
         return;
       }
 
       for (final event in events) {
+        if (_isStaleSync(epoch, userId)) return;
         if (event is Map<String, dynamic>) {
-          await _applyEvent(event);
+          await _applyEvent(event, epoch: epoch, userId: userId);
         } else if (event is Map) {
-          await _applyEvent(Map<String, dynamic>.from(event));
+          await _applyEvent(
+            Map<String, dynamic>.from(event),
+            epoch: epoch,
+            userId: userId,
+          );
         }
+        if (_isStaleSync(epoch, userId)) return;
       }
 
+      if (_isStaleSync(epoch, userId)) return;
       // Обновить USN
       await _db.setLastKnownUsn(userId, maxUsn);
       debugPrint(
           'SyncService: Applied ${events.length} events, new USN=$maxUsn, hasMore=$hasMore');
 
       // Если есть ещё события — продолжить синхронизацию
-      if (hasMore) {
+      if (hasMore && !_isStaleSync(epoch, userId)) {
         await _doDeltaSync();
       }
     } catch (e) {
@@ -318,7 +372,12 @@ class SyncService {
   }
 
   /// Применить одно событие обновления к локальной БД
-  Future<void> _applyEvent(Map<String, dynamic> event) async {
+  Future<void> _applyEvent(
+    Map<String, dynamic> event, {
+    required int epoch,
+    required String userId,
+  }) async {
+    if (_isStaleSync(epoch, userId)) return;
     final eventType = event['event_type'] as String?;
     final rawPayload = event['payload'] as Map<String, dynamic>? ?? {};
     final chatId =
@@ -332,37 +391,46 @@ class SyncService {
 
     switch (eventType) {
       case 'new_message':
-        await _applyNewMessage(payload);
+        await _applyNewMessage(payload, epoch: epoch, userId: userId);
         break;
       case 'new_album':
         final rawMsgs = payload['messages'];
         if (rawMsgs is List) {
           for (final item in rawMsgs) {
+            if (_isStaleSync(epoch, userId)) return;
             if (item is Map) {
               final m = Map<String, dynamic>.from(item);
               if (chatId != null &&
                   (m['chat_id'] == null || m['chat_id'].toString().isEmpty)) {
                 m['chat_id'] = chatId;
               }
-              await _applyNewMessage(m);
+              await _applyNewMessage(m, epoch: epoch, userId: userId);
+              if (_isStaleSync(epoch, userId)) return;
             }
           }
         }
         break;
       case 'edit_message':
       case 'message_edited':
-        await _applyEditMessage(payload);
+        await _applyEditMessage(payload, epoch: epoch, userId: userId);
         break;
       case 'delete_message':
       case 'message_deleted':
-        await _applyDeleteMessage(payload);
+        await _applyDeleteMessage(payload, epoch: epoch, userId: userId);
         break;
       case 'read_status':
       case 'message_read':
       case 'unread_count_updated':
-        await _applyReadStatus(payload);
+        await _applyReadStatus(payload, epoch: epoch, userId: userId);
         break;
       case 'message_listened':
+        final listenedMsgId = payload['message_id']?.toString();
+        if (listenedMsgId != null && listenedMsgId.isNotEmpty) {
+          await _db.markMessageListened(
+            listenedMsgId,
+            listenedAt: payload['listened_at']?.toString(),
+          );
+        }
         break;
       case 'message_pinned':
       case 'pin_message':
@@ -401,15 +469,19 @@ class SyncService {
         }
         break;
       case 'new_chat':
-        await _applyNewChat(payload);
+        await _applyNewChat(payload, epoch: epoch, userId: userId);
         break;
       case 'chat_update':
       case 'chat_updated':
       case 'chat_pinned':
-        await _applyChatUpdate({
-          if (chatId != null) 'chat_id': chatId,
-          ...payload,
-        });
+        await _applyChatUpdate(
+          {
+            if (chatId != null) 'chat_id': chatId,
+            ...payload,
+          },
+          epoch: epoch,
+          userId: userId,
+        );
         break;
       case 'chat_archive_updated':
         final archiveChatId = payload['chat_id']?.toString() ?? chatId;
@@ -417,6 +489,7 @@ class SyncService {
             payload['is_archived'] == true || payload['is_archived'] == 1;
         if (archiveChatId != null && archiveChatId.isNotEmpty) {
           await _db.setChatArchived(archiveChatId, isArchived);
+          if (_isStaleSync(epoch, userId)) return;
           UnreadCountProvider.activeInstance?.setArchived(
             archiveChatId,
             isArchived,
@@ -435,17 +508,20 @@ class SyncService {
             markChatId.isNotEmpty &&
             !CommunityService.isCommunityChannelId(markChatId)) {
           final existingChat = await _db.getChat(markChatId);
+          if (_isStaleSync(epoch, userId)) return;
           final provider = UnreadCountProvider.activeInstance;
           if (isMarked &&
               existingChat != null &&
               existingChat.unreadCount == 0) {
             await _db.updateUnreadCount(markChatId, -1);
+            if (_isStaleSync(epoch, userId)) return;
             provider?.setCount(markChatId, -1, chatType: existingChat.chatType);
           } else if (!isMarked &&
               (existingChat?.unreadCount == -1 ||
                   (provider?.isMarkedUnread(markChatId) ?? false))) {
             if (existingChat != null) {
               await _db.updateUnreadCount(markChatId, 0);
+              if (_isStaleSync(epoch, userId)) return;
             }
             provider?.setCount(markChatId, 0);
           }
@@ -455,7 +531,9 @@ class SyncService {
       case 'chat_deleted':
         if (chatId != null) {
           await _db.deleteChat(chatId);
+          if (_isStaleSync(epoch, userId)) return;
           await _db.deleteMessagesForChat(chatId);
+          if (_isStaleSync(epoch, userId)) return;
           if (CommunityService.isCommunityChannelId(chatId)) {
             CommunityService.clearChannelAllUnread(chatId);
           } else {
@@ -469,19 +547,24 @@ class SyncService {
       case 'chat_history_cleared':
         if (chatId != null) {
           await _db.deleteMessagesForChat(chatId);
+          if (_isStaleSync(epoch, userId)) return;
           await _db.updateChatPinnedMessageId(
             chatId,
             null,
             pinnedMessageIds: const [],
             updatePinnedMessageIds: true,
           );
+          if (_isStaleSync(epoch, userId)) return;
           await _db.updateUnreadCount(chatId, 0);
+          if (_isStaleSync(epoch, userId)) return;
           await _db.updateChatUnreadBadges(
             chatId,
             unreadMentionsCount: 0,
             unreadReactionsCount: 0,
           );
+          if (_isStaleSync(epoch, userId)) return;
           await _db.refreshChatLastMessageFromDb(chatId, allowClear: true);
+          if (_isStaleSync(epoch, userId)) return;
           if (CommunityService.isCommunityChannelId(chatId)) {
             CommunityService.clearChannelAllUnread(chatId);
           } else {
@@ -542,6 +625,7 @@ class SyncService {
             expiresAt: payload['expires_at']?.toString(),
             isBurned: payload['is_burned'] == true,
           );
+          if (_isStaleSync(epoch, userId)) return;
         }
         break;
       case 'chat_auto_delete_updated':
@@ -574,11 +658,198 @@ class SyncService {
           await _db.updateUserCustomizationJson(targetUserId, cachedJson);
         }
         break;
+      case 'folders_updated':
+        unawaited(ChatFolderService().syncFromCloud());
+        break;
+      case 'user_blocked':
+      case 'user_unblocked':
+        final blockedUid = (payload['blocked_user_id'] ??
+                payload['target_user_id'] ??
+                payload['user_id'])
+            ?.toString()
+            .trim();
+        final isBlocked = eventType == 'user_blocked';
+        if (blockedUid != null && blockedUid.isNotEmpty) {
+          ProfileInstantCache.instance.setUserBlocked(blockedUid, isBlocked);
+          final privateChat = await _db.getPrivateChatWithUser(blockedUid);
+          if (_isStaleSync(epoch, userId)) return;
+          ChatInstantCache.instance.updatePrivatePeerState(
+            blockedUid,
+            chatId: privateChat?.chatId,
+            isBlockedByMe: isBlocked,
+          );
+        }
+        break;
+      case 'user_profile_updated':
+        final updatedUid =
+            (payload['user_id'] ?? payload['id'])?.toString().trim();
+        if (updatedUid != null && updatedUid.isNotEmpty) {
+          final isDeleted =
+              payload['is_deleted'] == true || payload['is_deleted'] == 1;
+          final hasAvatar = payload.containsKey('avatar_url') || isDeleted;
+          final rawAvatar = isDeleted ? '' : payload['avatar_url']?.toString();
+          final rawDisplayName =
+              (payload['display_name'] ?? payload['name'])?.toString().trim();
+          final rawFirstName = payload['first_name']?.toString().trim();
+          final rawLastName = payload['last_name']?.toString().trim();
+          final rawUsername = payload['username']?.toString().trim();
+          final hasUsername =
+              payload.containsKey('username') && rawUsername != null;
+          final hasBio = payload.containsKey('bio') || isDeleted;
+          final rawBio = isDeleted ? '' : payload['bio']?.toString();
+
+          final combinedFirstLast = [
+            if (rawFirstName != null && rawFirstName.isNotEmpty) rawFirstName,
+            if (rawLastName != null && rawLastName.isNotEmpty) rawLastName,
+          ].join(' ').trim();
+          final computedName =
+              (rawDisplayName != null && rawDisplayName.isNotEmpty)
+                  ? rawDisplayName
+                  : (combinedFirstLast.isNotEmpty
+                      ? combinedFirstLast
+                      : (isDeleted ? 'Удалённый аккаунт' : ''));
+
+          final existingProfile =
+              ProfileInstantCache.instance.getUserSnapshotSync(updatedUid);
+          if (isDeleted) {
+            final deletedSnap = (existingProfile ??
+                    CachedUserProfileSnapshot(userId: updatedUid))
+                .copyWith(
+              name: (rawFirstName != null && rawFirstName.isNotEmpty)
+                  ? rawFirstName
+                  : 'Удалённый',
+              surname: (rawLastName != null && rawLastName.isNotEmpty)
+                  ? rawLastName
+                  : 'аккаунт',
+              username: rawUsername ?? existingProfile?.username ?? '',
+              bio: '',
+              clearAvatarUrl: true,
+              avatarUrls: const <String>[],
+              isOnline: false,
+              clearLastSeen: true,
+              lastSeenStatus: 'long_time_ago',
+            );
+            ProfileInstantCache.instance.putUserSnapshot(deletedSnap);
+            ProfileInstantCache.instance.updateUserAvatar(updatedUid, '');
+            ProfileInstantCache.instance.updateUserPresence(
+              updatedUid,
+              isOnline: false,
+              lastSeenUtc: null,
+              lastSeenStatus: 'long_time_ago',
+            );
+            PresenceStore.instance.ingest(
+              updatedUid,
+              isOnline: false,
+              lastSeen: null,
+              lastSeenStatus: 'long_time_ago',
+            );
+          } else {
+            if (hasAvatar) {
+              ContactsService.applyRemoteUserAvatarUpdate(updatedUid, rawAvatar);
+              ProfileInstantCache.instance.updateUserAvatar(
+                updatedUid,
+                rawAvatar,
+              );
+            }
+            final contactOverride = ContactsService.getCached(updatedUid);
+            final hasCustomName =
+                contactOverride != null && contactOverride.hasCustomName;
+            if (existingProfile != null ||
+                computedName.isNotEmpty ||
+                hasUsername ||
+                hasBio) {
+              String nextName = existingProfile?.name ?? '';
+              String nextSurname = existingProfile?.surname ?? '';
+              if (!hasCustomName) {
+                if ((rawFirstName != null && rawFirstName.isNotEmpty) ||
+                    (rawLastName != null && rawLastName.isNotEmpty)) {
+                  nextName = rawFirstName ?? '';
+                  nextSurname = rawLastName ?? '';
+                } else if (computedName.isNotEmpty) {
+                  final parts = computedName.split(RegExp(r'\s+'));
+                  nextName = parts.first;
+                  nextSurname =
+                      parts.length > 1 ? parts.sublist(1).join(' ') : '';
+                }
+              }
+              final updatedProfile = (existingProfile ??
+                      CachedUserProfileSnapshot(userId: updatedUid))
+                  .copyWith(
+                name: nextName,
+                surname: nextSurname,
+                username: hasUsername ? rawUsername : existingProfile?.username,
+                bio: hasBio ? rawBio : existingProfile?.bio,
+              );
+              ProfileInstantCache.instance.putUserSnapshot(updatedProfile);
+            }
+          }
+
+          final effectiveName = computedName.isNotEmpty
+              ? (isDeleted
+                  ? computedName
+                  : ContactsService.resolvePeerName(updatedUid, computedName))
+              : '';
+          final effectiveAvatar = isDeleted
+              ? ''
+              : ContactsService.resolvePeerAvatarUrl(updatedUid, rawAvatar);
+
+          if (hasAvatar) {
+            await _db.updateUserAvatarInChats(updatedUid, effectiveAvatar);
+            if (_isStaleSync(epoch, userId)) return;
+          }
+          final privateChat = await _db.getPrivateChatWithUser(updatedUid);
+          if (_isStaleSync(epoch, userId)) return;
+          if (privateChat != null) {
+            await _db.updateChat(
+              privateChat.chatId,
+              ChatsCompanion(
+                name: effectiveName.isNotEmpty
+                    ? Value(effectiveName)
+                    : const Value.absent(),
+                avatarUrl: hasAvatar
+                    ? Value(
+                        (effectiveAvatar != null && effectiveAvatar.isNotEmpty)
+                            ? effectiveAvatar
+                            : null,
+                      )
+                    : const Value.absent(),
+                username: hasUsername
+                    ? Value(rawUsername.isNotEmpty ? rawUsername : null)
+                    : const Value.absent(),
+                isOnline:
+                    isDeleted ? const Value(false) : const Value.absent(),
+                lastSeen: isDeleted ? const Value(null) : const Value.absent(),
+                lastSeenStatus: isDeleted
+                    ? const Value('long_time_ago')
+                    : const Value.absent(),
+              ),
+            );
+            if (_isStaleSync(epoch, userId)) return;
+          }
+          if (effectiveName.isNotEmpty || hasAvatar) {
+            ChatInstantCache.instance.applyUserContactOverride(
+              updatedUid,
+              effectiveName: effectiveName.isNotEmpty ? effectiveName : null,
+              effectiveAvatarUrl: hasAvatar ? (effectiveAvatar ?? '') : null,
+              updateAvatar: hasAvatar,
+            );
+          }
+          ChatInstantCache.instance.updatePrivatePeerState(
+            updatedUid,
+            chatId: privateChat?.chatId,
+            username: hasUsername ? rawUsername : null,
+            bio: hasBio ? rawBio : null,
+            otherUserIsDeleted: isDeleted ? true : null,
+            canSendMessages: isDeleted ? false : null,
+          );
+        }
+        break;
       case 'contact_updated':
         await ContactsService.applyRemoteContactEvent(
           WebSocketEventType.contactUpdated,
           payload,
         );
+        if (_isStaleSync(epoch, userId)) return;
         await syncInstantCachesAfterContactEvent(
           WebSocketEventType.contactUpdated,
           payload,
@@ -589,6 +860,7 @@ class SyncService {
           WebSocketEventType.contactDeleted,
           payload,
         );
+        if (_isStaleSync(epoch, userId)) return;
         await syncInstantCachesAfterContactEvent(
           WebSocketEventType.contactDeleted,
           payload,
@@ -599,7 +871,9 @@ class SyncService {
         if (msgId != null && msgId.isNotEmpty) {
           final currentUserId =
               WebSocketService().currentUserId ?? await AuthService.getUserId();
+          if (_isStaleSync(epoch, userId)) return;
           final existingMine = await _db.getMessageMyReactions(msgId);
+          if (_isStaleSync(epoch, userId)) return;
           final merged = ParsedMessageReactions.mergeFromWebSocket(
             payload,
             currentUserId: currentUserId,
@@ -642,7 +916,12 @@ class SyncService {
     return ids;
   }
 
-  Future<void> _applyNewMessage(Map<String, dynamic> payload) async {
+  Future<void> _applyNewMessage(
+    Map<String, dynamic> payload, {
+    required int epoch,
+    required String userId,
+  }) async {
+    if (_isStaleSync(epoch, userId)) return;
     final serverId =
         (payload['message_id'] ?? payload['id'])?.toString();
     final chatId = payload['chat_id']?.toString();
@@ -654,6 +933,7 @@ class SyncService {
         (payload['local_id'] ?? payload['client_message_id'])?.toString().trim();
     if (echoLocalId != null && echoLocalId.isNotEmpty) {
       final pendingByLocal = await _db.getMessageByLocalId(echoLocalId);
+      if (_isStaleSync(epoch, userId)) return;
       if (pendingByLocal != null) {
         final echoFileUrl = payload['file_url']?.toString();
         final rawPayload = payload['media_payload'];
@@ -671,9 +951,11 @@ class SyncService {
               : null,
           mediaPayload: echoMediaPayloadStr,
         );
+        if (_isStaleSync(epoch, userId)) return;
         if (payload['community_id'] == null &&
             !CommunityService.isCommunityChannelId(chatId)) {
           await _db.refreshChatLastMessageFromDb(chatId);
+          if (_isStaleSync(epoch, userId)) return;
         }
         return;
       }
@@ -681,6 +963,7 @@ class SyncService {
 
     // Проверить, есть ли уже это сообщение (по serverId)
     final existing = await _db.getMessageByServerId(serverId);
+    if (_isStaleSync(epoch, userId)) return;
     if (existing != null) return; // Уже есть — пропускаем
 
     String? entitiesStr;
@@ -937,13 +1220,13 @@ class SyncService {
                 'text')
             .toString(),
       ),
-      isRead: const Value(false),
-      isEdited: const Value(false),
+      isRead: Value(payload['is_read'] == true || payload['is_read'] == 1),
+      isEdited: Value(payload['is_edited'] == true || payload['is_edited'] == 1),
       sendStatus: Value(MessageSendStatus.sent.index),
       senderName: Value(resolvedSyncSenderName),
       senderAvatarUrl: Value(resolvedSyncSenderAvatar),
       createdAt: Value(payload['created_at']?.toString() ??
-          DateTime.now().toIso8601String()),
+          DateTime.now().toUtc().toIso8601String()),
       isForward: Value(payload['is_forward'] == true ||
           payload['is_forwarded'] == true ||
           payload['forward_from_id'] != null ||
@@ -1005,6 +1288,7 @@ class SyncService {
           ? Value(jsonEncode(payload['saved_tags']))
           : const Value.absent(),
     ));
+    if (_isStaleSync(epoch, userId)) return;
 
     final isCommunityChannel =
         payload['community_id'] != null ||
@@ -1012,15 +1296,17 @@ class SyncService {
 
     // Also update chat's last message if message is newer (only for standalone chats, not community channels)
     final chat = await _db.getChat(chatId);
+    if (_isStaleSync(epoch, userId)) return;
     final msgCreatedAt = payload['created_at']?.toString() ?? '';
     final safeCreatedAt = msgCreatedAt.isNotEmpty
         ? msgCreatedAt
-        : DateTime.now().toIso8601String();
+        : DateTime.now().toUtc().toIso8601String();
     final isRound = payload['is_round'] == true ||
         payload['message_type'] == 'round';
     final messageType = payload['message_type']?.toString() ?? 'text';
     final content = payload['content']?.toString() ?? '';
     final myUid = await AuthService.getUserId();
+    if (_isStaleSync(epoch, userId)) return;
     final isOwnSyncMsg = payload['is_own'] == true ||
         payload['is_own'] == 1 ||
         (myUid != null && myUid.isNotEmpty && syncSenderId == myUid);
@@ -1030,6 +1316,7 @@ class SyncService {
     if (isCommunityChannel) {
       if (chat != null) {
         await _db.deleteChat(chatId);
+        if (_isStaleSync(epoch, userId)) return;
       }
       if (shouldIncUnread && !NotificationService().isChatActive(chatId)) {
         CommunityService.incrementChannelUnread(chatId);
@@ -1063,6 +1350,7 @@ class SyncService {
           senderName: resolvedSyncSenderName,
           incrementUnread: effectiveIncUnread,
         );
+        if (_isStaleSync(epoch, userId)) return;
         if (effectiveIncUnread) {
           final provider = UnreadCountProvider.activeInstance;
           if (provider != null) {
@@ -1077,15 +1365,44 @@ class SyncService {
         }
       }
     } else if (!isThreadComment) {
-      final stubChatType = payload['chat_type']?.toString() ?? 'private';
+      final rawType = payload['chat_type']?.toString().trim() ?? '';
+      final stubChatType = rawType.isNotEmpty ? rawType : 'private';
       final effectiveIncUnread =
           shouldIncUnread && !NotificationService().isChatActive(chatId);
+      final payloadOtherUid = payload['other_user_id']?.toString().trim();
+      final String? safeOtherUid = stubChatType == 'private'
+          ? ((payloadOtherUid != null &&
+                  payloadOtherUid.isNotEmpty &&
+                  payloadOtherUid != myUid)
+              ? payloadOtherUid
+              : (!isOwnSyncMsg &&
+                      syncSenderId.isNotEmpty &&
+                      syncSenderId != myUid
+                  ? syncSenderId
+                  : null))
+          : null;
+      final payloadChatName = payload['chat_name']?.toString().trim();
+      final stubName = (payloadChatName != null && payloadChatName.isNotEmpty)
+          ? payloadChatName
+          : (stubChatType == 'private' &&
+                  !isOwnSyncMsg &&
+                  resolvedSyncSenderName != null &&
+                  resolvedSyncSenderName.isNotEmpty
+              ? resolvedSyncSenderName
+              : 'Чат');
+      final payloadChatAvatar = payload['chat_avatar_url']?.toString().trim();
+      final String? stubAvatar =
+          (payloadChatAvatar != null && payloadChatAvatar.isNotEmpty)
+              ? payloadChatAvatar
+              : (stubChatType == 'private' && !isOwnSyncMsg
+                  ? resolvedSyncSenderAvatar
+                  : null);
       // Upsert chat stub so it immediately appears in the chat list
       await _db.saveChat(ChatsCompanion(
         chatId: Value(chatId),
         chatType: Value(stubChatType),
-        name: Value(resolvedSyncSenderName ?? 'Чат'),
-        avatarUrl: Value(resolvedSyncSenderAvatar),
+        name: Value(stubName),
+        avatarUrl: Value(stubAvatar),
         lastMessage: Value(content),
         lastMessageTime: Value(safeCreatedAt),
         lastMessageType: Value(messageType),
@@ -1094,15 +1411,12 @@ class SyncService {
         lastMessageGroupedId: Value(groupedId),
         lastMessageSenderId: Value(syncSenderId.isNotEmpty ? syncSenderId : null),
         lastMessageSenderName: Value(resolvedSyncSenderName),
-        otherUserId: Value(
-          stubChatType == 'private' && syncSenderId.isNotEmpty
-              ? syncSenderId
-              : null,
-        ),
+        otherUserId: Value(safeOtherUid),
         updatedAt: Value(safeCreatedAt),
         unreadCount: Value(effectiveIncUnread ? 1 : 0),
         showAuthorProfiles: Value(stubChatType != 'channel'),
       ));
+      if (_isStaleSync(epoch, userId)) return;
       if (effectiveIncUnread &&
           !CommunityService.isCommunityChannelId(chatId)) {
         UnreadCountProvider.activeInstance?.setCount(
@@ -1111,10 +1425,55 @@ class SyncService {
           chatType: stubChatType,
         );
       }
+      _hydrateStubChatInBackground(chatId, epoch: epoch, userId: userId);
     }
   }
 
-  Future<void> _applyEditMessage(Map<String, dynamic> payload) async {
+  void _hydrateStubChatInBackground(
+    String chatId, {
+    required int epoch,
+    required String userId,
+  }) {
+    unawaited(() async {
+      try {
+        if (_isStaleSync(epoch, userId)) return;
+        final res = await ChatService.getChat(chatId);
+        if (_isStaleSync(epoch, userId)) return;
+        if (res['success'] == true && res['chat'] is ChatDetails) {
+          final details = res['chat'] as ChatDetails;
+          final existing = await _db.getChat(chatId);
+          if (_isStaleSync(epoch, userId)) return;
+          if (existing == null) return;
+          ChatInstantCache.instance.putChatDetails(details);
+          String? peerUid;
+          if (details.chatType == 'private') {
+            for (final p in details.participants) {
+              if (p.id.isNotEmpty && p.id != userId) {
+                peerUid = p.id;
+                break;
+              }
+            }
+          }
+          await _db.updateChat(
+            chatId,
+            ChatsCompanion(
+              chatType: Value(details.chatType),
+              name: Value(details.name),
+              avatarUrl: Value(details.avatarUrl),
+              otherUserId:
+                  peerUid != null ? Value(peerUid) : const Value.absent(),
+            ),
+          );
+        }
+      } catch (_) {}
+    }());
+  }
+
+  Future<void> _applyEditMessage(
+    Map<String, dynamic> payload, {
+    required int epoch,
+    required String userId,
+  }) async {
     final serverId = payload['message_id']?.toString();
     if (serverId == null) return;
 
@@ -1142,6 +1501,7 @@ class SyncService {
     }
 
     final existingMsg = await _db.getMessageByServerId(serverId);
+    if (_isStaleSync(epoch, userId)) return;
     Map<String, dynamic>? existingMediaMap;
     if (existingMsg?.mediaPayload != null &&
         existingMsg!.mediaPayload!.isNotEmpty) {
@@ -1194,13 +1554,18 @@ class SyncService {
       editedMessageType,
       invertMedia,
     );
+    if (_isStaleSync(epoch, userId)) return;
     final chatId = payload['chat_id']?.toString();
     if (chatId != null) {
       await _db.refreshChatLastMessageFromDb(chatId);
     }
   }
 
-  Future<void> _applyDeleteMessage(Map<String, dynamic> payload) async {
+  Future<void> _applyDeleteMessage(
+    Map<String, dynamic> payload, {
+    required int epoch,
+    required String userId,
+  }) async {
     final serverId = payload['message_id']?.toString();
     final rawBatch = payload['message_ids'];
     final ids = <String>[
@@ -1214,13 +1579,25 @@ class SyncService {
     } else {
       await _db.deleteMessagesBatch(ids);
     }
+    if (_isStaleSync(epoch, userId)) return;
     final chatId = payload['chat_id']?.toString();
     if (chatId != null) {
-      await _db.refreshChatLastMessageFromDb(chatId);
+      await _db.refreshChatLastMessageFromDb(chatId, allowClear: true);
+      if (_isStaleSync(epoch, userId)) return;
+      ChatInstantCache.instance.removeMessages(chatId, ids);
+      final updatedChat = await _db.getChat(chatId);
+      if (_isStaleSync(epoch, userId)) return;
+      if (updatedChat != null) {
+        ChatInstantCache.instance.putChatSummaries([Chat.fromDbChat(updatedChat)]);
+      }
     }
   }
 
-  Future<void> _applyReadStatus(Map<String, dynamic> payload) async {
+  Future<void> _applyReadStatus(
+    Map<String, dynamic> payload, {
+    required int epoch,
+    required String userId,
+  }) async {
     final chatId = payload['chat_id']?.toString();
     if (chatId == null) return;
 
@@ -1240,6 +1617,7 @@ class SyncService {
     final threadRootId = _parseNullableInt(payload['thread_root_message_id']);
     final isTopicScoped = topicId != null && topicId > 0;
     final myUserId = await AuthService.getUserId() ?? '';
+    if (_isStaleSync(epoch, userId)) return;
 
     if (outboxHwm != null && outboxHwm > 0) {
       await _db.markOutboxMessagesReadUpTo(
@@ -1250,6 +1628,7 @@ class SyncService {
         topicId: topicId,
         threadRootMessageId: threadRootId,
       );
+      if (_isStaleSync(epoch, userId)) return;
     }
     if (inboxHwm != null && inboxHwm > 0) {
       await _db.markIncomingMessagesReadUpTo(
@@ -1258,6 +1637,7 @@ class SyncService {
         inboxHwm,
         topicId: topicId,
       );
+      if (_isStaleSync(epoch, userId)) return;
     }
     if ((inboxHwm != null && inboxHwm > 0 && !isTopicScoped) ||
         unreadCount != null) {
@@ -1267,6 +1647,7 @@ class SyncService {
         lastReadOutboxMessageId: isTopicScoped ? null : outboxHwm,
         unreadCount: unreadCount,
       );
+      if (_isStaleSync(epoch, userId)) return;
       if (unreadCount != null) {
         if (CommunityService.isCommunityChannelId(chatId)) {
           CommunityService.incrementChannelUnread(chatId, absoluteUnread: unreadCount);
@@ -1282,13 +1663,18 @@ class SyncService {
             chatId,
             unreadMentionsCount: 0,
           );
+          if (_isStaleSync(epoch, userId)) return;
         }
         NotificationService().cancelChatNotifications(chatId);
       }
     }
   }
 
-  Future<void> _applyNewChat(Map<String, dynamic> payload) async {
+  Future<void> _applyNewChat(
+    Map<String, dynamic> payload, {
+    required int epoch,
+    required String userId,
+  }) async {
     final chatId = payload['chat_id']?.toString();
     if (chatId == null) return;
 
@@ -1300,6 +1686,7 @@ class SyncService {
     }
 
     final existing = await _db.getChat(chatId);
+    if (_isStaleSync(epoch, userId)) return;
     if (existing != null) return;
     String name = payload['name']?.toString() ?? '';
     if (name.trim().isEmpty || name.trim() == '?') {
@@ -1388,6 +1775,7 @@ class SyncService {
               _extractSyncPinnedIds(payload['pinned_message_ids'])))
           : const Value.absent(),
     ));
+    if (_isStaleSync(epoch, userId)) return;
     if (chatType != 'community') {
       if (isArchived) {
         UnreadCountProvider.activeInstance?.setArchived(chatId, true);
@@ -1402,11 +1790,16 @@ class SyncService {
     }
   }
 
-  Future<void> _applyChatUpdate(Map<String, dynamic> payload) async {
+  Future<void> _applyChatUpdate(
+    Map<String, dynamic> payload, {
+    required int epoch,
+    required String userId,
+  }) async {
     final chatId = payload['chat_id']?.toString();
     if (chatId == null) return;
 
     final chat = await _db.getChat(chatId);
+    if (_isStaleSync(epoch, userId)) return;
     if (chat == null) return;
 
     final perms = GroupDefaultPermissions.tryParse(
@@ -1509,6 +1902,17 @@ class SyncService {
     );
 
     await _db.updateChat(chatId, companion);
+    if (_isStaleSync(epoch, userId)) return;
+    if (payload.containsKey('is_pinned')) {
+      final pinnedVal =
+          payload['is_pinned'] == true || payload['is_pinned'] == 1;
+      final existingSnap = ChatInstantCache.instance.getSync(chatId);
+      if (existingSnap?.chat != null) {
+        ChatInstantCache.instance.putChatSummaries([
+          existingSnap!.chat!.copyWith(isPinned: pinnedVal),
+        ]);
+      }
+    }
     if (parsedChatUnread != null) {
       if (CommunityService.isCommunityChannelId(chatId)) {
         CommunityService.incrementChannelUnread(
@@ -1772,7 +2176,10 @@ class SyncService {
 
   /// Повторить отправку failed-сообщения
   Future<void> retryFailedMessage(String localId) async {
+    final epoch = _accountEpoch;
+    final userId = AppDatabase.activeUserId;
     final msg = await _db.getMessageByLocalId(localId);
+    if (_isStaleSync(epoch, userId)) return;
     if (msg == null || msg.sendStatus != MessageSendStatus.failed.index) return;
 
     if (msg.messageType != 'text' ||
@@ -1783,12 +2190,36 @@ class SyncService {
     }
 
     await _db.updateMessageStatus(localId, MessageSendStatus.sending.index);
+    if (_isStaleSync(epoch, userId)) return;
 
     try {
       String? remoteFileUrl = msg.fileUrl;
       Map<String, dynamic>? mediaPayload;
       List<int>? waveform;
       int? duration;
+      List<MessageEntity>? entities;
+      LinkPreviewOptions? linkPreviewOptions;
+
+      if (msg.entities != null && msg.entities!.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(msg.entities!);
+          if (decoded is List) {
+            entities = decoded
+                .whereType<Map>()
+                .map((e) => MessageEntity.fromJson(Map<String, dynamic>.from(e)))
+                .toList();
+          }
+        } catch (_) {}
+      }
+
+      if (msg.mediaPayload != null && msg.mediaPayload!.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(msg.mediaPayload!);
+          if (decoded is Map) {
+            mediaPayload = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
 
       if (msg.linkPreviewOptions != null && msg.linkPreviewOptions!.isNotEmpty) {
         try {
@@ -1801,7 +2232,13 @@ class SyncService {
               duration = (decoded['duration'] as num).toInt();
             }
             if (decoded.containsKey('thumb_url') || decoded.containsKey('thumb_base64')) {
-              mediaPayload = decoded;
+              mediaPayload ??= decoded;
+            } else if (decoded.containsKey('is_disabled') ||
+                decoded.containsKey('url') ||
+                decoded.containsKey('prefer_small_media') ||
+                decoded.containsKey('prefer_large_media') ||
+                decoded.containsKey('show_above_text')) {
+              linkPreviewOptions = LinkPreviewOptions.fromJson(decoded);
             }
           }
         } catch (_) {}
@@ -1829,6 +2266,7 @@ class SyncService {
                 compressImage: msg.messageType == 'image',
                 overrideFileName: msg.fileName,
               );
+        if (_isStaleSync(epoch, userId)) return;
 
         uploadedLocalFile = localFile;
         remoteFileUrl = uploadResult.url;
@@ -1846,16 +2284,29 @@ class SyncService {
         fileUrl: remoteFileUrl,
         fileName: msg.fileName,
         replyToMessageId: msg.replyToMessageId,
+        replyToChatId: msg.replyToChatId,
         isQuote: msg.isQuote,
         quoteText: msg.quoteText,
         quoteOffset: msg.quoteOffset,
         quoteLength: msg.quoteLength,
+        entities: entities,
+        linkPreviewOptions: linkPreviewOptions,
         invertMedia: msg.invertMedia,
         isRound: msg.isRound,
         waveform: waveform,
         duration: duration,
         mediaPayload: mediaPayload,
+        isSilent: msg.isSilent,
+        threadRootMessageId: msg.threadRootMessageId,
+        effectId: msg.effectId,
+        topicId: msg.topicId,
+        ttlSeconds: msg.ttlSeconds,
+        isViewOnce: msg.isViewOnce,
+        hasMediaSpoiler: msg.hasMediaSpoiler,
+        sendAsChatId: msg.senderChatId,
+        sendAsAnonymous: msg.isFromAnonymousAdmin,
       );
+      if (_isStaleSync(epoch, userId)) return;
 
       if (result['success'] == true) {
         final sentMessage = result['message'];
@@ -1865,7 +2316,9 @@ class SyncService {
                 sentMessage.fileUrl!.isNotEmpty)
             ? sentMessage.fileUrl!
             : remoteFileUrl;
+        final isEphemeral = msg.isViewOnce || msg.ttlSeconds > 0;
         if (!kIsWeb &&
+            !isEphemeral &&
             uploadedLocalFile != null &&
             finalRemoteUrl != null &&
             finalRemoteUrl.isNotEmpty &&
@@ -1876,6 +2329,7 @@ class SyncService {
             uploadedLocalFile,
             deleteSourceIfTemp: true,
           );
+          if (_isStaleSync(epoch, userId)) return;
         }
         if (serverId != null && serverId.isNotEmpty) {
           await confirmMessageSent(localId, serverId, remoteFileUrl: finalRemoteUrl);
@@ -1885,6 +2339,7 @@ class SyncService {
       }
     } catch (e) {
       debugPrint('SyncService: Retry failed: $e');
+      if (_isStaleSync(epoch, userId)) return;
       await markMessageFailed(localId);
     }
   }

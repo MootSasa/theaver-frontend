@@ -9,11 +9,13 @@ import '../../services/media_playback_coordinator.dart';
 class InlineVideoPlayer extends StatefulWidget {
   final String url;
   final bool autoplay;
+  final bool ephemeral;
 
   const InlineVideoPlayer({
     Key? key,
     required this.url,
     this.autoplay = false,
+    this.ephemeral = false,
   }) : super(key: key);
 
   @override
@@ -45,7 +47,8 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer> {
   @override
   void didUpdateWidget(covariant InlineVideoPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
+    if (oldWidget.url != widget.url ||
+        oldWidget.ephemeral != widget.ephemeral) {
       final prev = _controller;
       _controller = null;
       prev?.removeListener(_onVideoUpdate);
@@ -59,8 +62,11 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer> {
 
   Future<void> _initController() async {
     final currentUrl = widget.url;
+    final isEphemeral = widget.ephemeral;
     try {
-      final cachedFile = await MediaCacheManager.instance.getCachedFile(currentUrl);
+      final cachedFile = isEphemeral
+          ? null
+          : await MediaCacheManager.instance.getCachedFile(currentUrl);
       if (!mounted || widget.url != currentUrl) return;
 
       final VideoPlayerController controller;
@@ -70,6 +76,7 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer> {
         final target =
             await MediaCacheManager.instance.resolveStreamableVideoTarget(
           currentUrl,
+          ephemeral: isEphemeral,
         );
         if (!mounted || widget.url != currentUrl) return;
         controller = target != null
@@ -130,6 +137,7 @@ class _InlineVideoPlayerState extends State<InlineVideoPlayer> {
     _controller = null;
     prev?.removeListener(_onVideoUpdate);
     try {
+      prev?.pause();
       prev?.dispose();
     } catch (_) {}
     super.dispose();

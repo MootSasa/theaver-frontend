@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/app_config.dart';
 import 'account_manager.dart';
 import 'auth_service.dart';
+import 'chat_instant_cache.dart';
 import 'contacts_service.dart';
 import 'database/app_database.dart';
 import 'draft_service.dart';
@@ -1851,6 +1852,10 @@ class Chat {
   final String? mySendAsMode;
   final String? originalName;
   final String? originalAvatarUrl;
+  final bool otherUserIsDeleted;
+  final bool isBlockedByMe;
+  final bool canSendMessages;
+  final bool hasServerPeerState;
   late final int updatedAtEpochMs =
       DateTimeUtils.parseUtcDateTime(updatedAt)?.millisecondsSinceEpoch ?? 0;
 
@@ -1912,6 +1917,10 @@ class Chat {
     this.mySendAsMode,
     this.originalName,
     this.originalAvatarUrl,
+    this.otherUserIsDeleted = false,
+    this.isBlockedByMe = false,
+    this.canSendMessages = true,
+    this.hasServerPeerState = true,
   }) : showAuthorProfiles = showAuthorProfiles ?? (chatType != 'channel');
 
   bool get canPostInChannel =>
@@ -2247,6 +2256,9 @@ class Chat {
       unreadReactionsCount: _parseIntValue(json['unread_reactions_count']),
       mySendAsChatId: _nonEmptyString(json['my_send_as_chat_id']),
       mySendAsMode: _nonEmptyString(json['my_send_as_mode']),
+      otherUserIsDeleted: json['other_user_is_deleted'] == true,
+      isBlockedByMe: json['is_blocked_by_me'] == true,
+      canSendMessages: json['can_send_messages'] != false,
     );
   }
 
@@ -2334,6 +2346,20 @@ class Chat {
               )
             : rawDbLastSenderName;
 
+    final instantSnap = ChatInstantCache.instance.getSync(model.chatId);
+    final cachedOtherUserIsDeleted =
+        instantSnap?.otherUserIsDeleted ??
+        instantSnap?.chatDetails?.otherUserIsDeleted ??
+        false;
+    final cachedIsBlockedByMe =
+        instantSnap?.isBlockedByMe ??
+        instantSnap?.chatDetails?.isBlockedByMe ??
+        false;
+    final cachedCanSendMessages =
+        instantSnap?.canSendMessages ??
+        instantSnap?.chatDetails?.canSendMessages ??
+        (!cachedOtherUserIsDeleted && !cachedIsBlockedByMe);
+
     return Chat(
       id: model.chatId,
       chatType: model.chatType,
@@ -2387,6 +2413,10 @@ class Chat {
       maxReactionsPerPost: model.maxReactionsPerPost.clamp(1, 11),
       unreadMentionsCount: model.unreadMentionsCount,
       unreadReactionsCount: model.unreadReactionsCount,
+      otherUserIsDeleted: cachedOtherUserIsDeleted,
+      isBlockedByMe: cachedIsBlockedByMe,
+      canSendMessages: cachedCanSendMessages,
+      hasServerPeerState: false,
     );
   }
 
@@ -2480,7 +2510,9 @@ class Chat {
     int? lastReadInboxMessageId,
     int? lastReadOutboxMessageId,
     int? pinnedMessageId,
+    bool clearPinnedMessageId = false,
     Message? pinnedMessage,
+    bool clearPinnedMessage = false,
     List<int>? pinnedMessageIds,
     bool? hasProtectedContent,
     String? username,
@@ -2518,6 +2550,10 @@ class Chat {
     String? mySendAsChatId,
     bool clearMySendAsChatId = false,
     String? mySendAsMode,
+    bool? otherUserIsDeleted,
+    bool? isBlockedByMe,
+    bool? canSendMessages,
+    bool? hasServerPeerState,
   }) {
     final effectiveChatType = chatType ?? this.chatType;
     final effectiveOtherUid = otherUserId ?? this.otherUserId;
@@ -2568,8 +2604,11 @@ class Chat {
           lastReadInboxMessageId ?? this.lastReadInboxMessageId,
       lastReadOutboxMessageId:
           lastReadOutboxMessageId ?? this.lastReadOutboxMessageId,
-      pinnedMessageId: pinnedMessageId ?? this.pinnedMessageId,
-      pinnedMessage: pinnedMessage ?? this.pinnedMessage,
+      pinnedMessageId: clearPinnedMessageId
+          ? null
+          : (pinnedMessageId ?? this.pinnedMessageId),
+      pinnedMessage:
+          clearPinnedMessage ? null : (pinnedMessage ?? this.pinnedMessage),
       pinnedMessageIds: pinnedMessageIds ?? this.pinnedMessageIds,
       hasProtectedContent: hasProtectedContent ?? this.hasProtectedContent,
       username: username ?? this.username,
@@ -2611,6 +2650,15 @@ class Chat {
           ? null
           : (mySendAsChatId ?? this.mySendAsChatId),
       mySendAsMode: mySendAsMode ?? this.mySendAsMode,
+      otherUserIsDeleted: otherUserIsDeleted ?? this.otherUserIsDeleted,
+      isBlockedByMe: isBlockedByMe ?? this.isBlockedByMe,
+      canSendMessages: canSendMessages ?? this.canSendMessages,
+      hasServerPeerState: hasServerPeerState ??
+          ((otherUserIsDeleted != null ||
+                  isBlockedByMe != null ||
+                  canSendMessages != null)
+              ? true
+              : this.hasServerPeerState),
     );
   }
 }
@@ -4379,6 +4427,9 @@ class ChatDetails {
   final int unreadReactionsCount;
   final String? mySendAsChatId;
   final String? mySendAsMode;
+  final bool otherUserIsDeleted;
+  final bool isBlockedByMe;
+  final bool canSendMessages;
   late final int updatedAtEpochMs =
       DateTimeUtils.parseUtcDateTime(updatedAt)?.millisecondsSinceEpoch ?? 0;
 
@@ -4435,6 +4486,9 @@ class ChatDetails {
     this.unreadReactionsCount = 0,
     this.mySendAsChatId,
     this.mySendAsMode,
+    this.otherUserIsDeleted = false,
+    this.isBlockedByMe = false,
+    this.canSendMessages = true,
   }) : showAuthorProfiles = showAuthorProfiles ?? (chatType != 'channel');
 
   bool get isOwner => myRole == 'owner';
@@ -4512,7 +4566,9 @@ class ChatDetails {
     int? lastReadInboxMessageId,
     int? lastReadOutboxMessageId,
     int? pinnedMessageId,
+    bool clearPinnedMessageId = false,
     Message? pinnedMessage,
+    bool clearPinnedMessage = false,
     List<int>? pinnedMessageIds,
     bool? hasProtectedContent,
     String? username,
@@ -4557,6 +4613,9 @@ class ChatDetails {
     String? mySendAsChatId,
     bool clearMySendAsChatId = false,
     String? mySendAsMode,
+    bool? otherUserIsDeleted,
+    bool? isBlockedByMe,
+    bool? canSendMessages,
   }) {
     return ChatDetails(
       id: id ?? this.id,
@@ -4572,8 +4631,11 @@ class ChatDetails {
           lastReadInboxMessageId ?? this.lastReadInboxMessageId,
       lastReadOutboxMessageId:
           lastReadOutboxMessageId ?? this.lastReadOutboxMessageId,
-      pinnedMessageId: pinnedMessageId ?? this.pinnedMessageId,
-      pinnedMessage: pinnedMessage ?? this.pinnedMessage,
+      pinnedMessageId: clearPinnedMessageId
+          ? null
+          : (pinnedMessageId ?? this.pinnedMessageId),
+      pinnedMessage:
+          clearPinnedMessage ? null : (pinnedMessage ?? this.pinnedMessage),
       pinnedMessageIds: pinnedMessageIds ?? this.pinnedMessageIds,
       hasProtectedContent: hasProtectedContent ?? this.hasProtectedContent,
       username: username ?? this.username,
@@ -4620,6 +4682,9 @@ class ChatDetails {
           ? null
           : (mySendAsChatId ?? this.mySendAsChatId),
       mySendAsMode: mySendAsMode ?? this.mySendAsMode,
+      otherUserIsDeleted: otherUserIsDeleted ?? this.otherUserIsDeleted,
+      isBlockedByMe: isBlockedByMe ?? this.isBlockedByMe,
+      canSendMessages: canSendMessages ?? this.canSendMessages,
     );
   }
 
@@ -4767,6 +4832,9 @@ class ChatDetails {
       unreadReactionsCount: _parseIntValue(json['unread_reactions_count']),
       mySendAsChatId: _nonEmptyString(json['my_send_as_chat_id']),
       mySendAsMode: _nonEmptyString(json['my_send_as_mode']),
+      otherUserIsDeleted: json['other_user_is_deleted'] == true,
+      isBlockedByMe: json['is_blocked_by_me'] == true,
+      canSendMessages: json['can_send_messages'] != false,
     );
   }
 }
@@ -5401,6 +5469,7 @@ class ChatService {
     String? address,
     Map<String, dynamic>? contact,
     int? topicId,
+    String? threadRootMessageId,
     String? sendAsChatId,
     String? sendAsMode,
   }) async {
@@ -5509,6 +5578,9 @@ class ChatService {
       }
       if (topicId != null && topicId > 0) {
         body['topic_id'] = topicId;
+      }
+      if (threadRootMessageId != null && threadRootMessageId.isNotEmpty) {
+        body['thread_root_message_id'] = threadRootMessageId;
       }
       _applySendAsPayload(
         body,
@@ -5659,7 +5731,10 @@ class ChatService {
     bool isSilent = false,
     bool sendAsAnonymous = false,
     bool hasMediaSpoiler = false,
+    bool isViewOnce = false,
+    int ttlSeconds = 0,
     int? topicId,
+    String? threadRootMessageId,
     String? sendAsChatId,
     String? sendAsMode,
   }) async {
@@ -5690,8 +5765,17 @@ class ChatService {
       if (hasMediaSpoiler) {
         body['has_media_spoiler'] = true;
       }
+      if (isViewOnce) {
+        body['is_view_once'] = true;
+      }
+      if (ttlSeconds > 0) {
+        body['ttl_seconds'] = ttlSeconds;
+      }
       if (topicId != null && topicId > 0) {
         body['topic_id'] = topicId;
+      }
+      if (threadRootMessageId != null && threadRootMessageId.isNotEmpty) {
+        body['thread_root_message_id'] = threadRootMessageId;
       }
       _applySendAsPayload(
         body,
@@ -5917,6 +6001,8 @@ class ChatService {
     bool revoke = true,
   }) async {
     try {
+      final epoch = ChatInstantCache.instance.accountEpoch;
+      final startUid = AppDatabase.activeUserId;
       final token = await AuthService.getToken();
       if (token == null) {
         return {'success': false, 'message': 'Not authenticated'};
@@ -5933,21 +6019,39 @@ class ChatService {
       );
 
       final data = jsonDecode(response.body);
-      if (response.statusCode == 200 && data['success'] == true) {
-        try {
-          await AppDatabase().deleteMessage(messageId);
-          await AppDatabase().refreshChatLastMessageFromDb(chatId);
-        } catch (_) {}
+      if (response.statusCode == 200 && data is Map && data['success'] == true) {
+        if (ChatInstantCache.instance.accountEpoch == epoch &&
+            AppDatabase.activeUserId == startUid) {
+          try {
+            await AppDatabase().deleteMessage(messageId);
+            if (ChatInstantCache.instance.accountEpoch == epoch &&
+                AppDatabase.activeUserId == startUid) {
+              await AppDatabase()
+                  .refreshChatLastMessageFromDb(chatId, allowClear: true);
+            }
+            if (ChatInstantCache.instance.accountEpoch == epoch &&
+                AppDatabase.activeUserId == startUid) {
+              ChatInstantCache.instance.removeMessages(chatId, [messageId]);
+              final updatedChat = await AppDatabase().getChat(chatId);
+              if (updatedChat != null &&
+                  ChatInstantCache.instance.accountEpoch == epoch &&
+                  AppDatabase.activeUserId == startUid) {
+                ChatInstantCache.instance
+                    .putChatSummaries([Chat.fromDbChat(updatedChat)]);
+              }
+            }
+          } catch (_) {}
+        }
         return {
           'success': true,
           'message': data['message'] ?? 'Message deleted successfully',
           'message_id': data['message_id']?.toString() ?? messageId,
-          'revoked': data['revoked'] ?? revoke,
+          'revoked': data['revoked'] ?? data['revoke'] ?? revoke,
         };
       } else {
         return {
           'success': false,
-          'message': data['message'] ?? 'Failed to delete message',
+          'message': _extractErrorMessage(data, 'Failed to delete message'),
         };
       }
     } catch (e) {
@@ -5970,6 +6074,8 @@ class ChatService {
       return {'success': false, 'message': 'No messages specified'};
     }
     try {
+      final epoch = ChatInstantCache.instance.accountEpoch;
+      final startUid = AppDatabase.activeUserId;
       final headers = await _authHeaders();
       if (headers == null) {
         return {'success': false, 'message': 'Not authenticated'};
@@ -5993,19 +6099,37 @@ class ChatService {
 
       final data = _tryDecodeJson(response.body);
       if (response.statusCode == 200 && data is Map && data['success'] == true) {
-        final rawDeleted = data['deleted_ids'];
+        final rawDeleted = data['deleted_ids'] ?? data['message_ids'];
         final deletedIds = rawDeleted is List
             ? rawDeleted.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
             : messageIds;
-        try {
-          await AppDatabase().deleteMessagesBatch(deletedIds);
-          await AppDatabase().refreshChatLastMessageFromDb(chatId);
-        } catch (_) {}
+        if (ChatInstantCache.instance.accountEpoch == epoch &&
+            AppDatabase.activeUserId == startUid) {
+          try {
+            await AppDatabase().deleteMessagesBatch(deletedIds);
+            if (ChatInstantCache.instance.accountEpoch == epoch &&
+                AppDatabase.activeUserId == startUid) {
+              await AppDatabase()
+                  .refreshChatLastMessageFromDb(chatId, allowClear: true);
+            }
+            if (ChatInstantCache.instance.accountEpoch == epoch &&
+                AppDatabase.activeUserId == startUid) {
+              ChatInstantCache.instance.removeMessages(chatId, deletedIds);
+              final updatedChat = await AppDatabase().getChat(chatId);
+              if (updatedChat != null &&
+                  ChatInstantCache.instance.accountEpoch == epoch &&
+                  AppDatabase.activeUserId == startUid) {
+                ChatInstantCache.instance
+                    .putChatSummaries([Chat.fromDbChat(updatedChat)]);
+              }
+            }
+          } catch (_) {}
+        }
         return {
           'success': true,
           'deleted_ids': deletedIds,
-          'deleted_count': data['deleted_count'] ?? deletedIds.length,
-          'revoked': data['revoked'] ?? revoke,
+          'deleted_count': deletedIds.length,
+          'revoked': data['revoked'] ?? data['revoke'] ?? revoke,
         };
       }
       return {
@@ -6758,8 +6882,11 @@ class ChatService {
         headers: {'Authorization': 'Bearer $token'},
       );
 
-      final data = jsonDecode(response.body);
-      return data;
+      final data = _tryDecodeJson(response.body);
+      if (response.statusCode == 200 && data is Map && data['success'] == true) {
+        return Map<String, dynamic>.from(data);
+      }
+      return {'success': false, 'reactions': []};
     } catch (e) {
       debugPrint('Get reactions error: $e');
       return {'success': false, 'reactions': []};
@@ -6975,6 +7102,8 @@ class ChatService {
     bool onlyForMe = false,
   }) async {
     try {
+      final epoch = ChatInstantCache.instance.accountEpoch;
+      final startUid = AppDatabase.activeUserId;
       final token = await AuthService.getToken();
       if (token == null) {
         return {'success': false, 'message': 'Not authenticated'};
@@ -6988,28 +7117,33 @@ class ChatService {
           'Authorization': 'Bearer $token',
         },
         body: jsonEncode({
+          'is_silent': !notify,
           'notify': notify,
           if (onlyForMe) 'only_for_me': true,
         }),
       );
 
-      final data = jsonDecode(response.body);
-      if (response.statusCode == 200 && data['success'] == true) {
+      final data = _tryDecodeJson(response.body);
+      if (response.statusCode == 200 && data is Map && data['success'] == true) {
         final nextPinId =
             _parseNullableInt(data['pinned_message_id']) ?? int.tryParse(messageId);
+        final hasPinIds = data.containsKey('pinned_message_ids');
         final pinIds = _parseIntList(data['pinned_message_ids']);
-        try {
-          await AppDatabase().updateChatPinnedMessageId(
-            chatId,
-            nextPinId,
-            pinnedMessageIds: pinIds,
-            updatePinnedMessageIds: data.containsKey('pinned_message_ids'),
-          );
-        } catch (_) {}
+        if (ChatInstantCache.instance.accountEpoch == epoch &&
+            AppDatabase.activeUserId == startUid) {
+          try {
+            await AppDatabase().updateChatPinnedMessageId(
+              chatId,
+              nextPinId,
+              pinnedMessageIds: pinIds,
+              updatePinnedMessageIds: hasPinIds,
+            );
+          } catch (_) {}
+        }
         return {
           'success': true,
           'pinned_message_id': nextPinId,
-          if (pinIds.isNotEmpty) 'pinned_message_ids': pinIds,
+          if (hasPinIds || pinIds.isNotEmpty) 'pinned_message_ids': pinIds,
         };
       } else {
         return {
@@ -7029,6 +7163,8 @@ class ChatService {
     required String messageId,
   }) async {
     try {
+      final epoch = ChatInstantCache.instance.accountEpoch;
+      final startUid = AppDatabase.activeUserId;
       final token = await AuthService.getToken();
       if (token == null) {
         return {'success': false, 'message': 'Not authenticated'};
@@ -7047,14 +7183,17 @@ class ChatService {
       if (response.statusCode == 200 && data['success'] == true) {
         final nextPinId = _parseNullableInt(data['pinned_message_id']);
         final pinIds = _parseIntList(data['pinned_message_ids']);
-        try {
-          await AppDatabase().updateChatPinnedMessageId(
-            chatId,
-            nextPinId,
-            pinnedMessageIds: pinIds,
-            updatePinnedMessageIds: data.containsKey('pinned_message_ids'),
-          );
-        } catch (_) {}
+        if (ChatInstantCache.instance.accountEpoch == epoch &&
+            AppDatabase.activeUserId == startUid) {
+          try {
+            await AppDatabase().updateChatPinnedMessageId(
+              chatId,
+              nextPinId,
+              pinnedMessageIds: pinIds,
+              updatePinnedMessageIds: data.containsKey('pinned_message_ids'),
+            );
+          } catch (_) {}
+        }
         return {
           'success': true,
           'pinned_message_id': nextPinId,
@@ -7072,13 +7211,20 @@ class ChatService {
     }
   }
 
-  /// Get all pinned messages in a chat (GET /api/chats/:chatId/pinned-messages)
-  static Future<List<Message>> getPinnedMessages({
-    required String chatId,
-  }) async {
+  /// Get all pinned messages in a chat (`GET /api/chats/:chatId/pinned-messages`)
+  /// with an explicit `success` flag so callers can distinguish an empty server
+  /// list from a network/auth failure without wiping cached pins.
+  static Future<Map<String, dynamic>> getPinnedMessagesResult(
+    String chatId,
+  ) async {
     try {
       final token = await AuthService.getToken();
-      if (token == null) return [];
+      if (token == null || token.isEmpty) {
+        return <String, dynamic>{
+          'success': false,
+          'messages': <Message>[],
+        };
+      }
 
       final response = await http.get(
         Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/pinned-messages'),
@@ -7090,7 +7236,10 @@ class ChatService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        final rawList = (data['pinned_messages'] ?? data['messages']) as List<dynamic>? ?? [];
+        final rawList = (data is Map
+                ? (data['pinned_messages'] ?? data['messages'])
+                : null) as List<dynamic>? ??
+            const [];
         final result = <Message>[];
         for (final item in rawList) {
           if (item is Map) {
@@ -7099,24 +7248,47 @@ class ChatService {
             } catch (_) {}
           }
         }
-        return result;
+        return <String, dynamic>{
+          'success': true,
+          'messages': result,
+        };
       }
-      return [];
+      return <String, dynamic>{
+        'success': false,
+        'status_code': response.statusCode,
+        'messages': <Message>[],
+      };
     } catch (e) {
       debugPrint('Get pinned messages error: $e');
-      return [];
+      return <String, dynamic>{
+        'success': false,
+        'messages': <Message>[],
+      };
     }
+  }
+
+  /// Get all pinned messages in a chat (GET /api/chats/:chatId/pinned-messages)
+  static Future<List<Message>> getPinnedMessages({
+    required String chatId,
+  }) async {
+    final res = await getPinnedMessagesResult(chatId);
+    final list = res['messages'];
+    return list is List<Message> ? list : <Message>[];
   }
 
   /// Unpins all messages in a chat (`DELETE /api/chats/:chatId/pinned-messages`).
   static Future<bool> unpinAllMessages({
     required String chatId,
   }) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final startUid = AppDatabase.activeUserId;
     final ok = await _sendBoolRequest(
       'DELETE',
       '/api/chats/$chatId/pinned-messages',
     );
-    if (ok) {
+    if (ok &&
+        ChatInstantCache.instance.accountEpoch == epoch &&
+        AppDatabase.activeUserId == startUid) {
       try {
         await AppDatabase().updateChatPinnedMessageId(
           chatId,
@@ -7304,12 +7476,25 @@ class ChatService {
   static Stream<ChatRealtimeUpdate> get realtimeUpdates =>
       _realtimeController.stream;
 
+  /// Broadcasts a real-time chat update to listeners subscribed to [realtimeUpdates].
+  static void emitRealtimeUpdate(ChatRealtimeUpdate update) {
+    if (!_realtimeController.isClosed) {
+      _realtimeController.add(update);
+    }
+  }
+
   /// Handles Theaver channel/group WebSocket events, syncs Drift, and notifies listeners.
   static Future<void> handleWebSocketEvent(
     WebSocketEvent event, {
     AppDatabase? db,
     String? currentUserId,
   }) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final startUid = AppDatabase.activeUserId;
+    bool isStaleAccount() =>
+        ChatInstantCache.instance.accountEpoch != epoch ||
+        AppDatabase.activeUserId != startUid;
+
     final rawType = (event.rawType.isNotEmpty
             ? event.rawType
             : (event.data['__raw_type'] ?? event.data['type'] ?? '').toString())
@@ -7367,6 +7552,7 @@ class ChatService {
         } catch (e) {
           debugPrint('ChatService WS message_views_updated DB error: $e');
         }
+        if (isStaleAccount()) return;
       }
       if (forwardsMap.isNotEmpty) {
         try {
@@ -7374,6 +7560,7 @@ class ChatService {
         } catch (e) {
           debugPrint('ChatService WS message_views_updated forwards DB error: $e');
         }
+        if (isStaleAccount()) return;
       }
       _realtimeController.add(ChatRealtimeUpdate(
         type: WebSocketEventType.messageViewsUpdated,
@@ -7413,6 +7600,7 @@ class ChatService {
             } catch (e) {
               debugPrint('ChatService WS unread_badges_updated DB error: $e');
             }
+            if (isStaleAccount()) return;
           }
         }
       }
@@ -7457,6 +7645,7 @@ class ChatService {
         } catch (e) {
           debugPrint('ChatService WS post_comments_updated DB error: $e');
         }
+        if (isStaleAccount()) return;
       }
       _realtimeController.add(ChatRealtimeUpdate(
         type: WebSocketEventType.postCommentsUpdated,
@@ -7471,6 +7660,7 @@ class ChatService {
       if (chatId.isNotEmpty) {
         try {
           final existing = await targetDb.getChat(chatId);
+          if (isStaleAccount()) return;
           if (existing != null) {
             final perms = GroupDefaultPermissions.tryParse(
               event.data['default_permissions'] ??
@@ -7538,10 +7728,12 @@ class ChatService {
                     ).clamp(1, 11)
                   : null,
             );
+            if (isStaleAccount()) return;
           }
         } catch (e) {
           debugPrint('ChatService WS chat_settings_updated DB error: $e');
         }
+        if (isStaleAccount()) return;
       }
       _realtimeController.add(ChatRealtimeUpdate(
         type: WebSocketEventType.chatSettingsUpdated,
@@ -7578,6 +7770,7 @@ class ChatService {
       final myUid = currentUserId ??
           WebSocketService().currentUserId ??
           await AuthService.getUserId();
+      if (isStaleAccount()) return;
       if (chatId.isNotEmpty &&
           myUid != null &&
           myUid.isNotEmpty &&
@@ -7585,7 +7778,9 @@ class ChatService {
         try {
           if (action == 'removed' || action == 'banned') {
             await targetDb.deleteChat(chatId);
+            if (isStaleAccount()) return;
             await targetDb.deleteMessagesForChat(chatId);
+            if (isStaleAccount()) return;
             if (CommunityService.isCommunityChannelId(chatId)) {
               CommunityService.clearChannelAllUnread(chatId);
             } else {
@@ -7596,11 +7791,13 @@ class ChatService {
             final newRole = _nonEmptyString(event.data['role']);
             if (newRole != null) {
               await targetDb.updateChatSettings(chatId, myRole: newRole);
+              if (isStaleAccount()) return;
             }
           }
         } catch (e) {
           debugPrint('ChatService WS member_updated DB error: $e');
         }
+        if (isStaleAccount()) return;
       }
       _realtimeController.add(ChatRealtimeUpdate(
         type: WebSocketEventType.memberUpdated,
@@ -7615,15 +7812,21 @@ class ChatService {
       if (chatId.isNotEmpty) {
         try {
           await targetDb.deleteChat(chatId);
+          if (isStaleAccount()) return;
           await targetDb.deleteMessagesForChat(chatId);
+          if (isStaleAccount()) return;
           if (CommunityService.isCommunityChannelId(chatId)) {
             CommunityService.clearChannelAllUnread(chatId);
           } else {
             UnreadCountProvider.activeInstance?.clear(chatId);
           }
+          ChatInstantCache.instance.clearChat(chatId);
+          unawaited(DraftService().clearDraft(chatId));
+          unawaited(NotificationService().cancelChatNotifications(chatId));
         } catch (e) {
           debugPrint('ChatService WS chat_deleted DB error: $e');
         }
+        if (isStaleAccount()) return;
       }
       _realtimeController.add(ChatRealtimeUpdate(
         type: WebSocketEventType.chatDeleted,

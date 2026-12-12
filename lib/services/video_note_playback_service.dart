@@ -45,6 +45,7 @@ class VideoNotePlaybackService with ChangeNotifier {
   Offset? get floatingPosition => _floatingPosition;
   double get playbackSpeed => _playbackSpeed;
   bool get hasActiveVideo => _activeMessageId != null && _activeController != null;
+  bool get isPlaying => _activeController?.value.isPlaying ?? false;
   bool isMessageInView(String messageId) => _visibleMessageIds.contains(messageId);
 
   void updateFloatingPosition(Offset newPos) {
@@ -132,6 +133,32 @@ class VideoNotePlaybackService with ChangeNotifier {
       await ctrl.play();
     }
     notifyListeners();
+  }
+
+  /// Pauses the active video note if currently playing.
+  Future<void> pauseVideo() async {
+    final ctrl = _activeController;
+    if (ctrl == null) return;
+    try {
+      if (!ctrl.value.isInitialized || !ctrl.value.isPlaying) return;
+      await ctrl.pause();
+      if (identical(_activeController, ctrl)) {
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  /// Resumes the active video note if currently paused.
+  Future<void> resumeVideo() async {
+    final ctrl = _activeController;
+    if (ctrl == null) return;
+    try {
+      if (!ctrl.value.isInitialized || ctrl.value.isPlaying) return;
+      await ctrl.play();
+      if (identical(_activeController, ctrl)) {
+        notifyListeners();
+      }
+    } catch (_) {}
   }
 
   void _onControllerTick() {

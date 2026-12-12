@@ -1,14 +1,18 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../l10n/app_localizations.dart';
 import '../screens/search/search_screen.dart';
 import '../utils/swipe_back_route.dart';
 import '../widgets/design_system/theav_overlays.dart';
+import 'chat_instant_cache.dart';
 import 'chat_service.dart';
 import 'draft_service.dart';
 import 'glass_toast_service.dart';
+import 'notification_service.dart';
 import 'notification_settings_provider.dart';
 import 'search_service.dart';
 import 'settings_service.dart';
+import 'unread_count_provider.dart';
 import 'database/app_database.dart';
 
 /// ChatActionsHelper provides unified, tested implementations of common chat actions
@@ -29,6 +33,12 @@ class ChatActionsHelper {
     required VoidCallback onOptimisticDelete,
     required VoidCallback onRollback,
   }) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final startUid = AppDatabase.activeUserId;
+    bool isStaleAccount() =>
+        ChatInstantCache.instance.accountEpoch != epoch ||
+        AppDatabase.activeUserId != startUid;
+
     final confirmed = await showTheavDialog<bool>(
       context: context,
       title: _tr(context, 'chat_delete_message_title', 'Delete Message'),
@@ -50,7 +60,7 @@ class ChatActionsHelper {
       ],
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || isStaleAccount()) return;
 
     onOptimisticDelete();
 
@@ -58,10 +68,24 @@ class ChatActionsHelper {
       chatId: chatId,
       messageId: message.id,
     );
+    if (isStaleAccount()) return;
 
     if (result['success'] == true) {
       try {
         await AppDatabase().deleteMessage(message.id);
+        if (isStaleAccount()) return;
+        await AppDatabase().refreshChatLastMessageFromDb(
+          chatId,
+          allowClear: true,
+        );
+        if (isStaleAccount()) return;
+        ChatInstantCache.instance.removeMessages(chatId, [message.id]);
+        final updatedChat = await AppDatabase().getChat(chatId);
+        if (isStaleAccount()) return;
+        if (updatedChat != null) {
+          ChatInstantCache.instance
+              .putChatSummaries([Chat.fromDbChat(updatedChat)]);
+        }
       } catch (e) {
         debugPrint('ChatActionsHelper: error deleting from DB: $e');
       }
@@ -90,6 +114,12 @@ class ChatActionsHelper {
     required String chatId,
     required VoidCallback onHistoryCleared,
   }) async {
+    final epoch = ChatInstantCache.instance.accountEpoch;
+    final startUid = AppDatabase.activeUserId;
+    bool isStaleAccount() =>
+        ChatInstantCache.instance.accountEpoch != epoch ||
+        AppDatabase.activeUserId != startUid;
+
     final confirmed = await showTheavDialog<bool>(
       context: context,
       title: 'Очистить историю',
@@ -108,18 +138,45 @@ class ChatActionsHelper {
       ],
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || isStaleAccount()) return;
 
     final result = await ChatService.clearChatHistory(chatId: chatId);
+    if (isStaleAccount()) return;
 
     if (result['success'] == true) {
       try {
         await AppDatabase().deleteMessagesForChat(chatId);
+        if (isStaleAccount()) return;
+        await AppDatabase().updateChatPinnedMessageId(
+          chatId,
+          null,
+          pinnedMessageIds: const [],
+          updatePinnedMessageIds: true,
+        );
+        if (isStaleAccount()) return;
+        await AppDatabase().updateUnreadCount(chatId, 0);
+        if (isStaleAccount()) return;
+        await AppDatabase().updateChatUnreadBadges(
+          chatId,
+          unreadMentionsCount: 0,
+          unreadReactionsCount: 0,
+        );
+        if (isStaleAccount()) return;
+        await AppDatabase().refreshChatLastMessageFromDb(
+          chatId,
+          allowClear: true,
+        );
+        if (isStaleAccount()) return;
       } catch (e) {
         debugPrint('ChatActionsHelper: error deleting messages from DB: $e');
       }
 
+      if (isStaleAccount()) return;
+      UnreadCountProvider.activeInstance?.clear(chatId);
+      ChatInstantCache.instance.clearChat(chatId);
+      unawaited(NotificationService().cancelChatNotifications(chatId));
       await DraftService().deleteDraft(chatId);
+      if (isStaleAccount()) return;
       onHistoryCleared();
 
       if (context.mounted) {

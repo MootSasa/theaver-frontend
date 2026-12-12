@@ -234,6 +234,38 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
                     );
                   },
                 ),
+              if (!kIsWeb)
+                ValueListenableBuilder<bool>(
+                  valueListenable:
+                      SettingsService().liveVoiceTranscriptionNotifier,
+                  builder: (context, liveStt, _) {
+                    return TheavListRow(
+                      key: const ValueKey<String>(
+                        'chat_settings_live_voice_stt_tile',
+                      ),
+                      leading: iconoir.Microphone(
+                        width: 22,
+                        height: 22,
+                        color: liveStt ? palette.primary : palette.subtext,
+                      ),
+                      title: l10n.trOr(
+                        'settings_live_voice_stt_title',
+                        'Живая расшифровка голоса',
+                      ),
+                      subtitle: l10n.trOr(
+                        'settings_live_voice_stt_subtitle',
+                        'Показывать распознанный текст в реальном времени при записи',
+                      ),
+                      trailing: TheavSwitch(
+                        value: liveStt,
+                        onChanged: (val) =>
+                            SettingsService().setLiveVoiceTranscription(val),
+                      ),
+                      onTap: () => SettingsService()
+                          .setLiveVoiceTranscription(!liveStt),
+                    );
+                  },
+                ),
             ],
           ),
 

@@ -57,17 +57,10 @@ class _CreatePrivateChatScreenState extends State<CreatePrivateChatScreen> {
 
   void _onContactsRevisionChanged() {
     if (!mounted) return;
-    final lower = _searchQuery.trim().toLowerCase();
-    setState(() {
-      if (lower.isNotEmpty) {
-        _searchResults = _recentUsers
-            .where((u) =>
-                _resolvedUserName(u).toLowerCase().contains(lower) ||
-                u.name.toLowerCase().contains(lower) ||
-                u.username.toLowerCase().contains(lower))
-            .toList();
-      }
-    });
+    setState(() {});
+    if (_searchQuery.trim().isEmpty) {
+      unawaited(_loadInitialUsers());
+    }
   }
 
   String _resolvedUserName(SearchResultUser user) =>
@@ -248,14 +241,25 @@ class _CreatePrivateChatScreenState extends State<CreatePrivateChatScreen> {
               chatId: chat.id,
               otherUserName: _tr('chat_saved_messages', 'Избранное'),
               otherUserAvatar: savedAvatar,
+              initialChatType: 'saved',
             ),
           ),
         );
       } else {
+        GlassToastService().showError(
+          context,
+          result['message']?.toString() ?? 'Не удалось открыть «Избранное»',
+        );
         setState(() => _isCreating = false);
       }
     } catch (_) {
-      if (mounted) setState(() => _isCreating = false);
+      if (mounted) {
+        GlassToastService().showError(
+          context,
+          'Не удалось открыть «Избранное»',
+        );
+        setState(() => _isCreating = false);
+      }
     }
   }
 

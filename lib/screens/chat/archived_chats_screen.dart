@@ -79,6 +79,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
   bool _hadNonEmptyData = false;
   bool _autoPopScheduled = false;
   String _lastTilingSignature = '';
+  late Stream<List<DbChat>> _archivedChatsStream;
 
   String? get _currentUserId => AccountManager().currentAccount?.userId;
 
@@ -87,12 +88,21 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
   @override
   void initState() {
     super.initState();
+    _archivedChatsStream = _db().watchArchivedChats();
     DraftService().draftsNotifier.addListener(_onServiceUpdate);
     ChatSwipeService().addListener(_onServiceUpdate);
     ArchivePreferencesService().addListener(_onServiceUpdate);
     ContactsService.revisionNotifier.addListener(_onServiceUpdate);
     TilingLayoutController.instance.addListener(_onTilingUpdate);
     _wsService.subscribe(WebSocketEventType.typing, _onChatTyping);
+  }
+
+  @override
+  void didUpdateWidget(covariant ArchivedChatsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.database != oldWidget.database) {
+      _archivedChatsStream = _db().watchArchivedChats();
+    }
   }
 
   @override
@@ -338,22 +348,34 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
     }
   }
 
-  Future<void> _batchTogglePin(List<Chat> chats) async {
-    final pinnable = chats.where((c) => c.chatType != 'saved').toList();
-    if (pinnable.isEmpty) return;
+  Future<void> _batchUnpin(List<Chat> chats) async {
+    // Backend disallows pinning archived chats (400 cannot_pin_archived);
+    // only allow unpinning legacy archived rows that still have isPinned == true.
+    final unpinnable =
+        chats.where((c) => c.chatType != 'saved' && c.isPinned).toList();
+    if (unpinnable.isEmpty) return;
 
-    final allPinned = pinnable.every((c) => c.isPinned);
-    final newPinned = !allPinned;
     final db = _db();
-
-    await db.batchSetPinned(pinnable.map((c) => c.id).toList(), newPinned);
+    await db.batchSetPinned(unpinnable.map((c) => c.id).toList(), false);
     if (_isSelectMode) _exitSelectMode();
 
-    for (final chat in pinnable) {
-      if (newPinned) {
-        await ChatService.pinChat(chatId: chat.id);
-      } else {
-        await ChatService.unpinChat(chatId: chat.id);
+    final rollbackToPinned = <String>[];
+    String? lastError;
+    for (final chat in unpinnable) {
+      final res = await ChatService.unpinChat(chatId: chat.id);
+      if (res['success'] != true) {
+        lastError = res['message']?.toString();
+        rollbackToPinned.add(chat.id);
+      }
+    }
+
+    if (rollbackToPinned.isNotEmpty) {
+      await db.batchSetPinned(rollbackToPinned, true);
+      if (mounted) {
+        GlassToastService().showError(
+          context,
+          lastError ?? 'Не удалось обновить закрепление',
+        );
       }
     }
   }
@@ -507,6 +529,13 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
 
     final db = _db();
     final ids = deletable.map((c) => c.id).toList();
+    final prevDbRows = <String, DbChat>{};
+    for (final id in ids) {
+      final row = await db.getChat(id);
+      if (row != null) prevDbRows[id] = row;
+    }
+    if (!mounted) return;
+
     UnreadCountProvider? unreadProvider;
     try {
       unreadProvider = context.read<UnreadCountProvider>();
@@ -514,14 +543,45 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
     for (final id in ids) {
       DraftService().cancelPendingPublish(id);
       unreadProvider?.clear(id);
+      await db.deleteChat(id);
     }
-    await db.batchDeleteChats(ids);
     if (_isSelectMode) _exitSelectMode();
 
+    bool anyFailed = false;
+    String? lastError;
     for (final chat in deletable) {
-      await ChatService.deleteChat(
+      final res = await ChatService.deleteChat(
         chat.id,
         revoke: chat.chatType == 'private' && delRes.revoke,
+      );
+      if (res['success'] == true) {
+        await db.deleteMessagesForChat(chat.id);
+        final tilesToClose = TilingLayoutController.instance.chatTiles
+            .where((t) => t.chatId == chat.id)
+            .map((t) => t.tileId)
+            .toList();
+        for (final tileId in tilesToClose) {
+          TilingLayoutController.instance.closeChatTile(tileId);
+        }
+      } else {
+        anyFailed = true;
+        lastError = res['message']?.toString();
+        final prevRow = prevDbRows[chat.id];
+        if (prevRow != null) {
+          await db.saveChat(prevRow.toCompanion(true));
+        } else {
+          await db.saveChat(chat.toCompanion());
+        }
+        if (chat.unreadCount != 0) {
+          unreadProvider?.setCount(chat.id, chat.unreadCount);
+        }
+      }
+    }
+
+    if (anyFailed && mounted) {
+      GlassToastService().showError(
+        context,
+        lastError ?? 'Не удалось удалить чат',
       );
     }
   }
@@ -551,7 +611,9 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
         await _batchUnarchive([chat]);
         break;
       case ChatSwipeAction.pin:
-        await _batchTogglePin([chat]);
+        if (chat.isPinned) {
+          await _batchUnpin([chat]);
+        }
         break;
       case ChatSwipeAction.read:
         await _batchToggleRead([chat]);
@@ -623,19 +685,17 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
             ],
           ),
         ),
-        if (chat.chatType != 'saved')
+        if (chat.chatType != 'saved' && chat.isPinned)
           PopupMenuItem<String>(
             value: 'pin',
             child: Row(
               children: [
-                chat.isPinned
-                    ? iconoir.PinSlash(width: 18, height: 18, color: onSurface)
-                    : iconoir.Pin(width: 18, height: 18, color: onSurface),
+                iconoir.PinSlash(width: 18, height: 18, color: onSurface),
                 const SizedBox(width: 10),
                 Text(_tr(
                   context,
-                  chat.isPinned ? 'selection_unpin' : 'selection_pin',
-                  chat.isPinned ? 'Открепить' : 'Закрепить',
+                  'selection_unpin',
+                  'Открепить',
                 )),
               ],
             ),
@@ -730,7 +790,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
         _openArchivedChat(chat);
         break;
       case 'pin':
-        await _batchTogglePin([chat]);
+        await _batchUnpin([chat]);
         break;
       case 'read':
         await _batchToggleRead([chat]);
@@ -770,12 +830,11 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
     final anyArchiveUnread = chats.any(hasAnyUnread);
     final selectedChats =
         chats.where((c) => _selectedChatIds.contains(c.id)).toList();
-    final pinnable = selectedChats.where((c) => c.chatType != 'saved').toList();
+    final deletable = selectedChats.where((c) => c.chatType != 'saved').toList();
+    final unpinnable = deletable.where((c) => c.isPinned).toList();
     final muteable = selectedChats
         .where((c) => c.chatType != 'saved' && c.chatType != 'community')
         .toList();
-    final allPinned =
-        pinnable.isNotEmpty && pinnable.every((c) => c.isPinned);
     final allMuted = muteable.isNotEmpty &&
         notifProvider != null &&
         muteable.every(
@@ -871,16 +930,16 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
         setState(() => _isSelectionMenuOpen = open);
       },
       selectionConfig: SelectionQuickActionsConfig(
-        canPin: pinnable.isNotEmpty,
-        isUnpin: allPinned,
-        onPin: () => _batchTogglePin(selectedChats),
+        canPin: unpinnable.isNotEmpty,
+        isUnpin: true,
+        onPin: unpinnable.isNotEmpty ? () => _batchUnpin(unpinnable) : null,
         canMute: muteable.isNotEmpty && notifProvider != null,
         isUnmute: allMuted,
         onMute: () => _batchToggleMute(selectedChats),
         canArchive: selectedChats.isNotEmpty,
         isUnarchive: true,
         onArchive: () => _batchUnarchive(selectedChats),
-        canDelete: pinnable.isNotEmpty,
+        canDelete: deletable.isNotEmpty,
         onDelete: () => _batchDelete(selectedChats),
         overflowItems: overflowItems,
         onOverflowAction: (id) async {
@@ -1113,7 +1172,7 @@ class _ArchivedChatsScreenState extends State<ArchivedChatsScreen> {
         }
       },
       child: StreamBuilder<List<DbChat>>(
-        stream: _db().watchArchivedChats(),
+        stream: _archivedChatsStream,
         builder: (context, snapshot) {
           final dbChats = snapshot.data ?? const <DbChat>[];
           if (dbChats.isNotEmpty) {

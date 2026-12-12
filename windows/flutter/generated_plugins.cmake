@@ -5,6 +5,7 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   battery_plus
   camera_windows
+  desktop_drop
   emoji_picker_flutter
   file_selector_windows
   firebase_core
@@ -16,6 +17,7 @@ list(APPEND FLUTTER_PLUGIN_LIST
   just_audio_windows
   local_auth_windows
   local_notifier
+  pasteboard
   permission_handler_windows
   record_windows
   rive_common

@@ -13,6 +13,7 @@ import '../../screens/settings/theme_preview_screen.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../services/theav_theme_service.dart';
 import '../../utils/haptic_utils.dart';
+import '../chat/bubble_shimmer_widgets.dart';
 import '../profile/reply_strip_painter.dart';
 import '../theme/four_corner_gradient.dart';
 
@@ -183,18 +184,9 @@ class _ThemeLinkPreviewCardState extends State<ThemeLinkPreviewCard> {
                             onTap: _openPreview,
                             behavior: HitTestBehavior.opaque,
                             child: _isLoading
-                                ? SizedBox(
+                                ? TheavThemePreviewSkeleton(
+                                    accentColor: accentColor,
                                     height: 150,
-                                    child: Center(
-                                      child: SizedBox(
-                                        width: 24,
-                                        height: 24,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          valueColor: AlwaysStoppedAnimation<Color>(accentColor),
-                                        ),
-                                      ),
-                                    ),
                                   )
                                 : (_theme != null)
                                     ? _buildLargeThemePreview(_theme!)

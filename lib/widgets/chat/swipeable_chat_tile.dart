@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../services/chat_service.dart';
 import '../../services/chat_swipe_service.dart';
+import '../../services/notification_settings_provider.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
@@ -247,6 +248,11 @@ class _SwipeableChatTileState extends State<SwipeableChatTile>
     _animateBack(from: _dragOffset);
   }
 
+  bool get _isChatMuted => NotificationSettingsProvider.instance.isChatMuted(
+        widget.chat.id,
+        chatType: widget.chat.chatType,
+      );
+
   Widget _buildActionIcon(ChatSwipeAction action, Color color, double size) {
     switch (action) {
       case ChatSwipeAction.pin:
@@ -265,7 +271,9 @@ class _SwipeableChatTileState extends State<SwipeableChatTile>
             ? Icon(Icons.unarchive_outlined, color: color, size: size)
             : iconoir.Archive(color: color, width: size, height: size);
       case ChatSwipeAction.mute:
-        return iconoir.BellOff(color: color, width: size, height: size);
+        return _isChatMuted
+            ? iconoir.Bell(color: color, width: size, height: size)
+            : iconoir.BellOff(color: color, width: size, height: size);
       case ChatSwipeAction.delete:
         return iconoir.Trash(color: color, width: size, height: size);
     }
@@ -283,6 +291,9 @@ class _SwipeableChatTileState extends State<SwipeableChatTile>
     }
     if (action == ChatSwipeAction.archive) {
       return widget.chat.isArchived ? 'Разархивировать' : action.label;
+    }
+    if (action == ChatSwipeAction.mute) {
+      return _isChatMuted ? 'Вкл. звук' : 'Без звука';
     }
     return action.label;
   }

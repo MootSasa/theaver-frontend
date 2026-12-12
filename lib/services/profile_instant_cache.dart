@@ -280,8 +280,13 @@ class ProfileInstantCache {
   factory ProfileInstantCache() => instance;
   ProfileInstantCache._internal();
 
-  static const String _kUserCachePrefix = 'instant_profile_user_v1_';
-  static const String _kGroupCachePrefix = 'instant_profile_group_v1_';
+  static const String _legacyUserCachePrefix = 'instant_profile_user_v1_';
+  static const String _legacyGroupCachePrefix = 'instant_profile_group_v1_';
+
+  static String _userCachePrefixFor(String viewerId) =>
+      'instant_profile_user_v2_${viewerId}_';
+  static String _groupCachePrefixFor(String viewerId) =>
+      'instant_profile_group_v2_${viewerId}_';
 
   final Map<String, CachedUserProfileSnapshot> _userSnapshots = {};
   final Map<String, CachedGroupProfileSnapshot> _groupSnapshots = {};
@@ -293,40 +298,124 @@ class ProfileInstantCache {
 
   SharedPreferences? _prefs;
   bool _initialized = false;
+  String? _activeViewerId;
+  int _accountEpoch = 0;
+  final Map<String, int> _persistSeq = {};
+
+  int _bumpPersistSeq(String key) {
+    final next = (_persistSeq[key] ?? 0) + 1;
+    _persistSeq[key] = next;
+    return next;
+  }
+
+  String _resolveViewerId([String? explicit]) {
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final dbUid = AppDatabase.activeUserId;
+    if (dbUid.isNotEmpty && dbUid != 'default') return dbUid;
+    final accUid = AccountManager().currentAccount?.userId;
+    if (accUid != null && accUid.isNotEmpty) return accUid;
+    return _activeViewerId ?? 'default';
+  }
+
+  /// Очищает все in-memory снимки профилей при смене аккаунта / выходе.
+  void clearMemory() {
+    _accountEpoch++;
+    for (final key in _persistSeq.keys.toList()) {
+      _bumpPersistSeq(key);
+    }
+    _userSnapshots.clear();
+    _groupSnapshots.clear();
+    _sharedContentSnapshots.clear();
+    _colorPresets.clear();
+    _blockedUserIds.clear();
+    _initialized = false;
+    _activeViewerId = null;
+  }
+
+  /// Удаляет дисковый кэш профилей конкретного аккаунта (и legacy v1-ключи).
+  Future<void> clearUserDisk(String viewerUserId) async {
+    if (viewerUserId.isEmpty) return;
+    final userPrefix = _userCachePrefixFor(viewerUserId);
+    final groupPrefix = _groupCachePrefixFor(viewerUserId);
+    for (final key in _persistSeq.keys.toList()) {
+      if (key.startsWith(userPrefix) ||
+          key.startsWith(groupPrefix) ||
+          key.startsWith(_legacyUserCachePrefix) ||
+          key.startsWith(_legacyGroupCachePrefix)) {
+        _bumpPersistSeq(key);
+      }
+    }
+    try {
+      final prefs = _prefs ?? await SharedPreferences.getInstance();
+      _prefs = prefs;
+      final keysToRemove = prefs.getKeys().where((k) =>
+          k.startsWith(userPrefix) ||
+          k.startsWith(groupPrefix) ||
+          k.startsWith(_legacyUserCachePrefix) ||
+          k.startsWith(_legacyGroupCachePrefix)).toList();
+      for (final k in keysToRemove) {
+        _bumpPersistSeq(k);
+        await prefs.remove(k);
+      }
+    } catch (_) {}
+  }
 
   /// Инициализация при старте приложения: синхронно поднимает в RAM все сохранённые снимки профилей и цветов.
-  Future<void> init() async {
-    if (_initialized) return;
+  Future<void> init({String? viewerUserId}) async {
+    final viewerId = _resolveViewerId(viewerUserId);
+    if (_initialized && _activeViewerId == viewerId) return;
+    if (_activeViewerId != null && _activeViewerId != viewerId) {
+      _accountEpoch++;
+      for (final key in _persistSeq.keys.toList()) {
+        _bumpPersistSeq(key);
+      }
+      _userSnapshots.clear();
+      _groupSnapshots.clear();
+      _sharedContentSnapshots.clear();
+      _colorPresets.clear();
+      _blockedUserIds.clear();
+    }
     _initialized = true;
+    _activeViewerId = viewerId;
+    final epoch = _accountEpoch;
+    final userPrefix = _userCachePrefixFor(viewerId);
+    final groupPrefix = _groupCachePrefixFor(viewerId);
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (epoch != _accountEpoch ||
+          _activeViewerId != viewerId ||
+          _resolveViewerId() != viewerId) {
+        return;
+      }
       _prefs = prefs;
 
       for (final key in prefs.getKeys()) {
-        if (key.startsWith(_kUserCachePrefix)) {
+        if (key.startsWith(userPrefix)) {
           final raw = prefs.getString(key);
           if (raw != null && raw.isNotEmpty) {
             try {
               final map = jsonDecode(raw) as Map<String, dynamic>;
               final snap = CachedUserProfileSnapshot.fromJson(map);
               if (snap.userId.isNotEmpty) {
-                _userSnapshots[snap.userId] = snap;
+                _userSnapshots.putIfAbsent(snap.userId, () => snap);
                 if (snap.colorPresetId != null &&
                     snap.colorPresetId!.isNotEmpty) {
-                  _colorPresets[snap.userId] =
-                      ProfileColorPresets.getById(snap.colorPresetId!);
+                  _colorPresets.putIfAbsent(
+                    snap.userId,
+                    () => ProfileColorPresets.getById(snap.colorPresetId!),
+                  );
                 }
               }
             } catch (_) {}
           }
-        } else if (key.startsWith(_kGroupCachePrefix)) {
+        } else if (key.startsWith(groupPrefix)) {
           final raw = prefs.getString(key);
           if (raw != null && raw.isNotEmpty) {
             try {
               final map = jsonDecode(raw) as Map<String, dynamic>;
               final snap = CachedGroupProfileSnapshot.fromJson(map);
               if (snap.chatId.isNotEmpty) {
-                _groupSnapshots[snap.chatId] = snap;
+                _groupSnapshots.putIfAbsent(snap.chatId, () => snap);
               }
             } catch (_) {}
           }
@@ -336,7 +425,10 @@ class ProfileInstantCache {
               key.substring(0, key.length - '_profile_color_preset_id'.length);
           final presetId = prefs.getString(key);
           if (uid.isNotEmpty && presetId != null && presetId.isNotEmpty) {
-            _colorPresets[uid] = ProfileColorPresets.getById(presetId);
+            _colorPresets.putIfAbsent(
+              uid,
+              () => ProfileColorPresets.getById(presetId),
+            );
           }
         }
       }
@@ -455,6 +547,21 @@ class ProfileInstantCache {
     if (userId == null || userId.isEmpty) return false;
     if (_blockedUserIds.contains(userId)) return true;
     return _userSnapshots[userId]?.isBlocked ?? false;
+  }
+
+  void setUserBlocked(String userId, bool blocked) {
+    if (userId.isEmpty) return;
+    if (blocked) {
+      _blockedUserIds.add(userId);
+    } else {
+      _blockedUserIds.remove(userId);
+    }
+    final existing = _userSnapshots[userId];
+    if (existing != null && existing.isBlocked != blocked) {
+      final updated = existing.copyWith(isBlocked: blocked);
+      _userSnapshots[userId] = updated;
+      _persistUserSnapshot(updated);
+    }
   }
 
   double? getAvatarLuminanceSync(String? urlOrPath) {
@@ -755,25 +862,33 @@ class ProfileInstantCache {
   }
 
   Future<void> _persistUserSnapshot(CachedUserProfileSnapshot snapshot) async {
+    final epoch = _accountEpoch;
+    final viewerId = _resolveViewerId();
+    final key = '${_userCachePrefixFor(viewerId)}${snapshot.userId}';
+    final seq = _bumpPersistSeq(key);
     try {
+      if (epoch != _accountEpoch || _persistSeq[key] != seq) return;
+      final encoded = jsonEncode(snapshot.toJson());
       final prefs = _prefs ?? await SharedPreferences.getInstance();
+      if (epoch != _accountEpoch || _persistSeq[key] != seq) return;
       _prefs = prefs;
-      await prefs.setString(
-        '$_kUserCachePrefix${snapshot.userId}',
-        jsonEncode(snapshot.toJson()),
-      );
+      await prefs.setString(key, encoded);
     } catch (_) {}
   }
 
   Future<void> _persistGroupSnapshot(
       CachedGroupProfileSnapshot snapshot) async {
+    final epoch = _accountEpoch;
+    final viewerId = _resolveViewerId();
+    final key = '${_groupCachePrefixFor(viewerId)}${snapshot.chatId}';
+    final seq = _bumpPersistSeq(key);
     try {
+      if (epoch != _accountEpoch || _persistSeq[key] != seq) return;
+      final encoded = jsonEncode(snapshot.toJson());
       final prefs = _prefs ?? await SharedPreferences.getInstance();
+      if (epoch != _accountEpoch || _persistSeq[key] != seq) return;
       _prefs = prefs;
-      await prefs.setString(
-        '$_kGroupCachePrefix${snapshot.chatId}',
-        jsonEncode(snapshot.toJson()),
-      );
+      await prefs.setString(key, encoded);
     } catch (_) {}
   }
 
@@ -783,7 +898,9 @@ class ProfileInstantCache {
 
   /// Прогревает профиль текущего пользователя (вызывается при старте / входе в приложение).
   Future<void> warmupSelf({BuildContext? context}) async {
+    final epoch = _accountEpoch;
     await init();
+    if (epoch != _accountEpoch) return;
     final acc = AccountManager().currentAccount;
     if (acc == null) return;
     final uid = acc.userId;
@@ -792,15 +909,18 @@ class ProfileInstantCache {
     String? savedChatId = _userSnapshots[uid]?.resolvedChatId;
     try {
       final savedChat = await AppDatabase().getSavedChat();
+      if (epoch != _accountEpoch || _resolveViewerId() != uid) return;
       if (savedChat != null) {
         savedChatId = savedChat.chatId;
         await prefetchSharedContent(savedChat.chatId);
+        if (epoch != _accountEpoch || _resolveViewerId() != uid) return;
       }
     } catch (_) {}
 
     // 2. Загружаем профиль с сервера
     try {
       final result = await AuthService.getCurrentUser();
+      if (epoch != _accountEpoch || _resolveViewerId() != uid) return;
       if (result['success'] == true && result['user'] is Map) {
         final user = Map<String, dynamic>.from(result['user'] as Map);
         final serverUrls = <String>[];
@@ -842,12 +962,15 @@ class ProfileInstantCache {
           serverUrls,
           serverIdsByUrl: serverIdsByUrl,
         );
+        if (epoch != _accountEpoch || _resolveViewerId() != uid) return;
         final primaryAvatar = preferAvatarUrlWithCrop(
           combined.isNotEmpty ? combined.first : (normalizedSrvAvatar ?? acc.avatarUrl),
           combined,
         );
 
         final prefs = _prefs ?? await SharedPreferences.getInstance();
+        if (epoch != _accountEpoch || _resolveViewerId() != uid) return;
+        _prefs = prefs;
         final musicTitle = prefs.getString('${uid}_profile_music_title');
         final musicAuthor = prefs.getString('${uid}_profile_music_author');
         final presetId = prefs.getString('${uid}_profile_color_preset_id');
@@ -888,12 +1011,16 @@ class ProfileInstantCache {
     BuildContext? context,
   }) async {
     if (userId.isEmpty) return;
+    final epoch = _accountEpoch;
+    final viewerId = _resolveViewerId();
     await init();
+    if (epoch != _accountEpoch || _resolveViewerId() != viewerId) return;
 
     String? resolvedCid = chatId ?? _userSnapshots[userId]?.resolvedChatId;
     if (resolvedCid == null || resolvedCid.isEmpty) {
       try {
         final dbChat = await AppDatabase().getPrivateChatWithUser(userId);
+        if (epoch != _accountEpoch || _resolveViewerId() != viewerId) return;
         if (dbChat != null) {
           resolvedCid = dbChat.chatId;
         }
@@ -907,11 +1034,16 @@ class ProfileInstantCache {
     // Параллельно загружаем цветовой пресет и данные профиля пользователя
     final presetFuture = themeProvider != null
         ? themeProvider.fetchUserPreset(userId)
-        : _fetchUserPresetDirect(userId);
+        : _fetchUserPresetDirect(
+            userId,
+            expectedEpoch: epoch,
+            expectedViewerId: viewerId,
+          );
     final profileFuture = AuthService.getUserProfile(userId);
 
     try {
       final results = await Future.wait([presetFuture, profileFuture]);
+      if (epoch != _accountEpoch || _resolveViewerId() != viewerId) return;
       final preset = results[0] as ProfileColorPreset?;
       final res = results[1] as Map<String, dynamic>;
 
@@ -1027,15 +1159,27 @@ class ProfileInstantCache {
     } catch (_) {}
   }
 
-  Future<ProfileColorPreset?> _fetchUserPresetDirect(String userId) async {
+  Future<ProfileColorPreset?> _fetchUserPresetDirect(
+    String userId, {
+    required int expectedEpoch,
+    required String expectedViewerId,
+  }) async {
     try {
       final token = await AuthService.getToken();
+      if (expectedEpoch != _accountEpoch ||
+          _resolveViewerId() != expectedViewerId) {
+        return null;
+      }
       if (token == null) return _colorPresets[userId];
       final dio = Dio();
       final resp = await dio.get(
         '${AppConfig.baseUrl}/api/user/appearance/$userId',
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
+      if (expectedEpoch != _accountEpoch ||
+          _resolveViewerId() != expectedViewerId) {
+        return null;
+      }
       if (resp.statusCode == 200 && resp.data is Map) {
         final data = resp.data as Map;
         if (data['success'] == true && data['appearance'] is Map) {
@@ -1043,7 +1187,16 @@ class ProfileInstantCache {
           final pcId = app['profile_color_preset_id']?.toString();
           if (pcId != null && pcId.isNotEmpty) {
             final prefs = _prefs ?? await SharedPreferences.getInstance();
+            if (expectedEpoch != _accountEpoch ||
+                _resolveViewerId() != expectedViewerId) {
+              return null;
+            }
+            _prefs = prefs;
             await prefs.setString('${userId}_profile_color_preset_id', pcId);
+            if (expectedEpoch != _accountEpoch ||
+                _resolveViewerId() != expectedViewerId) {
+              return null;
+            }
             final preset = ProfileColorPresets.getById(pcId);
             _colorPresets[userId] = preset;
             return preset;
@@ -1051,6 +1204,10 @@ class ProfileInstantCache {
         }
       }
     } catch (_) {}
+    if (expectedEpoch != _accountEpoch ||
+        _resolveViewerId() != expectedViewerId) {
+      return null;
+    }
     return _colorPresets[userId];
   }
 
@@ -1060,12 +1217,19 @@ class ProfileInstantCache {
     BuildContext? context,
   }) async {
     if (chatId.isEmpty) return;
+    final epoch = _accountEpoch;
+    final viewerId = _resolveViewerId();
     await init();
+    if (epoch != _accountEpoch || _resolveViewerId() != viewerId) return;
     prefetchSharedContent(chatId);
 
     try {
       final token = await AuthService.getToken();
-      if (token == null) return;
+      if (token == null ||
+          epoch != _accountEpoch ||
+          _resolveViewerId() != viewerId) {
+        return;
+      }
       final dio = Dio();
       final results = await Future.wait([
         dio
@@ -1087,6 +1251,7 @@ class ProfileInstantCache {
                   statusCode: 400,
                 )),
       ]);
+      if (epoch != _accountEpoch || _resolveViewerId() != viewerId) return;
 
       final settingsResp = results[0];
       final membersResp = results[1];
@@ -1178,6 +1343,8 @@ class ProfileInstantCache {
   /// Прогревает вкладки «Медиа», «Файлы», «Ссылки», «Голосовые» из SQLite для чата.
   Future<void> prefetchSharedContent(String chatId) async {
     if (chatId.isEmpty) return;
+    final epoch = _accountEpoch;
+    final viewerId = _resolveViewerId();
     try {
       final db = AppDatabase();
       final results = await Future.wait([
@@ -1187,6 +1354,7 @@ class ProfileInstantCache {
         db.getSharedVoiceForChat(chatId),
         db.getSharedGifsForChat(chatId),
       ]);
+      if (epoch != _accountEpoch || _resolveViewerId() != viewerId) return;
       _sharedContentSnapshots[chatId] = CachedSharedContentSnapshot(
         mediaMessages: results[0],
         gifMessages: results[4],

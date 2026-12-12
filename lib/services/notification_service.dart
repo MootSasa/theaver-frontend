@@ -96,7 +96,7 @@ class NotificationService with WidgetsBindingObserver {
   late final MessageNotificationPresenter _presenter = MessageNotificationPresenter(_localNotifications);
   HMSPushService? _hmsPushService;
   final PushServiceDetector _detector = PushServiceDetector();
-  final NotificationDedupStore _dedup = NotificationDedupStore();
+  final NotificationDedupStore _dedup = NotificationDedupStore.instance;
   final Map<String, Timer> _repeatTimers = <String, Timer>{};
   final Map<String, Timer> _wsFallbackTimers = <String, Timer>{};
   final Map<String, String> _wsFallbackChatIds = <String, String>{};
@@ -1318,6 +1318,7 @@ class NotificationService with WidgetsBindingObserver {
       chatId: effectiveMsg.chatId,
       messageId: effectiveMsg.messageId,
       fallbackText: effectiveMsg.text,
+      userId: currentUserId,
     );
     var decision = decideNotification(ctx);
     if (decision == NotificationDecision.skipPushWillRender &&
@@ -1353,12 +1354,28 @@ class NotificationService with WidgetsBindingObserver {
       if (isChatActive(m.chatId)) return;
       if (_isAppInForeground && !foregroundNotificationsEnabled) return;
       try {
-        final alreadyRenderedNatively =
+        var alreadyRenderedNatively =
             await _nativeNotifications.invokeMethod<bool>(
                   'isDedupShown',
                   <String, dynamic>{'key': dedupKey},
                 ) ??
                 false;
+        if (!alreadyRenderedNatively) {
+          final unscopedKey = NotificationDedupStore.unscopedKeyFor(
+            kind: m.isReaction ? 'react' : 'msg',
+            chatId: m.chatId,
+            messageId: m.messageId,
+            fallbackText: m.text,
+          );
+          if (unscopedKey != dedupKey) {
+            alreadyRenderedNatively =
+                await _nativeNotifications.invokeMethod<bool>(
+                      'isDedupShown',
+                      <String, dynamic>{'key': unscopedKey},
+                    ) ??
+                    false;
+          }
+        }
         if (alreadyRenderedNatively) return;
       } catch (_) {}
       if (await _dedup.checkAndMark(dedupKey)) return;
@@ -1465,11 +1482,16 @@ class NotificationService with WidgetsBindingObserver {
           m.chatId,
           NotificationHistoryEntry(
             text: showPreview ? m.text : hiddenBody,
-            senderName: m.isGroup ? (showPreview ? m.senderName : '') : m.chatName,
-            senderKey: m.senderId.isNotEmpty ? m.senderId : m.senderName,
+            senderName: showPreview
+                ? (m.isGroup ? m.senderName : m.chatName)
+                : '',
+            senderKey: showPreview
+                ? (m.senderId.isNotEmpty ? m.senderId : m.senderName)
+                : 'hidden',
             timestampMs: DateTime.now().millisecondsSinceEpoch,
             messageId: m.messageId,
           ),
+          userId: m.targetUserId,
         );
         final webBody = showPreview
             ? _formatMultiMessageBody(
@@ -1489,7 +1511,9 @@ class NotificationService with WidgetsBindingObserver {
           onTap: () => _navigateFromNotificationData(m.toTapPayload()),
           onClose: () {
             _repeatTimers.remove(m.chatId)?.cancel();
-            unawaited(NotificationHistoryStore.clear(m.chatId));
+            unawaited(
+              NotificationHistoryStore.clear(m.chatId, userId: m.targetUserId),
+            );
           },
         );
       }
@@ -1595,9 +1619,29 @@ class NotificationService with WidgetsBindingObserver {
         });
       } catch (_) {}
     }
+    if (!kIsWeb && (Platform.isIOS || Platform.isMacOS)) {
+      await _presenter.cancelMessagesOnDarwin(chatId, ids);
+    }
+    // Cancel pending background WS fallback timers targeting any deleted message.
+    if (ids.isNotEmpty && _wsFallbackTimers.isNotEmpty) {
+      final matchingKeys = _wsFallbackChatIds.entries
+          .where((e) =>
+              e.value == chatId &&
+              ids.any((id) => e.key.endsWith(':$chatId:$id')))
+          .map((e) => e.key)
+          .toList();
+      for (final k in matchingKeys) {
+        _wsFallbackTimers.remove(k)?.cancel();
+        _wsFallbackChatIds.remove(k);
+      }
+    }
     final remaining = await NotificationHistoryStore.removeMessages(chatId, ids);
     if (remaining != null && remaining.isEmpty) {
-      if (_usesLocalNotifier) {
+      _repeatTimers.remove(chatId)?.cancel();
+      _cancelWsFallbackForChat(chatId);
+      if (kIsWeb) {
+        WebNotificationHelper.closeByTag('chat_$chatId');
+      } else if (_usesLocalNotifier) {
         _desktopLastMessages.remove(chatId);
         for (final n in _desktopNotifications.remove(chatId) ?? const <LocalNotification>[]) {
           try {
@@ -1750,14 +1794,22 @@ class NotificationService with WidgetsBindingObserver {
           m.chatId,
           NotificationHistoryEntry(
             text: showPreview ? m.text : hiddenBody,
-            senderName: m.isGroup ? (showPreview ? m.senderName : '') : m.chatName,
-            senderKey: m.senderId.isNotEmpty ? m.senderId : m.senderName,
+            senderName: showPreview
+                ? (m.isGroup ? m.senderName : m.chatName)
+                : '',
+            senderKey: showPreview
+                ? (m.senderId.isNotEmpty ? m.senderId : m.senderName)
+                : 'hidden',
             timestampMs: DateTime.now().millisecondsSinceEpoch,
             messageId: m.messageId,
           ),
+          userId: m.targetUserId,
         );
       } else {
-        history = await NotificationHistoryStore.read(m.chatId);
+        history = await NotificationHistoryStore.read(
+          m.chatId,
+          userId: m.targetUserId,
+        );
       }
       _desktopLastMessages[m.chatId] = m;
       // One toast per chat, summarizing recent unread lines so earlier messages are preserved.
@@ -2634,7 +2686,11 @@ class NotificationService with WidgetsBindingObserver {
     if (actionId == MessageNotificationPresenter.actionReply ||
         actionId == MessageNotificationPresenter.actionMarkRead) {
       // iOS/macOS deliver text/plain actions here while the app is running.
-      handleMessageNotificationAction(response);
+      handleMessageNotificationAction(
+        response,
+        isBackgroundIsolate: false,
+        plugin: _localNotifications,
+      );
       return;
     }
     final payload = response.payload;

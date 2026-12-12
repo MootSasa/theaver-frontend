@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -31,6 +32,9 @@ class ChatInstantSnapshot {
   final int? pinnedMessagesCount;
   final int? messageAutoDeleteTime;
   final bool? hasProtectedContent;
+  final bool? otherUserIsDeleted;
+  final bool? isBlockedByMe;
+  final bool? canSendMessages;
 
   const ChatInstantSnapshot({
     required this.chatId,
@@ -53,35 +57,118 @@ class ChatInstantSnapshot {
     this.pinnedMessagesCount,
     this.messageAutoDeleteTime,
     this.hasProtectedContent,
+    this.otherUserIsDeleted,
+    this.isBlockedByMe,
+    this.canSendMessages,
   });
 
   bool get hasMessages => messages != null && messages!.isNotEmpty;
 
+  bool get _chatDetailsExplicitlyEmptyPins =>
+      chatDetails != null &&
+      chatDetails!.pinnedMessage == null &&
+      (chatDetails!.pinnedMessageId == null ||
+          chatDetails!.pinnedMessageId! <= 0) &&
+      chatDetails!.pinnedMessageIds.isEmpty;
+
   Message? get effectivePinnedMessage {
-    if (chatDetails?.pinnedMessage != null) return chatDetails!.pinnedMessage;
-    if (pinnedMessages != null && pinnedMessages!.isNotEmpty) {
-      return pinnedMessages!.first;
+    if (pinnedMessages != null) {
+      if (pinnedMessages!.isEmpty) return null;
+      final first = pinnedMessages!.first;
+      if (chatDetails != null) {
+        if (_chatDetailsExplicitlyEmptyPins) return null;
+        final firstId = int.tryParse(first.id);
+        var matchesChatDetails = true;
+        if (chatDetails!.pinnedMessageIds.isNotEmpty) {
+          if (firstId == null ||
+              !chatDetails!.pinnedMessageIds.contains(firstId)) {
+            matchesChatDetails = false;
+          }
+        } else {
+          final detailSingle = chatDetails!.pinnedMessageId;
+          if (detailSingle != null &&
+              detailSingle > 0 &&
+              firstId != detailSingle) {
+            matchesChatDetails = false;
+          }
+        }
+        if (!matchesChatDetails) {
+          if (chatDetails?.pinnedMessage != null) {
+            return chatDetails!.pinnedMessage;
+          }
+          return null;
+        }
+      }
+      return first;
     }
-    return chat?.pinnedMessage;
+    if (chatDetails?.pinnedMessage != null) return chatDetails!.pinnedMessage;
+    if (_chatDetailsExplicitlyEmptyPins) return null;
+    final chatPinned = chat?.pinnedMessage;
+    if (chatPinned != null && chatDetails != null) {
+      final topExpectedId = chatDetails!.pinnedMessageIds.isNotEmpty
+          ? chatDetails!.pinnedMessageIds.first
+          : (chatDetails!.pinnedMessageId != null &&
+                  chatDetails!.pinnedMessageId! > 0
+              ? chatDetails!.pinnedMessageId
+              : null);
+      final chatPinnedId = int.tryParse(chatPinned.id);
+      if (topExpectedId != null && chatPinnedId != topExpectedId) {
+        return null;
+      }
+      if (chatDetails!.pinnedMessageIds.isNotEmpty &&
+          (chatPinnedId == null ||
+              !chatDetails!.pinnedMessageIds.contains(chatPinnedId))) {
+        return null;
+      }
+    }
+    return chatPinned;
   }
 
   List<int> get effectivePinnedIds {
-    if (chatDetails != null && chatDetails!.pinnedMessageIds.isNotEmpty) {
-      return chatDetails!.pinnedMessageIds;
+    if (pinnedMessages != null) {
+      if (pinnedMessages!.isEmpty) return const <int>[];
+      final derived = pinnedMessages!
+          .map((m) => int.tryParse(m.id))
+          .whereType<int>()
+          .where((id) => id > 0)
+          .toList();
+      if (chatDetails != null &&
+          chatDetails!.pinnedMessageIds.length > derived.length &&
+          pinnedMessagesCount != null &&
+          pinnedMessagesCount! >= chatDetails!.pinnedMessageIds.length) {
+        final detailSet = chatDetails!.pinnedMessageIds.toSet();
+        if (derived.isNotEmpty && derived.every(detailSet.contains)) {
+          return chatDetails!.pinnedMessageIds;
+        }
+      }
+      return derived;
+    }
+    if (chatDetails != null) {
+      if (chatDetails!.pinnedMessageIds.isNotEmpty) {
+        return chatDetails!.pinnedMessageIds;
+      }
+      final detailSingle = chatDetails!.pinnedMessageId;
+      if (detailSingle != null && detailSingle > 0) return <int>[detailSingle];
+      return const <int>[];
     }
     if (chat != null && chat!.pinnedMessageIds.isNotEmpty) {
       return chat!.pinnedMessageIds;
     }
-    final single = chatDetails?.pinnedMessageId ?? chat?.pinnedMessageId;
+    final single = chat?.pinnedMessageId;
     if (single != null && single > 0) return <int>[single];
     return const <int>[];
   }
 
   int get effectivePinnedCount {
-    if (pinnedMessages != null && pinnedMessages!.isNotEmpty) {
+    if (pinnedMessages != null) {
+      if (pinnedMessages!.isEmpty) return 0;
+      if (pinnedMessagesCount != null &&
+          pinnedMessagesCount! > pinnedMessages!.length) {
+        return pinnedMessagesCount!;
+      }
       return pinnedMessages!.length;
     }
-    if (pinnedMessagesCount != null && pinnedMessagesCount! > 0) {
+    if (pinnedMessagesCount != null) {
       return pinnedMessagesCount!;
     }
     final ids = effectivePinnedIds;
@@ -94,7 +181,9 @@ class ChatInstantSnapshot {
     List<Message>? messages,
     ChatDetails? chatDetails,
     List<Message>? pinnedMessages,
+    bool clearPinnedMessages = false,
     ChatAppearanceConfig? appearance,
+    bool clearAppearance = false,
     double? keyboardHeight,
     double? inputHeight,
     bool? isBot,
@@ -109,14 +198,18 @@ class ChatInstantSnapshot {
     int? pinnedMessagesCount,
     int? messageAutoDeleteTime,
     bool? hasProtectedContent,
+    bool? otherUserIsDeleted,
+    bool? isBlockedByMe,
+    bool? canSendMessages,
   }) {
     return ChatInstantSnapshot(
       chatId: chatId,
       chat: chat ?? this.chat,
       messages: messages ?? this.messages,
       chatDetails: chatDetails ?? this.chatDetails,
-      pinnedMessages: pinnedMessages ?? this.pinnedMessages,
-      appearance: appearance ?? this.appearance,
+      pinnedMessages:
+          clearPinnedMessages ? null : (pinnedMessages ?? this.pinnedMessages),
+      appearance: clearAppearance ? null : (appearance ?? this.appearance),
       keyboardHeight: keyboardHeight ?? this.keyboardHeight,
       inputHeight: inputHeight ?? this.inputHeight,
       isBot: isBot ?? this.isBot,
@@ -132,6 +225,9 @@ class ChatInstantSnapshot {
       messageAutoDeleteTime:
           messageAutoDeleteTime ?? this.messageAutoDeleteTime,
       hasProtectedContent: hasProtectedContent ?? this.hasProtectedContent,
+      otherUserIsDeleted: otherUserIsDeleted ?? this.otherUserIsDeleted,
+      isBlockedByMe: isBlockedByMe ?? this.isBlockedByMe,
+      canSendMessages: canSendMessages ?? this.canSendMessages,
     );
   }
 }
@@ -146,10 +242,16 @@ class ChatInstantCache {
   ChatInstantCache._();
   static final ChatInstantCache instance = ChatInstantCache._();
 
-  static const String _metaPrefix = 'instant_chat_meta_v1_';
-  static const String _appearancePrefix = 'instant_chat_appearance_v1_';
-  static const String _inputHeightPrefix = 'instant_chat_input_h_v1_';
+  static const String _legacyMetaPrefix = 'instant_chat_meta_v1_';
+  static const String _legacyAppearancePrefix = 'instant_chat_appearance_v1_';
+  static const String _legacyInputHeightPrefix = 'instant_chat_input_h_v1_';
   static const int _maxCachedMessagesPerChat = 50;
+
+  static String _metaPrefixFor(String uid) => 'instant_chat_meta_v2_${uid}_';
+  static String _appearancePrefixFor(String uid) =>
+      'instant_chat_appearance_v2_${uid}_';
+  static String _inputHeightPrefixFor(String uid) =>
+      'instant_chat_input_h_v2_${uid}_';
 
   static bool _reactionMapsEqual(Map<String, int> a, Map<String, int> b) {
     if (a.length != b.length) return false;
@@ -193,18 +295,78 @@ class ChatInstantCache {
   }
 
   final Map<String, ChatInstantSnapshot> _snapshots = {};
+  final Map<String, int> _persistSeq = {};
   double _globalKeyboardHeight = 280.0;
   bool _initialized = false;
+  String? _activeUserId;
+  int _accountEpoch = 0;
+
+  int get accountEpoch => _accountEpoch;
 
   double get globalKeyboardHeight => _globalKeyboardHeight;
 
+  int _bumpPersistSeq(String key) =>
+      _persistSeq[key] = (_persistSeq[key] ?? 0) + 1;
+
+  static ChatInstantSnapshot _mergeDiskUnderneathLive(
+    ChatInstantSnapshot existing,
+    ChatInstantSnapshot restored,
+  ) {
+    return restored.copyWith(
+      chat: existing.chat,
+      messages: existing.messages,
+      chatDetails: existing.chatDetails,
+      pinnedMessages: existing.pinnedMessages,
+      pinnedMessagesCount: existing.pinnedMessagesCount,
+      appearance: existing.appearance,
+      inputHeight: existing.inputHeight,
+      keyboardHeight: existing.keyboardHeight,
+      isBot: existing.isBot,
+      isVerified: existing.isVerified,
+      username: existing.username,
+      bio: existing.bio,
+      myRole: existing.myRole,
+      isMember: existing.isMember,
+      memberCount: existing.memberCount,
+      subscriberCount: existing.subscriberCount,
+      linkedChat: existing.linkedChat,
+      messageAutoDeleteTime: existing.messageAutoDeleteTime,
+      hasProtectedContent: existing.hasProtectedContent,
+      otherUserIsDeleted: existing.otherUserIsDeleted,
+      isBlockedByMe: existing.isBlockedByMe,
+      canSendMessages: existing.canSendMessages,
+    );
+  }
+
+  String _resolveUserId([String? explicit]) {
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final dbUid = AppDatabase.activeUserId;
+    if (dbUid.isNotEmpty && dbUid != 'default') return dbUid;
+    return _activeUserId ?? 'default';
+  }
+
   /// Loads persisted lightweight chrome metadata, appearance configs, keyboard
-  /// height, and cached [BotInfo] into RAM at startup.
-  Future<void> init() async {
-    if (_initialized) return;
+  /// height, and cached [BotInfo] into RAM at startup or after account switch.
+  Future<void> init({String? userId}) async {
+    final uid = _resolveUserId(userId);
+    if (_initialized && _activeUserId == uid) return;
+    if (_activeUserId != null && _activeUserId != uid) {
+      _accountEpoch++;
+      _snapshots.clear();
+    }
     _initialized = true;
+    _activeUserId = uid;
+    final epoch = _accountEpoch;
+    final metaPrefix = _metaPrefixFor(uid);
+    final appearancePrefix = _appearancePrefixFor(uid);
+    final inputHeightPrefix = _inputHeightPrefixFor(uid);
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (epoch != _accountEpoch ||
+          _activeUserId != uid ||
+          _resolveUserId() != uid) {
+        return;
+      }
       final kbdHeight = prefs.getDouble('keyboard_height') ??
           prefs.getDouble('cached_keyboard_height');
       if (kbdHeight != null && kbdHeight > 150 && kbdHeight < 600) {
@@ -212,31 +374,38 @@ class ChatInstantCache {
       }
 
       for (final key in prefs.getKeys()) {
-        if (key.startsWith(_metaPrefix)) {
-          final chatId = key.substring(_metaPrefix.length);
+        if (key.startsWith(metaPrefix)) {
+          final chatId = key.substring(metaPrefix.length);
           final raw = prefs.getString(key);
           if (chatId.isEmpty || raw == null || raw.isEmpty) continue;
           final restored = _decodeMetaSnapshot(chatId, raw);
           if (restored != null) {
-            _snapshots[chatId] = restored;
+            final existing = _snapshots[chatId];
+            _snapshots[chatId] = existing != null
+                ? _mergeDiskUnderneathLive(existing, restored)
+                : restored;
           }
-        } else if (key.startsWith(_appearancePrefix)) {
-          final chatId = key.substring(_appearancePrefix.length);
+        } else if (key.startsWith(appearancePrefix)) {
+          final chatId = key.substring(appearancePrefix.length);
           final raw = prefs.getString(key);
           if (chatId.isEmpty || raw == null || raw.isEmpty) continue;
           final cfg = ChatAppearanceConfig.tryParseJsonString(raw);
           if (cfg != null) {
             final cur =
                 _snapshots[chatId] ?? ChatInstantSnapshot(chatId: chatId);
-            _snapshots[chatId] = cur.copyWith(appearance: cfg);
+            if (cur.appearance == null) {
+              _snapshots[chatId] = cur.copyWith(appearance: cfg);
+            }
           }
-        } else if (key.startsWith(_inputHeightPrefix)) {
-          final chatId = key.substring(_inputHeightPrefix.length);
+        } else if (key.startsWith(inputHeightPrefix)) {
+          final chatId = key.substring(inputHeightPrefix.length);
           final h = prefs.getDouble(key);
           if (chatId.isNotEmpty && h != null && h > 24 && h < 320) {
             final cur =
                 _snapshots[chatId] ?? ChatInstantSnapshot(chatId: chatId);
-            _snapshots[chatId] = cur.copyWith(inputHeight: h);
+            if (cur.inputHeight == null) {
+              _snapshots[chatId] = cur.copyWith(inputHeight: h);
+            }
           }
         } else if (key.startsWith(BotService.persistedPrefix)) {
           final raw = prefs.getString(key);
@@ -281,14 +450,18 @@ class ChatInstantCache {
     Iterable<String>? chatIds,
     int maxChats = 20,
   }) async {
+    final targetUid = _resolveUserId(userId);
+    final epoch = _accountEpoch;
     try {
       final db = AppDatabase(userId);
       await db.ensureInitialized();
+      if (epoch != _accountEpoch || _resolveUserId() != targetUid) return;
       List<String> targetIds;
       if (chatIds != null) {
         targetIds = chatIds.where((id) => id.isNotEmpty).take(maxChats).toList();
       } else {
         final dbChats = await db.getChats();
+        if (epoch != _accountEpoch || _resolveUserId() != targetUid) return;
         putChatSummaries(
           dbChats.map((c) => Chat.fromDbChat(c)).toList(),
         );
@@ -296,9 +469,11 @@ class ChatInstantCache {
       }
 
       for (final id in targetIds) {
+        if (epoch != _accountEpoch || _resolveUserId() != targetUid) return;
         final existing = _snapshots[id];
         if (existing != null && existing.hasMessages) continue;
         final dbMsgs = await db.getMessages(id, limit: 35);
+        if (epoch != _accountEpoch || _resolveUserId() != targetUid) return;
         if (dbMsgs.isNotEmpty) {
           final parsed = dbMsgs.map((m) => Message.fromDbMessage(m)).toList();
           putMessages(id, parsed);
@@ -317,23 +492,55 @@ class ChatInstantCache {
       if (parsedAppearance == null && chat.appearance != null) {
         parsedAppearance = ChatAppearanceConfig.fromJson(chat.appearance!);
       }
-      _snapshots[chat.id] = cur.copyWith(
-        chat: chat,
+      final bool useChatPeerState = chat.hasServerPeerState ||
+          chat.otherUserIsDeleted ||
+          chat.isBlockedByMe ||
+          !chat.canSendMessages;
+      final bool? nextOtherUserIsDeleted =
+          useChatPeerState ? chat.otherUserIsDeleted : cur.otherUserIsDeleted;
+      final bool? nextIsBlockedByMe =
+          useChatPeerState ? chat.isBlockedByMe : cur.isBlockedByMe;
+      final bool? nextCanSendMessages =
+          useChatPeerState ? chat.canSendMessages : cur.canSendMessages;
+      final effectiveChat = (!chat.hasServerPeerState &&
+              (cur.otherUserIsDeleted != null ||
+                  cur.isBlockedByMe != null ||
+                  cur.canSendMessages != null))
+          ? chat.copyWith(
+              otherUserIsDeleted: nextOtherUserIsDeleted,
+              isBlockedByMe: nextIsBlockedByMe,
+              canSendMessages: nextCanSendMessages,
+              hasServerPeerState: false,
+            )
+          : chat;
+      final peerStateChanged = useChatPeerState &&
+          (nextOtherUserIsDeleted != cur.otherUserIsDeleted ||
+              nextIsBlockedByMe != cur.isBlockedByMe ||
+              nextCanSendMessages != cur.canSendMessages);
+      final updated = cur.copyWith(
+        chat: effectiveChat,
         appearance: parsedAppearance,
-        isBot: chat.isBot ? true : cur.isBot,
-        isVerified: chat.isVerified ? true : cur.isVerified,
-        username: (chat.username != null && chat.username!.isNotEmpty)
-            ? chat.username
+        isBot: effectiveChat.isBot,
+        isVerified: effectiveChat.isVerified,
+        username: (effectiveChat.username != null &&
+                effectiveChat.username!.isNotEmpty)
+            ? effectiveChat.username
             : cur.username,
-        myRole: (chat.myRole != null && chat.myRole!.isNotEmpty)
-            ? chat.myRole
-            : cur.myRole,
-        isMember: chat.isMember,
-        messageAutoDeleteTime: chat.messageAutoDeleteTime > 0
-            ? chat.messageAutoDeleteTime
-            : cur.messageAutoDeleteTime,
-        hasProtectedContent: chat.hasProtectedContent || (cur.hasProtectedContent ?? false),
+        myRole:
+            (effectiveChat.myRole != null && effectiveChat.myRole!.isNotEmpty)
+                ? effectiveChat.myRole
+                : cur.myRole,
+        isMember: effectiveChat.isMember,
+        messageAutoDeleteTime: effectiveChat.messageAutoDeleteTime,
+        hasProtectedContent: effectiveChat.hasProtectedContent,
+        otherUserIsDeleted: nextOtherUserIsDeleted,
+        isBlockedByMe: nextIsBlockedByMe,
+        canSendMessages: nextCanSendMessages,
       );
+      _snapshots[chat.id] = updated;
+      if (peerStateChanged) {
+        _persistMetaSnapshot(updated);
+      }
     }
   }
 
@@ -344,15 +551,97 @@ class ChatInstantCache {
     final parsedAppearance = details.appearance != null
         ? ChatAppearanceConfig.fromJson(details.appearance!)
         : cur.appearance;
-    final pinnedList = cur.pinnedMessages ??
-        (details.pinnedMessage != null ? [details.pinnedMessage!] : null);
-    final pinnedCount = details.pinnedMessageIds.isNotEmpty
-        ? details.pinnedMessageIds.length
-        : (details.pinnedMessage != null ? 1 : 0);
+    final serverHasPins = details.pinnedMessage != null ||
+        (details.pinnedMessageId != null && details.pinnedMessageId! > 0) ||
+        details.pinnedMessageIds.isNotEmpty;
+    final topExpectedId = details.pinnedMessageIds.isNotEmpty
+        ? details.pinnedMessageIds.first
+        : ((details.pinnedMessageId != null && details.pinnedMessageId! > 0)
+            ? details.pinnedMessageId
+            : null);
+    final List<Message>? pinnedList;
+    final bool clearPinnedMessages;
+    if (!serverHasPins) {
+      pinnedList = const <Message>[];
+      clearPinnedMessages = false;
+    } else if (cur.pinnedMessages != null && cur.pinnedMessages!.isNotEmpty) {
+      final reconciled = <Message>[];
+      if (details.pinnedMessageIds.isNotEmpty) {
+        final byId = <int, Message>{};
+        for (final m in cur.pinnedMessages!) {
+          final mid = int.tryParse(m.id);
+          if (mid != null) {
+            byId.putIfAbsent(mid, () => m);
+          }
+        }
+        for (final id in details.pinnedMessageIds) {
+          final matched = byId.remove(id);
+          if (matched != null) {
+            reconciled.add(matched);
+          }
+        }
+      } else if (topExpectedId != null) {
+        for (final m in cur.pinnedMessages!) {
+          final mid = int.tryParse(m.id);
+          if (mid == topExpectedId) {
+            reconciled.add(m);
+          }
+        }
+      } else {
+        reconciled.addAll(cur.pinnedMessages!);
+      }
+      if (details.pinnedMessage != null) {
+        final topPin = details.pinnedMessage!;
+        reconciled.removeWhere((m) => m.id == topPin.id);
+        reconciled.insert(0, topPin);
+      }
+      if (reconciled.isNotEmpty) {
+        pinnedList = reconciled;
+        clearPinnedMessages = false;
+      } else {
+        pinnedList = null;
+        clearPinnedMessages = true;
+      }
+    } else if (details.pinnedMessage != null) {
+      pinnedList = [details.pinnedMessage!];
+      clearPinnedMessages = false;
+    } else {
+      pinnedList = null;
+      clearPinnedMessages = cur.pinnedMessages != null;
+    }
+    final pinnedCount = !serverHasPins
+        ? 0
+        : (details.pinnedMessageIds.isNotEmpty
+            ? details.pinnedMessageIds.length
+            : (pinnedList != null && pinnedList.isNotEmpty
+                ? pinnedList.length
+                : 1));
 
     final updated = cur.copyWith(
+      chat: cur.chat?.copyWith(
+        pinnedMessage: details.pinnedMessage,
+        clearPinnedMessage: !serverHasPins ||
+            (details.pinnedMessage == null &&
+                (cur.chat?.pinnedMessage == null ||
+                    (topExpectedId != null &&
+                        int.tryParse(cur.chat!.pinnedMessage!.id) !=
+                            topExpectedId))),
+        pinnedMessageId: details.pinnedMessageId ?? topExpectedId,
+        clearPinnedMessageId: !serverHasPins,
+        pinnedMessageIds: !serverHasPins
+            ? const <int>[]
+            : (details.pinnedMessageIds.isNotEmpty
+                ? details.pinnedMessageIds
+                : (topExpectedId != null
+                    ? <int>[topExpectedId]
+                    : cur.chat!.pinnedMessageIds)),
+        otherUserIsDeleted: details.otherUserIsDeleted,
+        isBlockedByMe: details.isBlockedByMe,
+        canSendMessages: details.canSendMessages,
+      ),
       chatDetails: details,
       pinnedMessages: pinnedList,
+      clearPinnedMessages: clearPinnedMessages,
       pinnedMessagesCount: pinnedCount,
       appearance: parsedAppearance,
       isVerified: details.isVerified,
@@ -365,6 +654,9 @@ class ChatInstantCache {
       linkedChat: details.linkedChat ?? cur.linkedChat,
       messageAutoDeleteTime: details.messageAutoDeleteTime,
       hasProtectedContent: details.hasProtectedContent,
+      otherUserIsDeleted: details.otherUserIsDeleted,
+      isBlockedByMe: details.isBlockedByMe,
+      canSendMessages: details.canSendMessages,
     );
     _snapshots[details.id] = updated;
     _persistMetaSnapshot(updated);
@@ -379,17 +671,105 @@ class ChatInstantCache {
     bool? isVerified,
     String? username,
     String? bio,
+    bool? otherUserIsDeleted,
+    bool? isBlockedByMe,
+    bool? canSendMessages,
   }) {
     if (chatId.isEmpty) return;
     final cur = _snapshots[chatId] ?? ChatInstantSnapshot(chatId: chatId);
+    final nextChat = (cur.chat != null &&
+            (username != null ||
+                otherUserIsDeleted != null ||
+                isBlockedByMe != null ||
+                canSendMessages != null))
+        ? cur.chat!.copyWith(
+            username: username ?? cur.chat!.username,
+            otherUserIsDeleted:
+                otherUserIsDeleted ?? cur.chat!.otherUserIsDeleted,
+            isBlockedByMe: isBlockedByMe ?? cur.chat!.isBlockedByMe,
+            canSendMessages: canSendMessages ?? cur.chat!.canSendMessages,
+          )
+        : cur.chat;
+    final nextDetails = (cur.chatDetails != null &&
+            (username != null ||
+                bio != null ||
+                otherUserIsDeleted != null ||
+                isBlockedByMe != null ||
+                canSendMessages != null))
+        ? cur.chatDetails!.copyWith(
+            username: username ?? cur.chatDetails!.username,
+            description: bio ?? cur.chatDetails!.description,
+            otherUserIsDeleted:
+                otherUserIsDeleted ?? cur.chatDetails!.otherUserIsDeleted,
+            isBlockedByMe: isBlockedByMe ?? cur.chatDetails!.isBlockedByMe,
+            canSendMessages:
+                canSendMessages ?? cur.chatDetails!.canSendMessages,
+          )
+        : cur.chatDetails;
     final updated = cur.copyWith(
+      chat: nextChat,
+      chatDetails: nextDetails,
       isBot: isBot ?? cur.isBot,
       isVerified: isVerified ?? cur.isVerified,
       username: username ?? cur.username,
       bio: bio ?? cur.bio,
+      otherUserIsDeleted: otherUserIsDeleted ?? cur.otherUserIsDeleted,
+      isBlockedByMe: isBlockedByMe ?? cur.isBlockedByMe,
+      canSendMessages: canSendMessages ?? cur.canSendMessages,
     );
     _snapshots[chatId] = updated;
     _persistMetaSnapshot(updated);
+  }
+
+  /// Updates persisted private-peer state (`username`, `bio`, `otherUserIsDeleted`,
+  /// `isBlockedByMe`, `canSendMessages`) for any cached private chat matching
+  /// [userId] (and optionally an explicit [chatId] resolved from Drift).
+  void updatePrivatePeerState(
+    String userId, {
+    String? chatId,
+    String? username,
+    String? bio,
+    bool? otherUserIsDeleted,
+    bool? isBlockedByMe,
+    bool? canSendMessages,
+  }) {
+    final uid = userId.trim();
+    final matchedIds = <String>{
+      if (chatId != null && chatId.trim().isNotEmpty) chatId.trim(),
+    };
+    if (uid.isNotEmpty) {
+      for (final entry in _snapshots.entries) {
+        final c = entry.value.chat;
+        if (c != null && c.chatType == 'private' && c.otherUserId == uid) {
+          matchedIds.add(entry.key);
+        }
+      }
+    }
+    for (final cid in matchedIds) {
+      final cur = _snapshots[cid];
+      bool? effectiveCanSend = canSendMessages;
+      if (effectiveCanSend == null && isBlockedByMe != null) {
+        if (isBlockedByMe) {
+          effectiveCanSend = false;
+        } else {
+          final isDeleted = otherUserIsDeleted ??
+              cur?.otherUserIsDeleted ??
+              cur?.chat?.otherUserIsDeleted ??
+              false;
+          if (!isDeleted) {
+            effectiveCanSend = true;
+          }
+        }
+      }
+      putPrivatePeerMeta(
+        cid,
+        username: username,
+        bio: bio,
+        otherUserIsDeleted: otherUserIsDeleted,
+        isBlockedByMe: isBlockedByMe,
+        canSendMessages: effectiveCanSend,
+      );
+    }
   }
 
   void putMessages(String chatId, List<Message> messages) {
@@ -437,19 +817,64 @@ class ChatInstantCache {
   void putPinnedMessages(String chatId, List<Message> pinned) {
     if (chatId.isEmpty) return;
     final cur = _snapshots[chatId] ?? ChatInstantSnapshot(chatId: chatId);
+    final listCopy = List<Message>.from(pinned);
+    final ids = listCopy
+        .map((m) => int.tryParse(m.id))
+        .whereType<int>()
+        .where((id) => id > 0)
+        .toList();
+    final top = listCopy.isNotEmpty ? listCopy.first : null;
+    final syncedChat = cur.chat?.copyWith(
+      pinnedMessage: top,
+      clearPinnedMessage: top == null,
+      pinnedMessageId: ids.isNotEmpty ? ids.first : null,
+      clearPinnedMessageId: ids.isEmpty,
+      pinnedMessageIds: ids,
+    );
+    final syncedDetails = cur.chatDetails?.copyWith(
+      pinnedMessage: top,
+      clearPinnedMessage: top == null,
+      pinnedMessageId: ids.isNotEmpty ? ids.first : null,
+      clearPinnedMessageId: ids.isEmpty,
+      pinnedMessageIds: ids,
+    );
     final updated = cur.copyWith(
-      pinnedMessages: List<Message>.from(pinned),
-      pinnedMessagesCount: pinned.length,
+      chat: syncedChat,
+      chatDetails: syncedDetails,
+      pinnedMessages: listCopy,
+      pinnedMessagesCount: listCopy.length,
     );
     _snapshots[chatId] = updated;
     _persistMetaSnapshot(updated);
   }
 
   void putAppearance(String chatId, ChatAppearanceConfig? config) {
-    if (chatId.isEmpty || config == null) return;
+    if (chatId.isEmpty) return;
+    if (config == null) {
+      unawaited(clearAppearance(chatId));
+      return;
+    }
     final cur = _snapshots[chatId] ?? ChatInstantSnapshot(chatId: chatId);
     _snapshots[chatId] = cur.copyWith(appearance: config);
     _persistAppearance(chatId, config);
+  }
+
+  Future<void> clearAppearance(String chatId) async {
+    if (chatId.isEmpty) return;
+    final cur = _snapshots[chatId];
+    if (cur != null) {
+      _snapshots[chatId] = cur.copyWith(clearAppearance: true);
+    }
+    final uid = _resolveUserId();
+    final key = '${_appearancePrefixFor(uid)}$chatId';
+    final seq = _bumpPersistSeq(key);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_persistSeq[key] == seq) {
+        await prefs.remove(key);
+      }
+      await prefs.remove('$_legacyAppearancePrefix$chatId');
+    } catch (_) {}
   }
 
   void setKeyboardHeight(double height, {String? chatId}) {
@@ -468,8 +893,17 @@ class ChatInstantCache {
       return;
     }
     _snapshots[chatId] = cur.copyWith(inputHeight: height);
+    final uid = _resolveUserId();
+    final epoch = _accountEpoch;
+    final key = '${_inputHeightPrefixFor(uid)}$chatId';
+    final seq = _bumpPersistSeq(key);
     SharedPreferences.getInstance()
-        .then((prefs) => prefs.setDouble('$_inputHeightPrefix$chatId', height))
+        .then((prefs) {
+          if (epoch != _accountEpoch || _persistSeq[key] != seq) {
+            return false;
+          }
+          return prefs.setDouble(key, height);
+        })
         .catchError((_) => false);
   }
 
@@ -703,23 +1137,109 @@ class ChatInstantCache {
   }
 
   void clearChat(String chatId) {
+    if (chatId.isEmpty) return;
     _snapshots.remove(chatId);
+    final uid = _resolveUserId();
+    _bumpPersistSeq('${_metaPrefixFor(uid)}$chatId');
+    _bumpPersistSeq('${_appearancePrefixFor(uid)}$chatId');
+    _bumpPersistSeq('${_inputHeightPrefixFor(uid)}$chatId');
+    unawaited(clearChatDisk(chatId, userId: uid));
+  }
+
+  Future<void> clearChatDisk(String chatId, {String? userId}) async {
+    if (chatId.isEmpty) return;
+    final uid = _resolveUserId(userId);
+    final metaKey = '${_metaPrefixFor(uid)}$chatId';
+    final appearanceKey = '${_appearancePrefixFor(uid)}$chatId';
+    final inputHeightKey = '${_inputHeightPrefixFor(uid)}$chatId';
+    final metaSeq = _bumpPersistSeq(metaKey);
+    final appearanceSeq = _bumpPersistSeq(appearanceKey);
+    final inputHeightSeq = _bumpPersistSeq(inputHeightKey);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_persistSeq[metaKey] == metaSeq) {
+        await prefs.remove(metaKey);
+      }
+      if (_persistSeq[appearanceKey] == appearanceSeq) {
+        await prefs.remove(appearanceKey);
+      }
+      if (_persistSeq[inputHeightKey] == inputHeightSeq) {
+        await prefs.remove(inputHeightKey);
+      }
+      await prefs.remove('$_legacyMetaPrefix$chatId');
+      await prefs.remove('$_legacyAppearancePrefix$chatId');
+      await prefs.remove('$_legacyInputHeightPrefix$chatId');
+    } catch (_) {}
+  }
+
+  Future<void> clearUserDisk(String userId) async {
+    if (userId.isEmpty) return;
+    final metaPrefix = _metaPrefixFor(userId);
+    final appearancePrefix = _appearancePrefixFor(userId);
+    final inputPrefix = _inputHeightPrefixFor(userId);
+    bool matchesUserKey(String k) =>
+        k.startsWith(metaPrefix) ||
+        k.startsWith(appearancePrefix) ||
+        k.startsWith(inputPrefix) ||
+        k.startsWith(_legacyMetaPrefix) ||
+        k.startsWith(_legacyAppearancePrefix) ||
+        k.startsWith(_legacyInputHeightPrefix);
+    final bumpedSeqs = <String, int>{};
+    for (final k in _persistSeq.keys.toList()) {
+      if (matchesUserKey(k)) {
+        bumpedSeqs[k] = _bumpPersistSeq(k);
+      }
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final keysToRemove = prefs.getKeys().where(matchesUserKey).toList();
+      for (final k in keysToRemove) {
+        final expectedSeq = bumpedSeqs[k];
+        if (expectedSeq == null
+            ? _persistSeq.containsKey(k)
+            : _persistSeq[k] != expectedSeq) {
+          continue;
+        }
+        await prefs.remove(k);
+      }
+    } catch (_) {}
   }
 
   void clearMemory() {
+    _accountEpoch++;
     _snapshots.clear();
+    _initialized = false;
+    _activeUserId = null;
   }
 
   void _persistAppearance(String chatId, ChatAppearanceConfig config) {
+    final uid = _resolveUserId();
+    final epoch = _accountEpoch;
+    final key = '${_appearancePrefixFor(uid)}$chatId';
+    final seq = _bumpPersistSeq(key);
     final raw = jsonEncode(config.toJson());
     SharedPreferences.getInstance()
-        .then((prefs) => prefs.setString('$_appearancePrefix$chatId', raw))
+        .then((prefs) {
+          if (epoch != _accountEpoch || _persistSeq[key] != seq) {
+            return false;
+          }
+          return prefs.setString(key, raw);
+        })
         .catchError((_) => false);
   }
 
   void _persistMetaSnapshot(ChatInstantSnapshot snap) {
+    final uid = _resolveUserId();
     final details = snap.chatDetails;
     final pinned = snap.effectivePinnedMessage;
+    final pinnedIds = snap.effectivePinnedIds;
+    final pinnedId = pinnedIds.isNotEmpty
+        ? pinnedIds.first
+        : (pinned != null ? int.tryParse(pinned.id) : null);
+    final persistPinnedMessage = pinned != null &&
+        (pinnedId == null ||
+            pinnedId <= 0 ||
+            int.tryParse(pinned.id) == pinnedId);
     final payload = <String, dynamic>{
       'id': snap.chatId,
       if (details != null) 'chat_type': details.chatType,
@@ -740,15 +1260,20 @@ class ChatInstantCache {
       if (snap.linkedChat != null) 'linked_chat': snap.linkedChat!.toJson(),
       if (snap.pinnedMessagesCount != null)
         'pinned_messages_count': snap.pinnedMessagesCount,
-      if (details?.pinnedMessageId != null)
-        'pinned_message_id': details!.pinnedMessageId,
-      if (details != null && details.pinnedMessageIds.isNotEmpty)
-        'pinned_message_ids': details.pinnedMessageIds,
-      if (pinned != null) 'pinned_message': _encodeLightweightMessage(pinned),
+      if (pinnedId != null && pinnedId > 0) 'pinned_message_id': pinnedId,
+      if (pinnedIds.isNotEmpty) 'pinned_message_ids': pinnedIds,
+      if (persistPinnedMessage)
+        'pinned_message': _encodeLightweightMessage(pinned),
       if (snap.messageAutoDeleteTime != null)
         'message_auto_delete_time': snap.messageAutoDeleteTime,
       if (snap.hasProtectedContent != null)
         'has_protected_content': snap.hasProtectedContent,
+      if (snap.otherUserIsDeleted != null)
+        'other_user_is_deleted': snap.otherUserIsDeleted,
+      if (snap.isBlockedByMe != null)
+        'is_blocked_by_me': snap.isBlockedByMe,
+      if (snap.canSendMessages != null)
+        'can_send_messages': snap.canSendMessages,
       if (details != null) 'sign_messages': details.signMessages,
       if (details != null) 'show_author_profiles': details.showAuthorProfiles,
       if (details != null) 'is_public': details.isPublic,
@@ -779,9 +1304,17 @@ class ChatInstantCache {
         'my_send_as_chat_id': details!.mySendAsChatId,
     };
 
+    final epoch = _accountEpoch;
+    final key = '${_metaPrefixFor(uid)}${snap.chatId}';
+    final seq = _bumpPersistSeq(key);
     final raw = jsonEncode(payload);
     SharedPreferences.getInstance()
-        .then((prefs) => prefs.setString('$_metaPrefix${snap.chatId}', raw))
+        .then((prefs) {
+          if (epoch != _accountEpoch || _persistSeq[key] != seq) {
+            return false;
+          }
+          return prefs.setString(key, raw);
+        })
         .catchError((_) => false);
   }
 
@@ -809,11 +1342,22 @@ class ChatInstantCache {
       final ChatDetails? details = map.containsKey('chat_type')
           ? ChatDetails.fromJson(map)
           : null;
-      final pinned = details?.pinnedMessage;
+      Message? pinned = details?.pinnedMessage;
+      if (pinned == null && map['pinned_message'] is Map) {
+        try {
+          pinned = Message.fromJson(
+            Map<String, dynamic>.from(map['pinned_message'] as Map),
+          );
+        } catch (_) {}
+      }
+      final decodedPinnedCount =
+          (map['pinned_messages_count'] as num?)?.toInt();
       return ChatInstantSnapshot(
         chatId: chatId,
         chatDetails: details,
-        pinnedMessages: pinned != null ? [pinned] : null,
+        pinnedMessages: pinned != null
+            ? [pinned]
+            : (decodedPinnedCount == 0 ? const <Message>[] : null),
         isBot: map['is_bot'] as bool?,
         isVerified: map['is_verified'] as bool?,
         username: map['username']?.toString(),
@@ -823,10 +1367,13 @@ class ChatInstantCache {
         memberCount: (map['member_count'] as num?)?.toInt(),
         subscriberCount: (map['subscriber_count'] as num?)?.toInt(),
         linkedChat: LinkedChatSummary.tryParse(map['linked_chat']),
-        pinnedMessagesCount: (map['pinned_messages_count'] as num?)?.toInt(),
+        pinnedMessagesCount: decodedPinnedCount,
         messageAutoDeleteTime:
             (map['message_auto_delete_time'] as num?)?.toInt(),
         hasProtectedContent: map['has_protected_content'] as bool?,
+        otherUserIsDeleted: map['other_user_is_deleted'] as bool?,
+        isBlockedByMe: map['is_blocked_by_me'] as bool?,
+        canSendMessages: map['can_send_messages'] as bool?,
       );
     } catch (_) {
       return null;

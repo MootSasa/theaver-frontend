@@ -40,8 +40,14 @@ MediaAlbumKind? albumKindForMessageType(
 }
 
 /// Returns the homogeneous [MediaAlbumKind] for [message], or `null` if not groupable.
-MediaAlbumKind? albumKindForMessage(Message message) =>
-    albumKindForMessageType(message.messageType, isRound: message.isRound);
+/// Ephemeral media (view-once, burned, or TTL > 0) must never be grouped into an
+/// unsealed [MediaAlbumWidget] so it always renders sealed via `ViewOnceMediaWidget`.
+MediaAlbumKind? albumKindForMessage(Message message) {
+  if (message.isViewOnce || message.isBurned || message.ttlSeconds > 0) {
+    return null;
+  }
+  return albumKindForMessageType(message.messageType, isRound: message.isRound);
+}
 
 /// Single item within a grouped album (visual, documents, or audio).
 class MediaAlbumItem {

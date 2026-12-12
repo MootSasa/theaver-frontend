@@ -11,6 +11,7 @@ import '../../models/theav_theme.dart';
 import '../../services/call_state_provider.dart';
 import '../../services/chat_instant_cache.dart';
 import '../../services/contacts_service.dart';
+import '../../services/glass_toast_service.dart';
 import '../../services/liquid_glass_provider.dart';
 import '../../utils/image_utils.dart';
 import '../../widgets/call/call_fullscreen_video_modal.dart';
@@ -50,8 +51,21 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   bool _hadActiveCall = false;
   bool _isLeavingCall = false;
   bool _showingTransferDialog = false;
+  String? _activeConflictCallId;
   Route<dynamic>? _callRoute;
   CallStateProvider? _callProvider;
+
+  String get _targetChatId {
+    final cid = widget.chatId?.trim();
+    return (cid != null && cid.isNotEmpty) ? cid : widget.callId.trim();
+  }
+
+  bool _activeMatchesTarget(CallStateProvider provider) {
+    final call = provider.activeCall;
+    final target = _targetChatId;
+    if (call == null || target.isEmpty) return false;
+    return call.chatId == target || call.id == target;
+  }
 
   void _showDeviceTransferDialog(
     BuildContext context,
@@ -61,48 +75,80 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     final conflictId = callProvider.conflictCallId;
     if (conflictId == null) return;
     _showingTransferDialog = true;
+    _hadActiveCall = false;
+    _activeConflictCallId = conflictId;
+
+    var handled = false;
+    void cancelTransfer(BuildContext dialogContext) {
+      if (handled) return;
+      handled = true;
+      callProvider.clearConflictCall();
+      _showingTransferDialog = false;
+      _isLeavingCall = true;
+      if (dialogContext.mounted) {
+        Navigator.of(dialogContext).pop();
+      }
+      if (mounted) Navigator.of(context).maybePop();
+    }
 
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF181D2A),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Row(
-          children: [
-            Icon(Icons.devices_rounded, color: Color(0xFF00E676), size: 24),
-            SizedBox(width: 10),
-            Text('Активный звонок', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+      builder: (ctx) => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) {
+            cancelTransfer(ctx);
+          }
+        },
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF181D2A),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Row(
+            children: [
+              Icon(Icons.devices_rounded, color: Color(0xFF00E676), size: 24),
+              SizedBox(width: 10),
+              Text('Активный звонок', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: const Text(
+            'Вы уже находитесь в этом звонке с другого устройства.\n\nПеревести звонок на это устройство?',
+            style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => cancelTransfer(ctx),
+              child: const Text('Отмена', style: TextStyle(color: Colors.white60)),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00E676)),
+              onPressed: () async {
+                if (handled) return;
+                handled = true;
+                Navigator.of(ctx).pop();
+                _showingTransferDialog = false;
+                final transferred = await callProvider.transferCallToThisDevice(
+                  conflictId,
+                  chatId: widget.chatId,
+                  chatTitle: widget.peerName ?? 'Голосовой звонок',
+                  isVideo: false,
+                );
+                if (!transferred && mounted && context.mounted) {
+                  GlassToastService().showError(
+                    context,
+                    callProvider.consumeLastCallError() ??
+                        'Не удалось перенести звонок',
+                  );
+                  if (!_isLeavingCall) {
+                    _isLeavingCall = true;
+                    Navigator.of(context).maybePop();
+                  }
+                }
+              },
+              child: const Text('Перевести', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+            ),
           ],
         ),
-        content: const Text(
-          'Вы уже находитесь в этом звонке с другого устройства.\n\nПеревести звонок на это устройство?',
-          style: TextStyle(color: Colors.white70, fontSize: 14, height: 1.4),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _showingTransferDialog = false;
-              callProvider.clearConflictCall();
-              if (mounted) Navigator.of(context).maybePop();
-            },
-            child: const Text('Отмена', style: TextStyle(color: Colors.white60)),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF00E676)),
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              _showingTransferDialog = false;
-              await callProvider.transferCallToThisDevice(
-                conflictId,
-                chatTitle: widget.peerName ?? 'Голосовой звонок',
-                isVideo: false,
-              );
-            },
-            child: const Text('Перевести', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
-          ),
-        ],
       ),
     ).then((_) => _showingTransferDialog = false);
   }
@@ -113,22 +159,70 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     _pulseCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1500),
-    )..repeat(reverse: true);
+    );
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final provider = context.read<CallStateProvider>();
-      provider.setMinimized(false);
-      if (!provider.hasActiveCall) {
-        provider.startOrJoinCall(
-          chatId: widget.chatId ?? widget.callId,
+      final targetChatId = _targetChatId;
+      final activeMatchesTarget = _activeMatchesTarget(provider);
+      if (!provider.hasActiveCall || activeMatchesTarget) {
+        provider.setMinimized(false);
+      }
+      if (provider.conflictCallId != null) {
+        if (widget.callId.isNotEmpty &&
+            widget.callId == provider.conflictCallId) {
+          _activeConflictCallId = provider.conflictCallId;
+          return;
+        }
+        provider.clearConflictCall();
+      }
+      if ((!provider.hasActiveCall || !activeMatchesTarget) &&
+          provider.conflictCallId == null) {
+        final session = await provider.startOrJoinCall(
+          chatId: targetChatId,
           chatTitle: widget.peerName ?? 'Голосовой звонок',
           callType: 'voice',
           isVideo: false,
         );
+        if (!mounted) {
+          if (!provider.hasActiveCall && provider.conflictCallId != null) {
+            provider.clearConflictCall();
+          }
+          return;
+        }
+        if (session == null && !_activeMatchesTarget(provider)) {
+          if (provider.conflictCallId != null) {
+            _activeConflictCallId = provider.conflictCallId;
+            return;
+          }
+          GlassToastService().showError(
+            context,
+            provider.consumeLastCallError() ?? 'Не удалось начать звонок',
+          );
+          if (!_isLeavingCall) {
+            _isLeavingCall = true;
+            Navigator.of(context).maybePop();
+          }
+        }
       }
     });
+  }
+
+  void _syncPulseAnimation(bool shouldAnimate) {
+    if (shouldAnimate) {
+      if (!_pulseCtrl.isAnimating) {
+        _pulseCtrl.repeat(reverse: true);
+      }
+    } else if (_pulseCtrl.isAnimating || _pulseCtrl.value != 0.0) {
+      _pulseCtrl.stop();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_pulseCtrl.isAnimating && _pulseCtrl.value != 0.0) {
+          _pulseCtrl.value = 0.0;
+        }
+      });
+    }
   }
 
   @override
@@ -137,7 +231,9 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     final provider = context.read<CallStateProvider>();
     _callProvider = provider;
     final route = ModalRoute.of(context);
-    if (route != null && route != _callRoute) {
+    if (route != null &&
+        route != _callRoute &&
+        (!provider.hasActiveCall || _activeMatchesTarget(provider))) {
       if (_callRoute != null) {
         provider.unregisterActiveCallRoute(_callRoute);
       }
@@ -154,7 +250,8 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     final explicit = widget.peerUserId?.trim();
     if (explicit != null && explicit.isNotEmpty) return explicit;
     final myId = callProvider.currentUserId;
-    final call = callProvider.activeCall;
+    final call =
+        _activeMatchesTarget(callProvider) ? callProvider.activeCall : null;
     if (call != null) {
       for (final p in call.participants) {
         if (p.userId.isNotEmpty && p.userId != 'local' && p.userId != myId) {
@@ -167,7 +264,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
         if (cached != null && cached.isNotEmpty) return cached;
       }
     }
-    final wCid = widget.chatId;
+    final wCid = widget.chatId?.trim();
     if (wCid != null && wCid.isNotEmpty) {
       final cached = ChatInstantCache.instance.getSync(wCid)?.chat?.otherUserId;
       if (cached != null && cached.isNotEmpty) return cached;
@@ -176,8 +273,9 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   }
 
   String _resolvePeerTitle(CallStateProvider callProvider, String? peerUserId) {
-    final raw =
-        widget.peerName ?? callProvider.activeCall?.title ?? 'Собеседник';
+    final activeCall =
+        _activeMatchesTarget(callProvider) ? callProvider.activeCall : null;
+    final raw = widget.peerName ?? activeCall?.title ?? 'Собеседник';
     if (!ContactsService.shouldResolveUserIdentity(peerUserId)) return raw;
     return ContactsService.resolvePeerName(peerUserId, raw);
   }
@@ -186,7 +284,9 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     CallStateProvider callProvider,
     String? peerUserId,
   ) {
-    final remoteAvatar = callProvider.activeCall?.participants
+    final activeCall =
+        _activeMatchesTarget(callProvider) ? callProvider.activeCall : null;
+    final remoteAvatar = activeCall?.participants
         .where((p) => p.userId == peerUserId)
         .firstOrNull
         ?.avatarUrl;
@@ -197,7 +297,18 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
 
   @override
   void dispose() {
-    _callProvider?.unregisterActiveCallRoute(_callRoute);
+    final provider = _callProvider;
+    if (provider != null &&
+        !provider.hasActiveCall &&
+        provider.conflictCallId != null &&
+        (widget.callId.isEmpty ||
+            provider.conflictCallId == widget.callId ||
+            provider.conflictCallId == _activeConflictCallId)) {
+      provider.clearConflictCall();
+    }
+    if (_callRoute != null) {
+      provider?.unregisterActiveCallRoute(_callRoute);
+    }
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     _pulseCtrl.dispose();
     super.dispose();
@@ -205,7 +316,9 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
 
   void _minimizeCall(CallStateProvider provider) {
     HapticFeedback.lightImpact();
-    provider.setMinimized(true);
+    if (_activeMatchesTarget(provider)) {
+      provider.setMinimized(true);
+    }
     Navigator.of(context).maybePop();
   }
 
@@ -215,7 +328,9 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     _hadActiveCall = false;
     HapticFeedback.mediumImpact();
     FocusManager.instance.primaryFocus?.unfocus();
-    provider.leaveCall();
+    if (!provider.hasActiveCall || _activeMatchesTarget(provider)) {
+      provider.leaveCall();
+    }
     if (mounted && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
     }
@@ -255,29 +370,114 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   @override
   Widget build(BuildContext context) {
     final callProvider = context.watch<CallStateProvider>();
-    if (callProvider.conflictCallId != null && !_showingTransferDialog) {
+    final matchesTarget = _activeMatchesTarget(callProvider);
+    if (!callProvider.hasActiveCall &&
+        callProvider.conflictCallId != null &&
+        !_showingTransferDialog) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _showDeviceTransferDialog(context, callProvider);
+        if (mounted && callProvider.conflictCallId != null) {
+          _showDeviceTransferDialog(context, callProvider);
+        }
       });
     }
-    if (callProvider.hasActiveCall) {
+    if (matchesTarget) {
       _hadActiveCall = true;
-    } else if (_hadActiveCall && !_isLeavingCall) {
+    } else if (_hadActiveCall &&
+        !_isLeavingCall &&
+        callProvider.conflictCallId == null &&
+        !_showingTransferDialog) {
       _hadActiveCall = false;
       _isLeavingCall = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && Navigator.of(context).canPop()) {
+        if (!mounted) return;
+        final err = callProvider.consumeLastCallError();
+        if (err != null) {
+          GlassToastService().showError(context, err);
+        }
+        if (Navigator.of(context).canPop()) {
           Navigator.of(context).pop();
         }
       });
     }
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    final resolvedPeerUserId = _resolvePeerUserId(callProvider);
+    final peerTitle = _resolvePeerTitle(callProvider, resolvedPeerUserId);
+
+    if (callProvider.hasActiveCall && !matchesTarget) {
+      _syncPulseAnimation(false);
+      return Scaffold(
+        backgroundColor: const Color(0xFF0D111A),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(0, -0.25),
+                  radius: 1.1,
+                  colors: [
+                    primaryColor.withValues(alpha: 0.22),
+                    const Color(0xFF0D111A),
+                  ],
+                ),
+              ),
+            ),
+            SafeArea(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Row(
+                      children: [
+                        _buildTopIconButton(
+                          icon: Icons.arrow_back_rounded,
+                          tooltip: 'Назад',
+                          onTap: () => Navigator.of(context).maybePop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    Icons.phone_in_talk_rounded,
+                    size: 48,
+                    color: Colors.white.withValues(alpha: 0.72),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    peerTitle,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 32),
+                    child: Text(
+                      'Вы уже находитесь в другом звонке',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: Colors.white.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final glassProvider = context.watch<LiquidGlassProvider>();
     final useGlass = glassProvider.enabled;
     final isFullGlass = glassProvider.isFull;
     final p = context.theav;
-    final primaryColor = Theme.of(context).colorScheme.primary;
-    final resolvedPeerUserId = _resolvePeerUserId(callProvider);
-    final peerTitle = _resolvePeerTitle(callProvider, resolvedPeerUserId);
     final peerAvatarUrl = _resolvePeerAvatar(callProvider, resolvedPeerUserId);
     final stream = callProvider.focusedStream;
     final streamerTitle = stream != null
@@ -287,10 +487,18 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
           )
         : peerTitle;
 
+    final isRinging = callProvider.activeCall?.status == 'ringing';
+    final isAnyoneSpeaking = callProvider.activeCall?.participants
+            .any((p) => p.isSpeaking && !p.isMuted) ??
+        false;
+    final showPulse = isRinging || isAnyoneSpeaking;
+    final animationsDisabled = MediaQuery.disableAnimationsOf(context);
+    _syncPulseAnimation(showPulse && !animationsDisabled);
+
     return PopScope(
       canPop: true,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop && !_isLeavingCall && callProvider.hasActiveCall) {
+        if (didPop && !_isLeavingCall && _activeMatchesTarget(callProvider)) {
           callProvider.setMinimized(true);
         }
       },
@@ -494,14 +702,8 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
                   AnimatedBuilder(
                     animation: _pulseCtrl,
                     builder: (context, child) {
-                      final isRinging =
-                          callProvider.activeCall?.status == 'ringing';
-                      final isAnyoneSpeaking = callProvider
-                              .activeCall?.participants
-                              .any((p) => p.isSpeaking && !p.isMuted) ??
-                          false;
-                      final showPulse = isRinging || isAnyoneSpeaking;
-                      final pulse = showPulse ? _pulseCtrl.value : 0.0;
+                      final pulse =
+                          (showPulse && !animationsDisabled) ? _pulseCtrl.value : 0.0;
                       return Stack(
                         alignment: Alignment.center,
                         children: [
@@ -547,8 +749,10 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
                               peerAvatarProvider != null ? (_, __) {} : null,
                           child: peerAvatarProvider == null
                               ? Text(
-                                  peerTitle.isNotEmpty
-                                      ? peerTitle[0].toUpperCase()
+                                  peerTitle.trim().isNotEmpty
+                                      ? Characters(peerTitle.trim())
+                                          .first
+                                          .toUpperCase()
                                       : '?',
                                   style: const TextStyle(
                                     fontSize: 42,
@@ -730,127 +934,148 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     required String peerTitle,
     required String? peerAvatarUrl,
   }) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: [
-        _buildControlButton(
-          icon: callProvider.isMuted
-              ? Icons.mic_off_rounded
-              : Icons.mic_rounded,
-          label: callProvider.isMuted ? 'Вкл. микр.' : 'Микрофон',
-          active: !callProvider.isMuted,
-          danger: callProvider.isMuted,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            callProvider.toggleMute();
-          },
-        ),
-        _buildControlButton(
-          icon: callProvider.isSpeakerOn
-              ? Icons.volume_up_rounded
-              : Icons.hearing_rounded,
-          label: 'Динамик',
-          active: callProvider.isSpeakerOn,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            callProvider.toggleSpeaker();
-          },
-        ),
-        _buildControlButton(
-          icon: Icons.videocam_rounded,
-          label: 'Видео',
-          active: callProvider.isVideoOn,
-          onTap: () async {
-            HapticFeedback.selectionClick();
-            await callProvider.toggleVideo();
-            if (!context.mounted || !callProvider.isVideoOn) return;
-              Navigator.of(context).pushReplacement(
-              MaterialPageRoute(
-                builder: (_) => VideoCallScreen(
-                  callId: widget.callId,
-                  isCaller: widget.isCaller,
-                  chatId: widget.chatId,
-                  peerUserId: resolvedPeerUserId ?? widget.peerUserId,
-                  peerName: peerTitle,
-                  peerAvatarUrl: peerAvatarUrl ?? widget.peerAvatarUrl,
-                ),
+    final controls = <Widget>[
+      _buildControlButton(
+        icon: callProvider.isMuted
+            ? Icons.mic_off_rounded
+            : Icons.mic_rounded,
+        label: callProvider.isMuted ? 'Вкл. микр.' : 'Микрофон',
+        active: !callProvider.isMuted,
+        danger: callProvider.isMuted,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          callProvider.toggleMute();
+        },
+      ),
+      _buildControlButton(
+        icon: callProvider.isSpeakerOn
+            ? Icons.volume_up_rounded
+            : Icons.hearing_rounded,
+        label: 'Динамик',
+        active: callProvider.isSpeakerOn,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          callProvider.toggleSpeaker();
+        },
+      ),
+      _buildControlButton(
+        icon: Icons.videocam_rounded,
+        label: 'Видео',
+        active: callProvider.isVideoOn,
+        onTap: () async {
+          HapticFeedback.selectionClick();
+          await callProvider.toggleVideo();
+          if (!context.mounted || !callProvider.isVideoOn) return;
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(
+              builder: (_) => VideoCallScreen(
+                callId: widget.callId,
+                isCaller: widget.isCaller,
+                chatId: widget.chatId,
+                peerUserId: resolvedPeerUserId ?? widget.peerUserId,
+                peerName: peerTitle,
+                peerAvatarUrl: peerAvatarUrl ?? widget.peerAvatarUrl,
               ),
-            );
-          },
-        ),
-        if (callProvider.isScreenSharing) ...[
-          _buildControlButton(
-            icon: Icons.stop_screen_share_rounded,
-            label: 'Стоп экран',
-            active: true,
-            danger: true,
-            onTap: () {
-              HapticFeedback.mediumImpact();
-              callProvider.stopScreenShare();
-            },
-          ),
-          _buildControlButton(
-            icon: Icons.tune_rounded,
-            label: callProvider.streamConfig.badgeLabel,
-            active: true,
-            accentColor: primaryColor,
-            onTap: () => _onTapScreenShare(callProvider),
-          ),
-        ] else
-          _buildControlButton(
-            icon: Icons.screen_share_rounded,
-            label: 'Экран',
-            active: false,
-            accentColor: primaryColor,
-            onTap: () => _onTapScreenShare(callProvider),
-          ),
+            ),
+          );
+        },
+      ),
+      if (callProvider.isScreenSharing) ...[
         _buildControlButton(
-          icon: Icons.draw_rounded,
-          label: 'Доска',
-          active: callProvider.isWhiteboardOpen,
-          accentColor: const Color(0xFFAA00FF),
+          icon: Icons.stop_screen_share_rounded,
+          label: 'Стоп экран',
+          active: true,
+          danger: true,
           onTap: () {
-            HapticFeedback.selectionClick();
-            callProvider.toggleWhiteboard();
+            HapticFeedback.mediumImpact();
+            callProvider.stopScreenShare();
           },
         ),
         _buildControlButton(
-          icon: Icons.music_note_rounded,
-          label: 'Звуки',
+          icon: Icons.tune_rounded,
+          label: callProvider.streamConfig.badgeLabel,
+          active: true,
+          accentColor: primaryColor,
+          onTap: () => _onTapScreenShare(callProvider),
+        ),
+      ] else
+        _buildControlButton(
+          icon: Icons.screen_share_rounded,
+          label: 'Экран',
           active: false,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            SoundboardSheet.show(
-              context,
-              callId: widget.callId,
-            );
-          },
+          accentColor: primaryColor,
+          onTap: () => _onTapScreenShare(callProvider),
         ),
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _endCall(callProvider),
-          child: Container(
-            width: 52,
-            height: 52,
-            decoration: const BoxDecoration(
-              color: Colors.redAccent,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: Color(0x66FF5252),
-                  blurRadius: 12,
-                  offset: Offset(0, 4),
-                ),
+      _buildControlButton(
+        icon: Icons.draw_rounded,
+        label: 'Доска',
+        active: callProvider.isWhiteboardOpen,
+        accentColor: const Color(0xFFAA00FF),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          callProvider.toggleWhiteboard();
+        },
+      ),
+      _buildControlButton(
+        icon: Icons.music_note_rounded,
+        label: 'Звуки',
+        active: false,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          SoundboardSheet.show(
+            context,
+            callId: widget.callId,
+          );
+        },
+      ),
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _endCall(callProvider),
+        child: Container(
+          width: 52,
+          height: 52,
+          decoration: const BoxDecoration(
+            color: Colors.redAccent,
+            shape: BoxShape.circle,
+            boxShadow: [
+              BoxShadow(
+                color: Color(0x66FF5252),
+                blurRadius: 12,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
+          child: const Icon(
+            Icons.call_end_rounded,
+            color: Colors.white,
+            size: 26,
+          ),
+        ),
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: (constraints.maxWidth - 20).clamp(0.0, double.infinity),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                for (int i = 0; i < controls.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  controls[i],
+                ],
               ],
             ),
-            child: const Icon(
-              Icons.call_end_rounded,
-              color: Colors.white,
-              size: 26,
-            ),
           ),
-        ),
-      ],
+        );
+      },
     );
   }
 

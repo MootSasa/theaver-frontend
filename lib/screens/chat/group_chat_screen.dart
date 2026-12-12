@@ -15,6 +15,8 @@ import '../../widgets/chat/theav_delete_messages_sheet.dart';
 import '../../widgets/design_system/theav_design_system.dart';
 import 'pinned_messages_screen.dart';
 import 'scheduled_messages_screen.dart';
+import 'controllers/private_chat_translate_controller.dart';
+import 'widgets/private_chat_banners.dart';
 import 'settings/invite_links_screen.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/link_opener.dart';
@@ -261,6 +263,9 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   ChatAppearanceConfig? _chatAppearance;
   final Map<String, TranslationResult> _translationsByMsgId = {};
   final Set<String> _translatingMsgIds = {};
+  final PrivateChatTranslateController _translateController =
+      PrivateChatTranslateController();
+  int _translateSessionEpoch = 0;
   String? _activeLiveLocationMessageId;
   Timer? _liveLocationTimer;
   DateTime? _liveLocationExpiresAt;
@@ -605,6 +610,87 @@ class _GroupChatScreenState extends State<GroupChatScreen>
 
     _pruneMessageKeys();
     _scheduleStickyDateUpdate();
+    if (!_translateController.isUnavailable && _messages.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _maybeScheduleLanguageDetection();
+        if (_translateController.autoTranslateEnabled &&
+            !_translateController.showOriginal) {
+          _maybeRequestAutoTranslation();
+        }
+      });
+    }
+  }
+
+  void _onTranslateControllerChanged() {
+    if (!mounted) return;
+    _updateTopBannerHeight();
+    setState(() {});
+  }
+
+  void _onTranslationSettingsChanged() {
+    if (!mounted) return;
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    _translateController.onSettingsChanged(activeUiLang: uiLang);
+    _maybeScheduleLanguageDetection();
+    if (_translateController.autoTranslateEnabled &&
+        !_translateController.showOriginal) {
+      _maybeRequestAutoTranslation();
+    }
+    _updateTopBannerHeight();
+    setState(() {});
+  }
+
+  Future<void> _initTranslateController(String targetLang) async {
+    final epoch = ++_translateSessionEpoch;
+    final chatId = widget.chatId;
+    await _translateController.initForSession(
+      chatId: chatId,
+      targetLang: targetLang,
+      userId: _currentUserId,
+      accountEpoch: epoch,
+    );
+    if (!mounted || widget.chatId != chatId || _translateSessionEpoch != epoch) {
+      return;
+    }
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
+  }
+
+  void _maybeScheduleLanguageDetection() {
+    if (!mounted || _translateController.isUnavailable || _messages.isEmpty) {
+      return;
+    }
+    _translateController.scheduleLanguageDetection(_messages);
+  }
+
+  void _maybeRequestAutoTranslation() {
+    if (!mounted ||
+        !_translateController.autoTranslateEnabled ||
+        _translateController.showOriginal ||
+        _translateController.isUnavailable ||
+        _messages.isEmpty) {
+      return;
+    }
+    unawaited(_translateController.requestBatchTranslation(_messages));
+  }
+
+  Future<void> _selectTranslateTargetLanguage() async {
+    final uiLang = Localizations.maybeLocaleOf(context)?.languageCode ??
+        _translateController.uiLang;
+    final picked = await showTranslateTargetLanguageSheet(
+      context,
+      currentTargetLang: _translateController.targetLang,
+      uiLocale: uiLang,
+    );
+    if (!mounted || picked == null || picked.isEmpty) return;
+    _translateController.setTargetLang(picked);
+    if (!_translateController.autoTranslateEnabled) {
+      await _translateController.setAutoTranslateEnabled(true);
+    }
+    if (!mounted) return;
+    _maybeScheduleLanguageDetection();
+    _maybeRequestAutoTranslation();
   }
 
   void _pruneMessageKeys() {
@@ -886,13 +972,57 @@ class _GroupChatScreenState extends State<GroupChatScreen>
 
   UnreadCountProvider? _unreadCountProvider;
   String? _registeredTileId;
+  late final String? _ownerAccountId;
+  late final int _ownerCacheEpoch;
+
+  bool get _isSameAccountSession {
+    if (_ownerCacheEpoch != ChatInstantCache.instance.accountEpoch) {
+      return false;
+    }
+    final activeDbUid = AppDatabase.activeUserId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        activeDbUid.isNotEmpty &&
+        activeDbUid != _ownerAccountId) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (_ownerAccountId != null &&
+        _ownerAccountId!.isNotEmpty &&
+        currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        currentAccUid != _ownerAccountId) {
+      return false;
+    }
+    return true;
+  }
 
   @override
   void initState() {
     super.initState();
+    final activeDbUid = AppDatabase.activeUserId;
+    _ownerAccountId = activeDbUid.isNotEmpty
+        ? activeDbUid
+        : AccountManager().currentAccount?.userId;
+    _ownerCacheEpoch = ChatInstantCache.instance.accountEpoch;
     WidgetsBinding.instance.addObserver(this);
     _currentUserId = AccountManager().currentAccount?.userId;
     _unreadCountProvider = UnreadCountProvider.activeInstance;
+    _translateController.addListener(_onTranslateControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .addListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .addListener(_onTranslationSettingsChanged);
+    unawaited(
+      _initTranslateController(
+        WidgetsBinding.instance.platformDispatcher.locale.languageCode,
+      ),
+    );
     final instant = ChatInstantCache.instance.getSync(widget.chatId);
     final groupSnap = ProfileInstantCache.instance.getGroupSnapshotSync(widget.chatId);
 
@@ -1350,7 +1480,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     int? overrideTopicId,
     bool isScopeSwitch = false,
   }) {
-    if (_isGuestViewer) {
+    if (!_isSameAccountSession || _isGuestViewer) {
       _markReadTimer?.cancel();
       return;
     }
@@ -1452,6 +1582,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   }
 
   void _applyServerUnreadToGlobalState(int serverUnread) {
+    if (!_isSameAccountSession) return;
     if (CommunityService.isCommunityChannelId(widget.chatId)) {
       CommunityService.incrementChannelUnread(
         widget.chatId,
@@ -1477,7 +1608,12 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   Future<void> _autoUnmarkManualUnreadIfNeeded({
     bool forceFromServer = false,
   }) async {
-    if (_isGuestViewer || !_isTileVisible || !_isAppResumed) return;
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
+        !_isTileVisible ||
+        !_isAppResumed) {
+      return;
+    }
     final providerMarked =
         _unreadCountProvider?.isMarkedUnread(widget.chatId) ?? false;
     if (!forceFromServer && !providerMarked && _unreadCount != -1) return;
@@ -1489,6 +1625,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     try {
       await AppDatabase().updateUnreadCount(widget.chatId, 0);
     } catch (_) {}
+    if (!_isSameAccountSession) return;
     if (mounted && _unreadCount == -1) {
       setState(() => _unreadCount = 0);
     }
@@ -2213,6 +2350,15 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         );
       }
     }
+    final localeLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    if (localeLang != null &&
+        localeLang.isNotEmpty &&
+        localeLang.toLowerCase() != _translateController.uiLang) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_initTranslateController(localeLang));
+      });
+    }
   }
 
   @override
@@ -2913,7 +3059,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     int? overrideTopicId,
     bool isScopeSwitch = false,
   }) async {
-    if (_isGuestViewer ||
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
         (!force && (!_isTileVisible || !_isAppResumed)) ||
         _pendingMarkMentionsRead.isEmpty) {
       return;
@@ -2948,6 +3095,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         messageIds: idsToMark,
         topicId: targetTopicId,
       );
+      if (!_isSameAccountSession) return;
       if (remaining != null) {
         succeeded = true;
         if (mounted && _activeTopicId == targetTopicId) {
@@ -2960,14 +3108,16 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _pendingMarkMentionsRead.addAll(idsToMark);
       }
     } catch (_) {
-      if (_activeTopicId == targetTopicId) {
+      if (_isSameAccountSession && _activeTopicId == targetTopicId) {
         _pendingMarkMentionsRead.addAll(idsToMark);
       }
     } finally {
       _isMarkingMentionsRead = false;
       final drainForced = _forceFlushMentionsReadAfterCurrent;
       _forceFlushMentionsReadAfterCurrent = false;
-      if ((succeeded || _activeTopicId != targetTopicId) &&
+      if (!_isSameAccountSession) {
+        _pendingMarkMentionsRead.clear();
+      } else if ((succeeded || _activeTopicId != targetTopicId) &&
           _pendingMarkMentionsRead.isNotEmpty &&
           !_isGuestViewer) {
         if (mounted && ((_isTileVisible && _isAppResumed) || drainForced)) {
@@ -2980,7 +3130,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               () => unawaited(_flushMarkMentionsRead()),
             );
           }
-        } else if (!mounted) {
+        } else if (!mounted && _isSameAccountSession) {
           final remIds = _pendingMarkMentionsRead.toList();
           _pendingMarkMentionsRead.clear();
           unawaited(
@@ -3094,7 +3244,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     int? overrideTopicId,
     bool isScopeSwitch = false,
   }) async {
-    if (_isGuestViewer ||
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
         (!force && (!_isTileVisible || !_isAppResumed)) ||
         _pendingMarkReactionsRead.isEmpty) {
       return;
@@ -3129,6 +3280,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         messageIds: idsToMark,
         topicId: targetTopicId,
       );
+      if (!_isSameAccountSession) return;
       if (remaining != null) {
         succeeded = true;
         if (mounted && _activeTopicId == targetTopicId) {
@@ -3141,14 +3293,16 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         _pendingMarkReactionsRead.addAll(idsToMark);
       }
     } catch (_) {
-      if (_activeTopicId == targetTopicId) {
+      if (_isSameAccountSession && _activeTopicId == targetTopicId) {
         _pendingMarkReactionsRead.addAll(idsToMark);
       }
     } finally {
       _isMarkingReactionsRead = false;
       final drainForced = _forceFlushReactionsReadAfterCurrent;
       _forceFlushReactionsReadAfterCurrent = false;
-      if ((succeeded || _activeTopicId != targetTopicId) &&
+      if (!_isSameAccountSession) {
+        _pendingMarkReactionsRead.clear();
+      } else if ((succeeded || _activeTopicId != targetTopicId) &&
           _pendingMarkReactionsRead.isNotEmpty &&
           !_isGuestViewer) {
         if (mounted && ((_isTileVisible && _isAppResumed) || drainForced)) {
@@ -3161,7 +3315,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               () => unawaited(_flushMarkReactionsRead()),
             );
           }
-        } else if (!mounted) {
+        } else if (!mounted && _isSameAccountSession) {
           final remIds = _pendingMarkReactionsRead.toList();
           _pendingMarkReactionsRead.clear();
           unawaited(
@@ -4744,7 +4898,12 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   }
 
   Future<void> _markMessagesAsRead() async {
-    if (_isGuestViewer || !_isTileVisible || !_isAppResumed) return;
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
+        !_isTileVisible ||
+        !_isAppResumed) {
+      return;
+    }
     final topicId = _activeTopicId;
     final bool isFlatForumMode = _isForum && topicId == null;
 
@@ -4770,11 +4929,13 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       int? latestServerUnread;
       final Map<int?, int> succeededMaxByTopic = <int?, int>{};
       for (final entry in maxIdByTopic.entries) {
+        if (!_isSameAccountSession) return;
         final result = await ChatService.markMessagesReadUpTo(
           chatId: widget.chatId,
           messageId: entry.value.toString(),
           topicId: entry.key,
         );
+        if (!_isSameAccountSession) return;
         final markedCount = result['marked_count'] as int? ?? 0;
         if (result['success'] == true || markedCount > 0) {
           succeededMaxByTopic[entry.key] = entry.value;
@@ -4787,7 +4948,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           }
         }
       }
-      if (succeededMaxByTopic.isEmpty) return;
+      if (!_isSameAccountSession || succeededMaxByTopic.isEmpty) return;
 
       if (mounted && _activeTopicId == null) {
         setState(() {
@@ -4832,6 +4993,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         topicId: topicId,
       );
     }
+    if (!_isSameAccountSession) return;
     final markedCount = result['marked_count'] as int? ?? 0;
     if (result['success'] == true || markedCount > 0) {
       final rawServerUnread = result['unread_count'];
@@ -5081,6 +5243,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         return m;
       }).toList();
 
+      if (!mounted || !_isSameAccountSession) return;
       final parsedLocal =
           fixedMessages.map((m) => Message.fromDbMessage(m)).toList();
       _sortMessagesDescending(parsedLocal);
@@ -5222,6 +5385,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             }
           }
 
+          if (!mounted || !_isSameAccountSession) return;
           final mergedList = mergedById.values.toList();
           _sortMessagesDescending(mergedList);
           if (_activeTopicId == null) {
@@ -5413,7 +5577,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     return msg.toCompanion(fallbackChatId: widget.chatId);
   }
 
-  Future<void> _sendMessage({
+  Future<bool> _sendMessage({
     String? cleanText,
     List<MessageEntity>? entities,
     LinkPreviewOptions? linkPreviewOptions,
@@ -5439,7 +5603,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             !hasIncomingFiles &&
             _stagedForward == null) ||
         (!hasIncomingFiles && _isSending)) {
-      return;
+      return false;
     }
 
     if (!_isEditing && _stagedForward != null && _canSendMessages) {
@@ -5468,7 +5632,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         );
       }
       if (text.trim().isEmpty && !hasIncomingFiles) {
-        return;
+        return fwdRes['success'] == true;
       }
     }
     if (!_isEditing && !_canSendMessages) {
@@ -5483,7 +5647,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           ),
         );
       }
-      return;
+      return false;
     }
     if ((!_isEditing || filesOverride != null) &&
         hasIncomingFiles &&
@@ -5499,7 +5663,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           ),
         );
       }
-      return;
+      return false;
     }
 
     if (_isEditing && _editingMessageId != null && filesOverride == null) {
@@ -5544,7 +5708,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       } catch (e) {
         debugPrint('Error editing group message: $e');
       }
-      return;
+      return false;
     }
 
     final filesToSend = filesOverride != null
@@ -5681,7 +5845,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           GlassToastService().show(context, 'Failed to send: $e');
         }
       }
-      return;
+      return true;
     }
 
     try {
@@ -5995,6 +6159,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         });
       }
     }
+    return true;
   }
 
   String _getMessageTypeFromMimeType(String mimeType) {
@@ -7334,6 +7499,17 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     _syncDebounceTimer?.cancel();
     _transitionTimer?.cancel();
     _stickyDateStateNotifier.dispose();
+    _translateController.removeListener(_onTranslateControllerChanged);
+    SettingsService()
+        .translateEntireChatsNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .doNotTranslateLanguagesNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    SettingsService()
+        .showTranslateButtonNotifier
+        .removeListener(_onTranslationSettingsChanged);
+    _translateController.dispose();
     _emojiPanelController.dispose();
     StickerService.instance.unregisterInputTarget(_stickerInputTarget);
     _inputFocusNode.removeListener(_onFocusChanged);
@@ -7346,27 +7522,39 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       HardwareKeyboard.instance.removeHandler(_handleGlobalDesktopKeyEvent);
     }
 
+    final sameAccount = _isSameAccountSession;
     // Persist latest messages snapshot first, then sweep & flush any visible
     // unread messages so the ACK handler can update ChatInstantCache with isRead=true.
-    if (_activeTopicId == null &&
-        !_isDetachedHistoryWindow &&
-        _messages.isNotEmpty) {
-      ChatInstantCache.instance.putMessages(widget.chatId, _messages);
-    }
-    _flushVisibleUnreadOnExitOrPause();
+    _markReadTimer?.cancel();
     _markReactionsReadTimer?.cancel();
-    unawaited(_flushMarkReactionsRead(force: true));
     _markMentionsReadTimer?.cancel();
-    unawaited(_flushMarkMentionsRead(force: true));
-    if (!_isEditing) {
-      DraftService().flushDraft(_draftKey);
+    if (sameAccount) {
+      if (_activeTopicId == null &&
+          !_isDetachedHistoryWindow &&
+          _messages.isNotEmpty) {
+        ChatInstantCache.instance.putMessages(widget.chatId, _messages);
+      }
+      _flushVisibleUnreadOnExitOrPause();
+      unawaited(_flushMarkReactionsRead(force: true));
+      unawaited(_flushMarkMentionsRead(force: true));
+      if (!_isEditing) {
+        DraftService().flushDraft(_draftKey);
+      }
     }
     _draftRemoteSub?.cancel();
 
     _showScrollDownFabNotifier.dispose();
     _uploadProgressNotifier.dispose();
-    _stopMyTyping();
-    _stopRecordingActionBroadcast();
+    if (sameAccount) {
+      _stopMyTyping();
+      _stopRecordingActionBroadcast();
+    } else {
+      _typingKeepAliveTimer?.cancel();
+      _typingKeepAliveTimer = null;
+      _amITyping = false;
+      _recordingActionTimer?.cancel();
+      _recordingActionTimer = null;
+    }
     _messageController.dispose();
     _inlineQueryController.dispose();
     _scrollController.dispose();
@@ -8020,6 +8208,45 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                     }
                   },
                 ),
+                if (!_translateController.isUnavailable &&
+                    (_translateController.autoTranslateEnabled ||
+                        _translateController.shouldOfferBanner(_messages)))
+                  ChatAutoTranslateBanner(
+                    isEnabled: _translateController.autoTranslateEnabled,
+                    langLabel: _translateController.targetLang.toUpperCase(),
+                    targetLangCode: _translateController.targetLang,
+                    detectedLangCode: _translateController.detectedDominantLang,
+                    uiLocale: _translateController.uiLang,
+                    showingOriginal: _translateController.showOriginal,
+                    isTranslating: _translateController.isTranslating,
+                    onTranslateTap: () {
+                      unawaited(() async {
+                        await _translateController
+                            .setAutoTranslateEnabled(true);
+                        if (mounted) _maybeRequestAutoTranslation();
+                      }());
+                    },
+                    onToggleOriginalTap: () {
+                      _translateController.toggleShowOriginal();
+                      if (!_translateController.showOriginal) {
+                        _maybeRequestAutoTranslation();
+                      }
+                    },
+                    onDisableTap: () => unawaited(
+                      _translateController.setAutoTranslateEnabled(false),
+                    ),
+                    onDismissTap: _translateController.dismissOffer,
+                    onSelectTargetLanguageTap: () =>
+                        unawaited(_selectTranslateTargetLanguage()),
+                    onDoNotTranslateLangTap:
+                        _translateController.detectedDominantLang.isNotEmpty
+                            ? () => unawaited(
+                                  _translateController.excludeLanguage(
+                                    _translateController.detectedDominantLang,
+                                  ),
+                                )
+                            : null,
+                  ),
               ],
             ),
           ),
@@ -9579,10 +9806,26 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               ),
       formatTime: _formatTime,
       hasProtectedContent: _hasProtectedContent,
-      translation: _translationsByMsgId[message.id],
+      translation: _translationsByMsgId[message.id] ??
+          ((!_translateController.showOriginal &&
+                  _translateController.autoTranslateEnabled)
+              ? _translateController.translationFor(message.id)
+              : null),
+      isAutoTranslation: !_translationsByMsgId.containsKey(message.id) &&
+          !_translateController.showOriginal &&
+          _translateController.autoTranslateEnabled &&
+          _translateController.translationFor(message.id) != null,
+      isAutoTranslating: !_translationsByMsgId.containsKey(message.id) &&
+          !_translateController.showOriginal &&
+          _translateController.autoTranslateEnabled &&
+          _translateController.isMessageInFlight(message.id),
       isTranslating: _translatingMsgIds.contains(message.id),
       onHideTranslation: () {
-        setState(() => _translationsByMsgId.remove(message.id));
+        if (_translationsByMsgId.containsKey(message.id)) {
+          setState(() => _translationsByMsgId.remove(message.id));
+        } else if (_translateController.autoTranslateEnabled) {
+          _translateController.toggleShowOriginal();
+        }
       },
       onStopLiveLocation: () => _stopLiveLocation(message.id),
       onOpenContactUser: (uid) {
@@ -10483,7 +10726,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           onChanged: _onInputTextChanged,
           onSend: _sendMessage,
           onSendDetailed: (cleanText, entities, linkPreviewOptions, invertMedia) {
-            _sendMessage(
+            return _sendMessage(
               cleanText: cleanText,
               entities: entities,
               linkPreviewOptions: linkPreviewOptions,
@@ -11602,7 +11845,9 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               );
             }
           : null,
-      onTranslate: message.content.trim().isNotEmpty
+      onTranslate: message.content.trim().isNotEmpty &&
+              (SettingsService().showTranslateButton ||
+                  _translationsByMsgId.containsKey(message.id))
           ? () => unawaited(_toggleTranslateMessage(message))
           : null,
       isTranslated: _translationsByMsgId.containsKey(message.id),
@@ -12334,7 +12579,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     int? overrideTopicId,
     bool isScopeSwitch = false,
   }) async {
-    if (_isGuestViewer ||
+    if (!_isSameAccountSession ||
+        _isGuestViewer ||
         (!force && !_canActivelyRead) ||
         _pendingMarkRead.isEmpty) {
       return;
@@ -12435,6 +12681,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       final Map<int?, int> succeededMaxByTopic = <int?, int>{};
 
       for (final entry in maxIdByTopic.entries) {
+        if (!_isSameAccountSession) return;
         final callTopicId = entry.key;
         final maxServerId = entry.value;
         final topicBatch = batchByTopic[callTopicId] ?? const <String>{};
@@ -12444,6 +12691,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             messageId: maxServerId.toString(),
             topicId: callTopicId,
           );
+          if (!_isSameAccountSession) return;
 
           if (result['success'] == true) {
             anySucceeded = true;
@@ -12475,7 +12723,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             }
           }
         } catch (_) {
-          if (_activeTopicId == targetTopicId) {
+          if (_isSameAccountSession && _activeTopicId == targetTopicId) {
             _pendingMarkRead.addAll(topicBatch);
             if (isFlatForumMode) {
               for (final id in topicBatch) {
@@ -12486,6 +12734,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         }
       }
 
+      if (!_isSameAccountSession) return;
       if (latestServerUnread != null) {
         _applyServerUnreadToGlobalState(latestServerUnread);
       }
@@ -12551,7 +12800,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       _isMarkingRead = false;
       final drainForced = _forceFlushReadAfterCurrent;
       _forceFlushReadAfterCurrent = false;
-      if ((anySucceeded || _activeTopicId != targetTopicId) &&
+      if (!_isSameAccountSession) {
+        _pendingMarkRead.clear();
+        _pendingMarkReadTopicById.clear();
+      } else if ((anySucceeded || _activeTopicId != targetTopicId) &&
           _pendingMarkRead.isNotEmpty) {
         if (mounted && (_canActivelyRead || drainForced)) {
           _markReadTimer?.cancel();
@@ -12562,7 +12814,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
               unawaited(_flushMarkRead());
             });
           }
-        } else if (!mounted) {
+        } else if (!mounted && _isSameAccountSession) {
           final flushTopicId = _activeTopicId;
           final bool flushFlatForum = _isForum && flushTopicId == null;
           final Map<int?, int> remByTopic = <int?, int>{};

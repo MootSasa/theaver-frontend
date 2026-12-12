@@ -22,6 +22,7 @@ Future<SendOptionChoice?> showSendOptionsPopup({
   bool canSendWhenOnline = true,
   bool showSilentOption = true,
   bool showEffectOption = true,
+  bool isSavedChat = false,
 }) {
   return showTheavModalSheet<SendOptionChoice>(
     context: context,
@@ -48,17 +49,28 @@ Future<SendOptionChoice?> showSendOptionsPopup({
                       Navigator.of(ctx).pop(SendOptionChoice.sendSilent),
                 ),
               TheavListRow(
-                leading: iconoir.Calendar(
-                  width: 20,
-                  height: 20,
-                  color: palette.primary,
-                ),
-                title: 'Отправить позже',
-                subtitle: 'Выбрать точную дату и время',
+                leading: isSavedChat
+                    ? iconoir.Bell(
+                        width: 20,
+                        height: 20,
+                        color: palette.primary,
+                      )
+                    : iconoir.Calendar(
+                        width: 20,
+                        height: 20,
+                        color: palette.primary,
+                      ),
+                title: isSavedChat ? 'Задать напоминание' : 'Отправить позже',
+                subtitle: isSavedChat
+                    ? 'Напомнить о сообщении в выбранное время'
+                    : 'Выбрать точную дату и время',
                 showChevron: true,
                 onTap: () => Navigator.of(ctx).pop(SendOptionChoice.schedule),
               ),
-              if (isPrivateChat && !isPeerOnline && canSendWhenOnline)
+              if (!isSavedChat &&
+                  isPrivateChat &&
+                  !isPeerOnline &&
+                  canSendWhenOnline)
                 TheavListRow(
                   leading: iconoir.Wifi(
                     width: 20,
@@ -83,6 +95,123 @@ Future<SendOptionChoice?> showSendOptionsPopup({
                   onTap: () =>
                       Navigator.of(ctx).pop(SendOptionChoice.sendWithEffect),
                 ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Quick reminder selector for Saved Messages returning a future [DateTime]
+/// (in UTC) or `null` if cancelled.
+Future<DateTime?> showSavedReminderSheet({
+  required BuildContext context,
+}) {
+  final now = DateTime.now();
+  final bool showTonight20 =
+      now.hour < 19 || (now.hour == 19 && now.minute < 50);
+
+  return showTheavModalSheet<DateTime>(
+    context: context,
+    title: 'Задать напоминание',
+    showCloseButton: true,
+    builder: (ctx) {
+      final palette = ctx.theav;
+      final current = DateTime.now();
+      final tomorrow = current.add(const Duration(days: 1));
+      final tomorrow9 = DateTime(
+        tomorrow.year,
+        tomorrow.month,
+        tomorrow.day,
+        9,
+        0,
+      );
+      final tonight20 = DateTime(
+        current.year,
+        current.month,
+        current.day,
+        20,
+        0,
+      );
+
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TheavInsetGroup(
+            margin: const EdgeInsets.only(bottom: 8),
+            children: [
+              TheavListRow(
+                leading: iconoir.Clock(
+                  width: 20,
+                  height: 20,
+                  color: palette.primary,
+                ),
+                title: 'Через 15 мин',
+                onTap: () {
+                  HapticUtils.selection();
+                  Navigator.of(ctx).pop(
+                    DateTime.now().add(const Duration(minutes: 15)).toUtc(),
+                  );
+                },
+              ),
+              TheavListRow(
+                leading: iconoir.Clock(
+                  width: 20,
+                  height: 20,
+                  color: palette.primary,
+                ),
+                title: 'Через час',
+                onTap: () {
+                  HapticUtils.selection();
+                  Navigator.of(ctx).pop(
+                    DateTime.now().add(const Duration(hours: 1)).toUtc(),
+                  );
+                },
+              ),
+              if (showTonight20)
+                TheavListRow(
+                  leading: iconoir.HalfMoon(
+                    width: 20,
+                    height: 20,
+                    color: palette.primary,
+                  ),
+                  title: 'Сегодня 20:00',
+                  onTap: () {
+                    HapticUtils.selection();
+                    Navigator.of(ctx).pop(tonight20.toUtc());
+                  },
+                ),
+              TheavListRow(
+                leading: iconoir.SunLight(
+                  width: 20,
+                  height: 20,
+                  color: palette.primary,
+                ),
+                title: 'Завтра 9:00',
+                onTap: () {
+                  HapticUtils.selection();
+                  Navigator.of(ctx).pop(tomorrow9.toUtc());
+                },
+              ),
+              TheavListRow(
+                leading: iconoir.Calendar(
+                  width: 20,
+                  height: 20,
+                  color: palette.primary,
+                ),
+                title: 'Выбрать дату и время...',
+                showChevron: true,
+                onTap: () async {
+                  final picked = await showTheavScheduleSheet(
+                    context: ctx,
+                    confirmLabel: 'Напомнить',
+                  );
+                  if (picked != null && ctx.mounted) {
+                    Navigator.of(ctx).pop(picked);
+                  }
+                },
+              ),
             ],
           ),
         ],

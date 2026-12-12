@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../database/app_database.dart';
+
 /// One line of a MessagingStyle conversation notification.
 class NotificationHistoryEntry {
   const NotificationHistoryEntry({
@@ -51,14 +53,30 @@ class NotificationHistoryStore {
   NotificationHistoryStore._();
 
   static const int maxEntries = 7;
-  static const String _prefix = 'notif_history_v1_';
-  static const String _indexKey = 'notif_history_v1_index';
+  static const String _legacyPrefix = 'notif_history_v1_';
+  static const String _legacyIndexKey = 'notif_history_v1_index';
+  static const String _v2Prefix = 'notif_history_v2_';
 
-  static Future<List<NotificationHistoryEntry>> read(String chatId) async {
+  static String _resolveUserId([String? explicit]) {
+    final trimmed = explicit?.trim() ?? '';
+    if (trimmed.isNotEmpty) return trimmed;
+    final dbUid = AppDatabase.activeUserId.trim();
+    return dbUid.isNotEmpty ? dbUid : 'default';
+  }
+
+  static String _keyFor(String uid, String chatId) => '$_v2Prefix${uid}_$chatId';
+
+  static String _indexKeyFor(String uid) => '$_v2Prefix${uid}_index';
+
+  static Future<List<NotificationHistoryEntry>> read(
+    String chatId, {
+    String? userId,
+  }) async {
+    final uid = _resolveUserId(userId);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      return _decode(prefs.getString('$_prefix$chatId'));
+      return _decode(prefs.getString(_keyFor(uid, chatId)));
     } catch (_) {
       return <NotificationHistoryEntry>[];
     }
@@ -66,11 +84,17 @@ class NotificationHistoryStore {
 
   /// Appends [entry] (deduplicated by message ID) and returns the updated list.
   static Future<List<NotificationHistoryEntry>> append(
-      String chatId, NotificationHistoryEntry entry) async {
+    String chatId,
+    NotificationHistoryEntry entry, {
+    String? userId,
+  }) async {
+    final uid = _resolveUserId(userId);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      final list = _decode(prefs.getString('$_prefix$chatId'));
+      final key = _keyFor(uid, chatId);
+      final idxKey = _indexKeyFor(uid);
+      final list = _decode(prefs.getString(key));
       if (entry.messageId != null &&
           list.any((e) => e.messageId == entry.messageId)) {
         return list;
@@ -80,11 +104,11 @@ class NotificationHistoryStore {
         list.removeAt(0);
       }
       await prefs.setString(
-          '$_prefix$chatId', jsonEncode(list.map((e) => e.toJson()).toList()));
-      final index = prefs.getStringList(_indexKey) ?? <String>[];
+          key, jsonEncode(list.map((e) => e.toJson()).toList()));
+      final index = prefs.getStringList(idxKey) ?? <String>[];
       if (!index.contains(chatId)) {
         index.add(chatId);
-        await prefs.setStringList(_indexKey, index);
+        await prefs.setStringList(idxKey, index);
       }
       return list;
     } catch (_) {
@@ -96,23 +120,26 @@ class NotificationHistoryStore {
   /// or an empty list when all non-own entries were removed and the chat was cleared.
   static Future<List<NotificationHistoryEntry>?> removeMessages(
     String chatId,
-    Set<String> messageIds,
-  ) async {
+    Set<String> messageIds, {
+    String? userId,
+  }) async {
     if (chatId.isEmpty || messageIds.isEmpty) return null;
+    final uid = _resolveUserId(userId);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      final current = _decode(prefs.getString('$_prefix$chatId'));
+      final key = _keyFor(uid, chatId);
+      final current = _decode(prefs.getString(key));
       final filtered = current
           .where((e) => e.messageId == null || !messageIds.contains(e.messageId))
           .toList();
       if (filtered.length == current.length) return null;
       if (!filtered.any((e) => !e.isOwn)) {
-        await clear(chatId);
+        await clear(chatId, userId: uid);
         return <NotificationHistoryEntry>[];
       }
       await prefs.setString(
-          '$_prefix$chatId', jsonEncode(filtered.map((e) => e.toJson()).toList()));
+          key, jsonEncode(filtered.map((e) => e.toJson()).toList()));
       return filtered;
     } catch (_) {
       return null;
@@ -123,13 +150,16 @@ class NotificationHistoryStore {
   static Future<List<NotificationHistoryEntry>?> editMessage(
     String chatId,
     String messageId,
-    String newText,
-  ) async {
+    String newText, {
+    String? userId,
+  }) async {
     if (chatId.isEmpty || messageId.isEmpty) return null;
+    final uid = _resolveUserId(userId);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      final current = _decode(prefs.getString('$_prefix$chatId'));
+      final key = _keyFor(uid, chatId);
+      final current = _decode(prefs.getString(key));
       var changed = false;
       final updated = current.map((e) {
         if (e.messageId == messageId) {
@@ -147,41 +177,72 @@ class NotificationHistoryStore {
       }).toList();
       if (!changed) return null;
       await prefs.setString(
-          '$_prefix$chatId', jsonEncode(updated.map((e) => e.toJson()).toList()));
+          key, jsonEncode(updated.map((e) => e.toJson()).toList()));
       return updated;
     } catch (_) {
       return null;
     }
   }
 
-  static Future<void> clear(String chatId) async {
+  static Future<void> clear(String chatId, {String? userId}) async {
+    final uid = _resolveUserId(userId);
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('$_prefix$chatId');
-      final index = prefs.getStringList(_indexKey) ?? <String>[];
+      await prefs.remove(_keyFor(uid, chatId));
+      await prefs.remove('$_legacyPrefix$chatId');
+      final idxKey = _indexKeyFor(uid);
+      final index = prefs.getStringList(idxKey) ?? <String>[];
       if (index.remove(chatId)) {
-        await prefs.setStringList(_indexKey, index);
+        await prefs.setStringList(idxKey, index);
       }
     } catch (_) {}
   }
 
-  static Future<void> clearAll() async {
+  /// Removes all persisted notification history entries belonging to [userId].
+  static Future<void> clearForUser(String userId) async {
+    final uid = userId.trim();
+    if (uid.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final index = prefs.getStringList(_indexKey) ?? <String>[];
+      final idxKey = _indexKeyFor(uid);
+      final index = prefs.getStringList(idxKey) ?? <String>[];
       for (final chatId in index) {
-        await prefs.remove('$_prefix$chatId');
+        await prefs.remove(_keyFor(uid, chatId));
       }
-      await prefs.remove(_indexKey);
+      await prefs.remove(idxKey);
+      final userPrefix = '$_v2Prefix${uid}_';
+      final leftover =
+          prefs.getKeys().where((k) => k.startsWith(userPrefix)).toList();
+      for (final k in leftover) {
+        await prefs.remove(k);
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> clearAll({String? userId}) async {
+    if (userId != null && userId.trim().isNotEmpty) {
+      await clearForUser(userId);
+      return;
+    }
+    final uid = _resolveUserId();
+    try {
+      await clearForUser(uid);
+      final prefs = await SharedPreferences.getInstance();
+      final legacyIndex = prefs.getStringList(_legacyIndexKey) ?? <String>[];
+      for (final chatId in legacyIndex) {
+        await prefs.remove('$_legacyPrefix$chatId');
+      }
+      await prefs.remove(_legacyIndexKey);
     } catch (_) {}
   }
 
   /// Chats that currently have a conversation notification.
-  static Future<List<String>> activeChats() async {
+  static Future<List<String>> activeChats({String? userId}) async {
+    final uid = _resolveUserId(userId);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      return prefs.getStringList(_indexKey) ?? <String>[];
+      return prefs.getStringList(_indexKeyFor(uid)) ?? <String>[];
     } catch (_) {
       return <String>[];
     }

@@ -46,6 +46,7 @@ import '../../services/presence_store.dart';
 import '../../services/peer_customization_cache.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../services/notification_settings_provider.dart';
+import '../../services/screen_protection_service.dart';
 import '../../services/search_service.dart';
 import '../../services/tiling_layout_controller.dart';
 import '../../utils/blur_utils.dart';
@@ -221,7 +222,19 @@ class ProfileScreenState extends State<ProfileScreen>
   bool _isForum = false;
   bool _participantsHidden = false;
   bool _hasProtectedContent = false;
+  int _messageAutoDeleteTime = 0;
   bool _hasAggressiveAntiSpam = false;
+  late final String _screenProtectionKey =
+      'profile_${widget.chatId ?? widget.userId ?? "self"}_${identityHashCode(this)}';
+
+  void _syncScreenProtection() {
+    unawaited(
+      ScreenProtectionService.instance.sync(
+        _screenProtectionKey,
+        _hasProtectedContent,
+      ),
+    );
+  }
 
   // Фильтрация, поиск и пагинация участников
   final TextEditingController _memberSearchController = TextEditingController();
@@ -832,6 +845,26 @@ class ProfileScreenState extends State<ProfileScreen>
       }
     }
 
+    // Мгновенно подставляем метаданные защиты контента и автоудаления из кэша чата
+    if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty) {
+      final chatSnap = ChatInstantCache.instance.getSync(_resolvedChatId!);
+      if (chatSnap != null) {
+        if (chatSnap.hasProtectedContent == true ||
+            chatSnap.chatDetails?.hasProtectedContent == true ||
+            chatSnap.chat?.hasProtectedContent == true) {
+          _hasProtectedContent = true;
+        }
+        final cachedTtl = chatSnap.messageAutoDeleteTime ??
+            chatSnap.chatDetails?.messageAutoDeleteTime ??
+            chatSnap.chat?.messageAutoDeleteTime ??
+            0;
+        if (cachedTtl > 0) {
+          _messageAutoDeleteTime = cachedTtl;
+        }
+      }
+    }
+    _syncScreenProtection();
+
     // Мгновенно подставляем кэшированные вкладки (Медиа, Файлы, Ссылки, Голосовые)
     final shared = cache.getSharedContentSync(_resolvedChatId);
     if (shared != null) {
@@ -884,6 +917,9 @@ class ProfileScreenState extends State<ProfileScreen>
       unawaited(_loadPeerThemePreset());
       unawaited(_loadMuteAndBlockState());
       unawaited(_loadOtherUserProfile());
+      if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty) {
+        unawaited(_loadPeerChatMeta(_resolvedChatId!));
+      }
       unawaited(_loadSharedContentForPeerUser());
       unawaited(_loadCommonGroups());
     } else if (_isSystem) {
@@ -902,6 +938,29 @@ class ProfileScreenState extends State<ProfileScreen>
     }
   }
 
+  Future<void> _loadPeerChatMeta(String cid) async {
+    try {
+      final chatRes = await ChatService.getChat(cid);
+      if (!mounted ||
+          chatRes['success'] != true ||
+          chatRes['chat'] is! ChatDetails) {
+        return;
+      }
+      final details = chatRes['chat'] as ChatDetails;
+      ChatInstantCache.instance.putChatDetails(details);
+      final changed = _hasProtectedContent != details.hasProtectedContent ||
+          _messageAutoDeleteTime != details.messageAutoDeleteTime;
+      _chatDetails = details;
+      if (changed) {
+        setState(() {
+          _hasProtectedContent = details.hasProtectedContent;
+          _messageAutoDeleteTime = details.messageAutoDeleteTime;
+        });
+      }
+      _syncScreenProtection();
+    } catch (_) {}
+  }
+
   Future<void> _loadSystemChatProfile() async {
     final cid = _resolvedChatId;
     if (cid == null || cid.isEmpty) return;
@@ -916,6 +975,8 @@ class ProfileScreenState extends State<ProfileScreen>
       ChatInstantCache.instance.putChatDetails(details);
       setState(() {
         _chatDetails = details;
+        _hasProtectedContent = details.hasProtectedContent;
+        _messageAutoDeleteTime = details.messageAutoDeleteTime;
         if (details.name.isNotEmpty) {
           _nameController.text = details.name;
         }
@@ -936,6 +997,7 @@ class ProfileScreenState extends State<ProfileScreen>
           _avatarUrls = [_avatarUrl!];
         }
       });
+      _syncScreenProtection();
     } catch (_) {}
   }
 
@@ -1030,6 +1092,7 @@ class ProfileScreenState extends State<ProfileScreen>
 
   @override
   void dispose() {
+    unawaited(ScreenProtectionService.instance.release(_screenProtectionKey));
     _boundRouteAnimation?.removeStatusListener(_onRouteInitStatusChanged);
     _boundRouteAnimation = null;
     _routeInitFallbackTimer?.cancel();
@@ -1730,6 +1793,7 @@ class ProfileScreenState extends State<ProfileScreen>
           _isForum = details.isForum;
           _participantsHidden = details.participantsHidden;
           _hasProtectedContent = details.hasProtectedContent;
+          _messageAutoDeleteTime = details.messageAutoDeleteTime;
           _hasAggressiveAntiSpam = details.hasAggressiveAntiSpamEnabled;
           if (details.defaultPermissions != null) {
             _defaultPermissions = details.defaultPermissions!;
@@ -1950,6 +2014,7 @@ class ProfileScreenState extends State<ProfileScreen>
           }
         }
       });
+      _syncScreenProtection();
       ProfileInstantCache.instance.putGroupSnapshot(
         CachedGroupProfileSnapshot(
           chatId: cid,
@@ -3439,6 +3504,7 @@ class ProfileScreenState extends State<ProfileScreen>
               result['has_aggressive_anti_spam_enabled'] as bool;
         }
       });
+      _syncScreenProtection();
       unawaited(_loadGroupOrChannelProfile());
       widget.onUpdate?.call();
     }
@@ -8675,6 +8741,8 @@ class ProfileScreenState extends State<ProfileScreen>
                                                     isLite: isLite,
                                                     hasColoredTheme:
                                                         hasColoredTheme,
+                                                    hasProtectedContent:
+                                                        _hasProtectedContent,
                                                     chatId:
                                                         _resolvedChatId ?? '',
                                                     chatType: _isSystem
@@ -9398,24 +9466,69 @@ class ProfileScreenState extends State<ProfileScreen>
         break;
       case 'auto_delete':
         if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty) {
+          final cid = _resolvedChatId!;
           unawaited(() async {
-            final sec = await showAutoDeleteTimerSheet(context);
-            if (sec != null && mounted) {
-              await DmParityService.setChatAutoDelete(_resolvedChatId!, sec);
-              _showToast('Автоудаление обновлено');
+            final currentSeconds = _messageAutoDeleteTime > 0
+                ? _messageAutoDeleteTime
+                : (_chatDetails?.messageAutoDeleteTime ??
+                    ChatInstantCache.instance
+                        .getSync(cid)
+                        ?.messageAutoDeleteTime ??
+                    0);
+            final sec = await showAutoDeleteTimerSheet(
+              context,
+              currentSeconds: currentSeconds,
+            );
+            if (sec == null || !mounted) return;
+            final res = await DmParityService.setChatAutoDelete(cid, sec);
+            if (!mounted) return;
+            if (res['success'] == true) {
+              setState(() => _messageAutoDeleteTime = sec);
+              if (_chatDetails != null) {
+                _chatDetails = _chatDetails!.copyWith(
+                  messageAutoDeleteTime: sec,
+                );
+                ChatInstantCache.instance.putChatDetails(_chatDetails!);
+              }
+              unawaited(AppDatabase().updateChatAutoDeleteTime(cid, sec));
+              _showToast(
+                sec == 0 ? 'Автоудаление отключено' : 'Автоудаление обновлено',
+              );
+            } else {
+              GlassToastService().showError(
+                context,
+                res['message']?.toString() ??
+                    'Не удалось обновить автоудаление',
+              );
             }
           }());
         }
         break;
       case 'chat_appearance':
         if (_resolvedChatId != null && _resolvedChatId!.isNotEmpty) {
-          unawaited(
-            showChatAppearanceSheet(
+          final cid = _resolvedChatId!;
+          unawaited(() async {
+            final currentAppearance =
+                ChatInstantCache.instance.getSync(cid)?.appearance ??
+                await DmParityService.getChatAppearance(cid);
+            if (!mounted) return;
+            final res = await showChatAppearanceSheet(
               context,
-              chatId: _resolvedChatId!,
+              chatId: cid,
+              current: currentAppearance,
               canApplyForBoth: !_isSystem,
-            ),
-          );
+            );
+            if (!mounted || res == null || !res.changed) return;
+            final nextCfg =
+                (res.appearance == null || res.appearance!.isEmpty)
+                    ? null
+                    : res.appearance;
+            if (nextCfg != null) {
+              ChatInstantCache.instance.putAppearance(cid, nextCfg);
+            } else {
+              unawaited(ChatInstantCache.instance.clearAppearance(cid));
+            }
+          }());
         }
         break;
       case 'report_user':

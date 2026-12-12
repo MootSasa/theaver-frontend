@@ -4,6 +4,7 @@ import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show ImageProvider, MaterialPageRoute, Route, WidgetsBinding;
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -18,6 +19,7 @@ import 'chat_instant_cache.dart';
 import 'community_service.dart';
 import 'contacts_service.dart';
 import 'deep_link_service.dart';
+import 'glass_toast_service.dart';
 import 'media_cache_manager.dart';
 import 'network_usage_service.dart';
 import 'notification_service.dart';
@@ -42,6 +44,8 @@ class FloatingCallReaction {
 /// real multi-peer WebRTC (`RTCPeerConnection`) audio/video/screen-share tracks,
 /// High-FPS screen sharing (up to 144 FPS), Top Banner (active + incoming), and Draggable PiP.
 class CallStateProvider extends ChangeNotifier {
+  static CallStateProvider? activeInstance;
+
   Map<String, dynamic> _rtcConfiguration = {
     'iceServers': [
       {
@@ -130,6 +134,8 @@ class CallStateProvider extends ChangeNotifier {
 
   // High-Fidelity Audio Mode (48kHz stereo music mode vs voice DSP mode)
   bool _highFidelityAudio = false;
+  bool _hiFiAudioSwitchInFlight = false;
+  bool _hiFiAudioSwitchPending = false;
 
   // Interactive Collaborative Whiteboard state inside active call
   bool _isWhiteboardOpen = false;
@@ -161,53 +167,177 @@ class CallStateProvider extends ChangeNotifier {
   Future<void> toggleHighFidelityAudio() async {
     _highFidelityAudio = !_highFidelityAudio;
     notifyListeners();
-    if (_activeCall != null && _localUserStream != null) {
-      try {
-        final audioConstraints = _highFidelityAudio
-            ? <String, dynamic>{
-                'echoCancellation': false,
-                'noiseSuppression': false,
-                'autoGainControl': false,
-                'sampleRate': 48000,
-                'channelCount': 2,
-              }
-            : <String, dynamic>{
-                'echoCancellation': true,
-                'noiseSuppression': true,
-                'autoGainControl': true,
-              };
-        final newAudioStream = await navigator.mediaDevices.getUserMedia({
-          'audio': audioConstraints,
-          'video': false,
-        });
-        final newTracks = newAudioStream.getAudioTracks();
-        if (newTracks.isNotEmpty) {
-          final newTrack = newTracks.first;
-          newTrack.enabled = !_isMuted;
-          final oldTracks = _localUserStream?.getAudioTracks() ?? const [];
-          for (final pc in _peerConnections.values) {
-            try {
-              final senders = await pc.getSenders();
-              for (final s in senders) {
-                if (s.track?.kind == 'audio') {
-                  await s.replaceTrack(newTrack);
+    if (_activeCall == null || _localUserStream == null) return;
+    if (_hiFiAudioSwitchInFlight) {
+      _hiFiAudioSwitchPending = true;
+      return;
+    }
+
+    _hiFiAudioSwitchInFlight = true;
+    try {
+      while (true) {
+        final call = _activeCall;
+        if (call == null || _localUserStream == null) return;
+        _hiFiAudioSwitchPending = false;
+        final targetHiFi = _highFidelityAudio;
+        final epoch = _accountEpoch;
+        final opSeq = _callOpSeq;
+        final expectedCallId = call.id;
+        final preAwaitUserStream = _localUserStream;
+        final previousMicAudioIds = preAwaitUserStream
+                ?.getAudioTracks()
+                .map((t) => t.id)
+                .whereType<String>()
+                .toSet() ??
+            const <String>{};
+        bool isStale() =>
+            epoch != _accountEpoch ||
+            opSeq != _callOpSeq ||
+            _activeCall?.id != expectedCallId;
+
+        MediaStream? newAudioStream;
+        var shouldRetryForNewCall = false;
+        try {
+          final audioConstraints = targetHiFi
+              ? <String, dynamic>{
+                  'echoCancellation': false,
+                  'noiseSuppression': false,
+                  'autoGainControl': false,
+                  'sampleRate': 48000,
+                  'channelCount': 2,
                 }
-              }
-            } catch (_) {}
+              : <String, dynamic>{
+                  'echoCancellation': true,
+                  'noiseSuppression': true,
+                  'autoGainControl': true,
+                };
+          newAudioStream = await navigator.mediaDevices.getUserMedia({
+            'audio': audioConstraints,
+            'video': false,
+          });
+          if (isStale()) {
+            await _disposeMediaStreamSafely(newAudioStream);
+            if (_hiFiAudioSwitchPending &&
+                _activeCall != null &&
+                _localUserStream != null) {
+              continue;
+            }
+            return;
           }
-          for (final t in oldTracks) {
-            try {
-              t.stop();
-            } catch (_) {}
+          if (_highFidelityAudio != targetHiFi) {
+            await _disposeMediaStreamSafely(newAudioStream);
+            continue;
           }
+          final newTracks = newAudioStream.getAudioTracks();
+          if (newTracks.isEmpty) {
+            await _disposeMediaStreamSafely(newAudioStream);
+            if (_highFidelityAudio == targetHiFi) break;
+            continue;
+          }
+          final newTrack = newTracks.first;
+          newTrack.enabled = !_isMuted && !_isStageListenerNow();
+
+          // Swap _localUserStream before replacing tracks on existing peers so
+          // any peer joining mid-loop attaches the new stream instead of the
+          // previous stream that is about to be disposed.
+          final previousUserStream = _localUserStream;
+          final effectivePreviousMicAudioIds = <String>{
+            ...previousMicAudioIds,
+            ...?previousUserStream
+                ?.getAudioTracks()
+                .map((t) => t.id)
+                .whereType<String>(),
+          };
+          final swappedStream = newAudioStream;
+          _localUserStream = swappedStream;
+          newAudioStream = null;
+
+          var abortedPeerLoop = false;
           try {
-            await _localUserStream?.dispose();
-          } catch (_) {}
-          _localUserStream = newAudioStream;
+            for (final entry in _peerConnections.entries.toList()) {
+              if (isStale()) {
+                abortedPeerLoop = true;
+                break;
+              }
+              final peerId = entry.key;
+              final pc = entry.value;
+              if (_peerConnections[peerId] != pc) continue;
+              try {
+                final senders = await pc.getSenders();
+                if (isStale()) {
+                  abortedPeerLoop = true;
+                  break;
+                }
+                if (_peerConnections[peerId] != pc) continue;
+                final displayAudioIds = _localDisplayStream
+                        ?.getAudioTracks()
+                        .map((t) => t.id)
+                        .whereType<String>()
+                        .toSet() ??
+                    const <String>{};
+                for (final s in senders) {
+                  if (isStale()) {
+                    abortedPeerLoop = true;
+                    break;
+                  }
+                  if (_peerConnections[peerId] != pc) break;
+                  final trackId = s.track?.id;
+                  final isMicSender = effectivePreviousMicAudioIds.isNotEmpty
+                      ? (trackId != null &&
+                          effectivePreviousMicAudioIds.contains(trackId))
+                      : (trackId == null || !displayAudioIds.contains(trackId));
+                  if (s.track?.kind == 'audio' && isMicSender) {
+                    newTrack.enabled = !_isMuted && !_isStageListenerNow();
+                    await s.replaceTrack(newTrack);
+                    if (isStale()) {
+                      abortedPeerLoop = true;
+                      break;
+                    }
+                    if (_peerConnections[peerId] != pc) break;
+                  }
+                }
+                if (abortedPeerLoop) break;
+              } catch (_) {}
+            }
+          } finally {
+            if (previousUserStream != null &&
+                !identical(previousUserStream, swappedStream) &&
+                !identical(previousUserStream, _localUserStream)) {
+              await _disposeMediaStreamSafely(previousUserStream);
+            }
+          }
+          if (abortedPeerLoop || isStale()) {
+            if (_hiFiAudioSwitchPending &&
+                _activeCall != null &&
+                _localUserStream != null) {
+              continue;
+            }
+            return;
+          }
+          newTrack.enabled = !_isMuted && !_isStageListenerNow();
+        } catch (e) {
+          debugPrint(
+            '[CallStateProvider] toggleHighFidelityAudio replaceTrack error: $e',
+          );
+          if (newAudioStream != null &&
+              !identical(_localUserStream, newAudioStream)) {
+            await _disposeMediaStreamSafely(newAudioStream);
+          }
+          if (isStale()) {
+            if (_hiFiAudioSwitchPending &&
+                _activeCall != null &&
+                _localUserStream != null) {
+              shouldRetryForNewCall = true;
+            } else {
+              return;
+            }
+          }
         }
-      } catch (e) {
-        debugPrint('[CallStateProvider] toggleHighFidelityAudio replaceTrack error: $e');
+        if (shouldRetryForNewCall) continue;
+        if (_highFidelityAudio == targetHiFi) break;
       }
+    } finally {
+      _hiFiAudioSwitchInFlight = false;
     }
   }
 
@@ -229,18 +359,32 @@ class CallStateProvider extends ChangeNotifier {
     String? soundId,
     double volume = 1.0,
   }) async {
+    final call = _activeCall;
+    if (_disposed || call == null) return;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
+    bool isStale() =>
+        _disposed ||
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != expectedCallId;
+
     try {
-      _soundboardPlayer ??= AudioPlayer();
-      await _soundboardPlayer!.setVolume(volume.clamp(0.0, 1.0));
+      final player = _soundboardPlayer ??= AudioPlayer();
+      await player.setVolume(volume.clamp(0.0, 1.0));
+      if (isStale() || _soundboardPlayer != player) return;
       if (soundUrl.isNotEmpty) {
-        await _soundboardPlayer!.setUrl(soundUrl);
+        await player.setUrl(soundUrl);
       } else {
-        final wavBytes = _synthesizeDefaultSoundboardWav(soundId ?? 'default_bell');
-        await _soundboardPlayer!.setAudioSource(
+        final wavBytes =
+            _synthesizeDefaultSoundboardWav(soundId ?? 'default_bell');
+        await player.setAudioSource(
           AudioSource.uri(Uri.dataFromBytes(wavBytes, mimeType: 'audio/wav')),
         );
       }
-      await _soundboardPlayer!.play();
+      if (isStale() || _soundboardPlayer != player) return;
+      await player.play();
     } catch (e) {
       debugPrint('[CallStateProvider] soundboard play error: $e');
     }
@@ -332,8 +476,13 @@ class CallStateProvider extends ChangeNotifier {
   Future<bool> transferActiveCallFromBanner() async {
     final callId = _otherDeviceActiveCallId;
     if (callId == null || callId.isEmpty) return false;
+    final chatId = _otherDeviceActiveChatId;
     final chatTitle = _otherDeviceActiveChatTitle;
-    final success = await transferCallToThisDevice(callId, chatTitle: chatTitle);
+    final success = await transferCallToThisDevice(
+      callId,
+      chatId: chatId,
+      chatTitle: chatTitle,
+    );
     if (success) {
       _otherDeviceActiveCallId = null;
       _otherDeviceActiveChatId = null;
@@ -350,6 +499,23 @@ class CallStateProvider extends ChangeNotifier {
   final List<Route<dynamic>> _mountedCallRoutes = <Route<dynamic>>[];
   bool _openingCallScreen = false;
   String? _currentUserId;
+  int _accountEpoch = 0;
+  int _callOpSeq = 0;
+  int _screenShareOpSeq = 0;
+  int _activeScreenShareStartSeq = 0;
+  int _screenShareQualitySeq = 0;
+  final Map<String, Set<String>> _deferredOrphanStreamIds = {};
+  final Set<String> _remotelyStoppedStreamIds = <String>{};
+  String? _inFlightLocalStreamId;
+  bool get _screenShareStartInFlight =>
+      _activeScreenShareStartSeq != 0 &&
+      _activeScreenShareStartSeq == _screenShareOpSeq;
+  bool _isStartingOrTransferringCall = false;
+  String? _pendingCallId;
+  String? _pendingChatId;
+  static const int _maxBufferedPreJoinSignals = 64;
+  final List<({String fromUserId, Map<String, dynamic> payload})>
+      _bufferedPreJoinSignals = [];
   StreamSubscription<WebSocketEvent>? _wsSubscription;
 
   bool _isMinimized = false;
@@ -386,6 +552,7 @@ class CallStateProvider extends ChangeNotifier {
     bool previewOwnScreenShare = false,
     bool highFidelityAudio = false,
     bool isRecording = false,
+    CallStream? activeLocalStreamInfo,
     CallStream? focusedStream,
     List<FloatingCallReaction> reactions = const [],
     ImageProvider? screenSharePreviewOverride,
@@ -407,12 +574,71 @@ class CallStateProvider extends ChangeNotifier {
     _previewOwnScreenShare = previewOwnScreenShare;
     _highFidelityAudio = highFidelityAudio;
     _isRecording = isRecording;
+    _activeLocalStreamInfo = activeLocalStreamInfo;
     _focusedStream = focusedStream;
     _screenSharePreviewOverride = screenSharePreviewOverride;
     _reactions
       ..clear()
       ..addAll(reactions);
     notifyListeners();
+  }
+
+  @visibleForTesting
+  void seedInFlightScreenShareForTesting({String? inFlightStreamId}) {
+    final shareSeq = ++_screenShareOpSeq;
+    _activeScreenShareStartSeq = shareSeq;
+    _inFlightLocalStreamId = inFlightStreamId;
+  }
+
+  @visibleForTesting
+  bool get isScreenShareStartInFlightForTesting => _screenShareStartInFlight;
+
+  @visibleForTesting
+  bool isRemotelyStoppedStreamForTesting(String streamId) =>
+      _remotelyStoppedStreamIds.contains(streamId);
+
+  @visibleForTesting
+  Future<void> handleNotificationCallActionForTesting(
+    String action,
+    Map<String, dynamic> data,
+  ) =>
+      _handleNotificationCallAction(action, data);
+
+  @visibleForTesting
+  void flushPendingCallScreenForTesting() => _flushPendingCallScreen();
+
+  @visibleForTesting
+  Future<RTCPeerConnection?> getOrCreatePeerConnectionForTesting(
+    String peerId,
+  ) =>
+      _getOrCreatePeerConnection(peerId);
+
+  @visibleForTesting
+  bool hasPeerConnectionForTesting(String peerId) =>
+      _peerConnections.containsKey(peerId);
+
+  @visibleForTesting
+  bool hasParticipantRendererForTesting(String peerId) =>
+      _participantRenderers.containsKey(peerId);
+
+  @visibleForTesting
+  bool hasStreamRendererForTesting(String streamerId) =>
+      _streamRenderers.containsKey(streamerId);
+
+  @visibleForTesting
+  bool hasInFlightStreamRendererForTesting(String streamerId) =>
+      _streamRendererFutures.containsKey(streamerId);
+
+  @visibleForTesting
+  bool hasRemoteDisplayStreamForTesting(String streamerId) =>
+      _remoteDisplayStreams.containsKey(streamerId);
+
+  @visibleForTesting
+  void seedRemoteDisplayStreamForTesting(
+    String streamerId,
+    MediaStream stream,
+  ) {
+    _remoteDisplayStreams[streamerId] = stream;
   }
 
   MediaStream? _localUserStream;
@@ -423,11 +649,15 @@ class CallStateProvider extends ChangeNotifier {
   final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
   final RTCVideoRenderer screenShareRenderer = RTCVideoRenderer();
   bool _renderersInitialized = false;
+  bool _localRendererInitialized = false;
+  bool _remoteRendererInitialized = false;
+  bool _screenShareRendererInitialized = false;
   Future<void>? _rendererInitFuture;
 
   /// Active WebRTC peer connections keyed by remote userId.
   final Map<String, RTCPeerConnection> _peerConnections = {};
-  final Map<String, Future<RTCPeerConnection>> _peerConnectionFutures = {};
+  final Map<String, int> _peerGen = {};
+  final Map<String, Future<RTCPeerConnection?>> _peerConnectionFutures = {};
   final Map<String, Future<void>> _peerSignalingQueues = {};
   final Map<String, Timer> _iceRestartTimers = {};
   final Map<String, DateTime> _recentSignalSignatures = {};
@@ -435,90 +665,276 @@ class CallStateProvider extends ChangeNotifier {
   final Map<String, List<RTCIceCandidate>> _pendingCandidates = {};
   final Set<String> _makingOfferForPeer = {};
   final Map<String, DateTime> _lastOfferSentAt = {};
+  final Map<String, DateTime> _lastLocalOfferResendAt = {};
   final Map<String, MediaStream> _remotePrimaryStreams = {};
   final Map<String, MediaStream> _remoteDisplayStreams = {};
   final Map<String, int> _participantRotations = {};
   final Map<String, RTCVideoRenderer> _streamRenderers = {};
+  final Map<String, Future<RTCVideoRenderer?>> _streamRendererFutures = {};
+  final Set<Future<RTCVideoRenderer?>> _notifyingStreamRendererFutures = {};
 
   bool _isFrontCamera = true;
   bool get isFrontCamera => _isFrontCamera;
 
+  bool _disposed = false;
   String? _conflictCallId;
   String? get conflictCallId => _conflictCallId;
-  void clearConflictCall() {
+  void clearConflictCall({bool notify = true}) {
+    if (_conflictCallId == null) return;
     _conflictCallId = null;
+    if (!notify || _disposed) return;
+    SchedulerPhase? phase;
+    try {
+      phase = WidgetsBinding.instance.schedulerPhase;
+    } catch (_) {}
+    if (phase == SchedulerPhase.persistentCallbacks ||
+        phase == SchedulerPhase.midFrameMicrotasks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed) {
+          notifyListeners();
+        }
+      });
+    } else {
+      notifyListeners();
+    }
+  }
+
+  String? _lastCallError;
+  String? get lastCallError => _lastCallError;
+  void clearLastCallError() {
+    if (_lastCallError == null) return;
+    _lastCallError = null;
     notifyListeners();
   }
 
-  Future<RTCVideoRenderer> ensureStreamRenderer(String streamerId) async {
+  String? consumeLastCallError() {
+    final err = _lastCallError?.trim();
+    _lastCallError = null;
+    return (err != null && err.isNotEmpty) ? err : null;
+  }
+
+  final Set<String> _autoDeclinedBusyCallIds = <String>{};
+
+  MediaStream? _expectedStreamForStreamer(String streamerId) {
     final isMine = streamerId == _currentUserId || streamerId == 'local';
+    if (isMine) return _localDisplayStream;
+    final display = _remoteDisplayStreams[streamerId];
+    if (display != null) return display;
+    final primary = _remotePrimaryStreams[streamerId];
+    if (primary != null && primary.getVideoTracks().isNotEmpty) {
+      return primary;
+    }
+    return null;
+  }
+
+  Future<void> _disposeRendererSafely(RTCVideoRenderer renderer) async {
+    try {
+      if (renderer.srcObject != null) {
+        renderer.srcObject = null;
+      }
+    } catch (_) {}
+    try {
+      await renderer.dispose();
+    } catch (_) {}
+  }
+
+  void _notifyListenersSafe() {
+    if (_disposed) return;
+    SchedulerPhase? phase;
+    try {
+      phase = WidgetsBinding.instance.schedulerPhase;
+    } catch (_) {}
+    if (phase == SchedulerPhase.persistentCallbacks ||
+        phase == SchedulerPhase.midFrameMicrotasks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed) {
+          notifyListeners();
+        }
+      });
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void _clearStreamRendererForStreamer(String streamerId) {
+    if (streamerId.isEmpty) return;
+    _streamRendererFutures.remove(streamerId);
+    final removed = _streamRenderers.remove(streamerId);
+    if (removed != null) {
+      unawaited(_disposeRendererSafely(removed));
+    }
+  }
+
+  Future<RTCVideoRenderer?> ensureStreamRenderer(String streamerId) {
+    if (_disposed || _activeCall == null || streamerId.isEmpty) {
+      return Future<RTCVideoRenderer?>.value(null);
+    }
     final existing = _streamRenderers[streamerId];
     if (existing != null) {
-      final target = isMine
-          ? _localDisplayStream
-          : (_remoteDisplayStreams[streamerId] ??
-              (_remotePrimaryStreams[streamerId]?.getVideoTracks().isNotEmpty == true
-                  ? _remotePrimaryStreams[streamerId]
-                  : null));
-      if (existing.srcObject != target) {
-        existing.srcObject = target;
+      final expectedStream = _expectedStreamForStreamer(streamerId);
+      if (existing.srcObject != expectedStream) {
+        existing.srcObject = expectedStream;
       }
-      return existing;
+      return Future<RTCVideoRenderer?>.value(existing);
     }
-    final r = RTCVideoRenderer();
-    await r.initialize();
-    _streamRenderers[streamerId] = r;
-    r.srcObject = isMine
-        ? _localDisplayStream
-        : (_remoteDisplayStreams[streamerId] ??
-            (_remotePrimaryStreams[streamerId]?.getVideoTracks().isNotEmpty == true
-                ? _remotePrimaryStreams[streamerId]
-                : null));
-    return r;
+    final inflight = _streamRendererFutures[streamerId];
+    if (inflight != null) {
+      return inflight;
+    }
+
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = _activeCall!.id;
+    final peerGen = _peerGen[streamerId] ?? 0;
+
+    final completer = Completer<RTCVideoRenderer?>();
+    final thisFuture = completer.future;
+    _streamRendererFutures[streamerId] = thisFuture;
+
+    unawaited(() async {
+      final created = RTCVideoRenderer();
+      RTCVideoRenderer? result;
+      try {
+        try {
+          await created.initialize();
+        } catch (e) {
+          debugPrint('[CallStateProvider] stream renderer init error: $e');
+          if (identical(_streamRendererFutures[streamerId], thisFuture)) {
+            _streamRendererFutures.remove(streamerId);
+          }
+          await _disposeRendererSafely(created);
+          return;
+        }
+
+        final isStale = _disposed ||
+            epoch != _accountEpoch ||
+            opSeq != _callOpSeq ||
+            _activeCall?.id != expectedCallId ||
+            (_peerGen[streamerId] ?? 0) != peerGen ||
+            !identical(_streamRendererFutures[streamerId], thisFuture);
+        if (isStale) {
+          if (identical(_streamRendererFutures[streamerId], thisFuture)) {
+            _streamRendererFutures.remove(streamerId);
+          }
+          await _disposeRendererSafely(created);
+          return;
+        }
+
+        final concurrentExisting = _streamRenderers[streamerId];
+        if (concurrentExisting != null) {
+          if (identical(_streamRendererFutures[streamerId], thisFuture)) {
+            _streamRendererFutures.remove(streamerId);
+          }
+          await _disposeRendererSafely(created);
+          if (_disposed ||
+              epoch != _accountEpoch ||
+              opSeq != _callOpSeq ||
+              _activeCall?.id != expectedCallId ||
+              (_peerGen[streamerId] ?? 0) != peerGen ||
+              !identical(_streamRenderers[streamerId], concurrentExisting)) {
+            return;
+          }
+          final expectedStream = _expectedStreamForStreamer(streamerId);
+          if (concurrentExisting.srcObject != expectedStream) {
+            concurrentExisting.srcObject = expectedStream;
+          }
+          result = concurrentExisting;
+          return;
+        }
+
+        final expectedStream = _expectedStreamForStreamer(streamerId);
+        if (expectedStream != null) {
+          created.srcObject = expectedStream;
+        }
+        _streamRenderers[streamerId] = created;
+        result = created;
+      } catch (e) {
+        debugPrint('[CallStateProvider] stream renderer setup error: $e');
+        if (identical(_streamRendererFutures[streamerId], thisFuture)) {
+          _streamRendererFutures.remove(streamerId);
+        }
+        await _disposeRendererSafely(created);
+      } finally {
+        if (identical(_streamRendererFutures[streamerId], thisFuture)) {
+          _streamRendererFutures.remove(streamerId);
+        }
+        if (!completer.isCompleted) {
+          completer.complete(result);
+        }
+      }
+    }());
+
+    return thisFuture;
   }
 
   RTCVideoRenderer? rendererForStream(String streamerId) {
-    final isMine = streamerId == _currentUserId || streamerId == 'local';
-    var r = _streamRenderers[streamerId];
-    if (r == null) {
-      r = RTCVideoRenderer();
-      r.initialize().then((_) {
-        final s = isMine
-            ? _localDisplayStream
-            : (_remoteDisplayStreams[streamerId] ??
-                (_remotePrimaryStreams[streamerId]?.getVideoTracks().isNotEmpty == true
-                    ? _remotePrimaryStreams[streamerId]
-                    : null));
-        r?.srcObject = s;
-        notifyListeners();
-      });
-      _streamRenderers[streamerId] = r;
+    if (_disposed || _activeCall == null || streamerId.isEmpty) return null;
+    final existing = _streamRenderers[streamerId];
+    if (existing != null) {
+      final expectedStream = _expectedStreamForStreamer(streamerId);
+      if (expectedStream != null && existing.srcObject != expectedStream) {
+        existing.srcObject = expectedStream;
+      }
+      return existing;
     }
-    final expectedStream = isMine
-        ? _localDisplayStream
-        : (_remoteDisplayStreams[streamerId] ??
-            (_remotePrimaryStreams[streamerId]?.getVideoTracks().isNotEmpty == true
-                ? _remotePrimaryStreams[streamerId]
-                : null));
-    if (r.srcObject != expectedStream && expectedStream != null) {
-      r.srcObject = expectedStream;
+    final future = ensureStreamRenderer(streamerId);
+    if (_notifyingStreamRendererFutures.add(future)) {
+      unawaited(
+        future.then((r) {
+          if (r != null &&
+              !_disposed &&
+              identical(_streamRenderers[streamerId], r)) {
+            _notifyListenersSafe();
+          }
+        }).whenComplete(() {
+          _notifyingStreamRendererFutures.remove(future);
+        }),
+      );
     }
-    return r;
+    return null;
   }
 
   final List<FloatingCallReaction> _reactions = [];
 
   CallStateProvider() {
+    activeInstance = this;
     _initProvider();
+  }
+
+  static void _dispatchNotificationCallAction(
+    String action,
+    Map<String, dynamic> data,
+  ) {
+    final instance = activeInstance;
+    if (instance == null || instance._disposed) return;
+    unawaited(instance._handleNotificationCallAction(action, data));
+  }
+
+  static void _dispatchMainScreenReady() {
+    final instance = activeInstance;
+    if (instance == null || instance._disposed) return;
+    instance._flushPendingCallScreen();
   }
 
   Future<void> _initProvider() async {
     unawaited(ensureRenderersInitialized());
     ContactsService.revisionNotifier.addListener(_onContactsRevisionChanged);
-    _currentUserId = await AuthService.getUserId();
-    NotificationService().registerCallActionHandler(_handleNotificationCallAction);
-    NotificationService().registerMainScreenReadyCallback(_flushPendingCallScreen);
+    final epoch = _accountEpoch;
+    final uid = await AuthService.getUserId();
+    if (_disposed) return;
+    if (epoch == _accountEpoch && _currentUserId == null) {
+      _currentUserId = uid;
+    }
+    if (identical(activeInstance, this)) {
+      NotificationService().registerCallActionHandler(
+        _dispatchNotificationCallAction,
+      );
+      NotificationService().registerMainScreenReadyCallback(
+        _dispatchMainScreenReady,
+      );
+    }
     _wsSubscription = WebSocketService().eventStream.listen((event) {
+      if (_disposed) return;
       if (event.type == WebSocketEventType.emojiInteraction &&
           event.data['action']?.toString() == '__webrtc_call__') {
         final senderId = event.data['user_id']?.toString() ?? '';
@@ -556,10 +972,98 @@ class CallStateProvider extends ChangeNotifier {
     });
   }
 
+  void _handleNotificationActionFailure({
+    required String chatId,
+    required String callerId,
+    required String callerName,
+    String? callerAvatar,
+    required bool isCaller,
+    required bool isVideo,
+    required bool isGroup,
+    bool isStage = false,
+    String? communityId,
+  }) {
+    if (_disposed) return;
+    final conflictId = _conflictCallId;
+    if (conflictId != null) {
+      final nav = DeepLinkService().navigatorKey.currentState;
+      if (nav != null && nav.mounted) {
+        final peerUserId = !isGroup && callerId.isNotEmpty ? callerId : null;
+        final resolvedName =
+            ContactsService.shouldResolveUserIdentity(peerUserId)
+                ? ContactsService.resolvePeerName(peerUserId, callerName)
+                : callerName;
+        final cachedChat = chatId.isNotEmpty
+            ? ChatInstantCache.instance.getSync(chatId)?.chat
+            : null;
+        final rawAvatar = callerAvatar ?? cachedChat?.avatarUrl;
+        final resolvedAvatar =
+            ContactsService.shouldResolveUserIdentity(peerUserId)
+                ? ContactsService.resolvePeerAvatarUrl(peerUserId, rawAvatar)
+                : rawAvatar;
+        nav.push(
+          MaterialPageRoute(
+            builder: (_) {
+              if (isGroup || isStage) {
+                return GroupCallScreen(
+                  callId: conflictId,
+                  chatId: chatId.isNotEmpty ? chatId : null,
+                  communityId:
+                      (communityId != null && communityId.isNotEmpty)
+                          ? communityId
+                          : null,
+                  userId: _currentUserId ?? 'local',
+                  title: resolvedName,
+                  isStage: isStage,
+                );
+              }
+              if (isVideo) {
+                return VideoCallScreen(
+                  callId: conflictId,
+                  chatId: chatId.isNotEmpty ? chatId : null,
+                  isCaller: isCaller,
+                  peerUserId: peerUserId,
+                  peerName: resolvedName,
+                  peerAvatarUrl: resolvedAvatar,
+                  autoEnableVideo: true,
+                );
+              }
+              return VoiceCallScreen(
+                callId: conflictId,
+                chatId: chatId.isNotEmpty ? chatId : null,
+                isCaller: isCaller,
+                peerUserId: peerUserId,
+                peerName: resolvedName,
+                peerAvatarUrl: resolvedAvatar,
+              );
+            },
+          ),
+        );
+      } else {
+        final err = consumeLastCallError();
+        clearConflictCall();
+        final navCtx = DeepLinkService().navigatorKey.currentContext;
+        if (err != null && navCtx != null && navCtx.mounted) {
+          GlassToastService().showError(navCtx, err);
+        }
+      }
+      return;
+    }
+
+    if (_lastCallError != null) {
+      final err = consumeLastCallError();
+      final navCtx = DeepLinkService().navigatorKey.currentContext;
+      if (err != null && navCtx != null && navCtx.mounted) {
+        GlassToastService().showError(navCtx, err);
+      }
+    }
+  }
+
   Future<void> _handleNotificationCallAction(
     String action,
     Map<String, dynamic> data,
   ) async {
+    if (_disposed) return;
     final callId = (data['call_id'] ?? '').toString();
     final chatId = (data['chat_id'] ?? '').toString();
     final callerId = (data['caller_id'] ?? '').toString();
@@ -567,8 +1071,14 @@ class CallStateProvider extends ChangeNotifier {
     final callerAvatar = data['caller_avatar']?.toString();
     final isVideo =
         data['is_video'] == true || data['is_video'] == 'true' || data['call_type'] == 'video';
+    final isStage = data['call_type'] == 'stage';
     final isGroup =
-        data['is_group'] == true || data['is_group'] == 'true' || data['chat_type'] == 'group';
+        data['is_group'] == true ||
+        data['is_group'] == 'true' ||
+        data['chat_type'] == 'group' ||
+        data['call_type'] == 'group' ||
+        isStage;
+    final communityId = data['community_id']?.toString();
 
     if (action == 'open_active_call') {
       openActiveCallScreen();
@@ -594,11 +1104,27 @@ class CallStateProvider extends ChangeNotifier {
         final session = await startOrJoinCall(
           chatId: chatId,
           chatTitle: callerName,
-          callType: isGroup ? 'group' : (isVideo ? 'video' : 'voice'),
+          callType: isStage
+              ? 'stage'
+              : (isGroup ? 'group' : (isVideo ? 'video' : 'voice')),
+          communityId: communityId,
           isVideo: isVideo,
         );
+        if (_disposed) return;
         if (session != null) {
           _openCallScreenForSession(session);
+        } else {
+          _handleNotificationActionFailure(
+            chatId: chatId,
+            callerId: callerId,
+            callerName: callerName,
+            callerAvatar: callerAvatar,
+            isCaller: true,
+            isVideo: isVideo,
+            isGroup: isGroup,
+            isStage: isStage,
+            communityId: communityId,
+          );
         }
       }
       return;
@@ -609,7 +1135,10 @@ class CallStateProvider extends ChangeNotifier {
         id: callId.isNotEmpty ? callId : 'local_${DateTime.now().millisecondsSinceEpoch}',
         chatId: chatId,
         initiatorId: callerId,
-        callType: isGroup ? 'group' : (isVideo ? 'video' : 'voice'),
+        callType: isStage
+            ? 'stage'
+            : (isGroup ? 'group' : (isVideo ? 'video' : 'voice')),
+        communityId: communityId,
         status: 'ringing',
         isVideo: isVideo,
         title: callerName,
@@ -640,9 +1169,47 @@ class CallStateProvider extends ChangeNotifier {
     }
 
     if (action == 'accept_call') {
+      final pendingIncoming = _incomingCall;
       final session = await acceptIncomingCall(isVideo: isVideo);
+      if (_disposed) return;
       if (session != null) {
         _openCallScreenForSession(session);
+      } else {
+        final effectiveChatId =
+            (pendingIncoming != null && pendingIncoming.chatId.isNotEmpty)
+                ? pendingIncoming.chatId
+                : chatId;
+        final effectiveIsStage =
+            pendingIncoming?.callType == 'stage' || isStage;
+        final effectiveIsGroup =
+            (pendingIncoming?.isGroupOrCommunity ?? false) ||
+                isGroup ||
+                effectiveIsStage;
+        final effectiveCommunityId =
+            pendingIncoming?.communityId ?? communityId;
+        final effectiveCallerName =
+            (pendingIncoming != null && pendingIncoming.title.isNotEmpty)
+                ? pendingIncoming.title
+                : callerName;
+        final effectiveCallerId =
+            (pendingIncoming != null && pendingIncoming.initiatorId.isNotEmpty)
+                ? pendingIncoming.initiatorId
+                : callerId;
+        final effectiveCallerAvatar = callerAvatar ??
+            (pendingIncoming != null
+                ? _findRemotePeer(pendingIncoming)?.avatarUrl
+                : null);
+        _handleNotificationActionFailure(
+          chatId: effectiveChatId,
+          callerId: effectiveCallerId,
+          callerName: effectiveCallerName,
+          callerAvatar: effectiveCallerAvatar,
+          isCaller: false,
+          isVideo: isVideo,
+          isGroup: effectiveIsGroup,
+          isStage: effectiveIsStage,
+          communityId: effectiveCommunityId,
+        );
       }
       return;
     }
@@ -654,10 +1221,12 @@ class CallStateProvider extends ChangeNotifier {
         _showIncomingCallScreen = true;
       }
     }
+    if (_disposed) return;
     notifyListeners();
   }
 
   void _onContactsRevisionChanged() {
+    if (_disposed) return;
     if (_activeCall != null ||
         _incomingCall != null ||
         _otherDeviceActiveCallId != null) {
@@ -733,6 +1302,7 @@ class CallStateProvider extends ChangeNotifier {
   }
 
   void _flushPendingCallScreen() {
+    if (_disposed) return;
     final pending = _pendingOpenCallScreenSession;
     if (pending == null) return;
     _pendingOpenCallScreenSession = null;
@@ -763,6 +1333,7 @@ class CallStateProvider extends ChangeNotifier {
     _mountedCallRoutes.removeWhere((r) => !r.isActive);
     if (_mountedCallRoutes.isEmpty && _activeCall != null && !_isMinimized) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_disposed) return;
         _mountedCallRoutes.removeWhere((r) => !r.isActive);
         if (_mountedCallRoutes.isEmpty && _activeCall != null && !_isMinimized) {
           _isMinimized = true;
@@ -776,6 +1347,7 @@ class CallStateProvider extends ChangeNotifier {
   /// (used by pinned call notification tap, ActiveCallTopBanner, CallPipOverlay,
   /// IncomingCallScreen accept, and community voice dock).
   void openActiveCallScreen() {
+    if (_disposed) return;
     final call = _activeCall;
     if (call == null) return;
 
@@ -835,6 +1407,7 @@ class CallStateProvider extends ChangeNotifier {
   }
 
   void _openCallScreenForSession(CallSession call) {
+    if (_disposed) return;
     if (!NotificationService().isMainScreenReady) {
       _pendingOpenCallScreenSession = call;
       return;
@@ -847,6 +1420,7 @@ class CallStateProvider extends ChangeNotifier {
     final resolvedCall = _resolveCallSession(call);
     _openingCallScreen = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed) return;
       _openingCallScreen = false;
     });
     _isMinimized = false;
@@ -939,10 +1513,18 @@ class CallStateProvider extends ChangeNotifier {
     CallSession call,
     Map<String, dynamic> signalPayload,
   ) async {
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    bool isStale() =>
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != call.id;
+    if (isStale()) return;
     if (!call.id.startsWith('local_')) {
       final sent = await CallService.sendSignal(call.id, signalPayload);
-      if (sent) return;
+      if (sent || isStale()) return;
     }
+    if (isStale()) return;
     _broadcastWebRtcCallRelay(call.chatId, 'call_signal', {
       'call_id': call.id,
       'chat_id': call.chatId,
@@ -1141,10 +1723,43 @@ class CallStateProvider extends ChangeNotifier {
     }
   }
 
+  void _disposeCoreRenderers() {
+    _renderersInitialized = false;
+    if (_localRendererInitialized) {
+      _localRendererInitialized = false;
+      try {
+        if (localRenderer.srcObject != null) {
+          localRenderer.srcObject = null;
+        }
+      } catch (_) {}
+      unawaited(localRenderer.dispose().catchError((_) {}));
+    }
+    if (_remoteRendererInitialized) {
+      _remoteRendererInitialized = false;
+      try {
+        if (remoteRenderer.srcObject != null) {
+          remoteRenderer.srcObject = null;
+        }
+      } catch (_) {}
+      unawaited(remoteRenderer.dispose().catchError((_) {}));
+    }
+    if (_screenShareRendererInitialized) {
+      _screenShareRendererInitialized = false;
+      try {
+        if (screenShareRenderer.srcObject != null) {
+          screenShareRenderer.srcObject = null;
+        }
+      } catch (_) {}
+      unawaited(screenShareRenderer.dispose().catchError((_) {}));
+    }
+  }
+
   Future<void> ensureRenderersInitialized() async {
+    if (_disposed) return;
     if (_renderersInitialized) return;
-    if (_rendererInitFuture != null) {
-      await _rendererInitFuture;
+    final inflight = _rendererInitFuture;
+    if (inflight != null) {
+      await inflight;
       return;
     }
     final completer = Completer<void>();
@@ -1157,33 +1772,70 @@ class CallStateProvider extends ChangeNotifier {
               'androidAudioConfiguration': _mediaAudioConfig.toMap(),
             },
           );
+          if (_disposed) return;
           await Helper.setAndroidAudioConfiguration(_mediaAudioConfig);
         } catch (_) {}
+        if (_disposed) return;
       }
-      await localRenderer.initialize();
-      await remoteRenderer.initialize();
-      await screenShareRenderer.initialize();
+      if (!_localRendererInitialized) {
+        await localRenderer.initialize();
+        _localRendererInitialized = true;
+        if (_disposed) return;
+      }
+      if (!_remoteRendererInitialized) {
+        await remoteRenderer.initialize();
+        _remoteRendererInitialized = true;
+        if (_disposed) return;
+      }
+      if (!_screenShareRendererInitialized) {
+        await screenShareRenderer.initialize();
+        _screenShareRendererInitialized = true;
+        if (_disposed) return;
+      }
       _renderersInitialized = true;
     } catch (e) {
       debugPrint('[CallStateProvider] renderer init error: $e');
     } finally {
+      if (_disposed) {
+        _disposeCoreRenderers();
+      }
+      _rendererInitFuture = null;
       if (!completer.isCompleted) {
         completer.complete();
       }
-      _rendererInitFuture = null;
     }
   }
 
-  Future<RTCVideoRenderer> _ensureParticipantRenderer(String userId) async {
+  Future<RTCVideoRenderer?> _ensureParticipantRenderer(String userId) async {
+    if (_disposed) return null;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = _activeCall?.id;
+    final peerGen = _peerGen[userId] ?? 0;
     final existing = _participantRenderers[userId];
     if (existing != null) return existing;
     final renderer = RTCVideoRenderer();
     try {
       await renderer.initialize();
-      _participantRenderers[userId] = renderer;
     } catch (e) {
       debugPrint('[CallStateProvider] participant renderer init error: $e');
+      await _disposeRendererSafely(renderer);
+      return null;
     }
+    if (_disposed ||
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        (expectedCallId != null && _activeCall?.id != expectedCallId) ||
+        (_peerGen[userId] ?? 0) != peerGen) {
+      await _disposeRendererSafely(renderer);
+      return null;
+    }
+    final concurrentExisting = _participantRenderers[userId];
+    if (concurrentExisting != null) {
+      await _disposeRendererSafely(renderer);
+      return concurrentExisting;
+    }
+    _participantRenderers[userId] = renderer;
     return renderer;
   }
 
@@ -1206,6 +1858,180 @@ class CallStateProvider extends ChangeNotifier {
     }
   }
 
+  String _mapStartCallError({
+    String? code,
+    String? message,
+    int? statusCode,
+  }) {
+    final normalizedCode = (code ?? '').trim().toUpperCase();
+    final normalizedMsg = (message ?? '').trim();
+    final lowerMsg = normalizedMsg.toLowerCase();
+
+    switch (normalizedCode) {
+      case 'USER_BUSY':
+        return 'Собеседник сейчас занят в другом звонке';
+      case 'CALL_BUSY':
+        return 'Вы уже находитесь в другом звонке';
+      case 'USER_BLOCKED':
+      case 'USER_IS_BLOCKED':
+        return 'Невозможно позвонить этому пользователю';
+      case 'CALL_PRIVACY_RESTRICTED':
+      case 'PRIVACY_RESTRICTED':
+      case 'USER_PRIVACY_RESTRICTED':
+        if (lowerMsg.contains('blocked')) {
+          return 'Невозможно позвонить этому пользователю';
+        }
+        return 'Пользователь ограничил входящие звонки';
+      case 'ACTIVE_ON_OTHER_DEVICE':
+        return 'Звонок уже активен на другом устройстве';
+      case 'NETWORK_ERROR':
+        return 'Нет подключения к серверу';
+    }
+
+    if (lowerMsg.contains('user_busy') ||
+        lowerMsg.contains('recipient is busy') ||
+        lowerMsg.contains('peer is busy') ||
+        lowerMsg.contains('busy on another call')) {
+      return 'Собеседник сейчас занят в другом звонке';
+    }
+    if (lowerMsg.contains('call_busy') ||
+        lowerMsg.contains('already in another call') ||
+        lowerMsg.contains('already in a call') ||
+        lowerMsg.contains('already in call')) {
+      return 'Вы уже находитесь в другом звонке';
+    }
+    if (lowerMsg.contains('blocked')) {
+      return 'Невозможно позвонить этому пользователю';
+    }
+    if (lowerMsg.contains('privacy') ||
+        lowerMsg.contains('does not accept incoming calls') ||
+        lowerMsg.contains('only accepts calls from contacts')) {
+      return 'Пользователь ограничил входящие звонки';
+    }
+    if (statusCode == 409) {
+      return 'Собеседник сейчас занят в другом звонке';
+    }
+    if (statusCode == 403) {
+      return 'Невозможно позвонить этому пользователю';
+    }
+    if (normalizedMsg.isNotEmpty) {
+      return normalizedMsg;
+    }
+    return 'Не удалось начать звонок';
+  }
+
+  bool _isStaleCallOp(int expectedEpoch, int expectedOpSeq) =>
+      expectedEpoch != _accountEpoch ||
+      expectedOpSeq != _callOpSeq ||
+      _activeCall != null;
+
+  bool _isAbortedMediaOp(
+    int? expectedEpoch,
+    int? expectedOpSeq, {
+    String? expectedCallId,
+  }) {
+    if (expectedEpoch != null && expectedEpoch != _accountEpoch) return true;
+    if (expectedOpSeq != null && expectedOpSeq != _callOpSeq) return true;
+    if (expectedCallId != null) {
+      return _activeCall?.id != expectedCallId;
+    }
+    if ((expectedEpoch != null || expectedOpSeq != null) &&
+        _activeCall != null) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _matchesCallTarget(
+    String? targetCallId,
+    String? targetChatId,
+    String eventCallId,
+    String eventChatId,
+  ) {
+    final tId = targetCallId?.trim() ?? '';
+    final eId = eventCallId.trim();
+    final tIsRealServerId = tId.isNotEmpty && !tId.startsWith('local_');
+    if (eId.isNotEmpty && tIsRealServerId) {
+      return tId == eId;
+    }
+    if (eId.isNotEmpty && tId.isNotEmpty && tId == eId) {
+      return true;
+    }
+    final tChat = targetChatId?.trim() ?? '';
+    final eChat = eventChatId.trim();
+    return eChat.isNotEmpty && tChat == eChat;
+  }
+
+  Future<void> _disposeMediaStreamSafely(MediaStream? stream) async {
+    if (stream == null) return;
+    try {
+      for (final t in stream.getTracks()) {
+        t.stop();
+      }
+      await stream.dispose();
+    } catch (_) {}
+  }
+
+  Future<void> _cleanupAbortedOpStreams({
+    MediaStream? acquiredUserStream,
+    MediaStream? acquiredCameraStream,
+    required int expectedEpoch,
+    required int expectedOpSeq,
+  }) async {
+    final cam = acquiredCameraStream;
+    final user = acquiredUserStream;
+    final isSameCurrentOp =
+        expectedEpoch == _accountEpoch && expectedOpSeq == _callOpSeq;
+
+    if (cam != null) {
+      final ownedByActiveCall =
+          _activeCall != null && identical(_localCameraStream, cam);
+      if (!ownedByActiveCall) {
+        if (identical(_localCameraStream, cam)) {
+          _localCameraStream = null;
+          _isVideoOn = false;
+          if (_renderersInitialized && identical(localRenderer.srcObject, cam)) {
+            localRenderer.srcObject = null;
+          }
+        }
+        await _disposeMediaStreamSafely(cam);
+      }
+    }
+
+    if (user != null) {
+      final ownedByActiveCall =
+          _activeCall != null && identical(_localUserStream, user);
+      if (!ownedByActiveCall) {
+        if (identical(_localUserStream, user)) {
+          _localUserStream = null;
+        }
+        await _disposeMediaStreamSafely(user);
+      }
+    }
+
+    if (isSameCurrentOp && _activeCall == null) {
+      await _cleanupAbortedStartMedia();
+    } else if (_activeCall == null && !_isStartingOrTransferringCall) {
+      unawaited(NotificationService().stopCallForegroundService());
+    }
+  }
+
+  Future<void> _cleanupAbortedStartMedia() async {
+    if (_activeCall != null) return;
+    final camStream = _localCameraStream;
+    final userStream = _localUserStream;
+    _localCameraStream = null;
+    _localUserStream = null;
+    _isVideoOn = false;
+    _isScreenSharing = false;
+    if (_renderersInitialized) {
+      localRenderer.srcObject = null;
+    }
+    unawaited(NotificationService().stopCallForegroundService());
+    await _disposeMediaStreamSafely(camStream);
+    await _disposeMediaStreamSafely(userStream);
+  }
+
   /// Starts or joins a call in [chatId].
   Future<CallSession?> startOrJoinCall({
     required String chatId,
@@ -1214,12 +2040,11 @@ class CallStateProvider extends ChangeNotifier {
     String? communityId,
     bool isVideo = false,
   }) async {
-    await ensureRenderersInitialized();
-    _currentUserId = await AuthService.getUserId() ?? _currentUserId ?? 'local';
-
     // If we already have an active call in the same chat/callId, do not restart it.
     if (_activeCall != null &&
         (_activeCall!.chatId == chatId || _activeCall!.id == chatId)) {
+      _lastCallError = null;
+      _conflictCallId = null;
       _isMinimized = false;
       if (isVideo && !_isVideoOn) {
         await toggleVideo();
@@ -1228,229 +2053,507 @@ class CallStateProvider extends ChangeNotifier {
       return _activeCall;
     }
 
+    if (_activeCall != null || _isStartingOrTransferringCall) {
+      _lastCallError = _mapStartCallError(code: 'CALL_BUSY');
+      notifyListeners();
+      return null;
+    }
+
     // If there is an incoming call matching this chat or callId, accept it.
     if (_incomingCall != null &&
         (_incomingCall!.chatId == chatId || _incomingCall!.id == chatId)) {
       return acceptIncomingCall(isVideo: isVideo);
     }
 
-    _isMuted = false;
-    _isDeafened = false;
-    _isVideoOn = isVideo;
-    _isScreenSharing = false;
-    _isMinimized = false;
-
-    final isOneOnOne = callType == 'voice' || callType == 'video';
-    final cachedPrivatePeerId = isOneOnOne && chatId.isNotEmpty
-        ? ChatInstantCache.instance.getSync(chatId)?.chat?.otherUserId
-        : null;
-    final foregroundTitle = (isOneOnOne &&
-            ContactsService.shouldResolveUserIdentity(cachedPrivatePeerId))
-        ? ContactsService.resolvePeerName(cachedPrivatePeerId, chatTitle)
-        : chatTitle;
-    await _ensureCallPermissions(video: isVideo);
-    await _configureCallAudioSession();
-    final isCommunityInitial =
-        (communityId != null && communityId.isNotEmpty) ||
-            CommunityService.isCommunityChannelId(chatId);
-    await NotificationService().startCallForegroundService(
-      title: foregroundTitle.isNotEmpty ? foregroundTitle : 'Активный звонок',
-      isVideo: isVideo,
-      isScreenShare: false,
-      isMuted: _isMuted,
-      isCommunity: isCommunityInitial,
-      isStage: callType == 'stage',
-      chatId: chatId,
-    );
-    await _acquireUserMedia(audio: true, video: isVideo);
-
-    CallSession? session;
     // Check if chatId is actually a UUID callId (e.g. joining an existing call directly)
     final isUuidCallId = chatId.contains('-') && int.tryParse(chatId) == null;
-    if (isUuidCallId) {
-      session = await CallService.acceptCall(chatId, isVideo: isVideo);
-    } else {
-      session = await CallService.startCall(
-        chatId: chatId,
-        callType: callType,
+    final opSeq = ++_callOpSeq;
+    final epoch = _accountEpoch;
+    _isStartingOrTransferringCall = true;
+    _pendingCallId = isUuidCallId ? chatId : null;
+    _pendingChatId = (!isUuidCallId && chatId.isNotEmpty) ? chatId : null;
+    _bufferedPreJoinSignals.clear();
+    _lastCallError = null;
+    _conflictCallId = null;
+    MediaStream? acquiredUserStream;
+    MediaStream? acquiredCameraStream;
+    try {
+      await ensureRenderersInitialized();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+
+      final fetchedUserId = await AuthService.getUserId();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+      _currentUserId = fetchedUserId ?? _currentUserId ?? 'local';
+
+      _isMuted = false;
+      _isDeafened = false;
+      _isHandRaised = false;
+      _isVideoOn = isVideo;
+      _isScreenSharing = false;
+      _isMinimized = false;
+
+      final isOneOnOne = callType == 'voice' || callType == 'video';
+      final cachedPrivatePeerId = isOneOnOne && chatId.isNotEmpty
+          ? ChatInstantCache.instance.getSync(chatId)?.chat?.otherUserId
+          : null;
+      final foregroundTitle = (isOneOnOne &&
+              ContactsService.shouldResolveUserIdentity(cachedPrivatePeerId))
+          ? ContactsService.resolvePeerName(cachedPrivatePeerId, chatTitle)
+          : chatTitle;
+      await _ensureCallPermissions(video: isVideo);
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+
+      await _configureCallAudioSession();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+
+      final isCommunityInitial =
+          (communityId != null && communityId.isNotEmpty) ||
+              CommunityService.isCommunityChannelId(chatId);
+      await NotificationService().startCallForegroundService(
+        title: foregroundTitle.isNotEmpty ? foregroundTitle : 'Активный звонок',
         isVideo: isVideo,
-        title: chatTitle,
+        isScreenShare: false,
+        isMuted: _isMuted,
+        isCommunity: isCommunityInitial,
+        isStage: callType == 'stage',
+        chatId: chatId,
       );
-    }
-
-    if (session != null && session.isActiveOnOtherDevice) {
-      unawaited(NotificationService().stopCallForegroundService());
-      _conflictCallId = session.id;
-      notifyListeners();
-      return null;
-    }
-
-    final currentUserId = _currentUserId ?? 'local';
-    final currentUsername =
-        AccountManager().currentAccount?.displayName ??
-        AccountManager().currentAccount?.username ??
-        'You';
-    final currentAvatar = AccountManager().currentAccount?.avatarUrl;
-
-    final initialStatus = isOneOnOne ? 'ringing' : 'active';
-
-    session ??= CallSession(
-      id: 'local_${DateTime.now().millisecondsSinceEpoch}',
-      chatId: chatId,
-      initiatorId: currentUserId,
-      callType: callType,
-      status: initialStatus,
-      isVideo: isVideo,
-      title: chatTitle,
-      startedAt: DateTime.now(),
-      participants: [
-        CallParticipant(
-          userId: currentUserId,
-          displayName: currentUsername,
-          username: currentUsername,
-          avatarUrl: currentAvatar,
-          role: 'host',
-          state: 'connected',
-          isMuted: false,
-          isVideoOn: isVideo,
-        ),
-      ],
-    );
-
-    if (session.participants.isEmpty) {
-      session = session.copyWith(
-        title: session.title.isNotEmpty ? session.title : chatTitle,
-        participants: [
-          CallParticipant(
-            userId: currentUserId,
-            displayName: currentUsername,
-            username: currentUsername,
-            avatarUrl: currentAvatar,
-            role: 'host',
-            state: 'connected',
-            isMuted: false,
-            isVideoOn: isVideo,
-          ),
-        ],
-      );
-    } else if (session.title.isEmpty) {
-      session = session.copyWith(title: chatTitle);
-    }
-
-    // For 1-on-1 calls initiated by us, keep status as 'ringing' until a remote participant is connected
-    if (isOneOnOne && !isUuidCallId) {
-      final hasRemoteConnected = session.participants.any(
-        (p) =>
-            p.userId.isNotEmpty &&
-            p.userId != currentUserId &&
-            p.userId != 'local' &&
-            p.state == 'connected',
-      );
-      if (!hasRemoteConnected && session.status != 'ringing') {
-        session = session.copyWith(status: 'ringing');
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
       }
-    }
 
-    if (communityId != null &&
-        communityId.isNotEmpty &&
-        (session.communityId == null || session.communityId!.isEmpty)) {
-      session = session.copyWith(communityId: communityId);
-    }
+      await _acquireUserMedia(
+        audio: true,
+        video: isVideo,
+        expectedEpoch: epoch,
+        expectedOpSeq: opSeq,
+      );
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+      acquiredUserStream = _localUserStream;
+      acquiredCameraStream = _localCameraStream;
 
-    _activeCall = session;
-    final myServerParticipant = session.participants
-        .where((p) => p.userId == currentUserId)
-        .firstOrNull;
-    if (myServerParticipant != null &&
-        (myServerParticipant.serverMuted ||
+      CallSession? session;
+      if (isUuidCallId) {
+        session = await CallService.acceptCall(chatId, isVideo: isVideo);
+      } else {
+        session = await CallService.startCall(
+          chatId: chatId,
+          callType: callType,
+          isVideo: isVideo,
+          title: chatTitle,
+        );
+      }
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+
+      if (session != null && session.isActiveOnOtherDevice) {
+        await _cleanupAbortedStartMedia();
+        if (_isStaleCallOp(epoch, opSeq)) return null;
+        _conflictCallId = session.id;
+        _lastCallError = 'Звонок уже активен на другом устройстве';
+        notifyListeners();
+        return null;
+      }
+
+      if (session == null) {
+        await _cleanupAbortedStartMedia();
+        if (_isStaleCallOp(epoch, opSeq)) return null;
+        _lastCallError = _mapStartCallError(
+          code: CallService.lastStartErrorCode,
+          message: CallService.lastStartErrorMessage,
+          statusCode: CallService.lastStartStatusCode,
+        );
+        notifyListeners();
+        return null;
+      }
+
+      final currentUserId = _currentUserId ?? 'local';
+      final currentUsername =
+          AccountManager().currentAccount?.displayName ??
+          AccountManager().currentAccount?.username ??
+          'You';
+      final currentAvatar = AccountManager().currentAccount?.avatarUrl;
+
+      if (session.participants.isEmpty) {
+        session = session.copyWith(
+          title: session.title.isNotEmpty ? session.title : chatTitle,
+          participants: [
+            CallParticipant(
+              userId: currentUserId,
+              displayName: currentUsername,
+              username: currentUsername,
+              avatarUrl: currentAvatar,
+              role: 'host',
+              state: 'connected',
+              isMuted: false,
+              isVideoOn: isVideo,
+            ),
+          ],
+        );
+      } else if (session.title.isEmpty) {
+        session = session.copyWith(title: chatTitle);
+      }
+
+      // For 1-on-1 calls initiated by us, keep status as 'ringing' until a remote participant is connected
+      if (isOneOnOne && !isUuidCallId) {
+        final hasRemoteConnected = session.participants.any(
+          (p) =>
+              p.userId.isNotEmpty &&
+              p.userId != currentUserId &&
+              p.userId != 'local' &&
+              p.state == 'connected',
+        );
+        if (!hasRemoteConnected && session.status != 'ringing') {
+          session = session.copyWith(status: 'ringing');
+        }
+      }
+
+      if (communityId != null &&
+          communityId.isNotEmpty &&
+          (session.communityId == null || session.communityId!.isEmpty)) {
+        session = session.copyWith(communityId: communityId);
+      }
+
+      _activeCall = session;
+      final myServerParticipant = session.participants
+          .where((p) => p.userId == currentUserId)
+          .firstOrNull;
+      if (myServerParticipant != null) {
+        _isHandRaised = myServerParticipant.isHandRaised;
+        final isStageListener = session.callType == 'stage' &&
+            myServerParticipant.role == 'listener';
+        if (myServerParticipant.serverMuted ||
             myServerParticipant.isMuted ||
-            (session.callType == 'stage' &&
-                myServerParticipant.role == 'listener'))) {
-      _isMuted = true;
-      for (final t in _localUserStream?.getAudioTracks() ?? const []) {
-        t.enabled = false;
-      }
-    }
-    unawaited(_syncOngoingCallNotification());
-    if (session.iceServers != null) {
-      updateIceServers(session.iceServers);
-    }
-    if (session.status == 'ringing') {
-      _timer?.cancel();
-      _timer = null;
-      _elapsed = Duration.zero;
-      _startRingingTimeout();
-    } else {
-      _ringingTimeoutTimer?.cancel();
-      _startTimer(session.startedAt);
-    }
-
-    if (session.streams.isNotEmpty) {
-      _focusedStream = session.streams.first;
-      for (final s in session.streams) {
-        unawaited(ensureStreamRenderer(s.streamerId));
-      }
-    }
-    notifyListeners();
-
-    // Relay incoming call notification over WebSocket only in offline/local fallback mode
-    // (for server-backed calls, POST /calls already broadcasts call.incoming + FCM push).
-    if (session.id.startsWith('local_')) {
-      _broadcastWebRtcCallRelay(session.chatId, 'call_incoming', {
-        'call': session.copyWith(title: currentUsername).toJson(),
-        'caller_id': currentUserId,
-        'caller_name': currentUsername,
-        'video_enabled': isVideo,
-      });
-    }
-
-    final shouldInitiateOffers = isOneOnOne && !isUuidCallId;
-    await _syncPeerConnections(initiateOffers: shouldInitiateOffers);
-
-    // Fallback: if remote peers haven't sent an offer within 1200ms, initiate offer from our side
-    Future.delayed(const Duration(milliseconds: 1200), () async {
-      if (_activeCall?.id != session?.id) return;
-      for (final entry in _peerConnections.entries) {
-        final peerId = entry.key;
-        final pc = entry.value;
-        try {
-          final remoteDesc = await pc.getRemoteDescription();
-          if (remoteDesc == null &&
-              pc.signalingState == RTCSignalingState.RTCSignalingStateStable) {
-            await _createAndSendOffer(peerId, pc);
+            isStageListener) {
+          _isMuted = true;
+          for (final t in _localUserStream?.getAudioTracks() ?? const []) {
+            t.enabled = false;
           }
-        } catch (_) {}
+        }
+        if (isStageListener) {
+          _forceDisableLocalVideo(disposeStream: true);
+        }
+        if (myServerParticipant.serverDeafened) {
+          _isDeafened = true;
+          _applyDeafenedStateToRemoteAudio();
+        }
       }
-    });
+      unawaited(_syncOngoingCallNotification());
+      if (session.iceServers != null) {
+        updateIceServers(session.iceServers);
+      }
+      if (session.status == 'ringing') {
+        _timer?.cancel();
+        _timer = null;
+        _elapsed = Duration.zero;
+        _startRingingTimeout();
+      } else {
+        _ringingTimeoutTimer?.cancel();
+        _startTimer(session.startedAt);
+      }
 
-    return _resolveCallSession(session);
+      if (session.streams.isNotEmpty) {
+        _focusedStream = session.streams.first;
+        for (final s in session.streams) {
+          unawaited(ensureStreamRenderer(s.streamerId));
+        }
+      }
+      notifyListeners();
+
+      // Relay incoming call notification over WebSocket only in offline/local fallback mode
+      // (for server-backed calls, POST /calls already broadcasts call.incoming + FCM push).
+      if (session.id.startsWith('local_')) {
+        _broadcastWebRtcCallRelay(session.chatId, 'call_incoming', {
+          'call': session.copyWith(title: currentUsername).toJson(),
+          'caller_id': currentUserId,
+          'caller_name': currentUsername,
+          'video_enabled': isVideo,
+        });
+      }
+
+      final shouldInitiateOffers = isOneOnOne && !isUuidCallId;
+      await _syncPeerConnections(initiateOffers: shouldInitiateOffers);
+      if (_disposed ||
+          epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != session.id) {
+        return null;
+      }
+      _replayBufferedPreJoinSignals(
+        epoch: epoch,
+        opSeq: opSeq,
+        expectedCallId: session.id,
+      );
+
+      // Fallback: if remote peers haven't sent an offer within 1200ms, initiate offer from our side
+      final activeSessionId = session.id;
+      Future.delayed(const Duration(milliseconds: 1200), () async {
+        if (_disposed ||
+            epoch != _accountEpoch ||
+            opSeq != _callOpSeq ||
+            _activeCall?.id != activeSessionId) {
+          return;
+        }
+        for (final entry in _peerConnections.entries.toList()) {
+          if (_disposed ||
+              epoch != _accountEpoch ||
+              opSeq != _callOpSeq ||
+              _activeCall?.id != activeSessionId) {
+            return;
+          }
+          final peerId = entry.key;
+          final pc = entry.value;
+          if (_peerConnections[peerId] != pc) continue;
+          try {
+            final remoteDesc = await pc.getRemoteDescription();
+            if (_disposed ||
+                epoch != _accountEpoch ||
+                opSeq != _callOpSeq ||
+                _activeCall?.id != activeSessionId) {
+              return;
+            }
+            if (_peerConnections[peerId] != pc) continue;
+            if (remoteDesc == null &&
+                pc.signalingState ==
+                    RTCSignalingState.RTCSignalingStateStable) {
+              await _createAndSendOffer(peerId, pc);
+            }
+          } catch (_) {}
+        }
+      });
+
+      return _resolveCallSession(_activeCall ?? session);
+    } finally {
+      if (_callOpSeq == opSeq) {
+        _isStartingOrTransferringCall = false;
+        _pendingCallId = null;
+        _pendingChatId = null;
+        _bufferedPreJoinSignals.clear();
+      }
+    }
   }
 
   /// Transfers an ongoing call from another device to this device.
   Future<bool> transferCallToThisDevice(
     String callId, {
+    String? chatId,
     String? chatTitle,
     bool isVideo = false,
   }) async {
+    if (_activeCall != null) {
+      if (_activeCall!.id == callId) {
+        setMinimized(false);
+        return true;
+      }
+      _lastCallError = _mapStartCallError(code: 'CALL_BUSY');
+      notifyListeners();
+      return false;
+    }
+    if (_isStartingOrTransferringCall) {
+      _lastCallError = _mapStartCallError(code: 'CALL_BUSY');
+      notifyListeners();
+      return false;
+    }
+
+    final resolvedChatId = (chatId != null && chatId.isNotEmpty)
+        ? chatId
+        : (_otherDeviceActiveCallId == callId ? _otherDeviceActiveChatId : null);
+    final opSeq = ++_callOpSeq;
+    final epoch = _accountEpoch;
+    _isStartingOrTransferringCall = true;
+    _pendingCallId = callId.isNotEmpty ? callId : null;
+    _pendingChatId =
+        (resolvedChatId != null && resolvedChatId.isNotEmpty)
+            ? resolvedChatId
+            : null;
+    _bufferedPreJoinSignals.clear();
+    _lastCallError = null;
+    var acceptCalled = false;
+    MediaStream? acquiredUserStream;
+    MediaStream? acquiredCameraStream;
     try {
       _conflictCallId = null;
       await ensureRenderersInitialized();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return false;
+      }
+      final fetchedUserId = await AuthService.getUserId();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return false;
+      }
+      _currentUserId = fetchedUserId ?? _currentUserId ?? 'local';
+      _isMuted = false;
+      _isDeafened = false;
+      _isHandRaised = false;
+      _isVideoOn = isVideo;
+      _isScreenSharing = false;
+      _isMinimized = false;
       await _ensureCallPermissions(video: isVideo);
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return false;
+      }
       await _configureCallAudioSession();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return false;
+      }
       await NotificationService().startCallForegroundService(
-        title: chatTitle != null && chatTitle.isNotEmpty ? chatTitle : 'Активный звонок',
+        title: chatTitle != null && chatTitle.isNotEmpty
+            ? chatTitle
+            : 'Активный звонок',
         isVideo: isVideo,
         isScreenShare: false,
+        isMuted: _isMuted,
       );
-      await _acquireUserMedia(audio: true, video: isVideo);
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return false;
+      }
+      await _acquireUserMedia(
+        audio: true,
+        video: isVideo,
+        expectedEpoch: epoch,
+        expectedOpSeq: opSeq,
+      );
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return false;
+      }
+      acquiredUserStream = _localUserStream;
+      acquiredCameraStream = _localCameraStream;
 
-      final session = await CallService.acceptCall(
+      acceptCalled = true;
+      var session = await CallService.acceptCall(
         callId,
         isVideo: isVideo,
         forceTransfer: true,
       );
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return false;
+      }
       if (session != null && !session.isActiveOnOtherDevice) {
+        if (session.title.isEmpty &&
+            chatTitle != null &&
+            chatTitle.isNotEmpty) {
+          session = session.copyWith(title: chatTitle);
+        }
         _activeCall = session;
+        final currentUserId = _currentUserId ?? 'local';
+        final myServerParticipant = session.participants
+            .where((p) => p.userId == currentUserId)
+            .firstOrNull;
+        if (myServerParticipant != null) {
+          _isHandRaised = myServerParticipant.isHandRaised;
+          final isStageListener = session.callType == 'stage' &&
+              myServerParticipant.role == 'listener';
+          if (myServerParticipant.serverMuted ||
+              myServerParticipant.isMuted ||
+              isStageListener) {
+            _isMuted = true;
+            for (final t in _localUserStream?.getAudioTracks() ?? const []) {
+              t.enabled = false;
+            }
+          }
+          if (isStageListener) {
+            _forceDisableLocalVideo(disposeStream: true);
+          }
+          if (myServerParticipant.serverDeafened) {
+            _isDeafened = true;
+            _applyDeafenedStateToRemoteAudio();
+          }
+        }
         if (session.iceServers != null) {
           updateIceServers(session.iceServers);
         }
@@ -1464,11 +2567,99 @@ class CallStateProvider extends ChangeNotifier {
           }
         }
         await _syncPeerConnections(initiateOffers: false);
+        if (_disposed ||
+            epoch != _accountEpoch ||
+            opSeq != _callOpSeq ||
+            _activeCall?.id != session.id) {
+          return false;
+        }
+        _replayBufferedPreJoinSignals(
+          epoch: epoch,
+          opSeq: opSeq,
+          expectedCallId: session.id,
+        );
+        // Fallback: if remote peers haven't sent an offer within 850ms after transfer,
+        // initiate offer from our side so neither peer stalls in polite/passive deadlock.
+        final activeSessionId = session.id;
+        Future.delayed(const Duration(milliseconds: 850), () async {
+          if (_disposed ||
+              epoch != _accountEpoch ||
+              opSeq != _callOpSeq ||
+              _activeCall?.id != activeSessionId) {
+            return;
+          }
+          for (final entry in _peerConnections.entries.toList()) {
+            if (_disposed ||
+                epoch != _accountEpoch ||
+                opSeq != _callOpSeq ||
+                _activeCall?.id != activeSessionId) {
+              return;
+            }
+            final peerId = entry.key;
+            final pc = entry.value;
+            if (_peerConnections[peerId] != pc) continue;
+            try {
+              final remoteDesc = await pc.getRemoteDescription();
+              if (_disposed ||
+                  epoch != _accountEpoch ||
+                  opSeq != _callOpSeq ||
+                  _activeCall?.id != activeSessionId) {
+                return;
+              }
+              if (_peerConnections[peerId] != pc) continue;
+              if (remoteDesc == null &&
+                  pc.signalingState ==
+                      RTCSignalingState.RTCSignalingStateStable) {
+                await _createAndSendOffer(peerId, pc);
+              }
+            } catch (_) {}
+          }
+        });
         notifyListeners();
         return true;
       }
+      await _cleanupAbortedStartMedia();
+      if (_isStaleCallOp(epoch, opSeq)) return false;
+      _lastCallError = _mapStartCallError(
+        code: CallService.lastStartErrorCode,
+        message: CallService.lastStartErrorMessage ??
+            (CallService.lastStartErrorCode == null &&
+                    CallService.lastStartStatusCode == null
+                ? 'Не удалось перенести звонок'
+                : null),
+        statusCode: CallService.lastStartStatusCode,
+      );
     } catch (e) {
       debugPrint('[CallStateProvider] transferCallToThisDevice error: $e');
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return false;
+      }
+      await _cleanupAbortedStartMedia();
+      if (_isStaleCallOp(epoch, opSeq)) return false;
+      _lastCallError = acceptCalled
+          ? _mapStartCallError(
+              code: CallService.lastStartErrorCode,
+              message: CallService.lastStartErrorMessage ??
+                  'Не удалось перенести звонок',
+              statusCode: CallService.lastStartStatusCode,
+            )
+          : _mapStartCallError(message: 'Не удалось перенести звонок');
+    } finally {
+      if (_callOpSeq == opSeq) {
+        _isStartingOrTransferringCall = false;
+        _pendingCallId = null;
+        _pendingChatId = null;
+        _bufferedPreJoinSignals.clear();
+      }
+    }
+    if (epoch != _accountEpoch || opSeq != _callOpSeq) {
+      return false;
     }
     notifyListeners();
     return false;
@@ -1476,9 +2667,25 @@ class CallStateProvider extends ChangeNotifier {
 
   /// Accepts the currently ringing [_incomingCall].
   Future<CallSession?> acceptIncomingCall({bool? isVideo}) async {
-    final incoming = _incomingCall;
-    if (incoming == null) return activeCall;
+    if (_activeCall != null || _isStartingOrTransferringCall) {
+      _lastCallError = _mapStartCallError(code: 'CALL_BUSY');
+      notifyListeners();
+      return null;
+    }
 
+    final incoming = _incomingCall;
+    if (incoming == null) return null;
+
+    final opSeq = ++_callOpSeq;
+    final epoch = _accountEpoch;
+    _isStartingOrTransferringCall = true;
+    _pendingCallId = incoming.id.isNotEmpty ? incoming.id : null;
+    _pendingChatId = incoming.chatId.isNotEmpty ? incoming.chatId : null;
+    _bufferedPreJoinSignals.clear();
+    _incomingCall = null;
+    _showIncomingCallScreen = false;
+    _lastCallError = null;
+    _conflictCallId = null;
     _ringingTimeoutTimer?.cancel();
     unawaited(
       NotificationService().cancelIncomingCallNotification(
@@ -1486,117 +2693,257 @@ class CallStateProvider extends ChangeNotifier {
         chatId: incoming.chatId,
       ),
     );
-    await ensureRenderersInitialized();
-    _currentUserId = await AuthService.getUserId() ?? _currentUserId ?? 'local';
-
-    final useVideo = isVideo ?? incoming.isVideo;
-    _incomingCall = null;
-    _showIncomingCallScreen = false;
-    _isMuted = false;
-    _isDeafened = false;
-    _isVideoOn = useVideo;
-    _isScreenSharing = false;
-    _isMinimized = false;
-
-    final resolvedIncoming = _resolveCallSession(incoming);
-    await _ensureCallPermissions(video: useVideo);
-    await _configureCallAudioSession();
-    final isCommunityIncoming =
-        (resolvedIncoming.communityId != null &&
-                resolvedIncoming.communityId!.isNotEmpty) ||
-            CommunityService.isCommunityChannelId(resolvedIncoming.chatId);
-    await NotificationService().startCallForegroundService(
-      title: resolvedIncoming.title.isNotEmpty
-          ? resolvedIncoming.title
-          : 'Активный звонок',
-      isVideo: useVideo,
-      isScreenShare: false,
-      isMuted: _isMuted,
-      isCommunity: isCommunityIncoming,
-      isStage: resolvedIncoming.callType == 'stage',
-      callId: resolvedIncoming.id,
-      chatId: resolvedIncoming.chatId,
-      startedAtMs: resolvedIncoming.startedAt.millisecondsSinceEpoch,
-    );
-    await _acquireUserMedia(audio: true, video: useVideo);
-
-    final currentUserId = _currentUserId ?? 'local';
-    final currentUsername =
-        AccountManager().currentAccount?.displayName ??
-        AccountManager().currentAccount?.username ??
-        'You';
-    final currentAvatar = AccountManager().currentAccount?.avatarUrl;
-    final myParticipant = CallParticipant(
-      userId: currentUserId,
-      displayName: currentUsername,
-      username: currentUsername,
-      avatarUrl: currentAvatar,
-      role: 'speaker',
-      state: 'connected',
-      isMuted: false,
-      isVideoOn: _isVideoOn,
-    );
-
-    final initialParticipants = <CallParticipant>[
-      ...incoming.participants
-          .where((p) => p.userId != currentUserId)
-          .map((p) => p.state == 'ringing' ? p.copyWith(state: 'connected') : p),
-      myParticipant,
-    ];
-
-    final now = DateTime.now();
-    var session = incoming.copyWith(
-      status: 'active',
-      isVideo: useVideo,
-      startedAt: now,
-      participants: initialParticipants,
-      title: incoming.title,
-    );
-
-    // Set _activeCall and initialize RTCPeerConnections with local audio/video tracks
-    // BEFORE calling CallService.acceptCall so we are ready the instant caller's SDP offer arrives.
-    _activeCall = session;
-    _startTimer(now);
-    unawaited(_syncOngoingCallNotification());
     notifyListeners();
-    await _syncPeerConnections(initiateOffers: false);
 
-    if (!incoming.id.startsWith('local_')) {
-      final accepted = await CallService.acceptCall(
-        incoming.id,
-        isVideo: _isVideoOn,
+    MediaStream? acquiredUserStream;
+    MediaStream? acquiredCameraStream;
+    try {
+      await ensureRenderersInitialized();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+
+      final fetchedUserId = await AuthService.getUserId();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+      _currentUserId = fetchedUserId ?? _currentUserId ?? 'local';
+
+      final useVideo = isVideo ?? incoming.isVideo;
+      _isMuted = false;
+      _isDeafened = false;
+      _isHandRaised = false;
+      _isVideoOn = useVideo;
+      _isScreenSharing = false;
+      _isMinimized = false;
+
+      final resolvedIncoming = _resolveCallSession(incoming);
+      await _ensureCallPermissions(video: useVideo);
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+
+      await _configureCallAudioSession();
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+
+      final isCommunityIncoming =
+          (resolvedIncoming.communityId != null &&
+                  resolvedIncoming.communityId!.isNotEmpty) ||
+              CommunityService.isCommunityChannelId(resolvedIncoming.chatId);
+      await NotificationService().startCallForegroundService(
+        title: resolvedIncoming.title.isNotEmpty
+            ? resolvedIncoming.title
+            : 'Активный звонок',
+        isVideo: useVideo,
+        isScreenShare: false,
+        isMuted: _isMuted,
+        isCommunity: isCommunityIncoming,
+        isStage: resolvedIncoming.callType == 'stage',
+        callId: resolvedIncoming.id,
+        chatId: resolvedIncoming.chatId,
+        startedAtMs: resolvedIncoming.startedAt.millisecondsSinceEpoch,
       );
-      if (accepted != null && _activeCall?.id == incoming.id) {
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+
+      await _acquireUserMedia(
+        audio: true,
+        video: useVideo,
+        expectedEpoch: epoch,
+        expectedOpSeq: opSeq,
+      );
+      if (_isStaleCallOp(epoch, opSeq)) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+      acquiredUserStream = _localUserStream;
+      acquiredCameraStream = _localCameraStream;
+
+      final currentUserId = _currentUserId ?? 'local';
+      final currentUsername =
+          AccountManager().currentAccount?.displayName ??
+          AccountManager().currentAccount?.username ??
+          'You';
+      final currentAvatar = AccountManager().currentAccount?.avatarUrl;
+      final myParticipant = CallParticipant(
+        userId: currentUserId,
+        displayName: currentUsername,
+        username: currentUsername,
+        avatarUrl: currentAvatar,
+        role: 'speaker',
+        state: 'connected',
+        isMuted: false,
+        isVideoOn: _isVideoOn,
+      );
+
+      final initialParticipants = <CallParticipant>[
+        ...incoming.participants
+            .where((p) => p.userId != currentUserId)
+            .map(
+              (p) => p.state == 'ringing' ? p.copyWith(state: 'connected') : p,
+            ),
+        myParticipant,
+      ];
+
+      final now = DateTime.now();
+      var session = incoming.copyWith(
+        status: 'active',
+        isVideo: useVideo,
+        startedAt: now,
+        participants: initialParticipants,
+        title: incoming.title,
+      );
+
+      // Set _activeCall and initialize RTCPeerConnections with local audio/video tracks
+      // BEFORE calling CallService.acceptCall so we are ready the instant caller's SDP offer arrives.
+      _activeCall = session;
+      _startTimer(now);
+      unawaited(_syncOngoingCallNotification());
+      notifyListeners();
+      await _syncPeerConnections(initiateOffers: false);
+      if (_disposed ||
+          epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != incoming.id) {
+        return null;
+      }
+      _replayBufferedPreJoinSignals(
+        epoch: epoch,
+        opSeq: opSeq,
+        expectedCallId: session.id,
+      );
+
+      if (!incoming.id.startsWith('local_')) {
+        final accepted = await CallService.acceptCall(
+          incoming.id,
+          isVideo: _isVideoOn,
+        );
+        if (epoch != _accountEpoch ||
+            opSeq != _callOpSeq ||
+            _activeCall?.id != incoming.id) {
+          return null;
+        }
+        if (accepted == null) {
+          final errMsg = _mapStartCallError(
+            code: CallService.lastStartErrorCode,
+            message: CallService.lastStartErrorMessage,
+            statusCode: CallService.lastStartStatusCode,
+          );
+          await _leaveCallInternal(
+            notifyServer: false,
+            awaitTeardown: true,
+            setLastCallError: errMsg,
+          );
+          return null;
+        }
+        if (accepted.isActiveOnOtherDevice) {
+          const conflictMsg = 'Звонок уже активен на другом устройстве';
+          await _leaveCallInternal(
+            notifyServer: false,
+            awaitTeardown: true,
+            setConflictCallId: accepted.id,
+            setLastCallError: conflictMsg,
+          );
+          return null;
+        }
+
+        final myAcceptedParticipant = accepted.participants
+            .where((p) => p.userId == currentUserId)
+            .firstOrNull;
+        final isAcceptedStageListener = myAcceptedParticipant != null &&
+            accepted.callType == 'stage' &&
+            myAcceptedParticipant.role == 'listener';
+        if (myAcceptedParticipant != null) {
+          _isHandRaised = myAcceptedParticipant.isHandRaised;
+          if (myAcceptedParticipant.serverMuted ||
+              myAcceptedParticipant.isMuted ||
+              isAcceptedStageListener) {
+            _isMuted = true;
+            for (final t in _localUserStream?.getAudioTracks() ?? const []) {
+              t.enabled = false;
+            }
+          }
+          if (isAcceptedStageListener) {
+            _forceDisableLocalVideo(disposeStream: true);
+          }
+          if (myAcceptedParticipant.serverDeafened) {
+            _isDeafened = true;
+            _applyDeafenedStateToRemoteAudio();
+          }
+        }
+
+        final mergedSelfParticipant = myAcceptedParticipant != null
+            ? myAcceptedParticipant.copyWith(
+                state: 'connected',
+                isVideoOn: _isVideoOn,
+                isMuted: myAcceptedParticipant.serverMuted ||
+                    isAcceptedStageListener ||
+                    _isMuted,
+                isDeafened:
+                    myAcceptedParticipant.serverDeafened || _isDeafened,
+                isHandRaised: _isHandRaised,
+              )
+            : myParticipant.copyWith(
+                isMuted: _isMuted,
+                isDeafened: _isDeafened,
+                isHandRaised: _isHandRaised,
+              );
+
         final mergedParticipants = <CallParticipant>[
           ...accepted.participants
               .where((p) => p.userId != currentUserId)
               .map(
-                (p) => p.state == 'ringing' ? p.copyWith(state: 'connected') : p,
+                (p) =>
+                    p.state == 'ringing' ? p.copyWith(state: 'connected') : p,
               ),
-          myParticipant,
+          mergedSelfParticipant,
         ];
         session = accepted.copyWith(
           status: 'active',
-          isVideo: useVideo,
+          isVideo: isAcceptedStageListener ? accepted.isVideo : useVideo,
           startedAt: now,
           participants: mergedParticipants,
           title: accepted.title.isNotEmpty ? accepted.title : incoming.title,
         );
         _activeCall = session;
-        final myAcceptedParticipant = accepted.participants
-            .where((p) => p.userId == currentUserId)
-            .firstOrNull;
-        if (myAcceptedParticipant != null &&
-            (myAcceptedParticipant.serverMuted ||
-                myAcceptedParticipant.isMuted ||
-                (session.callType == 'stage' &&
-                    myAcceptedParticipant.role == 'listener'))) {
-          _isMuted = true;
-          for (final t in _localUserStream?.getAudioTracks() ?? const []) {
-            t.enabled = false;
-          }
-          _updateLocalParticipant(isMuted: true);
-        }
         if (session.streams.isNotEmpty) {
           _focusedStream = session.streams.first;
           for (final s in session.streams) {
@@ -1606,35 +2953,99 @@ class CallStateProvider extends ChangeNotifier {
         unawaited(_syncOngoingCallNotification());
         notifyListeners();
         await _syncPeerConnections(initiateOffers: false);
+        if (epoch != _accountEpoch ||
+            opSeq != _callOpSeq ||
+            _activeCall?.id != session.id) {
+          return null;
+        }
+      } else {
+        _broadcastWebRtcCallRelay(session.chatId, 'call_accepted', {
+          'call_id': session.id,
+          'chat_id': session.chatId,
+          'user_id': currentUserId,
+          'accepted_by': currentUserId,
+          'participant': myParticipant.toJson(),
+          'call': session.toJson(),
+        });
       }
-    } else {
-      _broadcastWebRtcCallRelay(session.chatId, 'call_accepted', {
-        'call_id': session.id,
-        'chat_id': session.chatId,
-        'user_id': currentUserId,
-        'accepted_by': currentUserId,
-        'participant': myParticipant.toJson(),
-        'call': session.toJson(),
-      });
-    }
 
-    // Fallback: if caller hasn't sent an offer within 850ms, initiate offer from our side
-    Future.delayed(const Duration(milliseconds: 850), () async {
-      if (_activeCall?.id != session.id) return;
-      for (final entry in _peerConnections.entries) {
-        final peerId = entry.key;
-        final pc = entry.value;
-        try {
-          final remoteDesc = await pc.getRemoteDescription();
-          if (remoteDesc == null &&
-              pc.signalingState == RTCSignalingState.RTCSignalingStateStable) {
-            await _createAndSendOffer(peerId, pc);
+      // Fallback: if caller hasn't sent an offer within 850ms, initiate offer from our side
+      final activeSessionId = session.id;
+      Future.delayed(const Duration(milliseconds: 850), () async {
+        if (epoch != _accountEpoch ||
+            opSeq != _callOpSeq ||
+            _activeCall?.id != activeSessionId) {
+          return;
+        }
+        for (final entry in _peerConnections.entries.toList()) {
+          if (epoch != _accountEpoch ||
+              opSeq != _callOpSeq ||
+              _activeCall?.id != activeSessionId) {
+            return;
           }
-        } catch (_) {}
-      }
-    });
+          final peerId = entry.key;
+          final pc = entry.value;
+          if (_peerConnections[peerId] != pc) continue;
+          try {
+            final remoteDesc = await pc.getRemoteDescription();
+            if (epoch != _accountEpoch ||
+                opSeq != _callOpSeq ||
+                _activeCall?.id != activeSessionId) {
+              return;
+            }
+            if (_peerConnections[peerId] != pc) continue;
+            if (remoteDesc == null &&
+                pc.signalingState == RTCSignalingState.RTCSignalingStateStable) {
+              await _createAndSendOffer(peerId, pc);
+            }
+          } catch (_) {}
+        }
+      });
 
-    return _resolveCallSession(session);
+      return _resolveCallSession(session);
+    } catch (e) {
+      debugPrint('[CallStateProvider] acceptIncomingCall error: $e');
+      if (epoch != _accountEpoch || opSeq != _callOpSeq) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+      if (_activeCall?.id == incoming.id) {
+        await _leaveCallInternal(
+          notifyServer: false,
+          awaitTeardown: true,
+          setLastCallError: _mapStartCallError(
+            message: 'Не удалось принять звонок',
+          ),
+        );
+        return null;
+      }
+      if (_activeCall != null) {
+        await _cleanupAbortedOpStreams(
+          acquiredUserStream: acquiredUserStream,
+          acquiredCameraStream: acquiredCameraStream,
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+        );
+        return null;
+      }
+      await _cleanupAbortedStartMedia();
+      if (_isStaleCallOp(epoch, opSeq)) return null;
+      _lastCallError = _mapStartCallError(message: 'Не удалось принять звонок');
+      notifyListeners();
+      return null;
+    } finally {
+      if (_callOpSeq == opSeq) {
+        _isStartingOrTransferringCall = false;
+        _pendingCallId = null;
+        _pendingChatId = null;
+        _bufferedPreJoinSignals.clear();
+      }
+    }
   }
 
   /// Declines the currently ringing [_incomingCall].
@@ -1663,9 +3074,39 @@ class CallStateProvider extends ChangeNotifier {
   Future<void> _acquireUserMedia({
     required bool audio,
     required bool video,
+    int? expectedEpoch,
+    int? expectedOpSeq,
   }) async {
     await ensureRenderersInitialized();
+    if (_isAbortedMediaOp(expectedEpoch, expectedOpSeq)) return;
     await _configureCallAudioSession();
+    if (_isAbortedMediaOp(expectedEpoch, expectedOpSeq)) return;
+
+    MediaStream? newlyAcquiredAudio;
+    MediaStream? newlyAcquiredCamera;
+    Future<void> disposeNewlyAcquired() async {
+      if (newlyAcquiredCamera != null &&
+          !(_activeCall != null &&
+              identical(_localCameraStream, newlyAcquiredCamera))) {
+        if (identical(_localCameraStream, newlyAcquiredCamera)) {
+          _localCameraStream = null;
+          _isVideoOn = false;
+          if (_renderersInitialized &&
+              identical(localRenderer.srcObject, newlyAcquiredCamera)) {
+            localRenderer.srcObject = null;
+          }
+        }
+        await _disposeMediaStreamSafely(newlyAcquiredCamera);
+      }
+      if (newlyAcquiredAudio != null &&
+          !(_activeCall != null &&
+              identical(_localUserStream, newlyAcquiredAudio))) {
+        if (identical(_localUserStream, newlyAcquiredAudio)) {
+          _localUserStream = null;
+        }
+        await _disposeMediaStreamSafely(newlyAcquiredAudio);
+      }
+    }
 
     // 1. Acquire microphone audio stream if not already active
     if (audio &&
@@ -1689,6 +3130,11 @@ class CallStateProvider extends ChangeNotifier {
           'audio': audioConstraints,
           'video': false,
         });
+        if (_isAbortedMediaOp(expectedEpoch, expectedOpSeq)) {
+          await _disposeMediaStreamSafely(audioStream);
+          return;
+        }
+        newlyAcquiredAudio = audioStream;
         _localUserStream = audioStream;
         for (final t in audioStream.getAudioTracks()) {
           t.enabled = !_isMuted;
@@ -1700,17 +3146,47 @@ class CallStateProvider extends ChangeNotifier {
 
     // 2. Acquire camera video stream separately if requested
     if (video) {
-      await _acquireCameraVideoStream();
+      final cameraBefore = _localCameraStream;
+      final cameraAcquired = await _acquireCameraVideoStream(
+        expectedEpoch: expectedEpoch,
+        expectedOpSeq: expectedOpSeq,
+      );
+      if (cameraAcquired && !identical(_localCameraStream, cameraBefore)) {
+        newlyAcquiredCamera = _localCameraStream;
+      }
+      if (_isAbortedMediaOp(expectedEpoch, expectedOpSeq)) {
+        await disposeNewlyAcquired();
+        return;
+      }
     } else {
+      if (_isAbortedMediaOp(expectedEpoch, expectedOpSeq)) {
+        await disposeNewlyAcquired();
+        return;
+      }
       _isVideoOn = false;
     }
 
     await _configureCallAudioSession();
+    if (_isAbortedMediaOp(expectedEpoch, expectedOpSeq)) {
+      await disposeNewlyAcquired();
+      return;
+    }
     notifyListeners();
   }
 
-  Future<bool> _acquireCameraVideoStream() async {
+  Future<bool> _acquireCameraVideoStream({
+    int? expectedEpoch,
+    int? expectedOpSeq,
+    String? expectedCallId,
+  }) async {
     await ensureRenderersInitialized();
+    if (_isAbortedMediaOp(
+      expectedEpoch,
+      expectedOpSeq,
+      expectedCallId: expectedCallId,
+    )) {
+      return false;
+    }
     try {
       final existingVideoTracks =
           _localCameraStream?.getVideoTracks() ?? const [];
@@ -1731,8 +3207,17 @@ class CallStateProvider extends ChangeNotifier {
           'facingMode': 'user',
         },
       });
+      if (_isAbortedMediaOp(
+        expectedEpoch,
+        expectedOpSeq,
+        expectedCallId: expectedCallId,
+      )) {
+        await _disposeMediaStreamSafely(videoStream);
+        return false;
+      }
       final tracks = videoStream.getVideoTracks();
       if (tracks.isEmpty) {
+        await _disposeMediaStreamSafely(videoStream);
         _isVideoOn = false;
         return false;
       }
@@ -1747,7 +3232,13 @@ class CallStateProvider extends ChangeNotifier {
       return true;
     } catch (e) {
       debugPrint('[CallStateProvider] _acquireCameraVideoStream error: $e');
-      _isVideoOn = false;
+      if (!_isAbortedMediaOp(
+        expectedEpoch,
+        expectedOpSeq,
+        expectedCallId: expectedCallId,
+      )) {
+        _isVideoOn = false;
+      }
       return false;
     }
   }
@@ -1772,11 +3263,26 @@ class CallStateProvider extends ChangeNotifier {
   }) async {
     final call = _activeCall;
     if (call == null) return;
-    _currentUserId ??= await AuthService.getUserId();
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
+    bool isStale() =>
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != expectedCallId;
+
+    if (_currentUserId == null) {
+      final fetchedUserId = await AuthService.getUserId();
+      if (isStale()) return;
+      _currentUserId ??= fetchedUserId;
+    }
     final myId = _currentUserId;
     if (myId == null || myId.isEmpty) return;
 
-    final connectedRemotePeers = call.participants
+    final liveCall = _activeCall;
+    if (liveCall == null || isStale()) return;
+
+    final connectedRemotePeers = liveCall.participants
         .where(
           (p) =>
               p.userId.isNotEmpty &&
@@ -1787,25 +3293,50 @@ class CallStateProvider extends ChangeNotifier {
         .map((p) => p.userId)
         .toSet();
 
-    // Remove peer connections for participants who left
-    final stalePeers = _peerConnections.keys
-        .where((peerId) => !connectedRemotePeers.contains(peerId))
+    // Remove peer connections (including in-flight ones) and orphaned stream
+    // renderers for remote participants who left
+    final stalePeers = <String>{
+      ..._peerConnections.keys,
+      ..._peerConnectionFutures.keys,
+      ..._participantRenderers.keys,
+      ..._remoteDisplayStreams.keys,
+      ..._streamRenderers.keys,
+      ..._streamRendererFutures.keys,
+    }
+        .where(
+          (peerId) =>
+              peerId.isNotEmpty &&
+              peerId != myId &&
+              peerId != 'local' &&
+              !connectedRemotePeers.contains(peerId),
+        )
         .toList();
     for (final peerId in stalePeers) {
-      await _closePeerConnection(peerId);
+      if (isStale()) return;
+      await _closePeerConnection(peerId, clearStreamRenderer: true);
+      if (isStale()) return;
     }
 
     // Create/sync peer connections for connected remote participants
     for (final peerId in connectedRemotePeers) {
+      if (isStale()) return;
       final pc = await _getOrCreatePeerConnection(peerId);
+      if (isStale()) return;
+      if (pc == null || _peerConnections[peerId] != pc) continue;
       await _attachLocalTracksToPeer(pc);
+      if (isStale()) return;
+      if (_peerConnections[peerId] != pc) continue;
+
+      final currentCall = _activeCall;
+      if (currentCall == null || isStale()) return;
 
       final lastSent = _lastOfferSentAt[peerId];
       final recentlySentOffer =
           lastSent != null &&
           DateTime.now().difference(lastSent).inMilliseconds < 1500;
 
-      final isPeerStreaming = call.streams.any((s) => s.streamerId == peerId);
+      final isPeerStreaming =
+          currentCall.streams.any((s) => s.streamerId == peerId);
       final shouldOffer =
           (forceOfferToPeerId == peerId && !recentlySentOffer) ||
           (initiateOffers &&
@@ -1814,11 +3345,12 @@ class CallStateProvider extends ChangeNotifier {
               (!isPeerStreaming || _isScreenSharing));
       if (shouldOffer) {
         await _createAndSendOffer(peerId, pc);
+        if (isStale()) return;
       }
     }
   }
 
-  Future<RTCPeerConnection> _getOrCreatePeerConnection(String peerId) {
+  Future<RTCPeerConnection?> _getOrCreatePeerConnection(String peerId) {
     final existing = _peerConnections[peerId];
     if (existing != null) return Future.value(existing);
 
@@ -1835,21 +3367,85 @@ class CallStateProvider extends ChangeNotifier {
     return future;
   }
 
-  Future<RTCPeerConnection> _createPeerConnectionInternal(String peerId) async {
+  void _disposePeerConnectionAsync(RTCPeerConnection pc) {
+    unawaited(() async {
+      try {
+        await pc.close();
+      } catch (_) {}
+      try {
+        await pc.dispose();
+      } catch (_) {}
+    }());
+  }
+
+  Future<RTCPeerConnection?> _createPeerConnectionInternal(
+    String peerId,
+  ) async {
+    final call = _activeCall;
+    if (call == null) return null;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
+    final peerGen = _peerGen[peerId] ?? 0;
+    bool isStale() =>
+        _disposed ||
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != expectedCallId ||
+        (_peerGen[peerId] ?? 0) != peerGen;
+
     await ensureRenderersInitialized();
-    await _ensureParticipantRenderer(peerId);
+    if (isStale()) return null;
+
+    final renderer = await _ensureParticipantRenderer(peerId);
+    if (isStale()) {
+      if (renderer != null &&
+          identical(_participantRenderers[peerId], renderer)) {
+        _participantRenderers.remove(peerId);
+        try {
+          if (renderer.srcObject != null) {
+            renderer.srcObject = null;
+          }
+        } catch (_) {}
+        unawaited(renderer.dispose().catchError((_) {}));
+      }
+      return null;
+    }
 
     final existing = _peerConnections[peerId];
     if (existing != null) return existing;
 
     final pc = await createPeerConnection(_rtcConfiguration);
+    if (isStale()) {
+      if (renderer != null &&
+          identical(_participantRenderers[peerId], renderer)) {
+        _participantRenderers.remove(peerId);
+        try {
+          if (renderer.srcObject != null) {
+            renderer.srcObject = null;
+          }
+        } catch (_) {}
+        unawaited(renderer.dispose().catchError((_) {}));
+      }
+      _disposePeerConnectionAsync(pc);
+      return null;
+    }
+
+    final existingAfterCreate = _peerConnections[peerId];
+    if (existingAfterCreate != null) {
+      _disposePeerConnectionAsync(pc);
+      return existingAfterCreate;
+    }
+
     _peerConnections[peerId] = pc;
 
     pc.onIceCandidate = (RTCIceCandidate candidate) {
-      final call = _activeCall;
-      if (call == null || candidate.candidate == null) return;
-      final prioritizedCandidateStr = _prioritizeRelayCandidate(candidate.candidate!);
-      _sendCallSignal(call, {
+      if (isStale() || _peerConnections[peerId] != pc) return;
+      final active = _activeCall;
+      if (active == null || candidate.candidate == null) return;
+      final prioritizedCandidateStr =
+          _prioritizeRelayCandidate(candidate.candidate!);
+      _sendCallSignal(active, {
         'type': 'ice_candidate',
         'target_user_id': peerId,
         'from_user_id': _currentUserId,
@@ -1860,19 +3456,51 @@ class CallStateProvider extends ChangeNotifier {
     };
 
     pc.onTrack = (RTCTrackEvent event) {
+      if (isStale() || _peerConnections[peerId] != pc) return;
       if (event.streams.isNotEmpty) {
-        _handleRemoteStream(peerId, event.streams.first, event.track);
+        unawaited(
+          _handleRemoteStream(
+            peerId,
+            event.streams.first,
+            event.track,
+            epoch: epoch,
+            opSeq: opSeq,
+            expectedCallId: expectedCallId,
+            pc: pc,
+          ),
+        );
       } else {
         // Construct or reuse stream wrapper if track arrives without stream
-        _handleRemoteTrackOnly(peerId, event.track);
+        unawaited(
+          _handleRemoteTrackOnly(
+            peerId,
+            event.track,
+            epoch: epoch,
+            opSeq: opSeq,
+            expectedCallId: expectedCallId,
+            pc: pc,
+          ),
+        );
       }
     };
 
     pc.onAddStream = (MediaStream stream) {
-      _handleRemoteStream(peerId, stream, null);
+      if (isStale() || _peerConnections[peerId] != pc) return;
+      unawaited(
+        _handleRemoteStream(
+          peerId,
+          stream,
+          null,
+          epoch: epoch,
+          opSeq: opSeq,
+          expectedCallId: expectedCallId,
+          pc: pc,
+        ),
+      );
     };
 
     pc.onIceConnectionState = (RTCIceConnectionState state) {
+      if (isStale() || _peerConnections[peerId] != pc) return;
       debugPrint('[CallStateProvider] ICE state ($peerId): $state');
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
@@ -1892,6 +3520,13 @@ class CallStateProvider extends ChangeNotifier {
     };
 
     await _attachLocalTracksToPeer(pc);
+    if (isStale() || _peerConnections[peerId] != pc) {
+      if (_peerConnections[peerId] == pc) {
+        _peerConnections.remove(peerId);
+        _disposePeerConnectionAsync(pc);
+      }
+      return null;
+    }
     return pc;
   }
 
@@ -1900,10 +3535,20 @@ class CallStateProvider extends ChangeNotifier {
     RTCPeerConnection pc, {
     required Duration delay,
   }) {
+    final call = _activeCall;
+    if (call == null) return;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
     _iceRestartTimers.remove(peerId)?.cancel();
     _iceRestartTimers[peerId] = Timer(delay, () async {
       _iceRestartTimers.remove(peerId);
-      if (_activeCall == null || _peerConnections[peerId] != pc) return;
+      if (epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != expectedCallId ||
+          _peerConnections[peerId] != pc) {
+        return;
+      }
       final iceState = pc.iceConnectionState;
       if (iceState != RTCIceConnectionState.RTCIceConnectionStateDisconnected &&
           iceState != RTCIceConnectionState.RTCIceConnectionStateFailed) {
@@ -2178,12 +3823,43 @@ class CallStateProvider extends ChangeNotifier {
     }
   }
 
-  void _handleRemoteStream(
+  Future<void> _handleRemoteStream(
     String peerId,
     MediaStream stream,
-    MediaStreamTrack? track,
-  ) async {
+    MediaStreamTrack? track, {
+    required int epoch,
+    required int opSeq,
+    required String expectedCallId,
+    required RTCPeerConnection pc,
+    bool ownsStream = false,
+  }) async {
+    bool isStale() =>
+        _disposed ||
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != expectedCallId ||
+        _peerConnections[peerId] != pc;
+
+    Future<void> disposeOwnedOnStale([MediaStream? extra]) async {
+      if (extra != null) {
+        await _disposeMediaStreamSafely(extra);
+      }
+      if (ownsStream && !identical(extra, stream)) {
+        await _disposeMediaStreamSafely(stream);
+      }
+    }
+
+    if (isStale()) {
+      await disposeOwnedOnStale();
+      return;
+    }
+
     await ensureRenderersInitialized();
+    if (isStale()) {
+      await disposeOwnedOnStale();
+      return;
+    }
+
     final peerVol = ((_activeCall?.participants
                     .where((p) => p.userId == peerId)
                     .firstOrNull
@@ -2192,36 +3868,74 @@ class CallStateProvider extends ChangeNotifier {
             100.0)
         .clamp(0.0, 2.0);
     for (final audioTrack in stream.getAudioTracks()) {
+      if (isStale()) {
+        await disposeOwnedOnStale();
+        return;
+      }
       audioTrack.enabled = !_isDeafened && peerVol > 0.0;
       try {
         await Helper.setVolume(_isDeafened ? 0.0 : peerVol, audioTrack);
       } catch (_) {}
+      if (isStale()) {
+        await disposeOwnedOnStale();
+        return;
+      }
     }
     if (track != null && track.kind == 'audio') {
+      if (isStale()) {
+        await disposeOwnedOnStale();
+        return;
+      }
       track.enabled = !_isDeafened && peerVol > 0.0;
       try {
         await Helper.setVolume(_isDeafened ? 0.0 : peerVol, track);
       } catch (_) {}
+      if (isStale()) {
+        await disposeOwnedOnStale();
+        return;
+      }
     }
 
     if (track != null && !stream.getTracks().any((t) => t.id == track.id)) {
       try {
         await stream.addTrack(track);
       } catch (_) {}
+      if (isStale()) {
+        await disposeOwnedOnStale();
+        return;
+      }
     }
 
     var effectiveStream = stream;
+    MediaStream? createdWrapperStream;
     if (track?.kind == 'video' && effectiveStream.getVideoTracks().isEmpty) {
       try {
         final newStream =
             await createLocalMediaStream('remote_${peerId}_${track!.id}');
+        if (isStale()) {
+          await disposeOwnedOnStale(newStream);
+          return;
+        }
         await newStream.addTrack(track);
+        if (isStale()) {
+          await disposeOwnedOnStale(newStream);
+          return;
+        }
+        createdWrapperStream = newStream;
         effectiveStream = newStream;
       } catch (_) {}
+      if (isStale()) {
+        await disposeOwnedOnStale(createdWrapperStream);
+        return;
+      }
     }
 
     if (effectiveStream.getVideoTracks().isNotEmpty || track?.kind == 'video') {
       final participantRenderer = await _ensureParticipantRenderer(peerId);
+      if (isStale() || participantRenderer == null) {
+        await disposeOwnedOnStale(createdWrapperStream);
+        return;
+      }
       final peer = _activeCall?.participants
           .where((p) => p.userId == peerId)
           .firstOrNull;
@@ -2244,30 +3958,50 @@ class CallStateProvider extends ChangeNotifier {
               (!(_activeCall?.isVideo ?? false)));
 
       if (isDisplayStream) {
-        _remoteDisplayStreams[peerId] = effectiveStream;
         final sRenderer = await ensureStreamRenderer(peerId);
-        sRenderer.srcObject = effectiveStream;
+        if (isStale() || sRenderer == null) {
+          await disposeOwnedOnStale(createdWrapperStream);
+          return;
+        }
+        _remoteDisplayStreams[peerId] = effectiveStream;
+        if (identical(_streamRenderers[peerId], sRenderer)) {
+          sRenderer.srcObject = effectiveStream;
+        }
         if (_renderersInitialized) {
           final focused = focusedStream;
           if (focused == null || focused.streamerId == peerId) {
             screenShareRenderer.srcObject = effectiveStream;
           }
         }
-        participantRenderer.srcObject ??= effectiveStream;
+        if (identical(_participantRenderers[peerId], participantRenderer)) {
+          participantRenderer.srcObject ??= effectiveStream;
+        }
+      } else if (_renderersInitialized && isPeerScreenSharing) {
+        final sRenderer = await ensureStreamRenderer(peerId);
+        if (isStale() || sRenderer == null) {
+          await disposeOwnedOnStale(createdWrapperStream);
+          return;
+        }
+        _remotePrimaryStreams[peerId] = effectiveStream;
+        if (identical(_participantRenderers[peerId], participantRenderer)) {
+          participantRenderer.srcObject = effectiveStream;
+        }
+        remoteRenderer.srcObject = effectiveStream;
+        _remoteDisplayStreams[peerId] = effectiveStream;
+        if (identical(_streamRenderers[peerId], sRenderer)) {
+          sRenderer.srcObject = effectiveStream;
+        }
+        final focused = focusedStream;
+        if (focused == null || focused.streamerId == peerId) {
+          screenShareRenderer.srcObject ??= effectiveStream;
+        }
       } else {
         _remotePrimaryStreams[peerId] = effectiveStream;
-        participantRenderer.srcObject = effectiveStream;
+        if (identical(_participantRenderers[peerId], participantRenderer)) {
+          participantRenderer.srcObject = effectiveStream;
+        }
         if (_renderersInitialized) {
           remoteRenderer.srcObject = effectiveStream;
-          if (isPeerScreenSharing) {
-            _remoteDisplayStreams[peerId] = effectiveStream;
-            final sRenderer = await ensureStreamRenderer(peerId);
-            sRenderer.srcObject = effectiveStream;
-            final focused = focusedStream;
-            if (focused == null || focused.streamerId == peerId) {
-              screenShareRenderer.srcObject ??= effectiveStream;
-            }
-          }
         }
       }
     } else {
@@ -2280,11 +4014,28 @@ class CallStateProvider extends ChangeNotifier {
         remoteRenderer.srcObject = effectiveStream;
       }
     }
+    if (isStale()) return;
     unawaited(_configureCallAudioSession());
     notifyListeners();
   }
 
-  void _handleRemoteTrackOnly(String peerId, MediaStreamTrack track) async {
+  Future<void> _handleRemoteTrackOnly(
+    String peerId,
+    MediaStreamTrack track, {
+    required int epoch,
+    required int opSeq,
+    required String expectedCallId,
+    required RTCPeerConnection pc,
+  }) async {
+    bool isStale() =>
+        _disposed ||
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != expectedCallId ||
+        _peerConnections[peerId] != pc;
+
+    if (isStale()) return;
+
     if (track.kind == 'audio') {
       final peerVol = ((_activeCall?.participants
                       .where((p) => p.userId == peerId)
@@ -2296,17 +4047,40 @@ class CallStateProvider extends ChangeNotifier {
       track.enabled = !_isDeafened && peerVol > 0.0;
       Helper.setVolume(_isDeafened ? 0.0 : peerVol, track).catchError((_) {});
       unawaited(_configureCallAudioSession());
+      notifyListeners();
     } else if (track.kind == 'video') {
+      MediaStream? newStream;
       try {
-        final newStream =
+        newStream =
             await createLocalMediaStream('remote_${peerId}_${track.id}');
+        if (isStale()) {
+          await _disposeMediaStreamSafely(newStream);
+          return;
+        }
         await newStream.addTrack(track);
-        _handleRemoteStream(peerId, newStream, track);
+        if (isStale()) {
+          await _disposeMediaStreamSafely(newStream);
+          return;
+        }
+        final handedOffStream = newStream;
+        newStream = null;
+        await _handleRemoteStream(
+          peerId,
+          handedOffStream,
+          track,
+          epoch: epoch,
+          opSeq: opSeq,
+          expectedCallId: expectedCallId,
+          pc: pc,
+          ownsStream: true,
+        );
       } catch (e) {
         debugPrint('[CallStateProvider] _handleRemoteTrackOnly video error: $e');
+        if (newStream != null) {
+          await _disposeMediaStreamSafely(newStream);
+        }
       }
     }
-    notifyListeners();
   }
 
   Future<void> _createAndSendOffer(
@@ -2317,6 +4091,7 @@ class CallStateProvider extends ChangeNotifier {
   }) async {
     final call = _activeCall;
     if (call == null) return;
+    if (_peerConnections[peerId] != pc) return;
     if (_makingOfferForPeer.contains(peerId)) return;
     if (!forceRenegotiation &&
         pc.signalingState != null &&
@@ -2333,6 +4108,7 @@ class CallStateProvider extends ChangeNotifier {
         if (iceRestart) 'iceRestart': true,
       };
       final offer = await pc.createOffer(constraints);
+      if (_peerConnections[peerId] != pc || _activeCall?.id != call.id) return;
       var sdp = offer.sdp ?? '';
       if (_isScreenSharing && sdp.isNotEmpty) {
         sdp = _applySdpCodecAndBitrate(sdp, _streamConfig);
@@ -2348,6 +4124,7 @@ class CallStateProvider extends ChangeNotifier {
         offerToSet = offer;
         await pc.setLocalDescription(offer);
       }
+      if (_peerConnections[peerId] != pc || _activeCall?.id != call.id) return;
       try {
         final senders = await pc.getSenders();
         for (final s in senders) {
@@ -2356,7 +4133,9 @@ class CallStateProvider extends ChangeNotifier {
           }
         }
       } catch (_) {}
+      if (_peerConnections[peerId] != pc || _activeCall?.id != call.id) return;
       final activeDesc = await pc.getLocalDescription() ?? offerToSet;
+      if (_peerConnections[peerId] != pc || _activeCall?.id != call.id) return;
       await _sendCallSignal(call, {
         'type': 'offer',
         'target_user_id': peerId,
@@ -2367,13 +4146,32 @@ class CallStateProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('[CallStateProvider] _createAndSendOffer ($peerId) error: $e');
     } finally {
-      _makingOfferForPeer.remove(peerId);
+      if (_peerConnections[peerId] == null || _peerConnections[peerId] == pc) {
+        _makingOfferForPeer.remove(peerId);
+      }
     }
   }
 
   Future<void> _renegotiateAllPeers() async {
-    for (final entry in _peerConnections.entries) {
+    final call = _activeCall;
+    if (call == null) return;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final activeSessionId = call.id;
+    for (final entry in _peerConnections.entries.toList()) {
+      if (epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != activeSessionId) {
+        return;
+      }
+      if (_peerConnections[entry.key] != entry.value) continue;
       await _attachLocalTracksToPeer(entry.value);
+      if (epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != activeSessionId) {
+        return;
+      }
+      if (_peerConnections[entry.key] != entry.value) continue;
       await _createAndSendOffer(
         entry.key,
         entry.value,
@@ -2382,17 +4180,119 @@ class CallStateProvider extends ChangeNotifier {
     }
   }
 
+  void _replayBufferedPreJoinSignals({
+    required int epoch,
+    required int opSeq,
+    required String expectedCallId,
+  }) {
+    if (_bufferedPreJoinSignals.isEmpty) return;
+    final buffered =
+        List<({String fromUserId, Map<String, dynamic> payload})>.from(
+      _bufferedPreJoinSignals,
+    );
+    _bufferedPreJoinSignals.clear();
+    for (final entry in buffered) {
+      if (_disposed ||
+          epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != expectedCallId) {
+        return;
+      }
+      unawaited(_handleSignalingPayload(entry.payload));
+    }
+  }
+
   Future<void> _handleSignalingPayload(Map<String, dynamic> rawSignal) async {
-    final call = _activeCall;
-    if (call == null) return;
-    _currentUserId ??= await AuthService.getUserId();
-    final myId = _currentUserId;
+    if (_disposed) return;
 
     final signal = rawSignal['signal'] is Map<String, dynamic>
         ? rawSignal['signal'] as Map<String, dynamic>
         : (rawSignal['signal'] is Map
             ? Map<String, dynamic>.from(rawSignal['signal'] as Map)
             : rawSignal);
+
+    final rawSigCallId = (rawSignal['call_id'] ?? '').toString();
+    final sigCallId = rawSigCallId.isNotEmpty
+        ? rawSigCallId
+        : (signal['call_id'] ?? '').toString();
+    final rawSigChatId = (rawSignal['chat_id'] ?? '').toString();
+    final sigChatId = rawSigChatId.isNotEmpty
+        ? rawSigChatId
+        : (signal['chat_id'] ?? '').toString();
+
+    final initialCall = _activeCall;
+    if (initialCall == null ||
+        (_isStartingOrTransferringCall && _bufferedPreJoinSignals.isNotEmpty)) {
+      if (!_isStartingOrTransferringCall) return;
+      final pendingCallId = (initialCall?.id ?? _pendingCallId ?? '').trim();
+      final pendingChatId =
+          (initialCall?.chatId ?? _pendingChatId ?? '').trim();
+      final matchesPending =
+          _matchesCallTarget(
+            pendingCallId,
+            pendingChatId,
+            sigCallId,
+            sigChatId,
+          ) ||
+          (pendingCallId.isEmpty && pendingChatId.isEmpty) ||
+          (pendingCallId.isEmpty &&
+              sigChatId.trim().isEmpty &&
+              sigCallId.trim().isNotEmpty);
+      if (!matchesPending) return;
+
+      final earlyFromUserId =
+          (signal['from_user_id'] ??
+                  rawSignal['from_user_id'] ??
+                  rawSignal['user_id'] ??
+                  '')
+              .toString();
+      if (earlyFromUserId.isNotEmpty && earlyFromUserId == _currentUserId) {
+        return;
+      }
+      final earlyTargetUserId =
+          (signal['target_user_id'] ?? rawSignal['target_user_id'] ?? '')
+              .toString();
+      if (earlyTargetUserId.isNotEmpty &&
+          _currentUserId != null &&
+          earlyTargetUserId != _currentUserId) {
+        return;
+      }
+      if (_bufferedPreJoinSignals.length >= _maxBufferedPreJoinSignals) {
+        _bufferedPreJoinSignals.removeAt(0);
+      }
+      _bufferedPreJoinSignals.add((
+        fromUserId: earlyFromUserId,
+        payload: Map<String, dynamic>.from(rawSignal),
+      ));
+      return;
+    }
+
+    if (!_matchesCallTarget(
+      initialCall.id,
+      initialCall.chatId,
+      sigCallId,
+      sigChatId,
+    )) {
+      return;
+    }
+
+    final initialEpoch = _accountEpoch;
+    final initialOpSeq = _callOpSeq;
+    if (_currentUserId == null) {
+      final fetchedUserId = await AuthService.getUserId();
+      if (initialEpoch != _accountEpoch || initialOpSeq != _callOpSeq) return;
+      _currentUserId ??= fetchedUserId;
+    }
+    final call = _activeCall;
+    if (call == null ||
+        initialEpoch != _accountEpoch ||
+        initialOpSeq != _callOpSeq) {
+      return;
+    }
+    if (!_matchesCallTarget(call.id, call.chatId, sigCallId, sigChatId)) {
+      return;
+    }
+    final myId = _currentUserId;
 
     final fromUserId =
         (signal['from_user_id'] ??
@@ -2428,8 +4328,16 @@ class CallStateProvider extends ChangeNotifier {
     _recentSignalSignatures[sigKey] = now;
 
     // Serialize signaling operations per peer so offer/answer/candidates never race
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
     final prev = _peerSignalingQueues[fromUserId] ?? Future.value();
     final next = prev.catchError((_) {}).then((_) async {
+      if (epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != expectedCallId) {
+        return;
+      }
       await _processPeerSignal(fromUserId, signalType, signal);
     });
     _peerSignalingQueues[fromUserId] = next;
@@ -2443,8 +4351,23 @@ class CallStateProvider extends ChangeNotifier {
   ) async {
     final call = _activeCall;
     if (call == null) return;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
     final myId = _currentUserId;
+    bool isStaleCall() =>
+        _disposed ||
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != expectedCallId;
+
     var pc = await _getOrCreatePeerConnection(fromUserId);
+    if (pc == null || isStaleCall() || _peerConnections[fromUserId] != pc) {
+      return;
+    }
+
+    bool isStalePc(RTCPeerConnection targetPc) =>
+        isStaleCall() || _peerConnections[fromUserId] != targetPc;
 
     try {
       if (signalType == 'offer') {
@@ -2460,23 +4383,63 @@ class CallStateProvider extends ChangeNotifier {
 
         if (offerCollision) {
           if (!_isPolitePeer(fromUserId)) {
-            // Impolite peer ignores colliding offer
+            // Impolite peer ignores colliding offer, unless our own local offer
+            // went unanswered/dropped in flight (remoteDescription == null).
+            // Re-sending our existing local offer (throttled) lets the polite
+            // peer yield and answer instead of deadlocking in HaveLocalOffer.
+            if (!isMakingOffer) {
+              final remoteDesc = await pc.getRemoteDescription();
+              if (isStalePc(pc)) return;
+              if (remoteDesc == null) {
+                final now = DateTime.now();
+                final lastResend = _lastLocalOfferResendAt[fromUserId];
+                if (lastResend == null ||
+                    now.difference(lastResend).inMilliseconds >= 500) {
+                  final localDesc = await pc.getLocalDescription();
+                  if (isStalePc(pc)) return;
+                  final liveCall = _activeCall;
+                  if (liveCall != null &&
+                      localDesc != null &&
+                      localDesc.type == 'offer' &&
+                      localDesc.sdp != null &&
+                      localDesc.sdp!.isNotEmpty) {
+                    _lastLocalOfferResendAt[fromUserId] = DateTime.now();
+                    await _sendCallSignal(liveCall, {
+                      'type': 'offer',
+                      'target_user_id': fromUserId,
+                      'from_user_id': myId,
+                      'sdp': localDesc.sdp,
+                      'sdp_type': localDesc.type,
+                    });
+                  }
+                }
+              }
+            }
             return;
           }
           // Polite peer yields: re-create peer connection cleanly without throwing rollback on Android
           await _closePeerConnection(fromUserId);
-          pc = await _getOrCreatePeerConnection(fromUserId);
+          if (isStaleCall()) return;
+          final nextPc = await _getOrCreatePeerConnection(fromUserId);
+          if (nextPc == null || isStalePc(nextPc)) return;
+          pc = nextPc;
         }
 
         await _attachLocalTracksToPeer(pc);
+        if (isStalePc(pc)) return;
         final remoteOfferSdp = _prioritizeRelayInSdp(sdp);
-        await pc.setRemoteDescription(RTCSessionDescription(remoteOfferSdp, 'offer'));
+        await pc.setRemoteDescription(
+          RTCSessionDescription(remoteOfferSdp, 'offer'),
+        );
+        if (isStalePc(pc)) return;
         await _flushPendingCandidates(fromUserId, pc);
+        if (isStalePc(pc)) return;
 
         final answer = await pc.createAnswer({
           'offerToReceiveAudio': 1,
           'offerToReceiveVideo': 1,
         });
+        if (isStalePc(pc)) return;
         var answerSdp = answer.sdp ?? '';
         if (_isScreenSharing && answerSdp.isNotEmpty) {
           answerSdp = _applySdpCodecAndBitrate(answerSdp, _streamConfig);
@@ -2486,24 +4449,34 @@ class CallStateProvider extends ChangeNotifier {
         try {
           await pc.setLocalDescription(localAnswer);
         } catch (_) {
+          if (isStalePc(pc)) return;
           await pc.setLocalDescription(answer);
         }
+        if (isStalePc(pc)) return;
         try {
           final senders = await pc.getSenders();
+          if (isStalePc(pc)) return;
           for (final s in senders) {
+            if (isStalePc(pc)) return;
             if (s.track?.kind == 'video') {
               await _applySenderEncodingParameters(s, _streamConfig);
+              if (isStalePc(pc)) return;
             }
           }
         } catch (_) {}
+        if (isStalePc(pc)) return;
         final activeAnswer = await pc.getLocalDescription() ?? localAnswer;
-        await _sendCallSignal(call, {
+        if (isStalePc(pc)) return;
+        final liveCall = _activeCall;
+        if (liveCall == null || isStalePc(pc)) return;
+        await _sendCallSignal(liveCall, {
           'type': 'answer',
           'target_user_id': fromUserId,
           'from_user_id': myId,
           'sdp': activeAnswer.sdp,
           'sdp_type': activeAnswer.type,
         });
+        if (isStalePc(pc)) return;
 
         // Only renegotiate as offerer if we have more active local video tracks than
         // active sending video transceivers in the answered SDP (avoids ping-pong renegotiation loops).
@@ -2515,12 +4488,20 @@ class CallStateProvider extends ChangeNotifier {
               .allMatches(activeAnswer.sdp ?? '')
               .length;
           // 1 audio + localVideoCount video tracks expected
-          if (answerVideoSendLines < 1 + localVideoCount) {
+          if (answerVideoSendLines < 1 + localVideoCount && !isStalePc(pc)) {
+            final renegotiatePc = pc;
             Future.delayed(const Duration(milliseconds: 300), () async {
-              if (_activeCall?.id == call.id && _peerConnections[fromUserId] == pc) {
-                if (pc.signalingState == RTCSignalingState.RTCSignalingStateStable) {
-                  await _attachLocalTracksToPeer(pc);
-                  await _createAndSendOffer(fromUserId, pc, forceRenegotiation: true);
+              if (!isStalePc(renegotiatePc)) {
+                if (renegotiatePc.signalingState ==
+                    RTCSignalingState.RTCSignalingStateStable) {
+                  await _attachLocalTracksToPeer(renegotiatePc);
+                  if (!isStalePc(renegotiatePc)) {
+                    await _createAndSendOffer(
+                      fromUserId,
+                      renegotiatePc,
+                      forceRenegotiation: true,
+                    );
+                  }
                 }
               }
             });
@@ -2535,12 +4516,17 @@ class CallStateProvider extends ChangeNotifier {
         }
         sdp = _prioritizeRelayInSdp(sdp);
         await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+        if (isStalePc(pc)) return;
         await _flushPendingCandidates(fromUserId, pc);
+        if (isStalePc(pc)) return;
         try {
           final senders = await pc.getSenders();
+          if (isStalePc(pc)) return;
           for (final s in senders) {
+            if (isStalePc(pc)) return;
             if (s.track?.kind == 'video') {
               await _applySenderEncodingParameters(s, _streamConfig);
+              if (isStalePc(pc)) return;
             }
           }
         } catch (_) {}
@@ -2555,10 +4541,12 @@ class CallStateProvider extends ChangeNotifier {
         final candidate = RTCIceCandidate(candidateStr, sdpMid, sdpMLineIndex);
 
         final remoteDesc = await pc.getRemoteDescription();
+        if (isStalePc(pc)) return;
         if (remoteDesc == null) {
           _pendingCandidates.putIfAbsent(fromUserId, () => []).add(candidate);
         } else {
           await pc.addCandidate(candidate);
+          if (isStalePc(pc)) return;
         }
       }
     } catch (e) {
@@ -2570,56 +4558,141 @@ class CallStateProvider extends ChangeNotifier {
     String peerId,
     RTCPeerConnection pc,
   ) async {
+    final call = _activeCall;
+    if (call == null || _peerConnections[peerId] != pc) return;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
     final list = _pendingCandidates.remove(peerId);
     if (list == null || list.isEmpty) return;
     for (final c in list) {
+      if (epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != expectedCallId ||
+          _peerConnections[peerId] != pc) {
+        return;
+      }
       try {
         await pc.addCandidate(c);
       } catch (_) {}
     }
   }
 
-  Future<void> _closePeerConnection(String peerId) async {
+  MediaStream? _resolveFocusedStreamMedia(CallStream? stream) {
+    if (stream == null) return null;
+    if (stream.streamerId == _currentUserId || stream.streamerId == 'local') {
+      return _previewOwnScreenShare ? _localDisplayStream : null;
+    }
+    return _remoteDisplayStreams[stream.streamerId] ??
+        (_remotePrimaryStreams[stream.streamerId]
+                    ?.getVideoTracks()
+                    .isNotEmpty ==
+                true
+            ? _remotePrimaryStreams[stream.streamerId]
+            : _participantRenderers[stream.streamerId]?.srcObject);
+  }
+
+  void _syncFocusedStreamAfterRemoval(List<CallStream> remainingStreams) {
+    if (_focusedStream != null &&
+        !remainingStreams.any((s) => s.id == _focusedStream!.id)) {
+      _focusedStream =
+          remainingStreams.isNotEmpty ? remainingStreams.first : null;
+    }
+    if (!_renderersInitialized) return;
+    final effectiveFocused = _focusedStream ??
+        (remainingStreams.isNotEmpty
+            ? remainingStreams.first
+            : (_isScreenSharing ? _activeLocalStreamInfo : null));
+    final expected = _resolveFocusedStreamMedia(effectiveFocused);
+    if (screenShareRenderer.srcObject != expected) {
+      screenShareRenderer.srcObject = expected;
+    }
+  }
+
+  Future<void> _closePeerConnection(
+    String peerId, {
+    bool clearStreamRenderer = false,
+  }) async {
+    _peerGen[peerId] = (_peerGen[peerId] ?? 0) + 1;
     _iceRestartTimers.remove(peerId)?.cancel();
     _peerConnectionFutures.remove(peerId);
+    _streamRendererFutures.remove(peerId);
     _peerSignalingQueues.remove(peerId);
     _pendingCandidates.remove(peerId);
     _makingOfferForPeer.remove(peerId);
     _lastOfferSentAt.remove(peerId);
+    _lastLocalOfferResendAt.remove(peerId);
     _remotePrimaryStreams.remove(peerId);
     _remoteDisplayStreams.remove(peerId);
+    _lastPeerCallBytes.remove(peerId);
     final pc = _peerConnections.remove(peerId);
+    final renderer = _participantRenderers.remove(peerId);
+    if (clearStreamRenderer) {
+      _clearStreamRendererForStreamer(peerId);
+      if (_focusedStream?.streamerId == peerId) {
+        if (_renderersInitialized) {
+          screenShareRenderer.srcObject = null;
+        }
+        final remaining = _activeCall?.streams
+                .where((s) => s.streamerId != peerId)
+                .toList() ??
+            const <CallStream>[];
+        _syncFocusedStreamAfterRemoval(remaining);
+      }
+    }
     if (pc != null) {
       try {
         await pc.close();
         await pc.dispose();
       } catch (_) {}
     }
-    final renderer = _participantRenderers.remove(peerId);
     if (renderer != null) {
+      await _disposeRendererSafely(renderer);
+    }
+  }
+
+  ({List<RTCPeerConnection> pcs, List<RTCVideoRenderer> renderers})
+      _detachAllPeerStateSync() {
+    for (final t in _iceRestartTimers.values) {
+      t.cancel();
+    }
+    final pcsToClose = _peerConnections.values.toList();
+    final renderersToDispose = _participantRenderers.values.toList();
+    _iceRestartTimers.clear();
+    _peerGen.clear();
+    _peerConnections.clear();
+    _participantRenderers.clear();
+    _peerConnectionFutures.clear();
+    _streamRendererFutures.clear();
+    _peerSignalingQueues.clear();
+    _recentSignalSignatures.clear();
+    _pendingCandidates.clear();
+    _makingOfferForPeer.clear();
+    _lastOfferSentAt.clear();
+    _lastLocalOfferResendAt.clear();
+    _remotePrimaryStreams.clear();
+    _remoteDisplayStreams.clear();
+    return (pcs: pcsToClose, renderers: renderersToDispose);
+  }
+
+  Future<void> _disposeDetachedPeerState(
+    List<RTCPeerConnection> pcsToClose,
+    List<RTCVideoRenderer> renderersToDispose,
+  ) async {
+    for (final pc in pcsToClose) {
       try {
-        renderer.srcObject = null;
-        await renderer.dispose();
+        await pc.close();
+        await pc.dispose();
       } catch (_) {}
+    }
+    for (final renderer in renderersToDispose) {
+      await _disposeRendererSafely(renderer);
     }
   }
 
   Future<void> _closeAllPeerConnections() async {
-    for (final t in _iceRestartTimers.values) {
-      t.cancel();
-    }
-    _iceRestartTimers.clear();
-    _peerConnectionFutures.clear();
-    _peerSignalingQueues.clear();
-    _recentSignalSignatures.clear();
-    final keys = _peerConnections.keys.toList();
-    for (final peerId in keys) {
-      await _closePeerConnection(peerId);
-    }
-    _pendingCandidates.clear();
-    _makingOfferForPeer.clear();
-    _lastOfferSentAt.clear();
-    _remotePrimaryStreams.clear();
+    final detached = _detachAllPeerStateSync();
+    await _disposeDetachedPeerState(detached.pcs, detached.renderers);
   }
 
   // ===========================================================================
@@ -2634,7 +4707,8 @@ class CallStateProvider extends ChangeNotifier {
 
   Future<void> toggleMute() async {
     final call = _activeCall;
-    if (_isMuted && call != null) {
+    if (call == null) return;
+    if (_isMuted) {
       final myP = call.participants
           .where((p) => p.userId == _currentUserId || p.userId == 'local')
           .firstOrNull;
@@ -2645,6 +4719,9 @@ class CallStateProvider extends ChangeNotifier {
         return;
       }
     }
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final callId = call.id;
     _isMuted = !_isMuted;
     final tracks = _localUserStream?.getAudioTracks() ?? const [];
     for (final t in tracks) {
@@ -2653,15 +4730,60 @@ class CallStateProvider extends ChangeNotifier {
     _updateLocalParticipant(isMuted: _isMuted);
     unawaited(_syncOngoingCallNotification());
     notifyListeners();
-    if (call != null) {
-      if (!call.id.startsWith('local_')) {
-        await CallService.updateState(call.id, isMuted: _isMuted);
-      }
+    if (!call.id.startsWith('local_')) {
+      await CallService.updateState(call.id, isMuted: _isMuted);
+    }
+    if (epoch == _accountEpoch &&
+        opSeq == _callOpSeq &&
+        _activeCall?.id == callId) {
       _broadcastLocalStateToChat(call);
     }
   }
 
+  void _applyDeafenedStateToRemoteAudio() {
+    final call = _activeCall;
+    final remoteStreamsByPeer = <String, List<MediaStream?>>{};
+    for (final entry in _remotePrimaryStreams.entries) {
+      (remoteStreamsByPeer[entry.key] ??= []).add(entry.value);
+    }
+    for (final entry in _remoteDisplayStreams.entries) {
+      (remoteStreamsByPeer[entry.key] ??= []).add(entry.value);
+    }
+    for (final entry in _participantRenderers.entries) {
+      (remoteStreamsByPeer[entry.key] ??= []).add(entry.value.srcObject);
+    }
+    for (final entry in remoteStreamsByPeer.entries) {
+      final peerVol = call?.participants
+              .where((p) => p.userId == entry.key)
+              .firstOrNull
+              ?.volume ??
+          100;
+      final gain = _isDeafened ? 0.0 : (peerVol / 100.0).clamp(0.0, 2.0);
+      for (final stream in entry.value) {
+        if (stream == null) continue;
+        for (final t in stream.getAudioTracks()) {
+          t.enabled = !_isDeafened && peerVol > 0;
+          Helper.setVolume(gain, t).catchError((_) {});
+        }
+      }
+    }
+  }
+
   Future<void> toggleDeafen() async {
+    final call = _activeCall;
+    if (call == null) return;
+    if (_isDeafened) {
+      final myP = call.participants
+          .where((p) => p.userId == _currentUserId || p.userId == 'local')
+          .firstOrNull;
+      if (myP != null && myP.serverDeafened) {
+        // Server-deafened participant cannot un-deafen locally
+        return;
+      }
+    }
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final callId = call.id;
     _isDeafened = !_isDeafened;
     if (_isDeafened && !_isMuted) {
       _isMuted = true;
@@ -2669,23 +4791,20 @@ class CallStateProvider extends ChangeNotifier {
         t.enabled = false;
       }
     }
-    for (final stream in _remotePrimaryStreams.values) {
-      for (final t in stream.getAudioTracks()) {
-        t.enabled = !_isDeafened;
-      }
-    }
+    _applyDeafenedStateToRemoteAudio();
     _updateLocalParticipant(isMuted: _isMuted, isDeafened: _isDeafened);
     unawaited(_syncOngoingCallNotification());
     notifyListeners();
-    final call = _activeCall;
-    if (call != null) {
-      if (!call.id.startsWith('local_')) {
-        await CallService.updateState(
-          call.id,
-          isMuted: _isMuted,
-          isDeafened: _isDeafened,
-        );
-      }
+    if (!call.id.startsWith('local_')) {
+      await CallService.updateState(
+        call.id,
+        isMuted: _isMuted,
+        isDeafened: _isDeafened,
+      );
+    }
+    if (epoch == _accountEpoch &&
+        opSeq == _callOpSeq &&
+        _activeCall?.id == callId) {
       _broadcastLocalStateToChat(call);
     }
   }
@@ -2696,35 +4815,109 @@ class CallStateProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _isStageListenerNow() {
+    final current = _activeCall;
+    if (current == null || current.callType != 'stage') return false;
+    final myP = current.participants
+        .where((p) => p.userId == _currentUserId || p.userId == 'local')
+        .firstOrNull;
+    return myP != null && myP.role == 'listener';
+  }
+
+  void _forceDisableLocalVideo({bool disposeStream = false}) {
+    _isVideoOn = false;
+    final camStream = _localCameraStream;
+    for (final t in camStream?.getVideoTracks() ?? const []) {
+      try {
+        t.enabled = false;
+      } catch (_) {}
+    }
+    if (_renderersInitialized) {
+      localRenderer.srcObject = null;
+    }
+    if (disposeStream && camStream != null) {
+      _localCameraStream = null;
+      unawaited(_disposeMediaStreamSafely(camStream));
+    }
+    if (_activeCall != null) {
+      _updateLocalParticipant(isVideoOn: false);
+    }
+    unawaited(_syncOngoingCallNotification());
+  }
+
   Future<void> toggleVideo() async {
     if (_isTogglingVideo) return;
     final active = _activeCall;
-    if (!_isVideoOn && active != null && active.callType == 'stage') {
-      final myP = active.participants
-          .where((p) => p.userId == _currentUserId || p.userId == 'local')
-          .firstOrNull;
-      if (myP != null && myP.role == 'listener') {
-        return;
-      }
+    if (active == null) return;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = active.id;
+
+    bool isStale() => _isAbortedMediaOp(
+          epoch,
+          opSeq,
+          expectedCallId: expectedCallId,
+        );
+
+    if (!_isVideoOn && _isStageListenerNow()) {
+      return;
     }
     _isTogglingVideo = true;
     try {
       final targetVideoState = !_isVideoOn;
       if (targetVideoState) {
         await _ensureCallPermissions(video: true);
+        if (isStale() || _isStageListenerNow()) return;
+
         await _syncOngoingCallNotification(overrideIsVideo: true);
+        if (isStale()) return;
+        if (_isStageListenerNow()) {
+          _forceDisableLocalVideo();
+          notifyListeners();
+          return;
+        }
+
         final existingTracks =
             _localCameraStream?.getVideoTracks() ?? const [];
         final hadTracks = existingTracks.isNotEmpty;
-        final ok = await _acquireCameraVideoStream();
+        final ok = await _acquireCameraVideoStream(
+          expectedEpoch: epoch,
+          expectedOpSeq: opSeq,
+          expectedCallId: expectedCallId,
+        );
+        if (isStale()) return;
+        if (_isStageListenerNow()) {
+          _forceDisableLocalVideo();
+          notifyListeners();
+          return;
+        }
         if (ok) {
           _isVideoOn = true;
           if (!hadTracks) {
             await _renegotiateAllPeers();
-          } else {
-            for (final pc in _peerConnections.values) {
-              await _attachLocalTracksToPeer(pc);
+            if (isStale()) return;
+            if (_isStageListenerNow()) {
+              _forceDisableLocalVideo();
+              notifyListeners();
+              return;
             }
+          } else {
+            for (final pc in _peerConnections.values.toList()) {
+              if (isStale()) return;
+              await _attachLocalTracksToPeer(pc);
+              if (isStale()) return;
+              if (_isStageListenerNow()) {
+                _forceDisableLocalVideo();
+                notifyListeners();
+                return;
+              }
+            }
+          }
+          if (isStale()) return;
+          if (_isStageListenerNow()) {
+            _forceDisableLocalVideo();
+            notifyListeners();
+            return;
           }
         } else {
           _isVideoOn = false;
@@ -2739,19 +4932,31 @@ class CallStateProvider extends ChangeNotifier {
           localRenderer.srcObject = null;
         }
       }
+      if (isStale()) return;
+      if (targetVideoState && _isStageListenerNow()) {
+        _forceDisableLocalVideo();
+        notifyListeners();
+        return;
+      }
       _updateLocalParticipant(isVideoOn: _isVideoOn);
       unawaited(_syncOngoingCallNotification());
       notifyListeners();
       final call = _activeCall;
-      if (call != null) {
+      if (call != null && !isStale()) {
         if (!call.id.startsWith('local_')) {
           await CallService.updateState(call.id, isVideoOn: _isVideoOn);
         }
-        _broadcastLocalStateToChat(call);
+        if (!isStale() &&
+            _activeCall?.id == call.id &&
+            !(_isVideoOn && _isStageListenerNow())) {
+          _broadcastLocalStateToChat(call);
+        }
       }
     } finally {
       _isTogglingVideo = false;
-      notifyListeners();
+      if (epoch == _accountEpoch) {
+        notifyListeners();
+      }
     }
   }
 
@@ -2770,14 +4975,27 @@ class CallStateProvider extends ChangeNotifier {
   }
 
   Future<void> toggleHandRaise() async {
+    final call = _activeCall;
+    if (call == null || call.callType != 'stage') return;
+    final myP = call.participants
+        .where((p) => p.userId == _currentUserId || p.userId == 'local')
+        .firstOrNull;
+    if (myP == null || myP.role != 'listener') {
+      // Only stage listeners can raise/lower their hand (speakers/hosts must not self-demote)
+      return;
+    }
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final callId = call.id;
     _isHandRaised = !_isHandRaised;
     _updateLocalParticipant(isHandRaised: _isHandRaised);
     notifyListeners();
-    final call = _activeCall;
-    if (call != null) {
-      if (!call.id.startsWith('local_')) {
-        await CallService.updateState(call.id, isHandRaised: _isHandRaised);
-      }
+    if (!call.id.startsWith('local_')) {
+      await CallService.updateState(call.id, isHandRaised: _isHandRaised);
+    }
+    if (epoch == _accountEpoch &&
+        opSeq == _callOpSeq &&
+        _activeCall?.id == callId) {
       _broadcastLocalStateToChat(call);
     }
   }
@@ -2804,125 +5022,251 @@ class CallStateProvider extends ChangeNotifier {
   /// publishes the display stream to all WebRTC peers, and notifies `/api/calls/:callId/streams/start`.
   Future<bool> startScreenShare(StreamConfig config) async {
     final call = _activeCall;
-    if (call == null) return false;
-    if (call.callType == 'stage') {
-      final myP = call.participants
-          .where((p) => p.userId == _currentUserId || p.userId == 'local')
-          .firstOrNull;
-      if (myP != null && myP.role == 'listener') {
-        return false;
+    if (call == null || _isStageListenerNow()) return false;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final shareSeq = ++_screenShareOpSeq;
+    _activeScreenShareStartSeq = shareSeq;
+    _inFlightLocalStreamId = null;
+    _screenShareQualitySeq++;
+    final expectedCallId = call.id;
+
+    bool isAborted() =>
+        _isAbortedMediaOp(
+          epoch,
+          opSeq,
+          expectedCallId: expectedCallId,
+        ) ||
+        shareSeq != _screenShareOpSeq ||
+        _isStageListenerNow();
+
+    Future<void> abortCreatedStream(
+      CallStream? stream,
+      MediaStream? display,
+    ) async {
+      if (_activeScreenShareStartSeq == shareSeq) {
+        _activeScreenShareStartSeq = 0;
+        _inFlightLocalStreamId = null;
+      }
+      await _disposeMediaStreamSafely(display);
+      final alreadyStoppedRemotely = stream != null &&
+          stream.id.isNotEmpty &&
+          _remotelyStoppedStreamIds.contains(stream.id);
+      if (alreadyStoppedRemotely) {
+        if (_activeCall?.id == expectedCallId && shareSeq == _screenShareOpSeq) {
+          unawaited(_syncOngoingCallNotification());
+        }
+        return;
+      }
+      if (stream != null &&
+          stream.id.isNotEmpty &&
+          !expectedCallId.startsWith('local_') &&
+          !_isAbortedMediaOp(epoch, opSeq, expectedCallId: expectedCallId)) {
+        if (!_isScreenSharing && !_screenShareStartInFlight) {
+          unawaited(CallService.stopStream(expectedCallId, stream.id));
+        } else if (_screenShareStartInFlight) {
+          // Record orphan stream ID so if the superseding startScreenShare
+          // cancels before calling startStream, its finally block stops it.
+          _deferredOrphanStreamIds
+              .putIfAbsent(expectedCallId, () => <String>{})
+              .add(stream.id);
+        }
+      }
+      if (_activeCall?.id == expectedCallId && shareSeq == _screenShareOpSeq) {
+        unawaited(_syncOngoingCallNotification());
       }
     }
-    await ensureRenderersInitialized();
 
-    _streamConfig = config;
-    MediaStream? displayStream;
     try {
-      if (!kIsWeb && Platform.isAndroid) {
-        // 1. Ensure CallForegroundService is running before requesting screen capture
-        await _syncOngoingCallNotification(overrideIsScreenShare: false);
-        // 2. Arm MainActivity MediaProjection flag and request Android capture consent;
-        // MainActivity.onActivityResult synchronously promotes CallForegroundService
-        // to FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION only for this armed request.
-        await NotificationService().prepareScreenShare();
-        final hasPermission = await Helper.requestCapturePermission();
-        if (!hasPermission) {
-          return false;
-        }
-        await NotificationService().promoteCallToMediaProjection();
+      if (isAborted()) return false;
 
-        // Align Android MediaProjection capture dimensions to multiples of 16
-        // using the user's selected resolution & FPS so hardware MediaCodec never falls back to CPU.
-        final targetW = ((config.width > 0 ? config.width : 1920) ~/ 16) * 16;
-        final targetH = ((config.height > 0 ? config.height : 1080) ~/ 16) * 16;
-        final androidConstraints = <String, dynamic>{
-          'video': {
-            'mandatory': {
-              'minWidth': targetW,
-              'maxWidth': targetW,
-              'minHeight': targetH,
-              'maxHeight': targetH,
-              'minFrameRate': 15,
-              'maxFrameRate': config.fps,
-            },
-          },
-          'audio': false,
-        };
-        try {
-          displayStream =
-              await navigator.mediaDevices.getDisplayMedia(androidConstraints);
-        } catch (_) {
-          displayStream = await navigator.mediaDevices.getDisplayMedia({
-            'video': true,
-            'audio': false,
-          });
-        }
-      } else if (!kIsWeb &&
-          (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
-        // Desktop C++ flutter_webrtc requires desktopCapturer.getSources() to populate
-        // its internal sources_ list and mandatory.frameRate to be a double!
-        DesktopCapturerSource? selectedSource;
-        try {
-          final sources = await desktopCapturer.getSources(
-            types: [SourceType.Screen, SourceType.Window],
-          );
-          if (sources.isNotEmpty) {
-            if (config.sourceId != null && config.sourceId!.isNotEmpty) {
-              selectedSource = sources
-                  .where((s) => s.id == config.sourceId)
-                  .firstOrNull;
+      await ensureRenderersInitialized();
+      if (isAborted()) return false;
+
+      MediaStream? displayStream;
+      try {
+        if (!kIsWeb && Platform.isAndroid) {
+          // 1. Ensure CallForegroundService is running before requesting screen capture
+          await _syncOngoingCallNotification(overrideIsScreenShare: false);
+          if (isAborted()) return false;
+          // 2. Arm MainActivity MediaProjection flag and request Android capture consent;
+          // MainActivity.onActivityResult synchronously promotes CallForegroundService
+          // to FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION only for this armed request.
+          await NotificationService().prepareScreenShare();
+          if (isAborted()) return false;
+          final hasPermission = await Helper.requestCapturePermission();
+          if (!hasPermission || isAborted()) {
+            return false;
+          }
+          await NotificationService().promoteCallToMediaProjection();
+          if (isAborted()) {
+            if (_activeCall?.id == expectedCallId &&
+                shareSeq == _screenShareOpSeq) {
+              unawaited(_syncOngoingCallNotification());
             }
-            if (selectedSource == null) {
-              if (config.sourceType == 'window') {
+            return false;
+          }
+
+          // Align Android MediaProjection capture dimensions to multiples of 16
+          // using the user's selected resolution & FPS so hardware MediaCodec never falls back to CPU.
+          final targetW = ((config.width > 0 ? config.width : 1920) ~/ 16) * 16;
+          final targetH =
+              ((config.height > 0 ? config.height : 1080) ~/ 16) * 16;
+          final androidConstraints = <String, dynamic>{
+            'video': {
+              'mandatory': {
+                'minWidth': targetW,
+                'maxWidth': targetW,
+                'minHeight': targetH,
+                'maxHeight': targetH,
+                'minFrameRate': 15,
+                'maxFrameRate': config.fps,
+              },
+            },
+            'audio': false,
+          };
+          try {
+            displayStream =
+                await navigator.mediaDevices.getDisplayMedia(androidConstraints);
+          } catch (_) {
+            if (isAborted()) return false;
+            displayStream = await navigator.mediaDevices.getDisplayMedia({
+              'video': true,
+              'audio': false,
+            });
+          }
+        } else if (!kIsWeb &&
+            (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+          // Desktop C++ flutter_webrtc requires desktopCapturer.getSources() to populate
+          // its internal sources_ list and mandatory.frameRate to be a double!
+          DesktopCapturerSource? selectedSource;
+          try {
+            final sources = await desktopCapturer.getSources(
+              types: [SourceType.Screen, SourceType.Window],
+            );
+            if (isAborted()) return false;
+            if (sources.isNotEmpty) {
+              if (config.sourceId != null && config.sourceId!.isNotEmpty) {
                 selectedSource = sources
-                        .where((s) => s.type == SourceType.Window)
-                        .firstOrNull ??
-                    sources.first;
-              } else {
-                selectedSource = sources
-                        .where((s) => s.type == SourceType.Screen)
-                        .firstOrNull ??
-                    sources.first;
+                    .where((s) => s.id == config.sourceId)
+                    .firstOrNull;
+              }
+              if (selectedSource == null) {
+                if (config.sourceType == 'window') {
+                  selectedSource = sources
+                          .where((s) => s.type == SourceType.Window)
+                          .firstOrNull ??
+                      sources.first;
+                } else {
+                  selectedSource = sources
+                          .where((s) => s.type == SourceType.Screen)
+                          .firstOrNull ??
+                      sources.first;
+                }
               }
             }
+          } catch (e) {
+            debugPrint(
+              '[CallStateProvider] desktopCapturer.getSources error: $e',
+            );
           }
-        } catch (e) {
-          debugPrint('[CallStateProvider] desktopCapturer.getSources error: $e');
+          if (isAborted()) return false;
+
+          final desktopConstraints = <String, dynamic>{
+            'video': {
+              if (selectedSource != null)
+                'deviceId': {'exact': selectedSource.id},
+              'mandatory': {
+                'frameRate': config.fps.toDouble(),
+              },
+            },
+            'audio': config.includeAudio,
+          };
+          try {
+            displayStream =
+                await navigator.mediaDevices.getDisplayMedia(desktopConstraints);
+          } catch (_) {
+            if (isAborted()) return false;
+            desktopConstraints['audio'] = false;
+            displayStream =
+                await navigator.mediaDevices.getDisplayMedia(desktopConstraints);
+          }
+        } else {
+          // Web
+          final webConstraints = <String, dynamic>{
+            'video': {
+              'width': {'ideal': config.width, 'max': config.width},
+              'height': {'ideal': config.height, 'max': config.height},
+              'frameRate': {'ideal': config.fps, 'max': config.fps},
+            },
+            'audio': config.includeAudio,
+          };
+          displayStream =
+              await navigator.mediaDevices.getDisplayMedia(webConstraints);
         }
 
-        final desktopConstraints = <String, dynamic>{
-          'video': {
-            if (selectedSource != null)
-              'deviceId': {'exact': selectedSource.id},
-            'mandatory': {
-              'frameRate': config.fps.toDouble(),
-            },
-          },
-          'audio': config.includeAudio,
-        };
-        try {
-          displayStream =
-              await navigator.mediaDevices.getDisplayMedia(desktopConstraints);
-        } catch (_) {
-          desktopConstraints['audio'] = false;
-          displayStream =
-              await navigator.mediaDevices.getDisplayMedia(desktopConstraints);
+        if (isAborted()) {
+          await _disposeMediaStreamSafely(displayStream);
+          if (_activeCall?.id == expectedCallId &&
+              shareSeq == _screenShareOpSeq) {
+            unawaited(_syncOngoingCallNotification());
+          }
+          return false;
         }
-      } else {
-        // Web
-        final webConstraints = <String, dynamic>{
-          'video': {
-            'width': {'ideal': config.width, 'max': config.width},
-            'height': {'ideal': config.height, 'max': config.height},
-            'frameRate': {'ideal': config.fps, 'max': config.fps},
-          },
-          'audio': config.includeAudio,
-        };
-        displayStream =
-            await navigator.mediaDevices.getDisplayMedia(webConstraints);
+      } catch (e) {
+        debugPrint('[CallStateProvider] getDisplayMedia error: $e');
+        await _disposeMediaStreamSafely(displayStream);
+        return false;
       }
 
+      CallStream? createdStream;
+      bool isCreatedStreamStoppedRemotely() =>
+          createdStream != null &&
+          createdStream.id.isNotEmpty &&
+          _remotelyStoppedStreamIds.contains(createdStream.id);
+      if (!expectedCallId.startsWith('local_')) {
+        createdStream = await CallService.startStream(expectedCallId, config);
+        if (_activeScreenShareStartSeq == shareSeq &&
+            createdStream != null &&
+            createdStream.id.isNotEmpty) {
+          _inFlightLocalStreamId = createdStream.id;
+        }
+        if (isCreatedStreamStoppedRemotely()) {
+          await abortCreatedStream(createdStream, displayStream);
+          return false;
+        }
+        if (isAborted()) {
+          await abortCreatedStream(createdStream, displayStream);
+          return false;
+        }
+        await CallService.updateState(expectedCallId, isScreenSharing: true);
+        if (isAborted() || isCreatedStreamStoppedRemotely()) {
+          await abortCreatedStream(createdStream, displayStream);
+          return false;
+        }
+        if (config.enableServerRecording && !_isRecording) {
+          await toggleRecording(config: config);
+          if (isAborted() || isCreatedStreamStoppedRemotely()) {
+            await abortCreatedStream(createdStream, displayStream);
+            return false;
+          }
+        }
+      }
+
+      final currentUserId =
+          _currentUserId ?? await AuthService.getUserId() ?? 'local';
+      if (isAborted() || isCreatedStreamStoppedRemotely()) {
+        await abortCreatedStream(createdStream, displayStream);
+        return false;
+      }
+
+      _streamConfig = config;
+      final previousDisplayStream = _localDisplayStream;
       _localDisplayStream = displayStream;
+      if (previousDisplayStream != null &&
+          !identical(previousDisplayStream, displayStream)) {
+        unawaited(_disposeMediaStreamSafely(previousDisplayStream));
+      }
       _previewOwnScreenShare = false;
       if (_renderersInitialized) {
         screenShareRenderer.srcObject = null;
@@ -2930,76 +5274,105 @@ class CallStateProvider extends ChangeNotifier {
       final videoTracks = displayStream.getVideoTracks();
       if (videoTracks.isNotEmpty) {
         videoTracks.first.onEnded = () {
-          stopScreenShare();
+          if (identical(_localDisplayStream, displayStream)) {
+            stopScreenShare();
+          }
         };
       }
-    } catch (e) {
-      debugPrint('[CallStateProvider] getDisplayMedia error: $e');
-      return false;
-    }
 
-    _isScreenSharing = true;
-    _updateLocalParticipant(isScreenSharing: true);
-    unawaited(_syncOngoingCallNotification());
+      _isScreenSharing = true;
+      _deferredOrphanStreamIds.remove(expectedCallId);
+      _updateLocalParticipant(isScreenSharing: true);
+      unawaited(_syncOngoingCallNotification());
 
-    CallStream? createdStream;
-    if (!call.id.startsWith('local_')) {
-      createdStream = await CallService.startStream(call.id, config);
-      await CallService.updateState(call.id, isScreenSharing: true);
-      if (config.enableServerRecording && !_isRecording) {
-        await toggleRecording();
+      final liveCall = _activeCall;
+      if (liveCall == null || liveCall.id != expectedCallId) {
+        return false;
+      }
+      final currentUsername =
+          AccountManager().currentAccount?.displayName ??
+          AccountManager().currentAccount?.username ??
+          'You';
+
+      createdStream ??= CallStream(
+        id: 'stream_${DateTime.now().millisecondsSinceEpoch}',
+        callId: liveCall.id,
+        streamerId: currentUserId,
+        streamerName: currentUsername,
+        sourceType: config.sourceType,
+        resolutionWidth: config.width,
+        resolutionHeight: config.height,
+        fps: config.fps,
+        bitrateKbps: config.bitrateKbps,
+        codec: config.codec,
+        contentHint: config.contentHint,
+        hasSystemAudio: config.includeAudio,
+        viewerCount: liveCall.participants.length,
+      );
+
+      _activeLocalStreamInfo = createdStream;
+      _focusedStream = createdStream;
+      final updatedStreams = [
+        ...liveCall.streams.where(
+          (s) =>
+              s.id != createdStream!.id &&
+              s.streamerId != currentUserId &&
+              s.streamerId != 'local',
+        ),
+        createdStream,
+      ];
+      _activeCall = liveCall.copyWith(streams: updatedStreams);
+      notifyListeners();
+
+      _broadcastLocalStateToChat(_activeCall!);
+      _broadcastWebRtcCallRelay(
+        liveCall.chatId,
+        'call_stream_started',
+        {
+          'call_id': liveCall.id,
+          'chat_id': liveCall.chatId,
+          'stream': createdStream.toJson(),
+        },
+      );
+
+      await _renegotiateAllPeers();
+      if (isAborted()) {
+        if (_isScreenSharing &&
+            _isStageListenerNow() &&
+            shareSeq == _screenShareOpSeq) {
+          unawaited(stopScreenShare());
+        }
+        return false;
+      }
+      return true;
+    } finally {
+      if (_activeScreenShareStartSeq == shareSeq) {
+        _activeScreenShareStartSeq = 0;
+        _inFlightLocalStreamId = null;
+      }
+      if (_activeScreenShareStartSeq == 0 &&
+          _activeCall?.id == expectedCallId) {
+        if (_isScreenSharing) {
+          _deferredOrphanStreamIds.remove(expectedCallId);
+        } else {
+          final orphans = _deferredOrphanStreamIds.remove(expectedCallId);
+          if (orphans != null && orphans.isNotEmpty) {
+            for (final orphanId in orphans) {
+              if (!expectedCallId.startsWith('local_') &&
+                  orphanId.isNotEmpty &&
+                  !_remotelyStoppedStreamIds.contains(orphanId)) {
+                unawaited(CallService.stopStream(expectedCallId, orphanId));
+              }
+            }
+          }
+        }
       }
     }
-
-    final currentUserId =
-        _currentUserId ?? await AuthService.getUserId() ?? 'local';
-    final currentUsername =
-        AccountManager().currentAccount?.displayName ??
-        AccountManager().currentAccount?.username ??
-        'You';
-
-    createdStream ??= CallStream(
-      id: 'stream_${DateTime.now().millisecondsSinceEpoch}',
-      callId: call.id,
-      streamerId: currentUserId,
-      streamerName: currentUsername,
-      sourceType: config.sourceType,
-      resolutionWidth: config.width,
-      resolutionHeight: config.height,
-      fps: config.fps,
-      bitrateKbps: config.bitrateKbps,
-      codec: config.codec,
-      contentHint: config.contentHint,
-      hasSystemAudio: config.includeAudio,
-      viewerCount: call.participants.length,
-    );
-
-    _activeLocalStreamInfo = createdStream;
-    _focusedStream = createdStream;
-    final updatedStreams = [
-      ...call.streams.where((s) => s.id != createdStream!.id),
-      createdStream,
-    ];
-    _activeCall = call.copyWith(streams: updatedStreams);
-    notifyListeners();
-
-    _broadcastLocalStateToChat(_activeCall!);
-    _broadcastWebRtcCallRelay(
-      call.chatId,
-      'call_stream_started',
-      {
-        'call_id': call.id,
-        'chat_id': call.chatId,
-        'stream': createdStream.toJson(),
-      },
-    );
-
-    await _renegotiateAllPeers();
-    return true;
   }
 
   /// Dynamically updates the active screen share quality (`PATCH /api/calls/:callId/streams/:streamId/quality`).
   Future<void> updateScreenShareQuality(StreamConfig config) async {
+    final qualitySeq = ++_screenShareQualitySeq;
     _streamConfig = config;
     final call = _activeCall;
     final localStreamInfo = _activeLocalStreamInfo;
@@ -3007,54 +5380,86 @@ class CallStateProvider extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
+    bool isStale() =>
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        qualitySeq != _screenShareQualitySeq ||
+        _activeCall?.id != expectedCallId ||
+        _activeLocalStreamInfo?.id != localStreamInfo.id;
 
     // Apply updated encoding parameters to active WebRTC video senders
-    for (final pc in _peerConnections.values) {
+    for (final entry in _peerConnections.entries.toList()) {
+      if (isStale()) return;
+      final peerId = entry.key;
+      final pc = entry.value;
+      if (_peerConnections[peerId] != pc) continue;
       try {
         final senders = await pc.getSenders();
+        if (isStale()) return;
+        if (_peerConnections[peerId] != pc) continue;
         for (final sender in senders) {
+          if (isStale()) return;
+          if (_peerConnections[peerId] != pc) break;
           if (sender.track?.kind == 'video') {
             await _applySenderEncodingParameters(sender, config);
+            if (isStale()) return;
+            if (_peerConnections[peerId] != pc) break;
           }
         }
       } catch (_) {}
     }
+    if (isStale()) return;
 
     if (config.enableServerRecording != _isRecording) {
       await toggleRecording(config: config);
+      if (isStale()) return;
     }
 
-    CallStream? updated;
-    if (!call.id.startsWith('local_')) {
-      updated = await CallService.updateStreamQuality(
-        call.id,
+    CallStream? serverUpdated;
+    if (!expectedCallId.startsWith('local_')) {
+      serverUpdated = await CallService.updateStreamQuality(
+        expectedCallId,
         localStreamInfo.id,
         config,
       );
+      if (isStale()) return;
     }
-    updated ??= localStreamInfo.copyWith(
-      resolutionWidth: config.width,
-      resolutionHeight: config.height,
-      fps: config.fps,
-      bitrateKbps: config.bitrateKbps,
-      codec: config.codec,
-      contentHint: config.contentHint,
-      hasSystemAudio: config.includeAudio,
+    final updated = localStreamInfo.copyWith(
+      resolutionWidth: serverUpdated?.resolutionWidth ?? config.width,
+      resolutionHeight: serverUpdated?.resolutionHeight ?? config.height,
+      fps: serverUpdated?.fps ?? config.fps,
+      bitrateKbps: serverUpdated?.bitrateKbps ?? config.bitrateKbps,
+      codec: (serverUpdated != null && serverUpdated.codec.isNotEmpty)
+          ? serverUpdated.codec
+          : config.codec,
+      contentHint:
+          (serverUpdated != null && serverUpdated.contentHint.isNotEmpty)
+              ? serverUpdated.contentHint
+              : config.contentHint,
+      hasSystemAudio: serverUpdated?.hasSystemAudio ?? config.includeAudio,
     );
 
+    final liveCall = _activeCall;
+    if (liveCall == null || isStale()) return;
+
     _activeLocalStreamInfo = updated;
-    _focusedStream = updated;
-    final updatedList = call.streams
-        .map((s) => s.id == updated!.id ? updated : s)
+    if (_focusedStream == null || _focusedStream!.id == updated.id) {
+      _focusedStream = updated;
+    }
+    final updatedList = liveCall.streams
+        .map((s) => s.id == updated.id ? updated : s)
         .toList();
-    _activeCall = call.copyWith(streams: updatedList);
+    _activeCall = liveCall.copyWith(streams: updatedList);
 
     _broadcastWebRtcCallRelay(
-      call.chatId,
+      liveCall.chatId,
       'call_stream_quality_updated',
       {
-        'call_id': call.id,
-        'chat_id': call.chatId,
+        'call_id': liveCall.id,
+        'chat_id': liveCall.chatId,
         'stream': updated.toJson(),
       },
     );
@@ -3066,21 +5471,62 @@ class CallStateProvider extends ChangeNotifier {
   }
 
   /// Stops screen sharing.
-  Future<void> stopScreenShare() async {
+  Future<void> stopScreenShare({bool notifyServer = true}) async {
+    final shareSeq = ++_screenShareOpSeq;
+    _activeScreenShareStartSeq = 0;
+    _inFlightLocalStreamId = null;
+    _screenShareQualitySeq++;
     final call = _activeCall;
+    if (call == null) {
+      _deferredOrphanStreamIds.clear();
+      final orphanDisplayStream = _localDisplayStream;
+      _isScreenSharing = false;
+      _previewOwnScreenShare = false;
+      _activeLocalStreamInfo = null;
+      _localDisplayStream = null;
+      _clearStreamRendererForStreamer('local');
+      if (_currentUserId != null && _currentUserId!.isNotEmpty) {
+        _clearStreamRendererForStreamer(_currentUserId!);
+      }
+      if (_renderersInitialized) {
+        screenShareRenderer.srcObject = null;
+      }
+      if (orphanDisplayStream != null) {
+        await _disposeMediaStreamSafely(orphanDisplayStream);
+      }
+      return;
+    }
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
+    _deferredOrphanStreamIds.remove(expectedCallId);
+    bool isStale() =>
+        _disposed ||
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != expectedCallId;
+
     final localStreamInfo = _activeLocalStreamInfo;
+    final oldStreamId = localStreamInfo?.id;
     final displayStream = _localDisplayStream;
     _isScreenSharing = false;
     _previewOwnScreenShare = false;
     _activeLocalStreamInfo = null;
     _localDisplayStream = null;
+    _clearStreamRendererForStreamer('local');
+    if (_currentUserId != null && _currentUserId!.isNotEmpty) {
+      _clearStreamRendererForStreamer(_currentUserId!);
+    }
     if (_renderersInitialized) {
-      screenShareRenderer.srcObject = null;
+      final focused = _focusedStream;
+      if (focused == null ||
+          focused.streamerId == _currentUserId ||
+          focused.streamerId == 'local') {
+        screenShareRenderer.srcObject = null;
+      }
     }
 
-    if (call != null) {
-      unawaited(_syncOngoingCallNotification());
-    }
+    unawaited(_syncOngoingCallNotification());
 
     if (displayStream != null) {
       final displayTrackIds = displayStream
@@ -3088,54 +5534,89 @@ class CallStateProvider extends ChangeNotifier {
           .map((t) => t.id)
           .whereType<String>()
           .toSet();
-      for (final pc in _peerConnections.values) {
+      var abortedDuringPeerRemoval = false;
+      for (final entry in _peerConnections.entries.toList()) {
+        if (isStale()) {
+          abortedDuringPeerRemoval = true;
+          break;
+        }
+        final peerId = entry.key;
+        final pc = entry.value;
+        if (_peerConnections[peerId] != pc) continue;
         try {
           final senders = await pc.getSenders();
+          if (isStale()) {
+            abortedDuringPeerRemoval = true;
+            break;
+          }
+          if (_peerConnections[peerId] != pc) continue;
           for (final s in senders) {
+            if (isStale()) {
+              abortedDuringPeerRemoval = true;
+              break;
+            }
+            if (_peerConnections[peerId] != pc) break;
             if (s.track?.id != null && displayTrackIds.contains(s.track!.id)) {
               await pc.removeTrack(s);
+              if (isStale()) {
+                abortedDuringPeerRemoval = true;
+                break;
+              }
+              if (_peerConnections[peerId] != pc) break;
             }
           }
+          if (abortedDuringPeerRemoval) break;
         } catch (_) {}
       }
-      try {
-        for (final t in displayStream.getTracks()) {
-          t.stop();
-        }
-        await displayStream.dispose();
-      } catch (_) {}
+      await _disposeMediaStreamSafely(displayStream);
+      if (abortedDuringPeerRemoval || isStale()) return;
+    }
+
+    if (isStale()) return;
+
+    if (shareSeq != _screenShareOpSeq) {
+      return;
     }
 
     _updateLocalParticipant(isScreenSharing: false);
 
-    if (call != null) {
-      final myId = _currentUserId;
-      final remaining = call.streams.where((s) {
-        if (localStreamInfo != null && s.id == localStreamInfo.id) return false;
-        if (myId != null && myId.isNotEmpty && s.streamerId == myId) return false;
-        if (s.streamerId == 'local') return false;
-        return true;
-      }).toList();
-      _activeCall = _activeCall?.copyWith(streams: remaining);
-      if (_focusedStream != null &&
-          !remaining.any((s) => s.id == _focusedStream!.id)) {
-        _focusedStream = remaining.isNotEmpty ? remaining.first : null;
+    final liveCall = _activeCall;
+    if (liveCall == null || isStale() || shareSeq != _screenShareOpSeq) return;
+    final myId = _currentUserId;
+    final remaining = liveCall.streams.where((s) {
+      if (localStreamInfo != null && s.id == localStreamInfo.id) return false;
+      if (myId != null && myId.isNotEmpty && s.streamerId == myId) return false;
+      if (s.streamerId == 'local') return false;
+      return true;
+    }).toList();
+    _activeCall = liveCall.copyWith(streams: remaining);
+    _syncFocusedStreamAfterRemoval(remaining);
+    notifyListeners();
+
+    if (notifyServer) {
+      if (!expectedCallId.startsWith('local_')) {
+        await CallService.stopStream(
+          expectedCallId,
+          oldStreamId ?? 'mine',
+        );
+        if (isStale() || shareSeq != _screenShareOpSeq) return;
+        await CallService.updateState(expectedCallId, isScreenSharing: false);
+        if (isStale() || shareSeq != _screenShareOpSeq) return;
       }
-      if (!call.id.startsWith('local_')) {
-        await CallService.stopStream(call.id, localStreamInfo?.id ?? 'mine');
-        await CallService.updateState(call.id, isScreenSharing: false);
+
+      final currentCall = _activeCall;
+      if (currentCall == null || isStale() || shareSeq != _screenShareOpSeq) {
+        return;
       }
-      if (_activeCall != null) {
-        _broadcastLocalStateToChat(_activeCall!);
-      }
-      _broadcastWebRtcCallRelay(call.chatId, 'call_stream_stopped', {
-        'call_id': call.id,
-        'chat_id': call.chatId,
-        'stream_id': localStreamInfo?.id ?? 'mine',
+      _broadcastLocalStateToChat(currentCall);
+      _broadcastWebRtcCallRelay(currentCall.chatId, 'call_stream_stopped', {
+        'call_id': currentCall.id,
+        'chat_id': currentCall.chatId,
+        'stream_id': oldStreamId ?? 'mine',
         'streamer_id': _currentUserId ?? 'local',
       });
+      notifyListeners();
     }
-    notifyListeners();
     await _renegotiateAllPeers();
   }
 
@@ -3199,6 +5680,7 @@ class CallStateProvider extends ChangeNotifier {
   }
 
   void _addFloatingReaction(String userId, String emoji) {
+    if (_disposed) return;
     final item = FloatingCallReaction(
       id: '${DateTime.now().microsecondsSinceEpoch}_$userId',
       userId: userId,
@@ -3208,8 +5690,12 @@ class CallStateProvider extends ChangeNotifier {
     _reactions.add(item);
     notifyListeners();
     Future.delayed(const Duration(milliseconds: 2800), () {
+      if (_disposed) return;
+      final beforeLen = _reactions.length;
       _reactions.removeWhere((r) => r.id == item.id);
-      notifyListeners();
+      if (_reactions.length != beforeLen) {
+        notifyListeners();
+      }
     });
   }
 
@@ -3241,18 +5727,42 @@ class CallStateProvider extends ChangeNotifier {
   Future<void> moderateParticipant(String userId, String action) async {
     final call = _activeCall;
     if (call == null) return;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final callId = call.id;
     if (!call.id.startsWith('local_')) {
-      await CallService.moderateParticipant(call.id, userId, action: action);
-    }
-    if (action == 'kick') {
-      _activeCall = call.copyWith(
-        participants:
-            call.participants.where((p) => p.userId != userId).toList(),
+      final ok = await CallService.moderateParticipant(
+        call.id,
+        userId,
+        action: action,
       );
-      await _closePeerConnection(userId);
+      if (!ok) return;
+    }
+    if (epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != callId) {
+      return;
+    }
+    final liveCall = _activeCall!;
+    if (action == 'kick') {
+      final remainingStreams =
+          liveCall.streams.where((s) => s.streamerId != userId).toList();
+      _activeCall = liveCall.copyWith(
+        participants:
+            liveCall.participants.where((p) => p.userId != userId).toList(),
+        streams: remainingStreams,
+      );
+      await _closePeerConnection(userId, clearStreamRenderer: true);
+      if (_disposed ||
+          epoch != _accountEpoch ||
+          opSeq != _callOpSeq ||
+          _activeCall?.id != callId) {
+        return;
+      }
+      _syncFocusedStreamAfterRemoval(_activeCall!.streams);
     } else if (action == 'mute') {
-      _activeCall = call.copyWith(
-        participants: call.participants
+      _activeCall = liveCall.copyWith(
+        participants: liveCall.participants
             .map(
               (p) => p.userId == userId
                   ? p.copyWith(isMuted: true, serverMuted: true)
@@ -3261,8 +5771,8 @@ class CallStateProvider extends ChangeNotifier {
             .toList(),
       );
     } else if (action == 'unmute') {
-      _activeCall = call.copyWith(
-        participants: call.participants
+      _activeCall = liveCall.copyWith(
+        participants: liveCall.participants
             .map(
               (p) => p.userId == userId
                   ? p.copyWith(serverMuted: false)
@@ -3271,8 +5781,8 @@ class CallStateProvider extends ChangeNotifier {
             .toList(),
       );
     } else if (action == 'deafen') {
-      _activeCall = call.copyWith(
-        participants: call.participants
+      _activeCall = liveCall.copyWith(
+        participants: liveCall.participants
             .map(
               (p) => p.userId == userId
                   ? p.copyWith(isDeafened: true, serverDeafened: true)
@@ -3281,8 +5791,8 @@ class CallStateProvider extends ChangeNotifier {
             .toList(),
       );
     } else if (action == 'undeafen') {
-      _activeCall = call.copyWith(
-        participants: call.participants
+      _activeCall = liveCall.copyWith(
+        participants: liveCall.participants
             .map(
               (p) => p.userId == userId
                   ? p.copyWith(serverDeafened: false)
@@ -3291,8 +5801,8 @@ class CallStateProvider extends ChangeNotifier {
             .toList(),
       );
     } else if (action == 'promote_speaker') {
-      _activeCall = call.copyWith(
-        participants: call.participants
+      _activeCall = liveCall.copyWith(
+        participants: liveCall.participants
             .map(
               (p) => p.userId == userId
                   ? p.copyWith(role: 'speaker', isHandRaised: false)
@@ -3301,15 +5811,26 @@ class CallStateProvider extends ChangeNotifier {
             .toList(),
       );
     } else if (action == 'demote_listener') {
-      _activeCall = call.copyWith(
-        participants: call.participants
+      final remainingStreams =
+          liveCall.streams.where((s) => s.streamerId != userId).toList();
+      _activeCall = liveCall.copyWith(
+        participants: liveCall.participants
             .map(
               (p) => p.userId == userId
-                  ? p.copyWith(role: 'listener', isMuted: true)
+                  ? p.copyWith(
+                      role: 'listener',
+                      isMuted: true,
+                      isVideoOn: false,
+                      isScreenSharing: false,
+                    )
                   : p,
             )
             .toList(),
+        streams: remainingStreams,
       );
+      _remoteDisplayStreams.remove(userId);
+      _clearStreamRendererForStreamer(userId);
+      _syncFocusedStreamAfterRemoval(remainingStreams);
     }
     notifyListeners();
   }
@@ -3317,20 +5838,104 @@ class CallStateProvider extends ChangeNotifier {
   /// Leaves and cleans up the active call immediately on the UI thread,
   /// running WebRTC and HTTP teardown asynchronously in the background.
   Future<void> leaveCall({bool notifyServer = true}) async {
+    await _leaveCallInternal(notifyServer: notifyServer, awaitTeardown: false);
+  }
+
+  /// Resets all call state, cleanly leaves any active call, disposes dynamic
+  /// renderers/timers, and binds this provider to [newUserId] on account switch/logout.
+  Future<void> resetForAccountSwitch(String? newUserId) async {
+    final epoch = ++_accountEpoch;
+    _callOpSeq++;
+    _screenShareOpSeq++;
+    _activeScreenShareStartSeq = 0;
+    _inFlightLocalStreamId = null;
+    _screenShareQualitySeq++;
+    _deferredOrphanStreamIds.clear();
+    _remotelyStoppedStreamIds.clear();
+    _bufferedPreJoinSignals.clear();
+    _hiFiAudioSwitchPending = false;
+    _isStartingOrTransferringCall = false;
+    _pendingCallId = null;
+    _pendingChatId = null;
+    final oldIncoming = _incomingCall;
+    _incomingCall = null;
+    _showIncomingCallScreen = false;
+    _conflictCallId = null;
+    _lastCallError = null;
+    _otherDeviceActiveCallId = null;
+    _otherDeviceActiveChatId = null;
+    _otherDeviceActiveChatTitle = null;
+    _autoDeclinedBusyCallIds.clear();
+    _lastPeerCallBytes.clear();
+
+    if (oldIncoming != null) {
+      unawaited(
+        NotificationService().cancelIncomingCallNotification(
+          callId: oldIncoming.id,
+          chatId: oldIncoming.chatId,
+        ),
+      );
+    }
+
+    await _leaveCallInternal(
+      notifyServer: _activeCall != null,
+      awaitTeardown: true,
+      serverNotifyTimeout: const Duration(seconds: 2),
+    );
+
+    if (_disposed || epoch != _accountEpoch) return;
+    _isMuted = false;
+    _isDeafened = false;
+    _isHandRaised = false;
+    _currentUserId = newUserId;
+    notifyListeners();
+  }
+
+  Future<void> _leaveCallInternal({
+    required bool notifyServer,
+    required bool awaitTeardown,
+    String? setConflictCallId,
+    String? setLastCallError,
+    Duration serverNotifyTimeout = const Duration(seconds: 5),
+  }) async {
     final call = _activeCall;
     final wasScreenSharing = _isScreenSharing;
     final localStreamId = _activeLocalStreamInfo?.id;
     final camStream = _localCameraStream;
     final userStream = _localUserStream;
     final displayStream = _localDisplayStream;
-    final renderersToDispose = _streamRenderers.values.toList();
+    final streamRenderersToDispose = _streamRenderers.values.toList();
+    final oldSoundboardPlayer = _soundboardPlayer;
+    final oldUserId = _currentUserId;
 
+    _callOpSeq++;
+    _screenShareOpSeq++;
+    _activeScreenShareStartSeq = 0;
+    _inFlightLocalStreamId = null;
+    _screenShareQualitySeq++;
+    _deferredOrphanStreamIds.clear();
+    _remotelyStoppedStreamIds.clear();
+    _bufferedPreJoinSignals.clear();
+    _hiFiAudioSwitchPending = false;
+    _isStartingOrTransferringCall = false;
+    _pendingCallId = null;
+    _pendingChatId = null;
     _ringingTimeoutTimer?.cancel();
     _ringingTimeoutTimer = null;
     _timer?.cancel();
     _timer = null;
     _elapsed = Duration.zero;
     _activeCall = null;
+    if (_incomingCall != null && call != null && _incomingCall!.id == call.id) {
+      _incomingCall = null;
+      _showIncomingCallScreen = false;
+    }
+    if (setConflictCallId != null) {
+      _conflictCallId = setConflictCallId;
+    }
+    if (setLastCallError != null) {
+      _lastCallError = setLastCallError;
+    }
     _pendingOpenCallScreenSession = null;
     _openingCallScreen = false;
     _mountedCallRoutes.clear();
@@ -3341,14 +5946,22 @@ class CallStateProvider extends ChangeNotifier {
     _previewOwnScreenShare = false;
     _isWhiteboardOpen = false;
     _isVideoOn = false;
+    _isHandRaised = false;
     _isRecording = false;
     _localCameraStream = null;
     _localUserStream = null;
     _localDisplayStream = null;
+    _soundboardPlayer = null;
     _reactions.clear();
-    _remoteDisplayStreams.clear();
     _participantRotations.clear();
     _streamRenderers.clear();
+    _streamRendererFutures.clear();
+    _notifyingStreamRendererFutures.clear();
+    _lastPeerCallBytes.clear();
+
+    // Snapshot and clear all 11 peer maps synchronously before notifyListeners()
+    // and async teardown so teardown can never touch a subsequent call's live maps.
+    final detachedPeers = _detachAllPeerStateSync();
 
     if (_renderersInitialized) {
       localRenderer.srcObject = null;
@@ -3357,7 +5970,9 @@ class CallStateProvider extends ChangeNotifier {
     }
 
     // Notify UI listeners immediately so call screens & whiteboard exit on the first tap
-    notifyListeners();
+    if (!_disposed) {
+      notifyListeners();
+    }
 
     unawaited(NotificationService().stopCallForegroundService());
     if (call != null) {
@@ -3369,8 +5984,20 @@ class CallStateProvider extends ChangeNotifier {
       );
     }
 
-    unawaited(() async {
-      await _closeAllPeerConnections();
+    Future<void> teardown() async {
+      await _disposeDetachedPeerState(
+        detachedPeers.pcs,
+        detachedPeers.renderers,
+      );
+
+      if (oldSoundboardPlayer != null) {
+        try {
+          await oldSoundboardPlayer.stop();
+        } catch (_) {}
+        try {
+          await oldSoundboardPlayer.dispose();
+        } catch (_) {}
+      }
 
       try {
         for (final t in camStream?.getTracks() ?? const []) {
@@ -3393,19 +6020,23 @@ class CallStateProvider extends ChangeNotifier {
         await displayStream?.dispose();
       } catch (_) {}
 
-      for (final r in renderersToDispose) {
-        try {
-          r.srcObject = null;
-          await r.dispose();
-        } catch (_) {}
+      for (final r in streamRenderersToDispose) {
+        await _disposeRendererSafely(r);
       }
 
       if (notifyServer && call != null) {
         if (!call.id.startsWith('local_')) {
           if (wasScreenSharing) {
-            await CallService.stopStream(call.id, localStreamId ?? 'mine');
+            await CallService.stopStream(
+              call.id,
+              localStreamId ?? 'mine',
+              timeout: serverNotifyTimeout,
+            );
           }
-          await CallService.leaveCall(call.id);
+          await CallService.leaveCall(
+            call.id,
+            timeout: serverNotifyTimeout,
+          );
         }
         final isOneOnOne = !call.isGroupOrCommunity &&
             call.callType != 'group' &&
@@ -3416,18 +6047,39 @@ class CallStateProvider extends ChangeNotifier {
           {
             'call_id': call.id,
             'chat_id': call.chatId,
-            'user_id': _currentUserId ?? 'local',
+            'user_id': oldUserId ?? 'local',
           },
         );
       }
-    }());
+    }
+
+    if (awaitTeardown) {
+      await teardown();
+    } else {
+      unawaited(teardown());
+    }
   }
 
   CallSession _mergeUpdatedCallSession(CallSession current, CallSession incoming) {
     final myId = _currentUserId;
     final preservedCallType = current.isGroupOrCommunity
-        ? (current.callType == 'stage' ? 'stage' : 'group')
-        : incoming.callType;
+        ? (current.callType == 'stage' || incoming.callType == 'stage'
+            ? 'stage'
+            : 'group')
+        : (incoming.callType.isNotEmpty ? incoming.callType : current.callType);
+
+    final stageListenerIds = preservedCallType == 'stage'
+        ? incoming.participants
+            .where((p) => p.role == 'listener')
+            .map((p) => p.userId)
+            .toSet()
+        : const <String>{};
+    final isSelfStageListener = preservedCallType == 'stage' &&
+        incoming.participants.any(
+          (p) =>
+              (p.userId == myId || p.userId == 'local') &&
+              p.role == 'listener',
+        );
 
     final filteredStreams = _isScreenSharing
         ? incoming.streams
@@ -3437,28 +6089,67 @@ class CallStateProvider extends ChangeNotifier {
                 s.streamerId != 'local')
             .toList();
 
-    final List<CallStream> mergedStreams;
+    final List<CallStream> rawMergedStreams;
     if (incoming.streams.isNotEmpty) {
-      mergedStreams = filteredStreams;
+      rawMergedStreams = filteredStreams;
     } else if (current.streams.isNotEmpty) {
-      final connectedUserIds = incoming.participants
-          .where((p) => p.state == 'connected')
+      final connectedSharingRemoteIds = incoming.participants
+          .where(
+            (p) =>
+                p.state == 'connected' &&
+                p.isScreenSharing &&
+                (myId == null || myId.isEmpty || p.userId != myId) &&
+                p.userId != 'local',
+          )
           .map((p) => p.userId)
           .toSet();
-      mergedStreams = current.streams
-          .where((s) => connectedUserIds.contains(s.streamerId))
-          .toList();
+      final isSelfConnected = incoming.participants.any(
+        (p) =>
+            p.state == 'connected' &&
+            ((myId != null && myId.isNotEmpty && p.userId == myId) ||
+                p.userId == 'local'),
+      );
+      rawMergedStreams = current.streams.where((s) {
+        final isMine = s.streamerId == 'local' ||
+            (myId != null && myId.isNotEmpty && s.streamerId == myId);
+        if (isMine) {
+          return _isScreenSharing && isSelfConnected;
+        }
+        return connectedSharingRemoteIds.contains(s.streamerId);
+      }).toList();
     } else {
-      mergedStreams = const [];
+      rawMergedStreams = const [];
     }
 
+    final mergedStreams = preservedCallType == 'stage'
+        ? rawMergedStreams
+            .where(
+              (s) =>
+                  !stageListenerIds.contains(s.streamerId) &&
+                  !(isSelfStageListener &&
+                      (s.streamerId == 'local' ||
+                          (myId != null && s.streamerId == myId))),
+            )
+            .toList()
+        : rawMergedStreams;
+
     final syncedParticipants = incoming.participants.map((p) {
+      final isStageListener =
+          preservedCallType == 'stage' && p.role == 'listener';
       if (p.userId == myId || p.userId == 'local') {
         return p.copyWith(
-          isScreenSharing: _isScreenSharing,
-          isVideoOn: _isVideoOn,
-          isMuted: _isMuted,
-          isDeafened: _isDeafened,
+          isScreenSharing: isStageListener ? false : _isScreenSharing,
+          isVideoOn: isStageListener ? false : _isVideoOn,
+          isMuted: p.serverMuted || isStageListener || _isMuted,
+          isDeafened: p.serverDeafened || _isDeafened,
+          isHandRaised: _isHandRaised,
+        );
+      }
+      if (isStageListener) {
+        return p.copyWith(
+          isMuted: true,
+          isVideoOn: false,
+          isScreenSharing: false,
         );
       }
       final hasStream = mergedStreams.any((s) => s.streamerId == p.userId);
@@ -3478,6 +6169,67 @@ class CallStateProvider extends ChangeNotifier {
       participants: syncedParticipants,
       streams: mergedStreams,
     );
+  }
+
+  void _cleanupDroppedRemoteStreams(
+    Set<String> prevStreamers,
+    CallSession mergedCall, {
+    Set<String> extraStreamersToClear = const <String>{},
+  }) {
+    final myId = _currentUserId;
+    bool isRemoteUid(String uid) =>
+        uid.isNotEmpty && uid != myId && uid != 'local';
+
+    final currentStreamers = mergedCall.streams
+        .map((s) => s.streamerId)
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final connectedParticipantIds = mergedCall.participants
+        .where((p) => p.userId.isNotEmpty && p.state == 'connected')
+        .map((p) => p.userId)
+        .toSet();
+
+    final streamersToClear = <String>{};
+
+    for (final uid in prevStreamers) {
+      if (isRemoteUid(uid) && !currentStreamers.contains(uid)) {
+        streamersToClear.add(uid);
+      }
+    }
+
+    for (final p in mergedCall.participants) {
+      if (!isRemoteUid(p.userId)) continue;
+      if (((mergedCall.callType == 'stage' && p.role == 'listener') ||
+              !p.isScreenSharing) &&
+          !currentStreamers.contains(p.userId) &&
+          (_remoteDisplayStreams.containsKey(p.userId) ||
+              _streamRenderers.containsKey(p.userId) ||
+              _streamRendererFutures.containsKey(p.userId))) {
+        streamersToClear.add(p.userId);
+      }
+    }
+
+    final trackedRemoteStreamers = <String>{
+      ..._remoteDisplayStreams.keys,
+      ..._streamRenderers.keys,
+      ..._streamRendererFutures.keys,
+    };
+    for (final uid in trackedRemoteStreamers) {
+      if (isRemoteUid(uid) && !connectedParticipantIds.contains(uid)) {
+        streamersToClear.add(uid);
+      }
+    }
+
+    for (final uid in extraStreamersToClear) {
+      if (isRemoteUid(uid)) {
+        streamersToClear.add(uid);
+      }
+    }
+
+    for (final uid in streamersToClear) {
+      _remoteDisplayStreams.remove(uid);
+      _clearStreamRendererForStreamer(uid);
+    }
   }
 
   Future<void> _notifyDeviceIfBackgroundOrUnfocused(
@@ -3514,6 +6266,7 @@ class CallStateProvider extends ChangeNotifier {
     _elapsed = DateTime.now().difference(startedAt);
     if (_elapsed.isNegative) _elapsed = Duration.zero;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed) return;
       _elapsed += const Duration(seconds: 1);
       unawaited(_pollVoiceActivity());
       notifyListeners();
@@ -3522,13 +6275,24 @@ class CallStateProvider extends ChangeNotifier {
 
   Future<void> _pollVoiceActivity() async {
     final call = _activeCall;
-    if (call == null || _peerConnections.isEmpty) return;
+    if (_disposed || call == null || _peerConnections.isEmpty) return;
+    final epoch = _accountEpoch;
+    final opSeq = _callOpSeq;
+    final expectedCallId = call.id;
+    bool isStale() =>
+        _disposed ||
+        epoch != _accountEpoch ||
+        opSeq != _callOpSeq ||
+        _activeCall?.id != expectedCallId;
+
     final speakingUserIds = <String>{};
     final myId = _currentUserId ?? 'local';
 
     for (final entry in _peerConnections.entries.toList()) {
+      if (isStale()) return;
       final peerId = entry.key;
       final pc = entry.value;
+      if (_peerConnections[peerId] != pc) continue;
       if (pc.connectionState ==
               RTCPeerConnectionState.RTCPeerConnectionStateClosed ||
           pc.signalingState == RTCSignalingState.RTCSignalingStateClosed) {
@@ -3536,6 +6300,8 @@ class CallStateProvider extends ChangeNotifier {
       }
       try {
         final stats = await pc.getStats();
+        if (isStale()) return;
+        if (_peerConnections[peerId] != pc) continue;
         int peerSentTotal = 0;
         int peerRecvTotal = 0;
         for (final report in stats) {
@@ -3594,8 +6360,9 @@ class CallStateProvider extends ChangeNotifier {
       } catch (_) {}
     }
 
+    if (isStale()) return;
     final currentCall = _activeCall;
-    if (currentCall == null) return;
+    if (currentCall == null || currentCall.id != expectedCallId) return;
     bool changed = false;
     final updatedParticipants = currentCall.participants.map((p) {
       final uid = (p.userId == 'local' || p.userId == myId) ? myId : p.userId;
@@ -3643,6 +6410,7 @@ class CallStateProvider extends ChangeNotifier {
   // ===========================================================================
 
   void handleWsEvent(String type, Map<String, dynamic> payload) {
+    if (_disposed) return;
     final normalizedType = type.replaceAll('.', '_');
 
     switch (normalizedType) {
@@ -3663,14 +6431,68 @@ class CallStateProvider extends ChangeNotifier {
           session = session.copyWith(isVideo: true);
         }
 
+        final matchesActiveCall = _activeCall != null &&
+            ((session.id.isNotEmpty && _activeCall!.id == session.id) ||
+                (session.chatId.isNotEmpty &&
+                    _activeCall!.chatId == session.chatId));
+        final matchesPendingCall = _isStartingOrTransferringCall &&
+            ((session.id.isNotEmpty && session.id == _pendingCallId) ||
+                (session.chatId.isNotEmpty && session.chatId == _pendingChatId));
+
         if (_activeCall != null &&
-            (_activeCall!.id == session.id ||
-                (_activeCall!.chatId == session.chatId &&
+            ((session.id.isNotEmpty && _activeCall!.id == session.id) ||
+                (session.chatId.isNotEmpty &&
+                    _activeCall!.chatId == session.chatId &&
                     _activeCall!.id.startsWith('local_')))) {
+          final prevStreamers = _activeCall!.streams
+              .map((s) => s.streamerId)
+              .where((id) => id.isNotEmpty)
+              .toSet();
           _activeCall = _mergeUpdatedCallSession(_activeCall!, session);
+          _cleanupDroppedRemoteStreams(prevStreamers, _activeCall!);
+          _syncFocusedStreamAfterRemoval(_activeCall!.streams);
           notifyListeners();
           _syncPeerConnections();
+        } else if (matchesActiveCall || matchesPendingCall) {
+          // Duplicate incoming/started event for the active or in-flight call: ignore cleanly.
+        } else if ((_activeCall != null || _isStartingOrTransferringCall) &&
+            session.id.isNotEmpty &&
+            callerId != _currentUserId &&
+            (normalizedType == 'call_incoming' ||
+                (normalizedType == 'call_started' &&
+                    session.status == 'ringing'))) {
+          if (_autoDeclinedBusyCallIds.length > 50) {
+            _autoDeclinedBusyCallIds.clear();
+          }
+          if (_autoDeclinedBusyCallIds.add(session.id)) {
+            if (!session.id.startsWith('local_')) {
+              unawaited(CallService.declineCall(session.id, reason: 'busy'));
+            }
+            final rawCallerName = callerName.isNotEmpty
+                ? callerName
+                : (session.title.isNotEmpty ? session.title : 'Собеседник');
+            final trimmedCallerId = callerId.trim();
+            final resolvedCallerName =
+                ContactsService.shouldResolveUserIdentity(trimmedCallerId)
+                    ? ContactsService.resolvePeerName(
+                        trimmedCallerId,
+                        rawCallerName,
+                      )
+                    : rawCallerName;
+            unawaited(
+              NotificationService().showMissedCallNotification(
+                callId: session.id,
+                chatId: session.chatId,
+                callerId: trimmedCallerId,
+                callerName: resolvedCallerName,
+                isVideo: session.isVideo,
+                isGroup: session.callType == 'group' ||
+                    session.callType == 'stage',
+              ),
+            );
+          }
         } else if (_activeCall == null &&
+            !_isStartingOrTransferringCall &&
             callerId != _currentUserId &&
             (normalizedType == 'call_incoming' ||
                 (normalizedType == 'call_started' &&
@@ -3696,16 +6518,22 @@ class CallStateProvider extends ChangeNotifier {
 
       case 'call_accepted':
       case 'call_participant_joined':
-        final callId = (payload['call_id'] ?? '').toString();
-        final chatId = (payload['chat_id'] ?? '').toString();
-        final joinedUserId =
-            (payload['user_id'] ?? payload['accepted_by'] ?? '').toString();
-        if (_activeCall == null) {
+        final call = _activeCall;
+        if (call == null) {
           break;
         }
-        if (callId.isNotEmpty &&
-            _activeCall!.id != callId &&
-            !(_activeCall!.chatId == chatId && chatId.isNotEmpty)) {
+        final callMap = payload['call'] is Map ? payload['call'] as Map : null;
+        final rawCallId = (payload['call_id'] ?? '').toString();
+        final callId = rawCallId.isNotEmpty
+            ? rawCallId
+            : (callMap?['id'] ?? '').toString();
+        final rawChatId = (payload['chat_id'] ?? '').toString();
+        final chatId = rawChatId.isNotEmpty
+            ? rawChatId
+            : (callMap?['chat_id'] ?? '').toString();
+        final joinedUserId =
+            (payload['user_id'] ?? payload['accepted_by'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) {
           break;
         }
         final wasRinging = _activeCall!.status == 'ringing';
@@ -3713,6 +6541,10 @@ class CallStateProvider extends ChangeNotifier {
         _ringingTimeoutTimer = null;
 
         if (payload['call'] is Map) {
+          final prevStreamers = _activeCall!.streams
+              .map((s) => s.streamerId)
+              .where((id) => id.isNotEmpty)
+              .toSet();
           final updatedSession = CallSession.fromJson(
             Map<String, dynamic>.from(payload['call'] as Map),
           );
@@ -3720,9 +6552,17 @@ class CallStateProvider extends ChangeNotifier {
             _activeCall!,
             updatedSession.copyWith(status: 'active'),
           );
+          _cleanupDroppedRemoteStreams(prevStreamers, _activeCall!);
+          _syncFocusedStreamAfterRemoval(_activeCall!.streams);
           if (_activeCall!.streams.isNotEmpty) {
-            if (_focusedStream == null || !_activeCall!.streams.any((s) => s.id == _focusedStream!.id)) {
+            if (_focusedStream == null) {
               _focusedStream = _activeCall!.streams.first;
+              if (_renderersInitialized) {
+                final expected = _resolveFocusedStreamMedia(_focusedStream);
+                if (screenShareRenderer.srcObject != expected) {
+                  screenShareRenderer.srcObject = expected;
+                }
+              }
             }
             for (final s in _activeCall!.streams) {
               unawaited(ensureStreamRenderer(s.streamerId));
@@ -3758,17 +6598,39 @@ class CallStateProvider extends ChangeNotifier {
       case 'call_participant_left':
         final call = _activeCall;
         if (call == null) break;
-        final callId = (payload['call_id'] ?? '').toString();
-        if (callId.isNotEmpty && call.id != callId && call.chatId != payload['chat_id']?.toString()) break;
+        final callMap = payload['call'] is Map ? payload['call'] as Map : null;
+        final rawCallId = (payload['call_id'] ?? '').toString();
+        final callId = rawCallId.isNotEmpty
+            ? rawCallId
+            : (callMap?['id'] ?? '').toString();
+        final rawChatId = (payload['chat_id'] ?? '').toString();
+        final chatId = rawChatId.isNotEmpty
+            ? rawChatId
+            : (callMap?['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
         final userId = (payload['user_id'] ?? payload['from_user_id'] ?? '').toString();
-        if (userId.isNotEmpty) {
-          _closePeerConnection(userId);
-        }
         if (payload['call'] is Map) {
+          final prevStreamers = call.streams
+              .map((s) => s.streamerId)
+              .where((id) => id.isNotEmpty)
+              .toSet();
           final updatedSession = CallSession.fromJson(
             Map<String, dynamic>.from(payload['call'] as Map),
           );
-          _activeCall = _mergeUpdatedCallSession(call, updatedSession);
+          final merged = _mergeUpdatedCallSession(call, updatedSession);
+          _activeCall = userId.isNotEmpty
+              ? merged.copyWith(
+                  streams: merged.streams
+                      .where((s) => s.streamerId != userId)
+                      .toList(),
+                )
+              : merged;
+          _cleanupDroppedRemoteStreams(
+            prevStreamers,
+            _activeCall!,
+            extraStreamersToClear:
+                userId.isNotEmpty ? <String>{userId} : const <String>{},
+          );
         } else {
           final remainingStreams =
               call.streams.where((s) => s.streamerId != userId).toList();
@@ -3778,11 +6640,10 @@ class CallStateProvider extends ChangeNotifier {
             streams: remainingStreams,
           );
         }
-        if (_focusedStream != null &&
-            !_activeCall!.streams.any((s) => s.id == _focusedStream!.id)) {
-          _focusedStream =
-              _activeCall!.streams.isNotEmpty ? _activeCall!.streams.first : null;
+        if (userId.isNotEmpty) {
+          unawaited(_closePeerConnection(userId, clearStreamRenderer: true));
         }
+        _syncFocusedStreamAfterRemoval(_activeCall!.streams);
         notifyListeners();
         break;
 
@@ -3791,73 +6652,324 @@ class CallStateProvider extends ChangeNotifier {
       case 'call_participant_moderated':
         final call = _activeCall;
         if (call == null) break;
-        final callId = (payload['call_id'] ?? '').toString();
-        if (callId.isNotEmpty && call.id != callId && call.chatId != payload['chat_id']?.toString()) break;
+        final callMap = payload['call'] is Map ? payload['call'] as Map : null;
+        final rawCallId = (payload['call_id'] ?? '').toString();
+        final callId = rawCallId.isNotEmpty
+            ? rawCallId
+            : (callMap?['id'] ?? '').toString();
+        final rawChatId = (payload['chat_id'] ?? '').toString();
+        final chatId = rawChatId.isNotEmpty
+            ? rawChatId
+            : (callMap?['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
 
         if (payload['call'] is Map) {
           final updatedSession = CallSession.fromJson(
             Map<String, dynamic>.from(payload['call'] as Map),
           );
-          _activeCall = _mergeUpdatedCallSession(call, updatedSession);
-        } else {
-          final userId = (payload['user_id'] ?? '').toString();
-          final isSharing = payload['is_screen_sharing'] as bool?;
-          final srvMute = payload['server_mute'] as bool?;
-          final srvDeaf = payload['server_deaf'] as bool?;
-          final stageRole = payload['stage_role']?.toString();
+          final prevStreamers = call.streams
+              .map((s) => s.streamerId)
+              .where((id) => id.isNotEmpty)
+              .toSet();
+          final myId = _currentUserId;
+          final effectiveCallType = call.isGroupOrCommunity
+              ? (call.callType == 'stage' || updatedSession.callType == 'stage'
+                  ? 'stage'
+                  : 'group')
+              : (updatedSession.callType.isNotEmpty
+                  ? updatedSession.callType
+                  : call.callType);
+          final myServerP = updatedSession.participants
+              .where(
+                (p) =>
+                    (myId != null && myId.isNotEmpty && p.userId == myId) ||
+                    p.userId == 'local',
+              )
+              .firstOrNull;
+          final rawTargetUid =
+              (payload['target_user_id'] ?? '').toString().trim();
+          final targetUid = rawTargetUid.isNotEmpty
+              ? rawTargetUid
+              : (payload['user_id'] ?? '').toString().trim();
+          final targetsMe = targetUid.isNotEmpty &&
+              ((myId != null && myId.isNotEmpty && targetUid == myId) ||
+                  targetUid == 'local');
+          final payloadIsSharing = payload['is_screen_sharing'] as bool?;
+          final rawStageRoleField =
+              payload['stage_role']?.toString().trim().toLowerCase();
+          final rawPayloadStageRole =
+              (rawStageRoleField != null && rawStageRoleField.isNotEmpty)
+                  ? rawStageRoleField
+                  : payload['role']?.toString().trim().toLowerCase();
+          final hasPayloadStageRole =
+              rawPayloadStageRole != null && rawPayloadStageRole.isNotEmpty;
+          final normalizedPayloadStageRole = hasPayloadStageRole
+              ? (rawPayloadStageRole == 'hand_raised'
+                  ? 'listener'
+                  : rawPayloadStageRole)
+              : null;
+          final topSrvMute = targetsMe
+              ? (payload['server_mute'] ?? payload['server_muted']) as bool?
+              : null;
+          final topSrvDeaf = targetsMe
+              ? (payload['server_deaf'] ?? payload['server_deafened']) as bool?
+              : null;
+          final rawTopStageRole = targetsMe ? rawPayloadStageRole : null;
+          final hasTopStageRole = targetsMe && hasPayloadStageRole;
+          final normalizedTopRole =
+              targetsMe ? normalizedPayloadStageRole : null;
+          final topHandRaised = targetsMe
+              ? (payload['is_hand_raised'] ?? payload['hand_raised']) as bool?
+              : null;
 
-          if (userId == _currentUserId) {
-            if (srvMute == true || (call.callType == 'stage' && stageRole == 'listener')) {
+          if (myServerP != null || targetsMe) {
+            if (topHandRaised != null) {
+              _isHandRaised = topHandRaised;
+            } else if (hasTopStageRole) {
+              _isHandRaised = rawTopStageRole == 'hand_raised';
+            } else if (myServerP != null) {
+              _isHandRaised = myServerP.isHandRaised;
+            }
+
+            final effectiveSrvMute =
+                topSrvMute ?? myServerP?.serverMuted ?? false;
+            final effectiveSrvDeaf =
+                topSrvDeaf ?? myServerP?.serverDeafened ?? false;
+            final effectiveRole = normalizedTopRole ?? myServerP?.role;
+            final isStageListener =
+                effectiveCallType == 'stage' && effectiveRole == 'listener';
+            final hadLocalMediaActive = !_isMuted || _isVideoOn;
+
+            if (effectiveSrvMute || isStageListener) {
               _isMuted = true;
               for (final t in _localUserStream?.getAudioTracks() ?? const []) {
                 t.enabled = false;
               }
-              if (call.callType == 'stage' && stageRole == 'listener') {
-                if (_isVideoOn) unawaited(toggleVideo());
-                if (_isScreenSharing) unawaited(stopScreenShare());
+              unawaited(_syncOngoingCallNotification());
+            }
+            if (isStageListener) {
+              if (_isVideoOn || _localCameraStream != null) {
+                _forceDisableLocalVideo();
+              }
+              if (_isScreenSharing ||
+                  _activeScreenShareStartSeq != 0 ||
+                  _localDisplayStream != null) {
+                unawaited(stopScreenShare());
+              } else {
+                _clearStreamRendererForStreamer('local');
+                if (myId != null && myId.isNotEmpty) {
+                  _clearStreamRendererForStreamer(myId);
+                }
+              }
+              if (hadLocalMediaActive && !call.id.startsWith('local_')) {
+                unawaited(
+                  CallService.updateState(
+                    call.id,
+                    isMuted: true,
+                    isVideoOn: false,
+                  ),
+                );
+              }
+            }
+            if (effectiveSrvDeaf && !_isDeafened) {
+              _isDeafened = true;
+              _applyDeafenedStateToRemoteAudio();
+              unawaited(_syncOngoingCallNotification());
+            }
+          }
+
+          var sessionToMerge = updatedSession;
+          if (targetsMe &&
+              (topSrvMute != null ||
+                  topSrvDeaf != null ||
+                  normalizedTopRole != null)) {
+            sessionToMerge = updatedSession.copyWith(
+              participants: updatedSession.participants.map((p) {
+                if ((myId == null || p.userId != myId) && p.userId != 'local') {
+                  return p;
+                }
+                return p.copyWith(
+                  serverMuted: topSrvMute ?? p.serverMuted,
+                  serverDeafened: topSrvDeaf ?? p.serverDeafened,
+                  role: normalizedTopRole ?? p.role,
+                  isHandRaised: _isHandRaised,
+                );
+              }).toList(),
+            );
+          }
+
+          _activeCall = _mergeUpdatedCallSession(call, sessionToMerge);
+
+          final isRemoteDemotedListener = !targetsMe &&
+              targetUid.isNotEmpty &&
+              effectiveCallType == 'stage' &&
+              normalizedPayloadStageRole == 'listener';
+          final isRemoteStoppedSharing =
+              !targetsMe && targetUid.isNotEmpty && payloadIsSharing == false;
+
+          if (isRemoteDemotedListener || isRemoteStoppedSharing) {
+            final mergedCall = _activeCall!;
+            final updatedStreams = mergedCall.streams
+                .where((s) => s.streamerId != targetUid)
+                .toList();
+            final updatedParticipants = mergedCall.participants.map((p) {
+              if (p.userId != targetUid) return p;
+              if (isRemoteDemotedListener) {
+                return p.copyWith(
+                  role: 'listener',
+                  isMuted: true,
+                  isVideoOn: false,
+                  isScreenSharing: false,
+                );
+              }
+              return p.copyWith(isScreenSharing: false);
+            }).toList();
+            _activeCall = mergedCall.copyWith(
+              participants: updatedParticipants,
+              streams: updatedStreams,
+            );
+          }
+
+          _cleanupDroppedRemoteStreams(
+            prevStreamers,
+            _activeCall!,
+            extraStreamersToClear:
+                (isRemoteDemotedListener || isRemoteStoppedSharing)
+                    ? <String>{targetUid}
+                    : const <String>{},
+          );
+        } else {
+          final myId = _currentUserId;
+          final rawTargetUid =
+              (payload['target_user_id'] ?? '').toString().trim();
+          final userId = rawTargetUid.isNotEmpty
+              ? rawTargetUid
+              : (payload['user_id'] ?? '').toString().trim();
+          final targetsMe = userId.isNotEmpty &&
+              ((myId != null && myId.isNotEmpty && userId == myId) ||
+                  userId == 'local');
+          final isSharing = payload['is_screen_sharing'] as bool?;
+          final srvMute =
+              (payload['server_mute'] ?? payload['server_muted']) as bool?;
+          final srvDeaf =
+              (payload['server_deaf'] ?? payload['server_deafened']) as bool?;
+          final rawStageRoleField =
+              payload['stage_role']?.toString().trim().toLowerCase();
+          final rawStageRole =
+              (rawStageRoleField != null && rawStageRoleField.isNotEmpty)
+                  ? rawStageRoleField
+                  : payload['role']?.toString().trim().toLowerCase();
+          final hasStageRole = rawStageRole != null && rawStageRole.isNotEmpty;
+          final normalizedStageRole = hasStageRole
+              ? (rawStageRole == 'hand_raised' ? 'listener' : rawStageRole)
+              : null;
+          final payloadHandRaised =
+              (payload['is_hand_raised'] ?? payload['hand_raised']) as bool?;
+          final resolvedHandRaised = payloadHandRaised ??
+              (hasStageRole ? rawStageRole == 'hand_raised' : null);
+          final isStageListener =
+              call.callType == 'stage' && normalizedStageRole == 'listener';
+
+          if (targetsMe) {
+            if (resolvedHandRaised != null) {
+              _isHandRaised = resolvedHandRaised;
+            }
+            final hadLocalMediaActive = !_isMuted || _isVideoOn;
+            if (srvMute == true || isStageListener) {
+              _isMuted = true;
+              for (final t in _localUserStream?.getAudioTracks() ?? const []) {
+                t.enabled = false;
+              }
+              unawaited(_syncOngoingCallNotification());
+            }
+            if (isStageListener) {
+              if (_isVideoOn || _localCameraStream != null) {
+                _forceDisableLocalVideo();
+              }
+              if (_isScreenSharing ||
+                  _activeScreenShareStartSeq != 0 ||
+                  _localDisplayStream != null) {
+                unawaited(stopScreenShare());
+              } else {
+                _clearStreamRendererForStreamer('local');
+                if (myId != null && myId.isNotEmpty) {
+                  _clearStreamRendererForStreamer(myId);
+                }
+              }
+              if (hadLocalMediaActive && !call.id.startsWith('local_')) {
+                unawaited(
+                  CallService.updateState(
+                    call.id,
+                    isMuted: true,
+                    isVideoOn: false,
+                  ),
+                );
               }
             }
             if (srvDeaf == true && !_isDeafened) {
-              unawaited(toggleDeafen());
+              _isDeafened = true;
+              _applyDeafenedStateToRemoteAudio();
+              unawaited(_syncOngoingCallNotification());
             }
           }
 
           final updated = call.participants.map((p) {
-            if (p.userId != userId) return p;
+            final matchesTarget = targetsMe
+                ? ((myId != null && myId.isNotEmpty && p.userId == myId) ||
+                    p.userId == 'local')
+                : (userId.isNotEmpty && p.userId == userId);
+            if (!matchesTarget) return p;
             final selfMute =
                 (payload['self_mute'] ?? payload['is_muted']) as bool?;
             final selfDeaf =
                 (payload['self_deaf'] ?? payload['is_deafened']) as bool?;
             final effectiveSrvMute = srvMute ?? p.serverMuted;
             final effectiveSrvDeaf = srvDeaf ?? p.serverDeafened;
-            final effectiveRole = stageRole ?? p.role;
+            final effectiveRole = normalizedStageRole ?? p.role;
+            final isDemotedListener =
+                call.callType == 'stage' && effectiveRole == 'listener';
             return p.copyWith(
               isMuted: effectiveSrvMute ||
-                  (call.callType == 'stage' && effectiveRole == 'listener') ||
+                  isDemotedListener ||
                   (selfMute ?? p.isMuted),
               isDeafened: effectiveSrvDeaf || (selfDeaf ?? p.isDeafened),
               serverMuted: srvMute,
               serverDeafened: srvDeaf,
-              isVideoOn: payload['is_video_on'] as bool?,
-              isScreenSharing: isSharing,
-              isHandRaised: payload['is_hand_raised'] as bool?,
+              isVideoOn:
+                  isDemotedListener ? false : payload['is_video_on'] as bool?,
+              isScreenSharing: isDemotedListener
+                  ? false
+                  : (targetsMe ? _isScreenSharing : isSharing),
+              isHandRaised: resolvedHandRaised,
               isSpeaking: payload['is_speaking'] as bool?,
-              role: stageRole,
+              role: normalizedStageRole,
             );
           }).toList();
-          final updatedStreams = (isSharing == false && userId.isNotEmpty)
-              ? call.streams.where((s) => s.streamerId != userId).toList()
-              : call.streams;
+          final isSelfDemotedListener = targetsMe && isStageListener;
+          final clearRemotePeerStream = !targetsMe &&
+              userId.isNotEmpty &&
+              (isSharing == false || isStageListener);
+          final updatedStreams = isSelfDemotedListener
+              ? call.streams
+                  .where(
+                    (s) =>
+                        s.streamerId != 'local' &&
+                        (myId == null || myId.isEmpty || s.streamerId != myId),
+                  )
+                  .toList()
+              : (clearRemotePeerStream
+                  ? call.streams.where((s) => s.streamerId != userId).toList()
+                  : call.streams);
+          if (clearRemotePeerStream) {
+            _remoteDisplayStreams.remove(userId);
+            _clearStreamRendererForStreamer(userId);
+          }
           _activeCall = call.copyWith(
             participants: updated,
             streams: updatedStreams,
           );
         }
-        if (_focusedStream != null &&
-            !_activeCall!.streams.any((s) => s.id == _focusedStream!.id)) {
-          _focusedStream =
-              _activeCall!.streams.isNotEmpty ? _activeCall!.streams.first : null;
-        }
+        _syncFocusedStreamAfterRemoval(_activeCall!.streams);
         notifyListeners();
         break;
 
@@ -3865,16 +6977,22 @@ class CallStateProvider extends ChangeNotifier {
         final call = _activeCall;
         if (call == null) break;
         final callId = (payload['call_id'] ?? '').toString();
-        if (callId.isNotEmpty && call.id != callId && call.chatId != payload['chat_id']?.toString()) break;
+        final chatId = (payload['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
         final kickedUserId = (payload['user_id'] ?? '').toString();
         if (kickedUserId == _currentUserId) {
           leaveCall(notifyServer: false);
         } else if (kickedUserId.isNotEmpty) {
-          _closePeerConnection(kickedUserId);
+          final remainingStreams =
+              call.streams.where((s) => s.streamerId != kickedUserId).toList();
           _activeCall = call.copyWith(
             participants: call.participants.where((p) => p.userId != kickedUserId).toList(),
-            streams: call.streams.where((s) => s.streamerId != kickedUserId).toList(),
+            streams: remainingStreams,
           );
+          unawaited(
+            _closePeerConnection(kickedUserId, clearStreamRenderer: true),
+          );
+          _syncFocusedStreamAfterRemoval(remainingStreams);
           notifyListeners();
         }
         break;
@@ -3883,13 +7001,27 @@ class CallStateProvider extends ChangeNotifier {
         final call = _activeCall;
         if (call == null) break;
         final callId = (payload['call_id'] ?? '').toString();
-        if (callId.isNotEmpty && call.id != callId && call.chatId != payload['chat_id']?.toString()) break;
+        final rawChatId = (payload['chat_id'] ?? '').toString();
+        final chatId = rawChatId.isNotEmpty
+            ? rawChatId
+            : (payload['from_chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
         final movedUserId = (payload['user_id'] ?? '').toString();
         final targetChatId = (payload['target_chat_id'] ?? '').toString();
         if (movedUserId == _currentUserId && targetChatId.isNotEmpty) {
           final commId = call.communityId;
+          final moveEpoch = _accountEpoch;
           unawaited(() async {
-            await leaveCall(notifyServer: false);
+            await _leaveCallInternal(
+              notifyServer: false,
+              awaitTeardown: true,
+            );
+            if (_disposed ||
+                moveEpoch != _accountEpoch ||
+                _activeCall != null ||
+                _isStartingOrTransferringCall) {
+              return;
+            }
             await startOrJoinCall(
               chatId: targetChatId,
               chatTitle: 'Голосовой канал',
@@ -3898,11 +7030,16 @@ class CallStateProvider extends ChangeNotifier {
             );
           }());
         } else if (movedUserId.isNotEmpty) {
-          _closePeerConnection(movedUserId);
+          final remainingStreams =
+              call.streams.where((s) => s.streamerId != movedUserId).toList();
           _activeCall = call.copyWith(
             participants: call.participants.where((p) => p.userId != movedUserId).toList(),
-            streams: call.streams.where((s) => s.streamerId != movedUserId).toList(),
+            streams: remainingStreams,
           );
+          unawaited(
+            _closePeerConnection(movedUserId, clearStreamRenderer: true),
+          );
+          _syncFocusedStreamAfterRemoval(remainingStreams);
           notifyListeners();
         }
         break;
@@ -3911,20 +7048,20 @@ class CallStateProvider extends ChangeNotifier {
         final call = _activeCall;
         if (call == null) break;
         final callId = (payload['call_id'] ?? '').toString();
-        if (callId.isEmpty || call.id == callId) {
-          _isRecording = true;
-          notifyListeners();
-        }
+        final chatId = (payload['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
+        _isRecording = true;
+        notifyListeners();
         break;
 
       case 'call_recording_stopped':
         final call = _activeCall;
         if (call == null) break;
         final callId = (payload['call_id'] ?? '').toString();
-        if (callId.isEmpty || call.id == callId) {
-          _isRecording = false;
-          notifyListeners();
-        }
+        final chatId = (payload['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
+        _isRecording = false;
+        notifyListeners();
         break;
 
       case 'call_stream_started':
@@ -3937,14 +7074,123 @@ class CallStateProvider extends ChangeNotifier {
             : (payload['stream'] is Map
                 ? Map<String, dynamic>.from(payload['stream'] as Map)
                 : payload);
-        final stream = CallStream.fromJson(sMap);
+        final rawCallId = (payload['call_id'] ?? '').toString();
+        final callId = rawCallId.isNotEmpty
+            ? rawCallId
+            : (sMap['call_id'] ?? '').toString();
+        final rawChatId = (payload['chat_id'] ?? '').toString();
+        final chatId = rawChatId.isNotEmpty
+            ? rawChatId
+            : (sMap['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
+        final rawParsed = CallStream.fromJson(sMap);
+        final resolvedId = rawParsed.id.isNotEmpty
+            ? rawParsed.id
+            : (payload['stream_id'] ?? payload['id'] ?? '').toString();
+        final resolvedStreamerId = rawParsed.streamerId.isNotEmpty
+            ? rawParsed.streamerId
+            : (payload['streamer_id'] ?? payload['user_id'] ?? '').toString();
+        final parsed = rawParsed.copyWith(
+          id: resolvedId.isNotEmpty ? resolvedId : null,
+          streamerId:
+              resolvedStreamerId.isNotEmpty ? resolvedStreamerId : null,
+        );
+
+        final isQualityUpdate =
+            normalizedType == 'call_stream_quality_updated' ||
+            normalizedType == 'call_stream_quality_changed';
+        CallStream? existing;
+        if (isQualityUpdate) {
+          if (parsed.id.isNotEmpty) {
+            for (final s in call.streams) {
+              if (s.id == parsed.id) {
+                existing = s;
+                break;
+              }
+            }
+          }
+          if (existing == null && parsed.streamerId.isNotEmpty) {
+            for (final s in call.streams) {
+              if (s.streamerId == parsed.streamerId) {
+                existing = s;
+                break;
+              }
+            }
+          }
+          if (existing == null && _activeLocalStreamInfo != null) {
+            final localInfo = _activeLocalStreamInfo!;
+            if ((parsed.id.isNotEmpty && localInfo.id == parsed.id) ||
+                (parsed.streamerId.isNotEmpty &&
+                    localInfo.streamerId == parsed.streamerId)) {
+              existing = localInfo;
+            }
+          }
+        }
+
+        final enc = sMap['encoding_config'] is Map
+            ? Map<String, dynamic>.from(sMap['encoding_config'] as Map)
+            : const <String, dynamic>{};
+        CallStream merged;
+        if (isQualityUpdate && existing != null) {
+          final hasWidth = sMap.containsKey('width') ||
+              enc.containsKey('width') ||
+              sMap.containsKey('resolution_width');
+          final hasHeight = sMap.containsKey('height') ||
+              enc.containsKey('height') ||
+              sMap.containsKey('resolution_height');
+          final hasFps = sMap.containsKey('target_fps') ||
+              enc.containsKey('target_fps') ||
+              sMap.containsKey('fps');
+          final hasBitrate = sMap.containsKey('max_bitrate_kbps') ||
+              enc.containsKey('max_bitrate_kbps') ||
+              sMap.containsKey('bitrate_kbps');
+          final hasCodec = sMap.containsKey('video_codec') ||
+              enc.containsKey('video_codec') ||
+              sMap.containsKey('codec');
+          final hasContentHint = sMap.containsKey('degradation_preference') ||
+              enc.containsKey('degradation_preference') ||
+              sMap.containsKey('content_hint');
+          final hasSystemAudio = sMap.containsKey('has_system_audio') ||
+              enc.containsKey('has_system_audio');
+          merged = existing.copyWith(
+            resolutionWidth: hasWidth ? parsed.resolutionWidth : null,
+            resolutionHeight: hasHeight ? parsed.resolutionHeight : null,
+            fps: hasFps ? parsed.fps : null,
+            bitrateKbps: hasBitrate ? parsed.bitrateKbps : null,
+            codec: hasCodec ? parsed.codec : null,
+            contentHint: hasContentHint ? parsed.contentHint : null,
+            hasSystemAudio: hasSystemAudio
+                ? (sMap.containsKey('has_system_audio')
+                    ? sMap['has_system_audio'] != false
+                    : enc['has_system_audio'] != false)
+                : null,
+          );
+        } else {
+          merged = parsed;
+          if (!sMap.containsKey('streamer_name') &&
+              !sMap.containsKey('display_name') &&
+              merged.streamerId.isNotEmpty) {
+            final participantName = call.participants
+                .where((p) => p.userId == merged.streamerId)
+                .firstOrNull
+                ?.displayName;
+            if (participantName != null && participantName.isNotEmpty) {
+              merged = merged.copyWith(streamerName: participantName);
+            }
+          }
+        }
+        if (merged.streamerId.isEmpty) break;
+        if (_activeLocalStreamInfo != null &&
+            _activeLocalStreamInfo!.id == merged.id) {
+          _activeLocalStreamInfo = merged;
+        }
         final list = [
           ...call.streams.where(
-              (s) => s.id != stream.id && s.streamerId != stream.streamerId),
-          stream,
+              (s) => s.id != merged.id && s.streamerId != merged.streamerId),
+          merged,
         ];
         final updatedParticipants = call.participants
-            .map((p) => p.userId == stream.streamerId
+            .map((p) => p.userId == merged.streamerId
                 ? p.copyWith(isScreenSharing: true)
                 : p)
             .toList();
@@ -3952,26 +7198,30 @@ class CallStateProvider extends ChangeNotifier {
           streams: list,
           participants: updatedParticipants,
         );
-        _focusedStream ??= stream;
-        unawaited(ensureStreamRenderer(stream.streamerId));
+        if (_focusedStream == null || _focusedStream!.id == merged.id) {
+          _focusedStream = merged;
+        }
+        unawaited(ensureStreamRenderer(merged.streamerId));
 
         // Immediately link renderer to this streamer's video stream if already received
-        if (stream.streamerId == _currentUserId) {
+        if (merged.streamerId == _currentUserId) {
           if (_previewOwnScreenShare && _renderersInitialized) {
             screenShareRenderer.srcObject = _localDisplayStream;
           }
         } else {
-          final existingStream = _remoteDisplayStreams[stream.streamerId] ??
-              (_remotePrimaryStreams[stream.streamerId]
+          final existingStream = _remoteDisplayStreams[merged.streamerId] ??
+              (_remotePrimaryStreams[merged.streamerId]
                           ?.getVideoTracks()
                           .isNotEmpty ==
                       true
-                  ? _remotePrimaryStreams[stream.streamerId]
-                  : _participantRenderers[stream.streamerId]?.srcObject);
+                  ? _remotePrimaryStreams[merged.streamerId]
+                  : _participantRenderers[merged.streamerId]?.srcObject);
           if (existingStream != null) {
-            final sRenderer = _streamRenderers[stream.streamerId];
+            final sRenderer = _streamRenderers[merged.streamerId];
             if (sRenderer != null) sRenderer.srcObject = existingStream;
-            if (_renderersInitialized) {
+            if (_renderersInitialized &&
+                (_focusedStream == null ||
+                    _focusedStream!.streamerId == merged.streamerId)) {
               screenShareRenderer.srcObject = existingStream;
             }
           }
@@ -3985,51 +7235,98 @@ class CallStateProvider extends ChangeNotifier {
       case 'call_stream_ended':
         final call = _activeCall;
         if (call == null) break;
+        final callId = (payload['call_id'] ?? '').toString();
+        final chatId = (payload['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
         final streamId =
             (payload['stream_id'] ?? payload['id'] ?? '').toString();
         final streamerId =
             (payload['streamer_id'] ?? payload['from_user_id'] ?? '').toString();
-        final list = call.streams.where((s) {
-          if (streamId.isNotEmpty && streamId != 'mine' && s.id == streamId) {
-            return false;
+        final hasExactStreamId = streamId.isNotEmpty && streamId != 'mine';
+        var effectiveStreamerId = streamerId;
+        if (effectiveStreamerId.isEmpty && hasExactStreamId) {
+          for (final s in call.streams) {
+            if (s.id == streamId && s.streamerId.isNotEmpty) {
+              effectiveStreamerId = s.streamerId;
+              break;
+            }
           }
-          if (streamerId.isNotEmpty && s.streamerId == streamerId) {
+        }
+        if (effectiveStreamerId.isEmpty &&
+            hasExactStreamId &&
+            _activeLocalStreamInfo?.id == streamId) {
+          effectiveStreamerId = _activeLocalStreamInfo!.streamerId.isNotEmpty
+              ? _activeLocalStreamInfo!.streamerId
+              : (_currentUserId ?? 'local');
+        }
+        if (effectiveStreamerId.isEmpty &&
+            hasExactStreamId &&
+            _inFlightLocalStreamId == streamId) {
+          effectiveStreamerId = _currentUserId ?? 'local';
+        }
+        final isSelfStreamStop =
+            effectiveStreamerId == _currentUserId ||
+            effectiveStreamerId == 'local';
+        if (hasExactStreamId &&
+            (isSelfStreamStop || effectiveStreamerId.isEmpty)) {
+          _remotelyStoppedStreamIds.add(streamId);
+        }
+        if (isSelfStreamStop &&
+            _screenShareStartInFlight &&
+            (!hasExactStreamId || _inFlightLocalStreamId == streamId)) {
+          _screenShareOpSeq++;
+        }
+        final updatedStreams = call.streams.where((s) {
+          if (hasExactStreamId) {
+            return s.id != streamId;
+          }
+          if (effectiveStreamerId.isNotEmpty &&
+              s.streamerId == effectiveStreamerId) {
             return false;
           }
           return true;
         }).toList();
-        final updatedParticipants = streamerId.isNotEmpty
+        final isStaleLocalStreamStop = isSelfStreamStop &&
+            hasExactStreamId &&
+            _activeLocalStreamInfo != null &&
+            _activeLocalStreamInfo!.id != streamId;
+        final shouldClearStreamer = effectiveStreamerId.isNotEmpty &&
+            !isStaleLocalStreamStop &&
+            !updatedStreams.any((s) => s.streamerId == effectiveStreamerId);
+        final shouldTearDownLocalScreenShare = shouldClearStreamer &&
+            (_isScreenSharing || _localDisplayStream != null) &&
+            isSelfStreamStop &&
+            (!hasExactStreamId ||
+                _activeLocalStreamInfo == null ||
+                _activeLocalStreamInfo!.id == streamId);
+        final updatedParticipants = shouldClearStreamer
             ? call.participants
-                .map((p) => p.userId == streamerId
+                .map((p) => p.userId == effectiveStreamerId
                     ? p.copyWith(isScreenSharing: false)
                     : p)
                 .toList()
             : call.participants;
         _activeCall = call.copyWith(
-          streams: list,
+          streams: updatedStreams,
           participants: updatedParticipants,
         );
-        if (streamerId.isNotEmpty) {
-          _remoteDisplayStreams.remove(streamerId);
-          _streamRenderers[streamerId]?.srcObject = null;
-          _streamRenderers.remove(streamerId)?.dispose();
-        }
-        if (_focusedStream != null &&
-            !list.any((s) => s.id == _focusedStream!.id)) {
-          _focusedStream = list.isNotEmpty ? list.first : null;
-        }
-        if (list.isEmpty && !_isScreenSharing && _renderersInitialized) {
-          screenShareRenderer.srcObject = null;
-        } else if (_focusedStream != null &&
-            _focusedStream!.streamerId != _currentUserId &&
-            _renderersInitialized) {
-          final nextStream =
-              _remoteDisplayStreams[_focusedStream!.streamerId] ??
-                  _participantRenderers[_focusedStream!.streamerId]?.srcObject;
-          if (nextStream != null) {
-            screenShareRenderer.srcObject = nextStream;
+        if (shouldClearStreamer) {
+          _remoteDisplayStreams.remove(effectiveStreamerId);
+          _clearStreamRendererForStreamer(effectiveStreamerId);
+          if (isSelfStreamStop) {
+            if (effectiveStreamerId != 'local') {
+              _clearStreamRendererForStreamer('local');
+            }
+            final myId = _currentUserId;
+            if (myId != null && myId.isNotEmpty && effectiveStreamerId != myId) {
+              _clearStreamRendererForStreamer(myId);
+            }
           }
         }
+        if (shouldTearDownLocalScreenShare) {
+          unawaited(stopScreenShare(notifyServer: false));
+        }
+        _syncFocusedStreamAfterRemoval(updatedStreams);
         notifyListeners();
         break;
 
@@ -4038,30 +7335,59 @@ class CallStateProvider extends ChangeNotifier {
         break;
 
       case 'call_whiteboard_toggled':
+        final call = _activeCall;
+        if (call == null) break;
+        final callId = (payload['call_id'] ?? '').toString();
+        final chatId = (payload['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
         final open = payload['open'] == true;
-        if (_activeCall != null && _isWhiteboardOpen != open) {
+        if (_isWhiteboardOpen != open) {
           _isWhiteboardOpen = open;
           notifyListeners();
         }
         break;
 
       case 'call_reaction':
+        final call = _activeCall;
+        final callId = (payload['call_id'] ?? '').toString();
+        final chatId = (payload['chat_id'] ?? '').toString();
         final emoji = (payload['emoji'] ?? '👍').toString();
         final userId = (payload['user_id'] ?? '').toString();
         // Check if this is a fallback WebRTC signaling frame
         if (emoji.startsWith('__webrtc_signal__:')) {
+          if (call != null &&
+              !_matchesCallTarget(call.id, call.chatId, callId, chatId)) {
+            break;
+          }
+          if (call == null && !_isStartingOrTransferringCall) {
+            break;
+          }
           try {
             final encoded = emoji.substring('__webrtc_signal__:'.length);
             final decodedJson = utf8.decode(base64Decode(encoded));
             final signalMap =
                 jsonDecode(decodedJson) as Map<String, dynamic>;
             signalMap.putIfAbsent('from_user_id', () => userId);
+            if (callId.isNotEmpty) {
+              final existingCallId = (signalMap['call_id'] ?? '').toString();
+              if (existingCallId.isEmpty) {
+                signalMap['call_id'] = callId;
+              }
+            }
+            if (chatId.isNotEmpty) {
+              final existingChatId = (signalMap['chat_id'] ?? '').toString();
+              if (existingChatId.isEmpty) {
+                signalMap['chat_id'] = chatId;
+              }
+            }
             _handleSignalingPayload(signalMap);
           } catch (e) {
             debugPrint('[CallStateProvider] decode signal fallback error: $e');
           }
           break;
         }
+        if (call == null) break;
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
         if (userId != _currentUserId) {
           _addFloatingReaction(userId, emoji);
         }
@@ -4069,9 +7395,36 @@ class CallStateProvider extends ChangeNotifier {
 
       case 'call_transferred_elsewhere':
         final callId = (payload['call_id'] ?? '').toString();
-        if (_activeCall != null && (_activeCall!.id == callId || callId.isEmpty)) {
-          debugPrint('[CallStateProvider] Call transferred to another device, terminating locally.');
-          leaveCall(notifyServer: false);
+        final chatId = (payload['chat_id'] ?? '').toString();
+        if (_activeCall != null &&
+            _matchesCallTarget(
+              _activeCall!.id,
+              _activeCall!.chatId,
+              callId,
+              chatId,
+            )) {
+          debugPrint(
+            '[CallStateProvider] Call transferred to another device, terminating locally.',
+          );
+          unawaited(leaveCall(notifyServer: false));
+        } else if (_activeCall == null &&
+            _isStartingOrTransferringCall &&
+            _matchesCallTarget(
+              _pendingCallId,
+              _pendingChatId,
+              callId,
+              chatId,
+            )) {
+          debugPrint(
+            '[CallStateProvider] Pending call transferred to another device, aborting local startup.',
+          );
+          _callOpSeq++;
+          _isStartingOrTransferringCall = false;
+          _pendingCallId = null;
+          _pendingChatId = null;
+          _bufferedPreJoinSignals.clear();
+          unawaited(_cleanupAbortedStartMedia());
+          notifyListeners();
         }
         break;
 
@@ -4093,18 +7446,38 @@ class CallStateProvider extends ChangeNotifier {
         break;
 
       case 'call_peer_device_transferred':
+        final call = _activeCall;
+        if (call == null) break;
         final callId = (payload['call_id'] ?? '').toString();
+        final chatId = (payload['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
         final peerUserId = (payload['user_id'] ?? '').toString();
-        if (_activeCall != null && (_activeCall!.id == callId || callId.isEmpty)) {
-          debugPrint('[CallStateProvider] Peer $peerUserId transferred device, renegotiating WebRTC...');
-          if (peerUserId.isNotEmpty) {
-            _closePeerConnection(peerUserId);
-            unawaited(_syncPeerConnections(initiateOffers: true));
-          }
+        debugPrint(
+          '[CallStateProvider] Peer $peerUserId transferred device, renegotiating WebRTC...',
+        );
+        if (peerUserId.isNotEmpty) {
+          final epoch = _accountEpoch;
+          final opSeq = _callOpSeq;
+          final expectedCallId = call.id;
+          unawaited(() async {
+            await _closePeerConnection(peerUserId);
+            if (_disposed ||
+                epoch != _accountEpoch ||
+                opSeq != _callOpSeq ||
+                _activeCall?.id != expectedCallId) {
+              return;
+            }
+            await _syncPeerConnections(forceOfferToPeerId: peerUserId);
+          }());
         }
         break;
 
       case 'call_soundboard_played':
+        final call = _activeCall;
+        if (call == null) break;
+        final callId = (payload['call_id'] ?? '').toString();
+        final chatId = (payload['chat_id'] ?? '').toString();
+        if (!_matchesCallTarget(call.id, call.chatId, callId, chatId)) break;
         final soundUrl = (payload['file_url'] ?? payload['sound_url'] ?? '').toString();
         final soundId = (payload['sound_id'] ?? '').toString();
         final vol = (payload['volume'] is num) ? (payload['volume'] as num).toDouble() : 1.0;
@@ -4113,12 +7486,51 @@ class CallStateProvider extends ChangeNotifier {
 
       case 'call_answered_elsewhere':
         final callId = (payload['call_id'] ?? '').toString();
+        final chatId = (payload['chat_id'] ?? '').toString();
         unawaited(
-          NotificationService().cancelIncomingCallNotification(callId: callId),
+          NotificationService().cancelIncomingCallNotification(
+            callId: callId,
+            chatId: chatId,
+          ),
         );
-        if (_incomingCall?.id == callId) {
+        var answeredChanged = false;
+        if (_incomingCall != null &&
+            _matchesCallTarget(
+              _incomingCall!.id,
+              _incomingCall!.chatId,
+              callId,
+              chatId,
+            )) {
           _incomingCall = null;
           _showIncomingCallScreen = false;
+          answeredChanged = true;
+        }
+        if (_isStartingOrTransferringCall &&
+            _matchesCallTarget(
+              _pendingCallId,
+              _pendingChatId,
+              callId,
+              chatId,
+            )) {
+          if (_activeCall != null &&
+              _matchesCallTarget(
+                _activeCall!.id,
+                _activeCall!.chatId,
+                callId,
+                chatId,
+              )) {
+            unawaited(leaveCall(notifyServer: false));
+          } else if (_activeCall == null) {
+            _callOpSeq++;
+            _isStartingOrTransferringCall = false;
+            _pendingCallId = null;
+            _pendingChatId = null;
+            _bufferedPreJoinSignals.clear();
+            unawaited(_cleanupAbortedStartMedia());
+            answeredChanged = true;
+          }
+        }
+        if (answeredChanged) {
           notifyListeners();
         }
         break;
@@ -4136,14 +7548,17 @@ class CallStateProvider extends ChangeNotifier {
           ),
         );
         if (_activeCall != null &&
-            (_activeCall!.id == callId ||
-                (chatId.isNotEmpty && _activeCall!.chatId == chatId))) {
+            _matchesCallTarget(
+              _activeCall!.id,
+              _activeCall!.chatId,
+              callId,
+              chatId,
+            )) {
           // If this is a group or community call and a peer sent a client-side relay
           // (no server end reason), only remove that peer instead of ending the call!
           if (_activeCall!.isGroupOrCommunity &&
               reason.isEmpty &&
               fromPeerId.isNotEmpty) {
-            _closePeerConnection(fromPeerId);
             final remainingStreams = _activeCall!.streams
                 .where((s) => s.streamerId != fromPeerId)
                 .toList();
@@ -4153,14 +7568,37 @@ class CallStateProvider extends ChangeNotifier {
                   .toList(),
               streams: remainingStreams,
             );
+            unawaited(
+              _closePeerConnection(fromPeerId, clearStreamRenderer: true),
+            );
+            _syncFocusedStreamAfterRemoval(remainingStreams);
             notifyListeners();
             break;
           }
           leaveCall(notifyServer: false);
+        } else if (_activeCall == null &&
+            _isStartingOrTransferringCall &&
+            _matchesCallTarget(
+              _pendingCallId,
+              _pendingChatId,
+              callId,
+              chatId,
+            )) {
+          _callOpSeq++;
+          _isStartingOrTransferringCall = false;
+          _pendingCallId = null;
+          _pendingChatId = null;
+          _bufferedPreJoinSignals.clear();
+          unawaited(_cleanupAbortedStartMedia());
+          notifyListeners();
         }
         if (_incomingCall != null &&
-            (_incomingCall!.id == callId ||
-                (chatId.isNotEmpty && _incomingCall!.chatId == chatId))) {
+            _matchesCallTarget(
+              _incomingCall!.id,
+              _incomingCall!.chatId,
+              callId,
+              chatId,
+            )) {
           final missedSession = _incomingCall!;
           _incomingCall = null;
           _showIncomingCallScreen = false;
@@ -4204,15 +7642,59 @@ class CallStateProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _accountEpoch++;
+    _callOpSeq++;
+    _screenShareOpSeq++;
+    _activeScreenShareStartSeq = 0;
+    _inFlightLocalStreamId = null;
+    _screenShareQualitySeq++;
+    _deferredOrphanStreamIds.clear();
+    _remotelyStoppedStreamIds.clear();
+    _bufferedPreJoinSignals.clear();
+    _isStartingOrTransferringCall = false;
+    _pendingCallId = null;
+    _pendingChatId = null;
+    _pendingOpenCallScreenSession = null;
+    if (identical(activeInstance, this)) {
+      activeInstance = null;
+    }
     ContactsService.revisionNotifier.removeListener(_onContactsRevisionChanged);
     _wsSubscription?.cancel();
     _ringingTimeoutTimer?.cancel();
     _timer?.cancel();
-    _closeAllPeerConnections();
-    if (_renderersInitialized) {
-      localRenderer.dispose();
-      remoteRenderer.dispose();
-      screenShareRenderer.dispose();
+    final camStream = _localCameraStream;
+    final userStream = _localUserStream;
+    final displayStream = _localDisplayStream;
+    _localCameraStream = null;
+    _localUserStream = null;
+    _localDisplayStream = null;
+    if (camStream != null) {
+      unawaited(_disposeMediaStreamSafely(camStream));
+    }
+    if (userStream != null) {
+      unawaited(_disposeMediaStreamSafely(userStream));
+    }
+    if (displayStream != null) {
+      unawaited(_disposeMediaStreamSafely(displayStream));
+    }
+    final soundboardPlayer = _soundboardPlayer;
+    _soundboardPlayer = null;
+    if (soundboardPlayer != null) {
+      unawaited(soundboardPlayer.dispose().catchError((_) {}));
+    }
+    final streamRenderersToDispose = _streamRenderers.values.toList();
+    _streamRenderers.clear();
+    _streamRendererFutures.clear();
+    _notifyingStreamRendererFutures.clear();
+    for (final r in streamRenderersToDispose) {
+      unawaited(_disposeRendererSafely(r));
+    }
+    unawaited(_closeAllPeerConnections());
+    if (_rendererInitFuture == null) {
+      _disposeCoreRenderers();
+    } else {
+      _renderersInitialized = false;
     }
     super.dispose();
   }

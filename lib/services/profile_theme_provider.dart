@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -350,7 +351,13 @@ class ProfileThemeProvider extends ChangeNotifier {
   static String _prefStripStyleKey(String uid) => '${uid}_user_reply_strip_style';
   static String _prefCustomizationKey(String uid) => '${uid}_profile_customization_v1';
 
+  ProfileThemeProvider()
+      : _accountUidAtSwitch = AccountManager().currentAccount?.userId;
+
   String? _currentUserId;
+  String? _accountUidAtSwitch;
+  int _accountEpoch = 0;
+  bool _disposed = false;
   ProfileColorPreset? _currentPreset = ProfileColorPresets.blue;
   NameColorPreset _currentNameColorPreset = NameColorPresets.red;
   ReplyStripStyle _currentStripStyle = ReplyStripStyle.solid;
@@ -377,7 +384,103 @@ class ProfileThemeProvider extends ChangeNotifier {
   UserBadge? get currentVisibleBadge => _ownCustomization.visibleBadge;
   bool get isBadgeDisplayed => _ownCustomization.badgeIsDisplayed;
 
+  void _notifySafely() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  /// Verifies that an async cloud sync/upload/mutation still belongs to the
+  /// active profile owner and active [AccountManager] session.
+  bool _isCurrentSyncOwner(int expectedEpoch, String? expectedUid) {
+    if (_disposed) return false;
+    if (expectedEpoch != _accountEpoch || _currentUserId != expectedUid) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        expectedUid != null &&
+        expectedUid.isNotEmpty &&
+        currentAccUid != expectedUid) {
+      return false;
+    }
+    if ((expectedUid == null || expectedUid.isEmpty) &&
+        currentAccUid != null &&
+        currentAccUid.isNotEmpty &&
+        currentAccUid != _accountUidAtSwitch) {
+      return false;
+    }
+    if (expectedUid != null &&
+        expectedUid.isNotEmpty &&
+        _accountUidAtSwitch == expectedUid &&
+        (currentAccUid == null || currentAccUid.isEmpty)) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Verifies that a local persistence or in-memory mutation still belongs to
+  /// the active profile owner. Allows isolated unit tests that call
+  /// [switchUser] without setting up [AccountManager] while immediately
+  /// aborting stale writes during real multi-account switches (including the
+  /// pre-notify window after [AccountManager.setCurrentAccount] mutates
+  /// `currentAccount`).
+  bool _isCurrentLocalOwner(int expectedEpoch, String? expectedUid) {
+    if (_disposed) return false;
+    if (expectedEpoch != _accountEpoch || _currentUserId != expectedUid) {
+      return false;
+    }
+    final currentAccUid = AccountManager().currentAccount?.userId;
+    if (currentAccUid != expectedUid && currentAccUid != _accountUidAtSwitch) {
+      return false;
+    }
+    return true;
+  }
+
+  String? _captureOwnerTokenSync(String? targetUid) {
+    if (targetUid == null || targetUid.isEmpty) return null;
+    final currentAcc = AccountManager().currentAccount;
+    if (currentAcc != null &&
+        currentAcc.userId == targetUid &&
+        currentAcc.token.isNotEmpty) {
+      return currentAcc.token;
+    }
+    return null;
+  }
+
+  Future<String?> _resolveOwnerToken(int epoch, String? targetUid) async {
+    if (!_isCurrentSyncOwner(epoch, targetUid)) return null;
+    if (targetUid == null || targetUid.isEmpty) return null;
+
+    final currentAcc = AccountManager().currentAccount;
+    if (currentAcc != null) {
+      if (currentAcc.userId != targetUid || currentAcc.token.isEmpty) {
+        return null;
+      }
+      return currentAcc.token;
+    }
+
+    // Fall back to AuthService ONLY when AccountManager().currentAccount == null.
+    final token = await AuthService.getToken();
+    if (!_isCurrentSyncOwner(epoch, targetUid)) return null;
+    if (token == null || token.isEmpty) return null;
+
+    final authUid = await AuthService.getUserId();
+    if (!_isCurrentSyncOwner(epoch, targetUid)) return null;
+    if (authUid != targetUid) return null;
+
+    final liveAcc = AccountManager().currentAccount;
+    if (liveAcc != null &&
+        (liveAcc.userId != targetUid || liveAcc.token.isEmpty)) {
+      return null;
+    }
+
+    return token;
+  }
+
   Future<void> init() async {
+    if (_disposed) return;
     final accountManager = AccountManager();
     accountManager.removeListener(_onAccountManagerChanged);
     accountManager.addListener(_onAccountManagerChanged);
@@ -387,95 +490,131 @@ class ProfileThemeProvider extends ChangeNotifier {
   }
 
   void _onAccountManagerChanged() {
+    if (_disposed) return;
     final newUid = AccountManager().currentAccount?.userId;
     if (newUid != _currentUserId) {
-      switchUser(newUid);
+      unawaited(switchUser(newUid));
+    } else if (_accountUidAtSwitch != newUid) {
+      _accountUidAtSwitch = newUid;
     }
   }
 
   /// Переключение на настройки конкретного пользователя
   Future<void> switchUser(String? userId, {bool force = false}) async {
+    if (_disposed) return;
     if (!force && _currentUserId == userId) return;
+    final epoch = ++_accountEpoch;
     _currentUserId = userId;
+    _accountUidAtSwitch = AccountManager().currentAccount?.userId;
+    _peerPresetCache.clear();
 
-    final prefs = await SharedPreferences.getInstance();
-    if (userId != null && userId.isNotEmpty) {
-      final presetKey = _prefPresetKey(userId);
-      final nameColorKey = _prefNameColorKey(userId);
-      final stripStyleKey = _prefStripStyleKey(userId);
+    // Reset in-memory state immediately so outgoing account styling never flashes
+    // while loading the incoming account's preferences.
+    _currentPreset = ProfileColorPresets.blue;
+    _currentNameColorPreset = NameColorPresets.red;
+    _currentStripStyle = ReplyStripStyle.solid;
+    _ownCustomization = const PeerCustomization();
+
+    final hasUser = userId != null && userId.isNotEmpty;
+    final presetKey = hasUser ? _prefPresetKey(userId) : null;
+    final nameColorKey = hasUser ? _prefNameColorKey(userId) : null;
+    final stripStyleKey = hasUser ? _prefStripStyleKey(userId) : null;
+    final customizationKey = hasUser ? _prefCustomizationKey(userId) : null;
+
+    if (hasUser) {
+      final prefs = await SharedPreferences.getInstance();
+      if (!_isCurrentLocalOwner(epoch, userId)) return;
 
       // Проверяем скоупированный ключ, либо мигрируем со старого общего ключа
-      String? savedId = prefs.getString(presetKey);
+      String? savedId = prefs.getString(presetKey!);
       if (savedId == null && prefs.containsKey(_legacyPrefPresetKey)) {
         savedId = prefs.getString(_legacyPrefPresetKey);
-        if (savedId != null) await prefs.setString(presetKey, savedId);
+        if (savedId != null) {
+          await prefs.setString(presetKey, savedId);
+          if (!_isCurrentLocalOwner(epoch, userId)) return;
+        }
       }
-      _currentPreset = (savedId != null && savedId.isNotEmpty)
+      final nextPreset = (savedId != null && savedId.isNotEmpty)
           ? ProfileColorPresets.getById(savedId)
           : ProfileColorPresets.blue;
 
-      String? savedNameColorId = prefs.getString(nameColorKey);
+      String? savedNameColorId = prefs.getString(nameColorKey!);
       if (savedNameColorId == null && prefs.containsKey(_legacyPrefNameColorKey)) {
         savedNameColorId = prefs.getString(_legacyPrefNameColorKey);
-        if (savedNameColorId != null) await prefs.setString(nameColorKey, savedNameColorId);
+        if (savedNameColorId != null) {
+          await prefs.setString(nameColorKey, savedNameColorId);
+          if (!_isCurrentLocalOwner(epoch, userId)) return;
+        }
       }
-      _currentNameColorPreset = (savedNameColorId != null && savedNameColorId.isNotEmpty)
-          ? NameColorPresets.getById(savedNameColorId)
-          : NameColorPresets.red;
+      final nextNameColorPreset =
+          (savedNameColorId != null && savedNameColorId.isNotEmpty)
+              ? NameColorPresets.getById(savedNameColorId)
+              : NameColorPresets.red;
 
-      String? savedStyleName = prefs.getString(stripStyleKey);
+      String? savedStyleName = prefs.getString(stripStyleKey!);
       if (savedStyleName == null && prefs.containsKey(_legacyPrefStripStyleKey)) {
         savedStyleName = prefs.getString(_legacyPrefStripStyleKey);
-        if (savedStyleName != null) await prefs.setString(stripStyleKey, savedStyleName);
+        if (savedStyleName != null) {
+          await prefs.setString(stripStyleKey, savedStyleName);
+          if (!_isCurrentLocalOwner(epoch, userId)) return;
+        }
       }
-      _currentStripStyle = (savedStyleName != null && savedStyleName.isNotEmpty)
-          ? ReplyStripStyle.values.firstWhere(
-              (s) => s.name == savedStyleName,
-              orElse: () => ReplyStripStyle.solid,
-            )
-          : ReplyStripStyle.solid;
+      final nextStripStyle =
+          (savedStyleName != null && savedStyleName.isNotEmpty)
+              ? ReplyStripStyle.values.firstWhere(
+                  (s) => s.name == savedStyleName,
+                  orElse: () => ReplyStripStyle.solid,
+                )
+              : ReplyStripStyle.solid;
 
-      final savedCustRaw = prefs.getString(_prefCustomizationKey(userId));
-      _ownCustomization = PeerCustomization.tryParseJsonString(savedCustRaw) ??
-          PeerCustomization(
-            nameColorPresetId: _currentNameColorPreset.id,
-            replyStripStyle: _currentStripStyle.name,
-            profileColorPresetId: _currentPreset?.id,
-          );
-      PeerCustomizationCache.instance.put(userId, _ownCustomization, notify: false);
-    } else {
-      _currentPreset = ProfileColorPresets.blue;
-      _currentNameColorPreset = NameColorPresets.red;
-      _currentStripStyle = ReplyStripStyle.solid;
-      _ownCustomization = const PeerCustomization();
+      final savedCustRaw = prefs.getString(customizationKey!);
+      final nextCustomization =
+          PeerCustomization.tryParseJsonString(savedCustRaw) ??
+              PeerCustomization(
+                nameColorPresetId: nextNameColorPreset.id,
+                replyStripStyle: nextStripStyle.name,
+                profileColorPresetId: nextPreset.id,
+              );
+
+      if (!_isCurrentLocalOwner(epoch, userId)) return;
+      _currentPreset = nextPreset;
+      _currentNameColorPreset = nextNameColorPreset;
+      _currentStripStyle = nextStripStyle;
+      _ownCustomization = nextCustomization;
+      PeerCustomizationCache.instance.put(
+        userId,
+        _ownCustomization,
+        notify: false,
+      );
     }
 
-    notifyListeners();
+    if (!_isCurrentLocalOwner(epoch, userId)) return;
+    _notifySafely();
 
     // Фоновая синхронизация с сервера для активного пользователя и каталогов
-    _fetchFromServer(userId);
-    PeerCustomizationCache.instance.refreshCatalogs();
+    if (hasUser && _isCurrentSyncOwner(epoch, userId)) {
+      unawaited(_fetchFromServer(userId, expectedEpoch: epoch));
+      unawaited(PeerCustomizationCache.instance.refreshCatalogs());
+    }
   }
 
   /// Принудительно обновить оформление текущего пользователя с сервера.
-  Future<void> refresh() => _fetchFromServer(_currentUserId);
+  Future<void> refresh() =>
+      _fetchFromServer(_currentUserId, expectedEpoch: _accountEpoch);
 
-  Future<String?> _resolveTokenForUser(String? userId) async {
-    final accountManager = AccountManager();
-    if (userId != null) {
-      final matching = accountManager.accounts.where((a) => a.userId == userId);
-      if (matching.isNotEmpty) {
-        return matching.first.token;
-      }
-    }
-    return AuthService.getToken();
-  }
-
-  Future<void> _fetchFromServer([String? targetUserId]) async {
+  Future<void> _fetchFromServer(
+    String? targetUserId, {
+    int? expectedEpoch,
+  }) async {
+    final epoch = expectedEpoch ?? _accountEpoch;
     final userId = targetUserId ?? _currentUserId;
+    if (userId == null || userId.isEmpty) return;
+    if (!_isCurrentSyncOwner(epoch, userId)) return;
+
     try {
-      final token = await _resolveTokenForUser(userId);
-      if (token == null) return;
+      final token = await _resolveOwnerToken(epoch, userId);
+      if (token == null || token.isEmpty) return;
+      if (!_isCurrentSyncOwner(epoch, userId)) return;
 
       final response = await http.get(
         Uri.parse('${AppConfig.baseUrl}/api/user/appearance'),
@@ -484,11 +623,20 @@ class ProfileThemeProvider extends ChangeNotifier {
           'Content-Type': 'application/json',
         },
       );
+      if (!_isCurrentSyncOwner(epoch, userId)) return;
+
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        if (data['success'] == true && data['appearance'] is Map) {
+        if (data is Map &&
+            data['success'] == true &&
+            data['appearance'] is Map) {
           final app = Map<String, dynamic>.from(data['appearance'] as Map);
-          await applyAppearanceUpdateMap(app, targetUserId: userId);
+          await _applyAppearanceUpdateForOwner(
+            app,
+            targetUserId: userId,
+            expectedEpoch: epoch,
+            requireActiveOwner: true,
+          );
         }
       }
     } catch (e) {
@@ -501,6 +649,21 @@ class ProfileThemeProvider extends ChangeNotifier {
     Map<String, dynamic> app, {
     String? targetUserId,
   }) async {
+    await _applyAppearanceUpdateForOwner(
+      app,
+      targetUserId: targetUserId,
+      expectedEpoch: _accountEpoch,
+      requireActiveOwner: false,
+    );
+  }
+
+  Future<void> _applyAppearanceUpdateForOwner(
+    Map<String, dynamic> app, {
+    String? targetUserId,
+    required int expectedEpoch,
+    required bool requireActiveOwner,
+  }) async {
+    if (_disposed) return;
     final userId = targetUserId ?? app['user_id']?.toString() ?? _currentUserId;
     if (userId == null || userId.isEmpty) return;
 
@@ -508,40 +671,90 @@ class ProfileThemeProvider extends ChangeNotifier {
     final ncId = app['name_color_preset_id']?.toString();
     final rs = app['reply_strip_style']?.toString();
 
-    PeerCustomizationCache.instance.mergeFromJson(userId, app);
+    if (requireActiveOwner && !_isCurrentSyncOwner(expectedEpoch, userId)) {
+      return;
+    }
 
     if (userId != _currentUserId) {
+      if (requireActiveOwner) return;
+      final activeUid = _currentUserId;
+      if (!_isCurrentLocalOwner(expectedEpoch, activeUid)) return;
+
+      final peerPresetKey = _prefPresetKey(userId);
+      PeerCustomizationCache.instance.mergeFromJson(userId, app);
       if (pcId != null && pcId.isNotEmpty) {
         final preset = ProfileColorPresets.getById(pcId);
         _peerPresetCache[userId] = preset;
         ProfileInstantCache.instance.putUserColorPreset(userId, preset);
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_prefPresetKey(userId), pcId);
+        if (!_isCurrentLocalOwner(expectedEpoch, activeUid)) return;
+        await prefs.setString(peerPresetKey, pcId);
       }
       return;
     }
 
+    if (!_isCurrentLocalOwner(expectedEpoch, userId)) return;
+
+    // Pre-capture user-scoped SharedPreferences keys synchronously before any await.
+    final presetKey = _prefPresetKey(userId);
+    final nameColorKey = _prefNameColorKey(userId);
+    final stripStyleKey = _prefStripStyleKey(userId);
+    final customizationKey = _prefCustomizationKey(userId);
+
     final prefs = await SharedPreferences.getInstance();
-    if (pcId != null && pcId.isNotEmpty) {
-      await prefs.setString(_prefPresetKey(userId), pcId);
-      _currentPreset = ProfileColorPresets.getById(pcId);
-    }
-    if (ncId != null && ncId.isNotEmpty) {
-      await prefs.setString(_prefNameColorKey(userId), ncId);
-      _currentNameColorPreset = NameColorPresets.getById(ncId);
-    }
-    if (rs != null && rs.isNotEmpty) {
-      await prefs.setString(_prefStripStyleKey(userId), rs);
-      _currentStripStyle = ReplyStripStyle.values.firstWhere(
-        (s) => s.name == rs,
-        orElse: () => ReplyStripStyle.solid,
-      );
+    if (!_isCurrentLocalOwner(expectedEpoch, userId)) return;
+    if (requireActiveOwner && !_isCurrentSyncOwner(expectedEpoch, userId)) {
+      return;
     }
 
-    _ownCustomization = _ownCustomization.mergeAppearanceMap(app);
-    await prefs.setString(_prefCustomizationKey(userId), _ownCustomization.toJsonString());
+    final nextPreset = (pcId != null && pcId.isNotEmpty)
+        ? ProfileColorPresets.getById(pcId)
+        : _currentPreset;
+    final nextNameColorPreset = (ncId != null && ncId.isNotEmpty)
+        ? NameColorPresets.getById(ncId)
+        : _currentNameColorPreset;
+    final nextStripStyle = (rs != null && rs.isNotEmpty)
+        ? ReplyStripStyle.values.firstWhere(
+            (s) => s.name == rs,
+            orElse: () => ReplyStripStyle.solid,
+          )
+        : _currentStripStyle;
+    final nextCustomization = _ownCustomization.mergeAppearanceMap(app);
+    final serializedCustomization = nextCustomization.toJsonString();
+
+    if (pcId != null && pcId.isNotEmpty) {
+      await prefs.setString(presetKey, pcId);
+      if (!_isCurrentLocalOwner(expectedEpoch, userId)) return;
+      if (requireActiveOwner && !_isCurrentSyncOwner(expectedEpoch, userId)) {
+        return;
+      }
+    }
+    if (ncId != null && ncId.isNotEmpty) {
+      await prefs.setString(nameColorKey, ncId);
+      if (!_isCurrentLocalOwner(expectedEpoch, userId)) return;
+      if (requireActiveOwner && !_isCurrentSyncOwner(expectedEpoch, userId)) {
+        return;
+      }
+    }
+    if (rs != null && rs.isNotEmpty) {
+      await prefs.setString(stripStyleKey, rs);
+      if (!_isCurrentLocalOwner(expectedEpoch, userId)) return;
+      if (requireActiveOwner && !_isCurrentSyncOwner(expectedEpoch, userId)) {
+        return;
+      }
+    }
+    await prefs.setString(customizationKey, serializedCustomization);
+    if (!_isCurrentLocalOwner(expectedEpoch, userId)) return;
+    if (requireActiveOwner && !_isCurrentSyncOwner(expectedEpoch, userId)) {
+      return;
+    }
+
+    _currentPreset = nextPreset;
+    _currentNameColorPreset = nextNameColorPreset;
+    _currentStripStyle = nextStripStyle;
+    _ownCustomization = nextCustomization;
     PeerCustomizationCache.instance.put(userId, _ownCustomization);
-    notifyListeners();
+    _notifySafely();
   }
 
   @visibleForTesting
@@ -550,14 +763,16 @@ class ProfileThemeProvider extends ChangeNotifier {
     String? userId,
   }) {
     if (userId != null) {
+      _accountEpoch++;
       _currentUserId = userId;
+      _accountUidAtSwitch = AccountManager().currentAccount?.userId;
     }
     _ownCustomization = value;
     final uid = _currentUserId;
     if (uid != null && uid.isNotEmpty) {
       PeerCustomizationCache.instance.put(uid, value);
     }
-    notifyListeners();
+    _notifySafely();
   }
 
   AvatarDecorationPreset? _resolveDecorationById(String id) {
@@ -594,6 +809,14 @@ class ProfileThemeProvider extends ChangeNotifier {
     ReplyEmojiData? optimisticReplyEmoji,
     bool clearReplyEmoji = false,
   }) async {
+    final epoch = _accountEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
+
+    final capturedOwnerToken = _captureOwnerTokenSync(ownerUid);
+    final hasOwner = ownerUid != null && ownerUid.isNotEmpty;
+    final customizationKey = hasOwner ? _prefCustomizationKey(ownerUid) : null;
+
     final previous = _ownCustomization;
 
     final AvatarDecorationPreset? nextDecoration = clearAvatarDecoration
@@ -700,22 +923,46 @@ class ProfileThemeProvider extends ChangeNotifier {
     );
 
     _ownCustomization = next;
-    final uid = _currentUserId;
-    if (uid != null && uid.isNotEmpty) {
-      PeerCustomizationCache.instance.put(uid, next);
+    if (hasOwner) {
+      PeerCustomizationCache.instance.put(ownerUid, next);
     }
-    notifyListeners();
+    _notifySafely();
 
-    Future<void> persistLocal(PeerCustomization value) async {
-      if (uid == null || uid.isEmpty) return;
+    Future<bool> persistLocal(PeerCustomization value) async {
+      if (customizationKey == null) return true;
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
+      final encoded = value.toJsonString();
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefCustomizationKey(uid), value.toJsonString());
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return false;
+      await prefs.setString(customizationKey, encoded);
+      return _isCurrentLocalOwner(epoch, ownerUid);
     }
 
     try {
-      await persistLocal(next);
-      final token = await _resolveTokenForUser(uid);
-      if (token == null) return true;
+      final persisted = await persistLocal(next);
+      if (!persisted || !_isCurrentLocalOwner(epoch, ownerUid)) return false;
+      if (!hasOwner) return true;
+
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return false;
+      String? token;
+      if (capturedOwnerToken != null && capturedOwnerToken.isNotEmpty) {
+        final currentAcc = AccountManager().currentAccount;
+        if (currentAcc == null ||
+            currentAcc.userId != ownerUid ||
+            currentAcc.token.isEmpty) {
+          return false;
+        }
+        token = currentAcc.token;
+      } else {
+        token = await _resolveOwnerToken(epoch, ownerUid);
+      }
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return false;
+      if (token == null || token.isEmpty) {
+        return AccountManager().currentAccount == null;
+      }
+
+      final liveAcc = AccountManager().currentAccount;
+      if (liveAcc != null && liveAcc.userId != ownerUid) return false;
 
       final body = <String, dynamic>{};
       if (clearAvatarDecoration) {
@@ -767,35 +1014,43 @@ class ProfileThemeProvider extends ChangeNotifier {
         },
         body: jsonEncode(body),
       );
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return false;
+
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data is Map && data['appearance'] is Map) {
-          await applyAppearanceUpdateMap(
+          await _applyAppearanceUpdateForOwner(
             Map<String, dynamic>.from(data['appearance'] as Map),
-            targetUserId: uid,
+            targetUserId: ownerUid,
+            expectedEpoch: epoch,
+            requireActiveOwner: true,
           );
         }
-        return true;
+        return _isCurrentSyncOwner(epoch, ownerUid);
       }
       debugPrint('[ProfileThemeProvider] updateCustomization HTTP ${response.statusCode}: ${response.body}');
-      if (identical(_ownCustomization, next)) {
+      if (_isCurrentLocalOwner(epoch, ownerUid) &&
+          identical(_ownCustomization, next)) {
         _ownCustomization = previous;
-        if (uid != null && uid.isNotEmpty) {
-          PeerCustomizationCache.instance.put(uid, previous);
-        }
+        PeerCustomizationCache.instance.put(ownerUid, previous);
         await persistLocal(previous);
-        notifyListeners();
+        if (_isCurrentLocalOwner(epoch, ownerUid)) {
+          _notifySafely();
+        }
       }
       return false;
     } catch (e) {
       debugPrint('[ProfileThemeProvider] updateCustomization failed: $e');
-      if (identical(_ownCustomization, next)) {
+      if (_isCurrentLocalOwner(epoch, ownerUid) &&
+          identical(_ownCustomization, next)) {
         _ownCustomization = previous;
-        if (uid != null && uid.isNotEmpty) {
-          PeerCustomizationCache.instance.put(uid, previous);
+        if (hasOwner) {
+          PeerCustomizationCache.instance.put(ownerUid, previous);
         }
         await persistLocal(previous);
-        notifyListeners();
+        if (_isCurrentLocalOwner(epoch, ownerUid)) {
+          _notifySafely();
+        }
       }
       return false;
     }
@@ -808,9 +1063,27 @@ class ProfileThemeProvider extends ChangeNotifier {
     String fileName = 'banner.jpg',
     ProfileBannerLayout? layout,
   }) async {
+    final epoch = _accountEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
+    if (ownerUid == null || ownerUid.isEmpty) return null;
+    final capturedOwnerToken = _captureOwnerTokenSync(ownerUid);
+
     try {
-      final token = await _resolveTokenForUser(_currentUserId);
-      if (token == null) return null;
+      String? token;
+      if (capturedOwnerToken != null && capturedOwnerToken.isNotEmpty) {
+        final currentAcc = AccountManager().currentAccount;
+        if (currentAcc == null ||
+            currentAcc.userId != ownerUid ||
+            currentAcc.token.isEmpty) {
+          return null;
+        }
+        token = currentAcc.token;
+      } else {
+        token = await _resolveOwnerToken(epoch, ownerUid);
+      }
+      if (token == null || token.isEmpty) return null;
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
 
       final request = http.MultipartRequest(
         'POST',
@@ -831,21 +1104,28 @@ class ProfileThemeProvider extends ChangeNotifier {
         request.files.add(http.MultipartFile.fromBytes('file', bytes, filename: fileName));
       } else if (filePath != null && filePath.isNotEmpty) {
         request.files.add(await http.MultipartFile.fromPath('file', filePath));
+        if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
       } else {
         return null;
       }
 
       final streamed = await request.send();
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
       final bodyStr = await streamed.stream.bytesToString();
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
+
       if (streamed.statusCode == 200) {
         final decoded = jsonDecode(bodyStr);
         if (decoded is Map) {
           if (decoded['appearance'] is Map) {
-            await applyAppearanceUpdateMap(
+            await _applyAppearanceUpdateForOwner(
               Map<String, dynamic>.from(decoded['appearance'] as Map),
-              targetUserId: _currentUserId,
+              targetUserId: ownerUid,
+              expectedEpoch: epoch,
+              requireActiveOwner: true,
             );
           }
+          if (!_isCurrentSyncOwner(epoch, ownerUid)) return null;
           return decoded['profile_banner_url']?.toString();
         }
       }
@@ -859,19 +1139,42 @@ class ProfileThemeProvider extends ChangeNotifier {
 
   /// Удаляет баннер профиля (`DELETE /api/user/banner`).
   Future<bool> deleteBanner() async {
+    final epoch = _accountEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentSyncOwner(epoch, ownerUid)) return false;
+    if (ownerUid == null || ownerUid.isEmpty) return false;
+    final capturedOwnerToken = _captureOwnerTokenSync(ownerUid);
+
     try {
-      final token = await _resolveTokenForUser(_currentUserId);
-      if (token == null) return false;
+      String? token;
+      if (capturedOwnerToken != null && capturedOwnerToken.isNotEmpty) {
+        final currentAcc = AccountManager().currentAccount;
+        if (currentAcc == null ||
+            currentAcc.userId != ownerUid ||
+            currentAcc.token.isEmpty) {
+          return false;
+        }
+        token = currentAcc.token;
+      } else {
+        token = await _resolveOwnerToken(epoch, ownerUid);
+      }
+      if (token == null || token.isEmpty) return false;
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return false;
+
       final response = await http.delete(
         Uri.parse('${AppConfig.baseUrl}/api/user/banner'),
         headers: {'Authorization': 'Bearer $token'},
       );
+      if (!_isCurrentSyncOwner(epoch, ownerUid)) return false;
+
       if (response.statusCode == 200) {
-        await applyAppearanceUpdateMap(
+        await _applyAppearanceUpdateForOwner(
           {'profile_banner_url': null},
-          targetUserId: _currentUserId,
+          targetUserId: ownerUid,
+          expectedEpoch: epoch,
+          requireActiveOwner: true,
         );
-        return true;
+        return _isCurrentSyncOwner(epoch, ownerUid);
       }
       return false;
     } catch (e) {
@@ -881,22 +1184,33 @@ class ProfileThemeProvider extends ChangeNotifier {
   }
 
   Future<void> _syncWithBackend({
+    required int expectedEpoch,
+    required String ownerUid,
+    String? capturedOwnerToken,
     String? profileColorPresetId,
     String? nameColorPresetId,
     String? replyStripStyle,
     String? bubbleStyle,
   }) async {
+    if (!_isCurrentSyncOwner(expectedEpoch, ownerUid)) return;
     try {
-      final userId = _currentUserId;
       String? token;
-      if (userId != null) {
-        final matching = AccountManager().accounts.where((a) => a.userId == userId);
-        if (matching.isNotEmpty) {
-          token = matching.first.token;
+      if (capturedOwnerToken != null && capturedOwnerToken.isNotEmpty) {
+        final currentAcc = AccountManager().currentAccount;
+        if (currentAcc == null ||
+            currentAcc.userId != ownerUid ||
+            currentAcc.token.isEmpty) {
+          return;
         }
+        token = currentAcc.token;
+      } else {
+        token = await _resolveOwnerToken(expectedEpoch, ownerUid);
       }
-      token ??= await AuthService.getToken();
-      if (token == null) return;
+      if (token == null || token.isEmpty) return;
+      if (!_isCurrentSyncOwner(expectedEpoch, ownerUid)) return;
+
+      final liveAcc = AccountManager().currentAccount;
+      if (liveAcc != null && liveAcc.userId != ownerUid) return;
 
       final body = <String, dynamic>{};
       if (profileColorPresetId != null) body['profile_color_preset_id'] = profileColorPresetId;
@@ -919,33 +1233,77 @@ class ProfileThemeProvider extends ChangeNotifier {
   }
 
   Future<void> setPreset(ProfileColorPreset? preset) async {
+    final epoch = _accountEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     if (_currentPreset?.id == preset?.id) return;
-    _currentPreset = preset;
+
+    final hasOwner = ownerUid != null && ownerUid.isNotEmpty;
+    final ownerToken = _captureOwnerTokenSync(ownerUid);
+    final presetKey = hasOwner ? _prefPresetKey(ownerUid) : null;
+
     final prefs = await SharedPreferences.getInstance();
-    final uid = _currentUserId;
-    if (uid != null && uid.isNotEmpty) {
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+
+    if (presetKey != null) {
       if (preset != null) {
-        await prefs.setString(_prefPresetKey(uid), preset.id);
-        _syncWithBackend(profileColorPresetId: preset.id);
+        await prefs.setString(presetKey, preset.id);
       } else {
-        await prefs.remove(_prefPresetKey(uid));
-        _syncWithBackend(profileColorPresetId: 'blue');
+        await prefs.remove(presetKey);
       }
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     }
-    notifyListeners();
+
+    _currentPreset = preset;
+    _notifySafely();
+
+    if (hasOwner && _isCurrentSyncOwner(epoch, ownerUid)) {
+      unawaited(
+        _syncWithBackend(
+          expectedEpoch: epoch,
+          ownerUid: ownerUid,
+          capturedOwnerToken: ownerToken,
+          profileColorPresetId: preset?.id ?? 'blue',
+        ),
+      );
+    }
   }
 
   Future<void> setNameColorAndStyle(NameColorPreset preset, ReplyStripStyle style) async {
+    final epoch = _accountEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+
+    final hasOwner = ownerUid != null && ownerUid.isNotEmpty;
+    final ownerToken = _captureOwnerTokenSync(ownerUid);
+    final nameColorKey = hasOwner ? _prefNameColorKey(ownerUid) : null;
+    final stripStyleKey = hasOwner ? _prefStripStyleKey(ownerUid) : null;
+
+    final prefs = await SharedPreferences.getInstance();
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+
+    if (hasOwner) {
+      await prefs.setString(nameColorKey!, preset.id);
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+      await prefs.setString(stripStyleKey!, style.name);
+      if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
+    }
+
     _currentNameColorPreset = preset;
     _currentStripStyle = style;
-    final prefs = await SharedPreferences.getInstance();
-    final uid = _currentUserId;
-    if (uid != null && uid.isNotEmpty) {
-      await prefs.setString(_prefNameColorKey(uid), preset.id);
-      await prefs.setString(_prefStripStyleKey(uid), style.name);
-      _syncWithBackend(nameColorPresetId: preset.id, replyStripStyle: style.name);
+    _notifySafely();
+
+    if (hasOwner && _isCurrentSyncOwner(epoch, ownerUid)) {
+      unawaited(
+        _syncWithBackend(
+          expectedEpoch: epoch,
+          ownerUid: ownerUid,
+          capturedOwnerToken: ownerToken,
+          nameColorPresetId: preset.id,
+          replyStripStyle: style.name,
+        ),
+      );
     }
-    notifyListeners();
   }
 
   final Map<String, ProfileColorPreset> _peerPresetCache = {};
@@ -960,20 +1318,33 @@ class ProfileThemeProvider extends ChangeNotifier {
 
   /// Загрузить пресет оформления конкретного пользователя с кэшированием в SharedPreferences и памяти
   Future<ProfileColorPreset?> fetchUserPreset(String userId) async {
-    if (userId.isEmpty) return null;
+    if (_disposed || userId.isEmpty) return null;
     if (userId == _currentUserId) return _currentPreset;
+
+    final epoch = _accountEpoch;
+    final viewerUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, viewerUid)) return null;
+    final peerPresetKey = _prefPresetKey(userId);
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cachedId = prefs.getString(_prefPresetKey(userId));
+      if (!_isCurrentLocalOwner(epoch, viewerUid)) return null;
+
+      final cachedId = prefs.getString(peerPresetKey);
       if (cachedId != null && cachedId.isNotEmpty) {
         final preset = ProfileColorPresets.getById(cachedId);
         _peerPresetCache[userId] = preset;
         ProfileInstantCache.instance.putUserColorPreset(userId, preset);
       }
 
-      final token = await AuthService.getToken();
-      if (token != null) {
+      if (!_isCurrentSyncOwner(epoch, viewerUid)) {
+        return _peerPresetCache[userId] ??
+            ProfileInstantCache.instance.getUserColorPresetSync(userId);
+      }
+      final token = await _resolveOwnerToken(epoch, viewerUid);
+      if (token != null &&
+          token.isNotEmpty &&
+          _isCurrentSyncOwner(epoch, viewerUid)) {
         final response = await http.get(
           Uri.parse('${AppConfig.baseUrl}/api/user/appearance/$userId'),
           headers: {
@@ -981,14 +1352,18 @@ class ProfileThemeProvider extends ChangeNotifier {
             'Content-Type': 'application/json',
           },
         );
+        if (!_isCurrentSyncOwner(epoch, viewerUid)) return null;
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body);
-          if (data['success'] == true && data['appearance'] is Map) {
+          if (data is Map &&
+              data['success'] == true &&
+              data['appearance'] is Map) {
             final app = Map<String, dynamic>.from(data['appearance'] as Map);
             PeerCustomizationCache.instance.mergeFromJson(userId, app);
             final pcId = app['profile_color_preset_id']?.toString();
             if (pcId != null && pcId.isNotEmpty) {
-              await prefs.setString(_prefPresetKey(userId), pcId);
+              await prefs.setString(peerPresetKey, pcId);
+              if (!_isCurrentSyncOwner(epoch, viewerUid)) return null;
               final preset = ProfileColorPresets.getById(pcId);
               _peerPresetCache[userId] = preset;
               ProfileInstantCache.instance.putUserColorPreset(userId, preset);
@@ -1015,8 +1390,13 @@ class ProfileThemeProvider extends ChangeNotifier {
   }
 
   Future<void> resetToDefault() async {
+    final epoch = _accountEpoch;
+    final ownerUid = _currentUserId;
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     await setPreset(ProfileColorPresets.blue);
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     await setNameColorAndStyle(NameColorPresets.red, ReplyStripStyle.solid);
+    if (!_isCurrentLocalOwner(epoch, ownerUid)) return;
     if (_ownCustomization.replyEmoji != null) {
       await updateCustomization(clearReplyEmoji: true);
     }
@@ -1024,6 +1404,8 @@ class ProfileThemeProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _accountEpoch++;
     AccountManager().removeListener(_onAccountManagerChanged);
     super.dispose();
   }

@@ -23,6 +23,7 @@ import '../../services/auth_service.dart';
 import '../../services/file_service.dart';
 import '../../services/glass_toast_service.dart';
 import '../../services/media_cache_manager.dart';
+import '../../services/screen_protection_service.dart';
 import '../../services/sticker_service.dart';
 import '../../services/video_pip_service.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -96,8 +97,10 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
 
   final ValueNotifier<double> _dragBackdropOpacityNotifier =
       ValueNotifier<double>(1.0);
-  final Map<int, TheavVideoPlaybackBridge> _videoBridges =
-      <int, TheavVideoPlaybackBridge>{};
+  final Map<String, TheavVideoPlaybackBridge> _videoBridges =
+      <String, TheavVideoPlaybackBridge>{};
+  late final String _screenProtectionKey =
+      'media_viewer_${identityHashCode(this)}';
 
   bool _hudVisible = true;
   bool _isZoomed = false;
@@ -114,6 +117,17 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
         ? 0
         : widget.initialIndex.clamp(0, _items.length - 1);
     _pageController = PageController(initialPage: _currentIndex);
+    _syncScreenProtection();
+  }
+
+  void _syncScreenProtection() {
+    final bool protected = _items.isNotEmpty &&
+        _currentIndex >= 0 &&
+        _currentIndex < _items.length &&
+        _items[_currentIndex].hasProtectedContent;
+    unawaited(
+      ScreenProtectionService.instance.sync(_screenProtectionKey, protected),
+    );
   }
 
   @override
@@ -124,6 +138,7 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
 
   @override
   void dispose() {
+    unawaited(ScreenProtectionService.instance.release(_screenProtectionKey));
     for (final b in _videoBridges.values) {
       b.dispose();
     }
@@ -134,9 +149,9 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
     super.dispose();
   }
 
-  TheavVideoPlaybackBridge _bridgeForIndex(int index) {
+  TheavVideoPlaybackBridge _bridgeForItem(TheavMediaItem item) {
     return _videoBridges.putIfAbsent(
-      index,
+      item.id,
       () => TheavVideoPlaybackBridge(),
     );
   }
@@ -167,6 +182,7 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
       _currentIndex = index;
       _isZoomed = false;
     });
+    _syncScreenProtection();
     widget.config.onPageChanged?.call(index);
   }
 
@@ -199,14 +215,14 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
     if (key == LogicalKeyboardKey.space) {
       final item = _items[_currentIndex];
       if (item.kind == TheavMediaKind.video) {
-        unawaited(_bridgeForIndex(_currentIndex).togglePlayPause());
+        unawaited(_bridgeForItem(item).togglePlayPause());
         return KeyEventResult.handled;
       }
     }
     if (key == LogicalKeyboardKey.keyM) {
       final item = _items[_currentIndex];
       if (item.kind == TheavMediaKind.video) {
-        unawaited(_bridgeForIndex(_currentIndex).toggleMute());
+        unawaited(_bridgeForItem(item).toggleMute());
         return KeyEventResult.handled;
       }
     }
@@ -232,8 +248,8 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
 
   Future<void> _enterPipForCurrentVideo() async {
     final item = _items[_currentIndex];
-    if (item.kind != TheavMediaKind.video) return;
-    final bridge = _bridgeForIndex(_currentIndex);
+    if (item.kind != TheavMediaKind.video || item.hasProtectedContent) return;
+    final bridge = _bridgeForItem(item);
     final VideoPlayerController? liveCtrl = bridge.detachControllerForPip();
     if (liveCtrl == null) return;
 
@@ -670,13 +686,15 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
       _syncCloseIndexAndPop();
       return;
     }
+    final removedItem = _items[deletedIndex];
     setState(() {
-      _videoBridges.remove(deletedIndex)?.dispose();
+      _videoBridges.remove(removedItem.id)?.dispose();
       _items.removeAt(deletedIndex);
       if (_currentIndex >= _items.length) {
         _currentIndex = _items.length - 1;
       }
     });
+    _syncScreenProtection();
     if (_pageController.hasClients) {
       _pageController.jumpToPage(_currentIndex);
     }
@@ -881,7 +899,7 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
             item: item,
             isActive: isActive,
             enableHero: isActive,
-            bridge: isVideo ? _bridgeForIndex(index) : null,
+            bridge: isVideo ? _bridgeForItem(item) : null,
           )
         : _buildStaticMediaChild(context, item, isActive);
 
@@ -891,7 +909,7 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
       enableDoubleTapSeek: isVideo,
       canSwipeHorizontally: !_isZoomed && _items.length > 1,
       onDoubleTapSeek: isVideo
-          ? (deltaSec) => _bridgeForIndex(index)
+          ? (deltaSec) => _bridgeForItem(item)
               .seekRelative(Duration(seconds: deltaSec))
           : null,
       onSingleTap: () {
@@ -1006,7 +1024,7 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
                     titleOverride: widget.config.titleOverride,
                     primaryTopAction: widget.config.primaryTopAction,
                     videoBridge: currentItem.kind == TheavMediaKind.video
-                        ? _bridgeForIndex(_currentIndex)
+                        ? _bridgeForItem(currentItem)
                         : null,
                     bottomAccessory: widget.config.bottomAccessoryBuilder
                             ?.call(context, currentItem, _currentIndex) ??
@@ -1015,10 +1033,12 @@ class _TheavMediaViewerState extends State<TheavMediaViewer> {
                         currentItem.messageId != null &&
                         currentItem.messageId!.isNotEmpty,
                     onClose: () => _syncCloseIndexAndPop(),
-                    onSave: _saveCurrentItem,
-                    onEnterPip: currentItem.kind == TheavMediaKind.video
-                        ? () => unawaited(_enterPipForCurrentVideo())
-                        : null,
+                    onSave:
+                        currentItem.hasProtectedContent ? null : _saveCurrentItem,
+                    onEnterPip: currentItem.hasProtectedContent ||
+                            currentItem.kind != TheavMediaKind.video
+                        ? null
+                        : () => unawaited(_enterPipForCurrentVideo()),
                     onOpenMoreMenu: () => unawaited(_openMoreMenu()),
                     onPrevPage: _currentIndex > 0
                         ? () => _goToPage(_currentIndex - 1)

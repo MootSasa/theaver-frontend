@@ -98,6 +98,7 @@ class MessageContextMenu extends StatefulWidget {
   final VoidCallback? onRetractVote;
   final VoidCallback? onStopPoll;
   final VoidCallback? onTranslate;
+  final ValueChanged<String>? onSearchSelectedText;
   final bool isTranslated;
   final VoidCallback? onReport;
   final VoidCallback? onTagMessage;
@@ -143,6 +144,7 @@ class MessageContextMenu extends StatefulWidget {
     this.onRetractVote,
     this.onStopPoll,
     this.onTranslate,
+    this.onSearchSelectedText,
     this.isTranslated = false,
     this.onReport,
     this.onTagMessage,
@@ -214,9 +216,12 @@ class MessageContextMenuState extends State<MessageContextMenu>
   bool get _shouldShowReadStatus {
     final msg = widget.message;
     if (!widget.isMe || msg == null) return false;
-    if (widget.sendStatus == 0 || widget.sendStatus == 2) return false;
+    final effectiveSendStatus = widget.sendStatus ?? msg.sendStatus;
+    if (effectiveSendStatus != 1) return false;
     if (msg.id.isEmpty || msg.id.startsWith('local_')) return false;
-    if (widget.chatType == 'channel') return false;
+    if (widget.chatType == 'channel' || widget.chatType == 'saved') {
+      return false;
+    }
     return true;
   }
 
@@ -1365,22 +1370,18 @@ class MessageContextMenuState extends State<MessageContextMenu>
                           }
                         });
                       },
-                      onTranslate: () {
-                        // TODO: Translate selected message text
-                        GlassToastService().show(
-                          context,
-                          'Перевод скоро появится',
-                          icon: Icons.translate,
-                        );
-                      },
-                      onSearchMessages: () {
-                        // TODO: Search messages with selected text
-                        GlassToastService().show(
-                          context,
-                          'Поиск сообщений скоро появится',
-                          icon: Icons.search,
-                        );
-                      },
+                      onTranslate: widget.onTranslate != null
+                          ? () => _handleDismiss(widget.onTranslate)
+                          : null,
+                      onSearchMessages: widget.onSearchSelectedText != null
+                          ? () {
+                              final query = _getSelectedPlainText().trim();
+                              if (query.isEmpty) return;
+                              _handleDismiss(
+                                () => widget.onSearchSelectedText!(query),
+                              );
+                            }
+                          : null,
                       onSelectAll: _selectAllMessageText,
                     ),
                   ),
@@ -2058,7 +2059,8 @@ class MessageContextMenuState extends State<MessageContextMenu>
                               theme,
                               enabled: !isSending,
                             ),
-                          if (!widget.hasProtectedContent)
+                          if (!widget.hasProtectedContent &&
+                              widget.messageContent.trim().isNotEmpty)
                             _buildActionItem(
                               (c) => iconoir.Copy(color: c, width: 20, height: 20),
                               context.l10n.translate('chat_action_copy'),
@@ -2109,7 +2111,8 @@ class MessageContextMenuState extends State<MessageContextMenu>
                               theme,
                               enabled: !isSending,
                             ),
-                          if (widget.message != null &&
+                          if (!widget.hasProtectedContent &&
+                              widget.message != null &&
                               (widget.message!.messageType == 'gif' ||
                                   widget.message!.messageType == 'animation') &&
                               widget.message!.fileUrl != null)
@@ -2662,6 +2665,8 @@ class MessageContextMenuState extends State<MessageContextMenu>
                         radius: 16,
                         backgroundColor: primaryColor.withValues(alpha: 0.2),
                         backgroundImage: imgProvider,
+                        onBackgroundImageError:
+                            imgProvider != null ? (_, __) {} : null,
                         child: imgProvider == null
                             ? Text(
                                 initial,
@@ -2857,8 +2862,8 @@ class MessageTextSelectionToolbar extends StatefulWidget {
   final TextSelectionToolbarAnchors anchors;
   final VoidCallback onCopy;
   final VoidCallback onQuote;
-  final VoidCallback onTranslate;
-  final VoidCallback onSearchMessages;
+  final VoidCallback? onTranslate;
+  final VoidCallback? onSearchMessages;
   final VoidCallback onSelectAll;
 
   const MessageTextSelectionToolbar({
@@ -2866,8 +2871,8 @@ class MessageTextSelectionToolbar extends StatefulWidget {
     required this.anchors,
     required this.onCopy,
     required this.onQuote,
-    required this.onTranslate,
-    required this.onSearchMessages,
+    this.onTranslate,
+    this.onSearchMessages,
     required this.onSelectAll,
   }) : super(key: key);
 
@@ -2953,7 +2958,8 @@ class _MessageTextSelectionToolbarState
         children: [
           _buildPillButton('Копировать', widget.onCopy),
           _buildPillButton('Цитировать', widget.onQuote),
-          _buildPillButton('Перевести', widget.onTranslate),
+          if (widget.onTranslate != null)
+            _buildPillButton('Перевести', widget.onTranslate!),
           InkWell(
             borderRadius: BorderRadius.circular(12.0),
             onTap: _expand,
@@ -3000,18 +3006,19 @@ class _MessageTextSelectionToolbarState
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _buildMenuItem(
-            icon: const iconoir.Search(
-              color: _kMintAccent,
-              width: 20,
-              height: 20,
+          if (widget.onSearchMessages != null)
+            _buildMenuItem(
+              icon: const iconoir.Search(
+                color: _kMintAccent,
+                width: 20,
+                height: 20,
+              ),
+              label: 'Найти сообщения',
+              onTap: () {
+                HapticUtils.tap();
+                widget.onSearchMessages!();
+              },
             ),
-            label: 'Найти сообщения',
-            onTap: () {
-              HapticUtils.tap();
-              widget.onSearchMessages();
-            },
-          ),
           _buildMenuItem(
             icon: const Icon(
               Icons.select_all_rounded,

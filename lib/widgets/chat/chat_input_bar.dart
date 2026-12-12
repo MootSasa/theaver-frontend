@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
@@ -15,8 +16,9 @@ import 'link_preview_input_bar.dart';
 import 'liquid_glass_input_field.dart';
 import 'reply_preview_bar.dart';
 
-/// Callback when sending message with complete rich-text and preview options
-typedef SendDetailedCallback = void Function(
+/// Callback when sending message with complete rich-text and preview options.
+/// May return `false` (sync or via `Future<bool>`) to cancel clearing the input.
+typedef SendDetailedCallback = FutureOr<dynamic> Function(
   String cleanText,
   List<MessageEntity> entities,
   LinkPreviewOptions? linkPreviewOptions,
@@ -48,7 +50,7 @@ class ChatInputBar extends StatefulWidget {
   final ValueNotifier<double>? uploadProgressNotifier;
   final bool isSending;
   final ValueChanged<String>? onChanged;
-  final VoidCallback? onSend;
+  final FutureOr<dynamic> Function()? onSend;
   final SendDetailedCallback? onSendDetailed;
   final VoidCallback? onAttach;
   final VoidCallback? onEmoji;
@@ -94,6 +96,7 @@ class ChatInputBar extends StatefulWidget {
   final Widget? sendAsLeadingWidget;
   final bool isChannelChat;
   final String? replyFallbackAuthorName;
+  final bool allowEmptySend;
 
   const ChatInputBar({
     Key? key,
@@ -164,6 +167,7 @@ class ChatInputBar extends StatefulWidget {
     this.sendAsLeadingWidget,
     this.isChannelChat = false,
     this.replyFallbackAuthorName,
+    this.allowEmptySend = false,
   }) : super(key: key);
 
   @override
@@ -188,7 +192,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
     _internalInvertMedia = widget.invertMedia;
     _internalLinkPreviewOptions = widget.linkPreviewOptions;
     widget.controller.addListener(_handleTextChange);
-    _extractUrls(widget.controller.text);
+    _extractUrls(widget.controller.text, fromInit: true);
   }
 
   @override
@@ -211,7 +215,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
     _extractUrls(widget.controller.text);
   }
 
-  void _extractUrls(String text) {
+  void _extractUrls(String text, {bool fromInit = false}) {
     final urls = <String>[
       for (final u in EntityParser.extractUrls(text))
         if (!EntityParser.isInternalStorageUrl(u)) u,
@@ -230,11 +234,18 @@ class _ChatInputBarState extends State<ChatInputBar> {
       }
     }
 
-    if (_detectedUrls.length != urls.length ||
-        !_detectedUrls.every(urls.contains)) {
+    final urlsChanged = _detectedUrls.length != urls.length ||
+        !_detectedUrls.every(urls.contains);
+    final shouldResetOnEmpty = !fromInit &&
+        text.isEmpty &&
+        (_internalInvertMedia ||
+            _internalLinkPreviewOptions != null ||
+            _linkPreviewDismissed);
+    if (urlsChanged || shouldResetOnEmpty) {
       setState(() {
         _detectedUrls = urls;
         if (urls.isEmpty) {
+          _internalInvertMedia = false;
           _internalLinkPreviewOptions = null;
           _linkPreviewDismissed = false;
         } else if (!_linkPreviewDismissed) {
@@ -248,7 +259,15 @@ class _ChatInputBarState extends State<ChatInputBar> {
     }
   }
 
-  void _handleSend() {
+  Future<void> _handleSend() async {
+    if (widget.isSending || widget.slowmodeRemainingSeconds > 0) {
+      return;
+    }
+    final hasStagedForward = widget.forwardPreviewBanner != null;
+    final hasAttachments = widget.attachedFiles.isNotEmpty || hasStagedForward;
+    final textBeforeSend = widget.controller.text;
+    FutureOr<dynamic> rawResult;
+
     if (widget.onSendDetailed != null) {
       final String cleanText;
       final List<MessageEntity> entities;
@@ -266,8 +285,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
       // Trim only spaces and enters at the very end of the text.
       // Consecutive spaces and enters inside the text are preserved without changes.
       final trimmedText = cleanText.trimRight();
-      final hasAttachments = widget.attachedFiles.isNotEmpty;
-      if (trimmedText.isEmpty && !hasAttachments) {
+      if (trimmedText.isEmpty && !hasAttachments && !widget.allowEmptySend) {
         return;
       }
 
@@ -306,15 +324,16 @@ class _ChatInputBarState extends State<ChatInputBar> {
         intensity: 0.85,
       );
 
-      widget.onSendDetailed!(
+      rawResult = widget.onSendDetailed!(
         trimmedText,
         adjustedEntities,
         sendPreviewOptions,
         _effectiveInvertMedia,
       );
-    } else {
+    } else if (widget.onSend != null) {
       if (widget.controller.text.trim().isEmpty &&
-          widget.attachedFiles.isEmpty) {
+          !hasAttachments &&
+          !widget.allowEmptySend) {
         return;
       }
       ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
@@ -325,14 +344,70 @@ class _ChatInputBarState extends State<ChatInputBar> {
         'chat_input_context_pill',
         intensity: 0.85,
       );
-      widget.onSend?.call();
+      rawResult = widget.onSend!();
+    } else {
+      return;
     }
-    widget.controller.clear();
-    setState(() {
-      _internalInvertMedia = false;
-      _internalLinkPreviewOptions = null;
-      _linkPreviewDismissed = false;
-    });
+
+    final bool mutatedSynchronously = widget.controller.text != textBeforeSend;
+
+    if (rawResult == false) {
+      return;
+    }
+
+    if (mutatedSynchronously) {
+      if (mounted) {
+        setState(() {
+          _internalInvertMedia = false;
+          _internalLinkPreviewOptions =
+              _detectedUrls.isNotEmpty && widget.controller.text.isNotEmpty
+                  ? LinkPreviewOptions(url: _detectedUrls.first)
+                  : null;
+          _linkPreviewDismissed = false;
+        });
+      }
+      if (rawResult is Future) {
+        await rawResult;
+      }
+      return;
+    }
+
+    if (rawResult is Future) {
+      final dynamic resolved = await rawResult;
+      if (!mounted || resolved == false) {
+        return;
+      }
+      if (widget.controller.text == textBeforeSend) {
+        widget.controller.clear();
+      }
+    } else {
+      if (!mounted) {
+        return;
+      }
+      if (widget.controller.text == textBeforeSend) {
+        widget.controller.clear();
+      }
+    }
+
+    final currentText = widget.controller.text;
+    final bool userModifiedText =
+        currentText.isNotEmpty && currentText != textBeforeSend;
+    if (!userModifiedText) {
+      setState(() {
+        _internalInvertMedia = false;
+        _internalLinkPreviewOptions = null;
+        _linkPreviewDismissed = false;
+      });
+    }
+  }
+
+  void _handleSendLongPress() {
+    if (widget.isSending || widget.onSendLongPress == null) return;
+    final hasStagedForward = widget.forwardPreviewBanner != null;
+    final hasAttachments = widget.attachedFiles.isNotEmpty || hasStagedForward;
+    final hasText = widget.controller.text.trim().isNotEmpty;
+    if (!hasText && !hasAttachments) return;
+    widget.onSendLongPress!();
   }
 
   bool _isImageFile(String fileName) {
@@ -596,6 +671,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
         _effectiveLinkPreviewOptions != null &&
         !_effectiveLinkPreviewOptions!.isDisabled;
 
+    final hasStagedForward = widget.forwardPreviewBanner != null;
+
     final Widget column = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -798,7 +875,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
                             : context.trOr('chat_type_message', 'Сообщение'))),
                 onChanged: widget.onChanged,
                 onSend: widget.isSending ? null : _handleSend,
-                onSendLongPress: widget.isSending ? null : widget.onSendLongPress,
+                onSendLongPress: (widget.isSending || widget.onSendLongPress == null)
+                    ? null
+                    : _handleSendLongPress,
                 onAttach: widget.canSendMedia ? widget.onAttach : null,
                 onEmoji: widget.onEmoji,
                 onVoice: widget.canSendMedia ? widget.onVoice : null,
@@ -819,7 +898,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 onVideoRecordCancel:
                     widget.canSendMedia ? widget.onVideoRecordCancel : null,
                 isSending: widget.isSending,
-                hasAttachments: widget.attachedFiles.isNotEmpty,
+                hasAttachments:
+                    widget.attachedFiles.isNotEmpty || hasStagedForward,
                 onEditLastMessage: widget.isEditing ? null : widget.onEditLastMessage,
                 isEmojiPanelOpen: widget.isEmojiPanelOpen,
                 onTapInputWhenEmojiOpen: widget.onTapInputWhenEmojiOpen,
@@ -841,6 +921,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
                         )
                     : null,
                 isEditing: widget.isEditing,
+                allowEmptySend: widget.allowEmptySend,
               ),
             ),
             if (widget.scheduledCount > 0 && widget.onOpenScheduled != null)

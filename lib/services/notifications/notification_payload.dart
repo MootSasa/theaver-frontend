@@ -101,6 +101,7 @@ class ChatMessageNotification {
     this.isCommunityChannel = false,
     this.mentionedUserIds = const <String>[],
     this.replyToSenderId,
+    this.targetUserId,
   });
 
   final String chatId;
@@ -128,6 +129,7 @@ class ChatMessageNotification {
   final bool isCommunityChannel;
   final List<String> mentionedUserIds;
   final String? replyToSenderId;
+  final String? targetUserId;
 
   String get resolvedChatType {
     if (chatType.isNotEmpty) return chatType;
@@ -145,6 +147,7 @@ class ChatMessageNotification {
     bool? isKeywordMatch,
     bool? isReaction,
     String? notificationType,
+    String? targetUserId,
   }) =>
       ChatMessageNotification(
         chatId: chatId,
@@ -172,6 +175,7 @@ class ChatMessageNotification {
         isCommunityChannel: isCommunityChannel,
         mentionedUserIds: mentionedUserIds,
         replyToSenderId: replyToSenderId,
+        targetUserId: targetUserId ?? this.targetUserId,
       );
 
   /// Fallback text for media messages without a caption.
@@ -331,6 +335,13 @@ class ChatMessageNotification {
       isCommunityChannel: isCommunityChannel,
       mentionedUserIds: mentionedUserIds,
       replyToSenderId: replyToSenderId,
+      targetUserId: _nullIfEmpty(
+        payloadString(
+          data,
+          const ['target_user_id'],
+          payloadString(msg, const ['target_user_id']),
+        ),
+      ),
     );
   }
 
@@ -379,6 +390,7 @@ class ChatMessageNotification {
       topicId: _nullIfEmpty(payloadString(data, const ['topic_id'])),
       threadRootMessageId: _nullIfEmpty(payloadString(data, const ['thread_root_message_id'])),
       isCommunityChannel: data['community_id'] != null,
+      targetUserId: _nullIfEmpty(payloadString(data, const ['target_user_id'])),
     );
   }
 
@@ -398,6 +410,8 @@ class ChatMessageNotification {
         if (isSilent) 'is_silent': true,
         if (avatarUrl != null) 'avatar_url': avatarUrl,
         if (messageId != null) 'id': messageId,
+        if (targetUserId != null && targetUserId!.isNotEmpty)
+          'target_user_id': targetUserId,
       };
 
   static String? _nullIfEmpty(String s) => s.isEmpty ? null : s;
