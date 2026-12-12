@@ -106,6 +106,14 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+# Optional on-device speech recognition shared library (tinyasr + tinylid).
+set(THEAVER_ASR_LIB "${CMAKE_CURRENT_SOURCE_DIR}/theaver_asr/libtheaver_asr.so")
+if(EXISTS "${THEAVER_ASR_LIB}")
+  install(FILES "${THEAVER_ASR_LIB}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

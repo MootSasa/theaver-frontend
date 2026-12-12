@@ -210,6 +210,25 @@ jobs:
             exit 1
           fi
 
+      - name: Set up Rust (Android targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Cache Rust cargo build (Android)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/theaver_asr
+          prefix-key: theaver-asr-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Build On-Device ASR Native Libraries (Android)
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/25.1.8937393"
+          bash scripts/build_theaver_asr.sh android
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -275,6 +294,19 @@ jobs:
         with:
           flutter-version: '3.44.9'
           cache: true
+
+      - name: Set up Rust (Windows x64)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust cargo build (Windows)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/theaver_asr
+          prefix-key: theaver-asr-windows
+
+      - name: Build On-Device ASR Native DLL (Windows)
+        shell: pwsh
+        run: .\scripts\build_theaver_asr.ps1
 
       - name: Enable Windows desktop
         run: flutter config --enable-windows-desktop
@@ -395,6 +427,18 @@ jobs:
           flutter-version: '3.44.9'
           cache: true
 
+      - name: Set up Rust (Linux x64)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust cargo build (Linux)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/theaver_asr
+          prefix-key: theaver-asr-linux
+
+      - name: Build On-Device ASR Native Library (Linux)
+        run: bash scripts/build_theaver_asr.sh linux
+
       - name: Enable Linux desktop
         run: flutter config --enable-linux-desktop
 
@@ -457,6 +501,20 @@ jobs:
           flutter-version: '3.44.9'
           cache: true
 
+      - name: Set up Rust (macOS Universal)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Rust cargo build (macOS)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/theaver_asr
+          prefix-key: theaver-asr-macos
+
+      - name: Build On-Device ASR Universal dylib (macOS)
+        run: bash scripts/build_theaver_asr.sh macos
+
       - name: Enable macOS desktop
         run: flutter config --enable-macos-desktop
 
@@ -480,6 +538,13 @@ jobs:
           PRODUCTS_DIR="build/macos/Build/Products/Release"
           APP_PATH=$(ls -d "$PRODUCTS_DIR"/*.app | head -n 1)
           APP_NAME=$(basename "$APP_PATH")
+
+          # Embed universal libtheaver_asr.dylib into Runner.app/Contents/Frameworks/
+          if [ -f "macos/theaver_asr/libtheaver_asr.dylib" ]; then
+            mkdir -p "$APP_PATH/Contents/Frameworks"
+            cp "macos/theaver_asr/libtheaver_asr.dylib" "$APP_PATH/Contents/Frameworks/libtheaver_asr.dylib"
+            codesign --force --sign - "$APP_PATH/Contents/Frameworks/libtheaver_asr.dylib" || true
+          fi
           
           echo "Packaging macOS app: $APP_NAME in $PRODUCTS_DIR to $OUT_DIR..."
           cd "$PRODUCTS_DIR"
@@ -501,6 +566,11 @@ jobs:
               lipo "$FW/$FW_NAME" -thin arm64 -output "$FW/$FW_NAME" 2>/dev/null || true
             fi
           done
+          for DYLIB in theaver-arm64.app/Contents/Frameworks/*.dylib; do
+            [ -f "$DYLIB" ] || continue
+            lipo "$DYLIB" -thin arm64 -output "$DYLIB" 2>/dev/null || true
+            codesign --force --sign - "$DYLIB" || true
+          done
           ditto -c -k --keepParent "theaver-arm64.app" "$OUT_DIR/theaver-v${VER}-${CH}-macos-arm64.zip"
           rm -rf "theaver-arm64.app"
           echo "Created ARM64 ZIP"
@@ -517,6 +587,11 @@ jobs:
             if [ -f "$FW/$FW_NAME" ]; then
               lipo "$FW/$FW_NAME" -thin x86_64 -output "$FW/$FW_NAME" 2>/dev/null || true
             fi
+          done
+          for DYLIB in theaver-x86_64.app/Contents/Frameworks/*.dylib; do
+            [ -f "$DYLIB" ] || continue
+            lipo "$DYLIB" -thin x86_64 -output "$DYLIB" 2>/dev/null || true
+            codesign --force --sign - "$DYLIB" || true
           done
           ditto -c -k --keepParent "theaver-x86_64.app" "$OUT_DIR/theaver-v${VER}-${CH}-macos-x64.zip"
           rm -rf "theaver-x86_64.app"
@@ -549,6 +624,20 @@ jobs:
         with:
           flutter-version: '3.44.9'
           cache: true
+
+      - name: Set up Rust (iOS arm64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust cargo build (iOS)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/theaver_asr
+          prefix-key: theaver-asr-ios
+
+      - name: Build On-Device ASR Static Library (iOS)
+        run: bash scripts/build_theaver_asr.sh ios
 
       - name: Build and Sign iOS IPA
         env:
@@ -649,6 +738,22 @@ jobs:
           flutter-version: '3.44.9'
           cache: true
 
+      - name: Set up Rust (WebAssembly SIMD128)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust cargo build (WebAssembly)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            native/theaver_asr/wasm_asr
+            native/theaver_asr/vendor/tinylid
+          prefix-key: theaver-asr-wasm
+
+      - name: Build On-Device ASR WebAssembly Binaries (Web)
+        run: bash scripts/build_theaver_asr.sh web
+
       - name: Install dependencies & patch web plugins
         run: |
           flutter pub get
@@ -676,7 +781,7 @@ jobs:
           if [ -f build/web/flutter_bootstrap.js ]; then
             sed -i 's/serviceWorkerSettings:/_disabledServiceWorkerSettings:/g' build/web/flutter_bootstrap.js
           fi
-          printf 'self.addEventListener("install",function(e){self.skipWaiting()});self.addEventListener("activate",function(e){e.waitUntil(caches.keys().then(function(k){return Promise.all(k.map(function(c){return caches.delete(c)}))}).then(function(){return self.registration.unregister()}).then(function(){return self.clients.matchAll()}).then(function(c){c.forEach(function(cl){if(cl.url&&"navigate"in cl){cl.navigate(cl.url)}})}))});\n' > build/web/flutter_service_worker.js
+          printf 'self.addEventListener("install",function(e){self.skipWaiting()});self.addEventListener("activate",function(e){e.waitUntil(caches.keys().then(function(k){return Promise.all(k.filter(function(c){return c!=="theaver-stt-models-v1"}).map(function(c){return caches.delete(c)}))}).then(function(){return self.registration.unregister()}).then(function(){return self.clients.matchAll()}).then(function(c){c.forEach(function(cl){if(cl.url&&"navigate"in cl){cl.navigate(cl.url)}})}))});\n' > build/web/flutter_service_worker.js
 
           mkdir -p dist/web
           tar -czf "dist/web/theaver-v${VER}-${CH}-web.tar.gz" -C build/web .

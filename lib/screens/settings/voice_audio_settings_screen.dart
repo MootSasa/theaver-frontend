@@ -11,9 +11,13 @@ import 'package:record/record.dart';
 
 import '../../l10n/app_localizations.dart';
 import '../../services/audio_input_config_service.dart';
+import '../../services/on_device_stt_engine.dart';
+import '../../services/on_device_stt_model_manager.dart';
+import '../../services/on_device_stt_models.dart';
 import '../../services/settings_service.dart';
 import '../../utils/haptic_utils.dart';
 import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/on_device_stt_packs_sheet.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 
 /// Discord-style "Voice & Audio" settings screen:
@@ -27,9 +31,17 @@ class VoiceAudioSettingsScreen extends StatefulWidget {
   @visibleForTesting
   final Future<List<InputDevice>> Function()? deviceLoaderOverride;
 
+  @visibleForTesting
+  final OnDeviceSttModelManager? modelManagerOverride;
+
+  @visibleForTesting
+  final OnDeviceSttEngine? sttEngineOverride;
+
   const VoiceAudioSettingsScreen({
     super.key,
     this.deviceLoaderOverride,
+    this.modelManagerOverride,
+    this.sttEngineOverride,
   });
 
   @override
@@ -40,6 +52,11 @@ class VoiceAudioSettingsScreen extends StatefulWidget {
 class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
   final AudioRecorder _testRecorder = AudioRecorder();
   final AudioPlayer _testPlayer = AudioPlayer();
+
+  OnDeviceSttModelManager get _modelManager =>
+      widget.modelManagerOverride ?? OnDeviceSttModelManager.instance;
+  OnDeviceSttEngine get _sttEngine =>
+      widget.sttEngineOverride ?? OnDeviceSttEngine.instance;
 
   List<InputDevice> _devices = const [];
   bool _isLoadingDevices = true;
@@ -69,10 +86,18 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
       }
     });
     unawaited(_refreshDevices());
+    _modelManager.addListener(_onModelManagerChanged);
+    unawaited(_modelManager.init(refreshCatalogFromServer: false));
+  }
+
+  void _onModelManagerChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   @override
   void dispose() {
+    _modelManager.removeListener(_onModelManagerChanged);
     _autoStopTimer?.cancel();
     unawaited(_ampSub?.cancel());
     unawaited(_playerStateSub?.cancel());
@@ -688,51 +713,371 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
             ],
           ),
 
-          // 4. Voice Messages & Unified Whisper STT
-          if (!kIsWeb)
-            TheavInsetGroup(
-              header: l10n.trOr(
-                'voice_audio_section_voice_notes',
-                'Голосовые сообщения и расшифровка',
-              ),
-              footer: l10n.trOr(
-                'voice_audio_voice_notes_footer',
-                'Голосовые записываются в 48 кГц и автоматически сжимаются в компактный M4A; расшифровка работает на всех языках через единую модель Whisper.',
-              ),
-              children: [
-                ValueListenableBuilder<bool>(
-                  valueListenable:
-                      SettingsService().liveVoiceTranscriptionNotifier,
-                  builder: (context, liveStt, _) {
-                    return TheavListRow(
-                      key: const ValueKey('voice_audio_live_stt_tile'),
-                      leading: iconoir.Microphone(
-                        width: 22,
-                        height: 22,
-                        color: liveStt ? palette.primary : palette.subtext,
+          // 4. Voice Messages & Speech Transcription (On-Device vs Server)
+          ValueListenableBuilder<String>(
+            valueListenable: SettingsService().sttEngineModeNotifier,
+            builder: (context, sttMode, _) {
+              final bool isOnDevice =
+                  sttMode == SettingsService.sttEngineModeOnDevice;
+              final bool engineAvailable = _sttEngine.isAvailable;
+              final String localeCode =
+                  Localizations.localeOf(context).languageCode;
+              final OnDeviceSttAsset? recommendedPack =
+                  _modelManager.catalog.findRecommendedPackForLanguage(
+                        localeCode,
+                      ) ??
+                      _modelManager.catalog.findPackById('en-ru-uk');
+              final int installedCount = _modelManager.installedPackIds.length;
+              final int totalModelBytes = _modelManager.totalInstalledBytes;
+
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TheavInsetGroup(
+                    header: l10n.trOr(
+                      'voice_audio_section_voice_notes',
+                      'Расшифровка голосовых',
+                    ),
+                    footer: isOnDevice
+                        ? l10n.trOr(
+                            'voice_audio_stt_on_device_footer',
+                            'В режиме «На устройстве» аудио расшифровывается локально (tinyasr + tinylid, GPL v3) и не передаётся на сервер. Языковые пакеты (~30 МБ) скачиваются один раз.',
+                          )
+                        : l10n.trOr(
+                            'voice_audio_voice_notes_footer',
+                            'Голосовые записываются в 48 кГц и автоматически сжимаются в компактный M4A; расшифровка работает на всех языках через единую модель Whisper.',
+                          ),
+                    children: [
+                      TheavListRow(
+                        key: const ValueKey('voice_audio_stt_mode_on_device'),
+                        leading: iconoir.ShieldCheck(
+                          width: 22,
+                          height: 22,
+                          color: isOnDevice ? palette.primary : palette.subtext,
+                        ),
+                        title: l10n.trOr(
+                          'voice_audio_stt_mode_on_device_title',
+                          'На устройстве (приватно)',
+                        ),
+                        subtitle: l10n.trOr(
+                          'voice_audio_stt_mode_on_device_subtitle',
+                          'Расшифровка локально без отправки аудио на сервер · ~30 МБ на язык',
+                        ),
+                        trailing: isOnDevice
+                            ? iconoir.Check(
+                                width: 20,
+                                height: 20,
+                                color: palette.primary,
+                              )
+                            : null,
+                        onTap: () {
+                          HapticUtils.tap();
+                          unawaited(
+                            SettingsService().setSttEngineMode(
+                              SettingsService.sttEngineModeOnDevice,
+                            ),
+                          );
+                          unawaited(
+                            _modelManager.init(refreshCatalogFromServer: true),
+                          );
+                        },
                       ),
-                      title: l10n.trOr(
-                        'settings_live_voice_stt_title',
-                        'Живая расшифровка голоса',
+                      TheavListRow(
+                        key: const ValueKey('voice_audio_stt_mode_server'),
+                        leading: iconoir.Globe(
+                          width: 22,
+                          height: 22,
+                          color:
+                              !isOnDevice ? palette.primary : palette.subtext,
+                        ),
+                        title: l10n.trOr(
+                          'voice_audio_stt_mode_server_title',
+                          'На сервере',
+                        ),
+                        subtitle: l10n.trOr(
+                          'voice_audio_stt_mode_server_subtitle',
+                          'Облачная модель Whisper · не занимает память устройства',
+                        ),
+                        trailing: !isOnDevice
+                            ? iconoir.Check(
+                                width: 20,
+                                height: 20,
+                                color: palette.primary,
+                              )
+                            : null,
+                        onTap: () {
+                          HapticUtils.tap();
+                          unawaited(
+                            SettingsService().setSttEngineMode(
+                              SettingsService.sttEngineModeServer,
+                            ),
+                          );
+                        },
                       ),
-                      subtitle: l10n.trOr(
-                        'settings_live_voice_stt_subtitle',
-                        'Показывать распознанный текст в реальном времени при записи',
+                      ValueListenableBuilder<bool>(
+                        valueListenable:
+                            SettingsService().liveVoiceTranscriptionNotifier,
+                        builder: (context, liveStt, _) {
+                          return TheavListRow(
+                            key: const ValueKey('voice_audio_live_stt_tile'),
+                            leading: iconoir.Microphone(
+                              width: 22,
+                              height: 22,
+                              color:
+                                  liveStt ? palette.primary : palette.subtext,
+                            ),
+                            title: l10n.trOr(
+                              'settings_live_voice_stt_title',
+                              'Живая расшифровка голоса',
+                            ),
+                            subtitle: l10n.trOr(
+                              'settings_live_voice_stt_subtitle',
+                              'Показывать распознанный текст в реальном времени при записи',
+                            ),
+                            trailing: TheavSwitch(
+                              value: liveStt,
+                              onChanged: (val) => SettingsService()
+                                  .setLiveVoiceTranscription(val),
+                            ),
+                            onTap: () => SettingsService()
+                                .setLiveVoiceTranscription(!liveStt),
+                          );
+                        },
                       ),
-                      trailing: TheavSwitch(
-                        value: liveStt,
-                        onChanged: (val) =>
-                            SettingsService().setLiveVoiceTranscription(val),
+                    ],
+                  ),
+                  if (isOnDevice)
+                    TheavInsetGroup(
+                      header: l10n.trOr(
+                        'voice_audio_stt_section_packs',
+                        'Локальные модели (на устройстве)',
                       ),
-                      onTap: () => SettingsService()
-                          .setLiveVoiceTranscription(!liveStt),
-                    );
-                  },
-                ),
-              ],
-            ),
+                      footer: l10n.trOr(
+                        'voice_audio_stt_packs_footer',
+                        'Язык речи определяется автоматически. Если пакет для языка не скачан, приложение предложит загрузить его — аудио останется на устройстве.',
+                      ),
+                      children: [
+                        if (!engineAvailable)
+                          TheavListRow(
+                            key: const ValueKey(
+                              'voice_audio_stt_engine_unavailable',
+                            ),
+                            leading: iconoir.WarningTriangle(
+                              width: 22,
+                              height: 22,
+                              color: theme.colorScheme.error,
+                            ),
+                            title: l10n.trOr(
+                              'voice_audio_stt_engine_unavailable_title',
+                              'Локальный движок недоступен',
+                            ),
+                            subtitle: _sttEngine.unavailableReason ??
+                                l10n.trOr(
+                                  'voice_audio_stt_engine_unavailable_subtitle',
+                                  'Нативная библиотека распознавания не включена в эту сборку.',
+                                ),
+                          ),
+                        if (recommendedPack != null)
+                          _buildRecommendedPackRow(
+                            context,
+                            pack: recommendedPack,
+                            localeCode: localeCode,
+                            l10n: l10n,
+                            theme: theme,
+                          ),
+                        TheavListRow(
+                          key: const ValueKey('voice_audio_stt_manage_packs'),
+                          leading: iconoir.Language(
+                            width: 22,
+                            height: 22,
+                            color: installedCount > 0
+                                ? palette.primary
+                                : palette.subtext,
+                          ),
+                          title: l10n
+                              .trOr(
+                                'voice_audio_stt_all_packs_title',
+                                'Все языки ({total} пакетов)',
+                              )
+                              .replaceAll(
+                                '{total}',
+                                '${_modelManager.catalog.languagePacks.length}',
+                              ),
+                          subtitle: installedCount > 0
+                              ? l10n
+                                  .trOr(
+                                    'voice_audio_stt_packs_storage_summary',
+                                    'Установлено: {count} · {size}',
+                                  )
+                                  .replaceAll('{count}', '$installedCount')
+                                  .replaceAll(
+                                    '{size}',
+                                    formatSttBytes(totalModelBytes),
+                                  )
+                              : l10n.trOr(
+                                  'voice_audio_stt_packs_none_installed',
+                                  'Пакеты ещё не скачаны · выберите нужные языки',
+                                ),
+                          trailing: iconoir.NavArrowRight(
+                            width: 20,
+                            height: 20,
+                            color: palette.subtext,
+                          ),
+                          onTap: () {
+                            HapticUtils.tap();
+                            unawaited(
+                              OnDeviceSttPacksSheet.show(
+                                context,
+                                modelManager: _modelManager,
+                              ),
+                            );
+                          },
+                        ),
+                        ValueListenableBuilder<bool>(
+                          valueListenable: SettingsService()
+                              .sttOnDeviceServerFallbackNotifier,
+                          builder: (context, allowFallback, _) {
+                            return TheavListRow(
+                              key: const ValueKey(
+                                'voice_audio_stt_fallback_tile',
+                              ),
+                              leading: iconoir.CloudDownload(
+                                width: 22,
+                                height: 22,
+                                color: allowFallback
+                                    ? palette.primary
+                                    : palette.subtext,
+                              ),
+                              title: l10n.trOr(
+                                'voice_audio_stt_fallback_title',
+                                'Резервная расшифровка на сервере',
+                              ),
+                              subtitle: l10n.trOr(
+                                'voice_audio_stt_fallback_subtitle',
+                                'Отправлять аудио на сервер, если нужный языковой пакет ещё не скачан',
+                              ),
+                              trailing: TheavSwitch(
+                                value: allowFallback,
+                                onChanged: (val) => SettingsService()
+                                    .setSttOnDeviceServerFallback(val),
+                              ),
+                              onTap: () => SettingsService()
+                                  .setSttOnDeviceServerFallback(!allowFallback),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                ],
+              );
+            },
+          ),
         ],
       ),
+    );
+  }
+
+  Widget _buildRecommendedPackRow(
+    BuildContext context, {
+    required OnDeviceSttAsset pack,
+    required String localeCode,
+    required AppLocalizations l10n,
+    required ThemeData theme,
+  }) {
+    final palette = context.theav;
+    final bool installed = _modelManager.isPackInstalled(pack.id);
+    final bool downloading = _modelManager.isPackDownloading(pack.id);
+    final double progress = _modelManager.downloadProgressFor(pack.id) ?? 0.0;
+    final int extraCore = _modelManager.hasAllCoreAssets ? 0 : 6524866;
+    final String sizeText = formatSttBytes(
+      installed && _modelManager.installedBytesForPack(pack.id) > 0
+          ? _modelManager.installedBytesForPack(pack.id)
+          : (pack.sizeBytes + extraCore),
+    );
+
+    final String subtitle = downloading
+        ? l10n
+            .trOr(
+              'voice_audio_stt_downloading_pct',
+              'Загрузка модели… {pct}%',
+            )
+            .replaceAll('{pct}', '${(progress * 100).round()}')
+        : (installed
+            ? l10n
+                .trOr(
+                  'voice_audio_stt_pack_ready_subtitle',
+                  'Скачан и готов к работе · {size}',
+                )
+                .replaceAll('{size}', sizeText)
+            : l10n
+                .trOr(
+                  'voice_audio_stt_pack_recommended_subtitle',
+                  'Рекомендуемый пакет · {size}',
+                )
+                .replaceAll('{size}', sizeText));
+
+    return TheavListRow(
+      key: ValueKey('voice_audio_stt_recommended_${pack.id}'),
+      leading: installed
+          ? iconoir.CheckCircle(
+              width: 22,
+              height: 22,
+              color: palette.primary,
+            )
+          : iconoir.Download(
+              width: 22,
+              height: 22,
+              color: palette.primary,
+            ),
+      title: pack.displayName(localeCode),
+      subtitle: subtitle,
+      trailing: downloading
+          ? SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                value: progress > 0.01 ? progress : null,
+                strokeWidth: 2.4,
+              ),
+            )
+          : installed
+              ? IconButton(
+                  tooltip: l10n.trOr('delete', 'Удалить'),
+                  onPressed: () {
+                    HapticUtils.tap();
+                    unawaited(_modelManager.deletePack(pack.id));
+                  },
+                  icon: iconoir.Trash(
+                    width: 19,
+                    height: 19,
+                    color: theme.colorScheme.error.withValues(alpha: 0.85),
+                  ),
+                )
+              : FilledButton.tonal(
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                  ),
+                  onPressed: () {
+                    HapticUtils.tap();
+                    unawaited(_modelManager.downloadPack(pack.id));
+                  },
+                  child: Text(l10n.trOr('download', 'Скачать')),
+                ),
+      onTap: downloading
+          ? () {
+              HapticUtils.tap();
+              unawaited(_modelManager.cancelDownload(pack.id));
+            }
+          : (!installed
+              ? () {
+                  HapticUtils.tap();
+                  unawaited(_modelManager.downloadPack(pack.id));
+                }
+              : null),
     );
   }
 }

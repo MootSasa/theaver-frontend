@@ -32,6 +32,9 @@ target 'Runner' do
   use_modular_headers!
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+  if File.exist?(File.join(__dir__, 'theaver_asr_native', 'libtheaver_asr.a'))
+    pod 'theaver_asr_native', :path => 'theaver_asr_native'
+  end
   target 'RunnerTests' do
     inherit! :search_paths
   end

@@ -56,3 +56,10 @@ app.*.map.json
 /signing/windows/*.env
 /signing/linux/*-private.asc
 /signing/linux/*.env
+
+# Generated on-device ASR native binaries (rebuilt via scripts/build_theaver_asr.*)
+/android/app/src/main/jniLibs/*/libtheaver_asr.so
+/linux/theaver_asr/
+/windows/theaver_asr/
+/macos/theaver_asr/
+/ios/theaver_asr_native/libtheaver_asr.a

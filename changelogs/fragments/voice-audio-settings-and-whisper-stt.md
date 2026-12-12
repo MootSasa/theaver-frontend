@@ -1,15 +1,15 @@
 ---
-type: improved
-summary_ru: Раздел «Голос и аудио», запись 48 кГц без Bluetooth HFP и единый Whisper для всех языков
-summary_en: Voice & Audio settings with mic test, 48 kHz recording without Bluetooth HFP, and unified multilingual Whisper transcription
+type: added
+summary_ru: Локальная расшифровка голосовых на устройстве, «Голос и аудио» и запись 48 кГц без Bluetooth HFP
+summary_en: Private on-device voice transcription, Voice & Audio settings, and 48 kHz recording without Bluetooth HFP
 ---
 
 ### ru
-- **Настройки «Голос и аудио»:** добавлен отдельный раздел с выбором любого подключённого микрофона (встроенного, проводного, USB или Bluetooth), проверкой микрофона с живым индикатором громкости и прослушиванием записи, а также переключателями шумоподавления и автоусиления для голосовых, кружков и звонков.
-- **Качество записи и защита от Bluetooth HFP/SCO:** по умолчанию запись идёт с микрофона устройства на частоте 48 кГц без переключения Bluetooth-наушников в телефонный режим и с автоматическим сжатием в компактный M4A.
-- **Точная расшифровка речи на всех языках и кэширование:** живая и обычная расшифровка переведены на единую мультиязычную модель с поддержкой нескольких языков в одной записи, пунктуацией и нормализацией тихой речи; готовые расшифровки кэшируются локально и на сервере (включая пересланные сообщения), а кнопка «→A» плавно превращается в стрелку сворачивания при открытом тексте.
+- **Приватная расшифровка голосовых на устройстве:** в разделе «Голос и аудио» появился переключатель режима расшифровки («На устройстве (приватно)» и «На сервере»). В локальном режиме голосовые, видеокружки и живая расшифровка при записи работают прямо на устройстве на всех платформах (Android, iOS, Windows, macOS, Linux и Web) без отправки аудио на сервер; доступно 29 компактных языковых пакетов (~30 МБ) с автоопределением языка и загрузкой в одно касание.
+- **Настройки «Голос и аудио» и защита от Bluetooth HFP/SCO:** выбор любого подключённого микрофона (встроенного, проводного, USB или Bluetooth), проверка микрофона с живым индикатором громкости и прослушиванием, шумоподавление и автоусиление, а также запись в 48 кГц с микрофона устройства по умолчанию, чтобы Bluetooth-наушники оставались в стереорежиме.
+- **Кэширование расшифровок и плавное сворачивание:** готовые расшифровки кэшируются локально и на сервере (включая пересланные голосовые), а кнопка «→A» плавно превращается в стрелку сворачивания, когда текст открыт.
 
 ### en
-- **Voice & Audio settings:** added a dedicated section to select any connected microphone (built-in, wired, USB, or Bluetooth), test your mic with a live input level meter and playback preview, and configure noise suppression and auto gain control across voice notes, video notes, and calls.
-- **48 kHz recording without unwanted Bluetooth HFP/SCO:** voice and video notes now record from the device microphone at 48 kHz by default so Bluetooth headphones stay in stereo mode, with automatic compact M4A compression.
-- **Higher-accuracy multilingual transcription with caching:** upgraded live and on-demand transcription to a unified multilingual model with punctuation and quiet-voice normalization; completed transcripts are cached locally and on the server (including forwarded voice notes), and the "→A" pill smoothly transitions into a collapse chevron while expanded.
+- **Private on-device voice transcription:** added a transcription mode toggle ("On device (private)" vs "On server") in Voice & Audio settings. In on-device mode, voice notes, video notes, and live recording transcription run locally across all platforms (Android, iOS, Windows, macOS, Linux, and Web) without sending audio to the server, backed by 29 downloadable language packs (~30 MB each) with automatic language detection and one-tap downloads.
+- **Voice & Audio settings and 48 kHz recording without Bluetooth HFP/SCO:** pick any connected microphone (built-in, wired, USB, or Bluetooth), test input levels with live metering and playback, toggle noise suppression and auto gain control, and record at 48 kHz from the device mic by default so Bluetooth headphones stay in high-quality stereo mode.
+- **Transcript caching and smooth collapse toggle:** completed transcripts are cached locally and on the server (including forwarded voice notes), and the "→A" pill smoothly transitions into a collapse chevron while expanded.

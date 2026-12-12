@@ -47,6 +47,8 @@ import '../../services/emoji_interaction_manager.dart';
 import '../../services/notification_service.dart';
 import '../../services/peer_customization_cache.dart';
 import '../../services/transcript_cache_service.dart';
+import '../../services/voice_transcription_coordinator.dart';
+import '../../widgets/on_device_stt_pack_prompt_sheet.dart';
 import '../../services/presence_store.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/profile_theme_provider.dart';
@@ -12418,59 +12420,68 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         setState(() => _transcripts[msgId] = cachedSync);
         return;
       }
-      if (!TranscriptCacheService.instance.isReadyFor(_currentUserId)) {
-        final cachedDisk = await TranscriptCacheService.instance.get(
-          messageId: msgId,
-          mediaUrl: mediaUrl,
-          userId: _currentUserId,
-        );
-        if (!mounted || widget.chatId != targetChatId) return;
-        if (cachedDisk != null && cachedDisk.isNotEmpty) {
-          setState(() => _transcripts[msgId] = cachedDisk);
-          return;
-        }
-      }
     }
 
     setState(() => _transcribingIds.add(msgId));
 
-    final res = await DmParityService.transcribeMessage(
+    final outcome = await VoiceTranscriptionCoordinator.instance.transcribe(
       chatId: targetChatId,
-      messageId: msgId,
+      message: message,
+      userId: _currentUserId,
     );
 
     if (!mounted || widget.chatId != targetChatId) return;
-    final cleanText = res.text.trim();
+    final cleanText = outcome.text.trim();
     setState(() {
       _transcribingIds.remove(msgId);
-      if (res.success && cleanText.isNotEmpty) {
+      if (outcome.isSuccess && cleanText.isNotEmpty) {
         _transcripts[msgId] = cleanText;
       }
     });
 
-    if (res.success && cleanText.isNotEmpty && cacheable) {
-      TranscriptCacheService.instance.put(
-        messageId: msgId,
-        mediaUrl: mediaUrl,
-        text: cleanText,
-        userId: _currentUserId,
-      );
-    }
-
-    if (!res.success && mounted) {
-      if (res.notConfigured) {
+    switch (outcome.status) {
+      case VoiceTranscriptionStatus.success:
+        if (cleanText.isEmpty) {
+          GlassToastService().show(context, 'Речь не распознана');
+        }
+        break;
+      case VoiceTranscriptionStatus.missingPack:
+        final pack = outcome.suggestedPack;
+        if (pack != null) {
+          final downloaded = await OnDeviceSttPackPromptSheet.show(
+            context,
+            pack: pack,
+            detectedLanguageCode: outcome.detectedLanguageCode,
+          );
+          if (downloaded && mounted && widget.chatId == targetChatId) {
+            unawaited(_handleTranscribeMessage(message));
+          }
+        } else {
+          GlassToastService().show(
+            context,
+            'Скачайте языковой пакет в настройках «Голос и аудио»',
+          );
+        }
+        break;
+      case VoiceTranscriptionStatus.unavailable:
+        GlassToastService().showError(
+          context,
+          outcome.errorMessage ??
+              'Локальная расшифровка недоступна на этом устройстве',
+        );
+        break;
+      case VoiceTranscriptionStatus.notConfigured:
         GlassToastService().show(
           context,
           'Расшифровка голосовых не настроена на сервере',
         );
-      } else {
+        break;
+      case VoiceTranscriptionStatus.error:
         GlassToastService().showError(
           context,
-          res.message ?? 'Не удалось расшифровать сообщение',
+          outcome.errorMessage ?? 'Не удалось расшифровать сообщение',
         );
-      }
-    } else if (res.success && cleanText.isEmpty && mounted) {
-      GlassToastService().show(context, 'Речь не распознана');
+        break;
     }
   }
 

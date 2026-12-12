@@ -45,6 +45,11 @@ class SettingsService {
   static const String _audioInputDeviceLabelKey = 'voice_audio_input_device_label';
   static const String _audioNoiseSuppressionKey = 'voice_audio_noise_suppression';
   static const String _audioAutoGainKey = 'voice_audio_auto_gain';
+  static const String _sttEngineModeKey = 'voice_stt_engine_mode';
+  static const String _sttOnDeviceServerFallbackKey =
+      'voice_stt_on_device_server_fallback';
+  static const String sttEngineModeServer = 'server';
+  static const String sttEngineModeOnDevice = 'on_device';
   static const String defaultQuickReaction = '❤️';
 
   // Кэшированные данные
@@ -80,6 +85,10 @@ class SettingsService {
   final ValueNotifier<bool> audioNoiseSuppressionNotifier =
       ValueNotifier<bool>(true);
   final ValueNotifier<bool> audioAutoGainNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<String> sttEngineModeNotifier =
+      ValueNotifier<String>(sttEngineModeServer);
+  final ValueNotifier<bool> sttOnDeviceServerFallbackNotifier =
+      ValueNotifier<bool>(false);
 
   /// Инициализация сервиса
   Future<void> init() async {
@@ -300,6 +309,12 @@ class SettingsService {
     audioNoiseSuppressionNotifier.value =
         _prefs.getBool(_audioNoiseSuppressionKey) ?? true;
     audioAutoGainNotifier.value = _prefs.getBool(_audioAutoGainKey) ?? true;
+    final savedSttMode = _prefs.getString(_sttEngineModeKey)?.trim();
+    sttEngineModeNotifier.value = savedSttMode == sttEngineModeOnDevice
+        ? sttEngineModeOnDevice
+        : sttEngineModeServer;
+    sttOnDeviceServerFallbackNotifier.value =
+        _prefs.getBool(_sttOnDeviceServerFallbackKey) ?? false;
   }
 
   // ============ Профиль ============
@@ -845,6 +860,34 @@ class SettingsService {
     audioAutoGainNotifier.value = value;
     try {
       await _prefs.setBool(_audioAutoGainKey, value);
+    } catch (_) {}
+  }
+
+  /// Режим расшифровки речи: `'on_device'` (локально) или `'server'` (облачно).
+  String get sttEngineMode => sttEngineModeNotifier.value;
+
+  bool get isOnDeviceSttEnabled =>
+      sttEngineModeNotifier.value == sttEngineModeOnDevice;
+
+  Future<void> setSttEngineMode(String mode) async {
+    final normalized = mode == sttEngineModeOnDevice
+        ? sttEngineModeOnDevice
+        : sttEngineModeServer;
+    sttEngineModeNotifier.value = normalized;
+    try {
+      await _prefs.setString(_sttEngineModeKey, normalized);
+    } catch (_) {}
+  }
+
+  /// Разрешить ли автоматический резервный запрос на сервер, если в режиме
+  /// «На устройстве» языковой пакет для обнаруженного языка ещё не скачан.
+  /// По умолчанию `false` (строгая приватность).
+  bool get sttOnDeviceServerFallback => sttOnDeviceServerFallbackNotifier.value;
+
+  Future<void> setSttOnDeviceServerFallback(bool value) async {
+    sttOnDeviceServerFallbackNotifier.value = value;
+    try {
+      await _prefs.setBool(_sttOnDeviceServerFallbackKey, value);
     } catch (_) {}
   }
 
