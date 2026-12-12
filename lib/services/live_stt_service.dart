@@ -270,7 +270,7 @@ class LiveSttService with ChangeNotifier {
 
   /// Sends EOF, waits briefly for tail flush, closes socket, and preserves transcript text.
   Future<String> finish({
-    Duration timeout = const Duration(milliseconds: 700),
+    Duration timeout = const Duration(milliseconds: 2500),
   }) async {
     final gen = _sessionGen;
     if (_isConnected && _channel != null) {
