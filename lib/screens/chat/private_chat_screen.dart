@@ -5,7 +5,11 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, ScrollDirection;
+    show RenderAbstractViewport, ScrollCacheExtent, ScrollDirection;
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:pasteboard/pasteboard.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
 import '../../utils/haptic_utils.dart';
 import '../../utils/image_utils.dart';
 import '../../utils/link_opener.dart';
@@ -123,6 +127,12 @@ import '../../widgets/chat/mention_and_bot_popup.dart';
 import '../../widgets/chat/reply_keyboard_panel.dart';
 import '../../widgets/bot/inline_results_popup.dart';
 import '../../widgets/bot/mini_app_webview_sheet.dart';
+import '../../widgets/chat/chat_export_sheet.dart';
+import 'controllers/private_chat_outbox_controller.dart';
+import 'controllers/private_chat_search_controller.dart';
+import 'controllers/private_chat_translate_controller.dart';
+import 'widgets/private_chat_banners.dart';
+import 'widgets/private_chat_empty_state.dart';
 
 class _PendingCrossChatReply {
   final Message message;
@@ -695,6 +705,31 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     _pruneMessageKeys();
     _scheduleStickyDateUpdate();
+
+    _isSyncingSearch = true;
+    try {
+      _searchController.updateLoadedMessages(_messages);
+    } finally {
+      _isSyncingSearch = false;
+    }
+
+    _isSyncingOutbox = true;
+    try {
+      _outboxController.syncFailedMessages(_messages);
+    } finally {
+      _isSyncingOutbox = false;
+    }
+
+    if (_translateController.autoTranslateEnabled &&
+        !_translateController.showOriginal &&
+        !_translateController.isUnavailable &&
+        !_isSavedChat &&
+        !_isSystemChat &&
+        _messages.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _maybeRequestAutoTranslation();
+      });
+    }
   }
 
   void _pruneMessageKeys() {
@@ -846,6 +881,192 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   UnreadCountProvider? _unreadCountProvider;
   String? _registeredTileId;
   String? _lastActiveTileId;
+
+  // UX-F3 Modular Controllers & DM Parity UX State
+  final PrivateChatSearchController _searchController =
+      PrivateChatSearchController();
+  final PrivateChatOutboxController _outboxController =
+      PrivateChatOutboxController();
+  final PrivateChatTranslateController _translateController =
+      PrivateChatTranslateController();
+  final TextEditingController _inlineSearchController =
+      TextEditingController();
+  final FocusNode _inlineSearchFocusNode = FocusNode();
+  final Map<String, String> _transcripts = <String, String>{};
+  final Set<String> _transcribingIds = <String>{};
+  int? _mutualGroupsCount;
+  bool _isMutualGroupsLoading = false;
+  bool _nonContactBannerDismissed = false;
+  bool _isNonContactActionBusy = false;
+  String? _loadedNonContactPeerKey;
+  bool _isDraggingFiles = false;
+  bool _dropAsDocumentZone = false;
+  final GlobalKey _topBannersKey = GlobalKey();
+  double _measuredTopBannersHeight = 0.0;
+  String _lastTopBannersSig = '';
+  bool _topBannersMeasureScheduled = false;
+  bool _isResettingControllers = false;
+  bool _isSyncingOutbox = false;
+  bool _isSyncingSearch = false;
+
+  bool get _isDesktopPlatform =>
+      !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
+
+  bool get _isHumanDm =>
+      !_isSavedChat &&
+      !_isSystemChat &&
+      !_isBot &&
+      _otherUserId != null &&
+      _otherUserId!.isNotEmpty;
+
+  bool get _isPeerInContacts =>
+      _isHumanDm && ContactsService.isContactSync(_otherUserId);
+
+  bool get _shouldShowNonContactBanner =>
+      _isHumanDm &&
+      !_isPeerDeleted &&
+      !_isBlockedByMe &&
+      !_nonContactBannerDismissed &&
+      !_isPeerInContacts;
+
+  void _onModularControllerChanged() {
+    if (!mounted ||
+        _isResettingControllers ||
+        _isSyncingOutbox ||
+        _isSyncingSearch) {
+      return;
+    }
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.persistentCallbacks ||
+        phase == SchedulerPhase.midFrameMicrotasks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    setState(() {});
+  }
+
+  void _resetModularControllers({
+    required String chatId,
+    required int epoch,
+    required String? userId,
+    required String targetLang,
+  }) {
+    _isResettingControllers = true;
+    try {
+      _searchController.resetForChat(
+        chatId: chatId,
+        accountEpoch: epoch,
+        currentUserId: userId,
+      );
+      _outboxController.resetForSession(
+        chatId: chatId,
+        accountEpoch: epoch,
+        ownerUserId: userId,
+      );
+      _outboxController.bindExecutor(_retryMessageWithResult);
+      _inlineSearchController.clear();
+      _transcripts.clear();
+      _transcribingIds.clear();
+      _mutualGroupsCount = null;
+      _isMutualGroupsLoading = _isHumanDm;
+      _nonContactBannerDismissed = false;
+      _isNonContactActionBusy = false;
+      _loadedNonContactPeerKey = null;
+      _isDraggingFiles = false;
+      _dropAsDocumentZone = false;
+      _measuredTopBannersHeight = 0.0;
+      _lastTopBannersSig = '';
+    } finally {
+      _isResettingControllers = false;
+    }
+    unawaited(_initTranslateControllerForSession(targetLang));
+    unawaited(_loadNonContactMetadata());
+  }
+
+  Future<void> _initTranslateControllerForSession(String targetLang) async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final userId = _currentUserId;
+    await _translateController.initForSession(
+      chatId: targetChatId,
+      targetLang: targetLang,
+      userId: userId,
+      accountEpoch: epoch,
+    );
+    if (_isStaleChatSession(targetChatId, epoch)) return;
+    _maybeRequestAutoTranslation();
+  }
+
+  void _maybeRequestAutoTranslation() {
+    if (!mounted ||
+        _isSavedChat ||
+        _isSystemChat ||
+        !_translateController.autoTranslateEnabled ||
+        _translateController.showOriginal ||
+        _translateController.isUnavailable ||
+        _messages.isEmpty) {
+      return;
+    }
+    unawaited(_translateController.requestBatchTranslation(_messages));
+  }
+
+  Future<void> _loadNonContactMetadata() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final peerId = _otherUserId?.trim() ?? '';
+    final uid = _currentUserId?.trim() ?? '';
+
+    if (!_isHumanDm || peerId.isEmpty) {
+      if (_mutualGroupsCount != null ||
+          _isMutualGroupsLoading ||
+          _nonContactBannerDismissed) {
+        if (mounted) {
+          setState(() {
+            _mutualGroupsCount = null;
+            _isMutualGroupsLoading = false;
+            _nonContactBannerDismissed = false;
+          });
+        }
+      }
+      return;
+    }
+
+    final cacheKey = '$uid:$peerId:$targetChatId';
+    if (_loadedNonContactPeerKey == cacheKey) return;
+    _loadedNonContactPeerKey = cacheKey;
+
+    if (mounted) {
+      setState(() => _isMutualGroupsLoading = true);
+    } else {
+      _isMutualGroupsLoading = true;
+    }
+
+    final dismissedKey = uid.isNotEmpty
+        ? 'user_${uid}_dismissed_non_contact_$peerId'
+        : 'device_dismissed_non_contact_$peerId';
+
+    bool dismissed = false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      dismissed = prefs.getBool(dismissedKey) ?? false;
+    } catch (_) {}
+
+    if (_isStaleChatSession(targetChatId, epoch)) return;
+    if (dismissed != _nonContactBannerDismissed && mounted) {
+      setState(() => _nonContactBannerDismissed = dismissed);
+    }
+
+    final groups = await DmParityService.getCommonGroups(peerId);
+    if (_isStaleChatSession(targetChatId, epoch)) return;
+    if (mounted) {
+      setState(() {
+        _mutualGroupsCount = groups.length;
+        _isMutualGroupsLoading = false;
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -1026,6 +1247,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             : ((_otherUserId != null && _otherUserId!.isNotEmpty)
                 ? _otherUserId!
                 : 'chat_${widget.chatId}'));
+
+    _searchController.addListener(_onModularControllerChanged);
+    _outboxController.addListener(_onModularControllerChanged);
+    _translateController.addListener(_onModularControllerChanged);
+    _resetModularControllers(
+      chatId: widget.chatId,
+      epoch: _chatSessionEpoch,
+      userId: _currentUserId,
+      targetLang: WidgetsBinding.instance.platformDispatcher.locale.languageCode,
+    );
 
     if (instant != null && instant.hasMessages) {
       _messages.addAll(instant.messages!);
@@ -1748,6 +1979,15 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _boundPrivacyProvider?.addListener(_onPrivacyProviderChanged);
       _onPrivacyProviderChanged();
     }
+    final localeLang = Localizations.maybeLocaleOf(context)?.languageCode;
+    if (localeLang != null &&
+        localeLang.isNotEmpty &&
+        localeLang.toLowerCase() != _translateController.targetLang) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_initTranslateControllerForSession(localeLang));
+      });
+    }
   }
 
   @override
@@ -2016,6 +2256,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               }
             }
           }
+          _resetModularControllers(
+            chatId: widget.chatId,
+            epoch: _chatSessionEpoch,
+            userId: _currentUserId,
+            targetLang:
+                Localizations.maybeLocaleOf(context)?.languageCode ?? 'ru',
+          );
           _updateFeedItems();
         });
       } finally {
@@ -2102,6 +2349,121 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
   }
 
+  void _openInlineSearch() {
+    if (!_searchController.isActive) {
+      _searchController.open();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchController.isActive) {
+        _inlineSearchFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _closeInlineSearch() {
+    _inlineSearchController.clear();
+    _searchController.close();
+    if (_inlineSearchFocusNode.hasFocus) {
+      _inlineSearchFocusNode.unfocus();
+    }
+  }
+
+  void _toggleInlineSearch() {
+    if (_searchController.isActive) {
+      if (_inlineSearchFocusNode.hasFocus) {
+        _closeInlineSearch();
+      } else {
+        _inlineSearchFocusNode.requestFocus();
+      }
+    } else {
+      _openInlineSearch();
+    }
+  }
+
+  void _jumpToActiveSearchMatch() {
+    final matchId = _searchController.currentMatchId;
+    if (matchId == null || matchId.isEmpty) return;
+    _pushCurrentPositionToJumpHistory();
+    unawaited(_scrollToMessage(matchId, highlight: true));
+  }
+
+  Future<bool> _tryPasteClipboardMedia({
+    required String targetChatId,
+    required int epoch,
+  }) async {
+    if (!_isDesktopPlatform || _isComposerBlockedByPeerState) return false;
+    try {
+      final filePaths = await Pasteboard.files();
+      if (_isStaleChatSession(targetChatId, epoch)) return true;
+      final existingFiles = filePaths
+          .map((path) => File(path))
+          .where((f) => f.path.isNotEmpty && f.existsSync())
+          .toList();
+      if (existingFiles.isNotEmpty) {
+        await _openMediaSendScreen(existingFiles);
+        return true;
+      }
+    } catch (_) {}
+
+    try {
+      final imageBytes = await Pasteboard.image;
+      if (_isStaleChatSession(targetChatId, epoch)) return true;
+      if (imageBytes != null && imageBytes.isNotEmpty) {
+        final tempDir = await getTemporaryDirectory();
+        final outPath = p.join(
+          tempDir.path,
+          'theaver_paste_${DateTime.now().millisecondsSinceEpoch}.png',
+        );
+        final imgFile = File(outPath);
+        await imgFile.writeAsBytes(imageBytes, flush: true);
+        if (!_isStaleChatSession(targetChatId, epoch)) {
+          await _openMediaSendScreen([imgFile], initialAsDocument: false);
+        }
+        return true;
+      }
+    } catch (_) {}
+
+    return false;
+  }
+
+  Future<void> _pasteMediaIfAvailableOnDesktop() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    await _tryPasteClipboardMedia(
+      targetChatId: targetChatId,
+      epoch: epoch,
+    );
+  }
+
+  Future<void> _handleDesktopPaste() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final handledMedia = await _tryPasteClipboardMedia(
+      targetChatId: targetChatId,
+      epoch: epoch,
+    );
+    if (handledMedia || _isStaleChatSession(targetChatId, epoch)) return;
+
+    _inputFocusNode.requestFocus();
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (_isStaleChatSession(targetChatId, epoch) ||
+          data?.text == null ||
+          data!.text!.isEmpty) {
+        return;
+      }
+      final text = _textController.text;
+      final sel = _textController.selection;
+      final start = sel.isValid ? sel.start : text.length;
+      final end = sel.isValid ? sel.end : text.length;
+      final newText = text.replaceRange(start, end, data.text!);
+      _textController.value = TextEditingValue(
+        text: newText,
+        selection: TextSelection.collapsed(offset: start + data.text!.length),
+      );
+    } catch (_) {}
+  }
+
   bool _handleGlobalDesktopKeyEvent(KeyEvent event) {
     if (kIsWeb || Platform.isAndroid || Platform.isIOS) return false;
     if (!mounted || event is! KeyDownEvent) return false;
@@ -2112,7 +2474,41 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         return false;
       }
     }
-    if (_inputFocusNode.hasFocus) return false;
+
+    final hw = HardwareKeyboard.instance;
+    final isCtrlOrMeta = hw.isControlPressed || hw.isMetaPressed;
+    final isAlt = hw.isAltPressed;
+
+    if (isCtrlOrMeta &&
+        !isAlt &&
+        (event.logicalKey == LogicalKeyboardKey.keyF ||
+            event.physicalKey == PhysicalKeyboardKey.keyF)) {
+      _toggleInlineSearch();
+      return true;
+    }
+
+    if (!isCtrlOrMeta &&
+        !isAlt &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_searchController.isActive) {
+        _closeInlineSearch();
+        return true;
+      }
+      if (_handleTileBack()) {
+        return true;
+      }
+    }
+
+    if (_inputFocusNode.hasFocus) {
+      if (isCtrlOrMeta &&
+          !isAlt &&
+          (event.logicalKey == LogicalKeyboardKey.keyV ||
+              event.physicalKey == PhysicalKeyboardKey.keyV)) {
+        unawaited(_pasteMediaIfAvailableOnDesktop());
+      }
+      return false;
+    }
+
     if (_isSelectionMode ||
         _isVoiceRecording ||
         _isVideoRecording ||
@@ -2130,33 +2526,23 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
     }
 
-    final hw = HardwareKeyboard.instance;
-    final isCtrlOrMeta = hw.isControlPressed || hw.isMetaPressed;
-    final isAlt = hw.isAltPressed;
+    if (!isCtrlOrMeta &&
+        !isAlt &&
+        !hw.isShiftPressed &&
+        event.logicalKey == LogicalKeyboardKey.arrowUp &&
+        _textController.text.isEmpty &&
+        !_isEditing &&
+        _replyToMessage == null &&
+        !_isComposerBlockedByPeerState) {
+      _editLastOwnMessage();
+      return true;
+    }
 
     if (isCtrlOrMeta &&
         !isAlt &&
         (event.logicalKey == LogicalKeyboardKey.keyV ||
             event.physicalKey == PhysicalKeyboardKey.keyV)) {
-      _inputFocusNode.requestFocus();
-      final targetChatId = widget.chatId;
-      final epoch = _chatSessionEpoch;
-      Clipboard.getData(Clipboard.kTextPlain).then((data) {
-        if (_isStaleChatSession(targetChatId, epoch) ||
-            data?.text == null ||
-            data!.text!.isEmpty) {
-          return;
-        }
-        final text = _textController.text;
-        final sel = _textController.selection;
-        final start = sel.isValid ? sel.start : text.length;
-        final end = sel.isValid ? sel.end : text.length;
-        final newText = text.replaceRange(start, end, data.text!);
-        _textController.value = TextEditingValue(
-          text: newText,
-          selection: TextSelection.collapsed(offset: start + data.text!.length),
-        );
-      });
+      unawaited(_handleDesktopPaste());
       return true;
     }
 
@@ -2186,6 +2572,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   bool _handleTileBack() {
     if (!mounted) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
+    if (_searchController.isActive) {
+      _closeInlineSearch();
+      return true;
+    }
     if (MessageContextMenuService().isShowing) {
       MessageContextMenuService().dismiss();
       return true;
@@ -2667,7 +3057,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           });
         }
       },
-      onReconnect: _triggerSilentSync,
+      onReconnect: () {
+        _triggerSilentSync();
+        unawaited(_outboxController.onWebSocketConnected());
+      },
     );
   }
 
@@ -5626,25 +6019,28 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     await _jumpToCalendarDay(selectedDay);
   }
 
-  Future<void> _jumpToCalendarDay(ChatCalendarDayInfo dayInfo) async {
-    // Save current visible message into _jumpHistory so ScrollDownFab returns back
-    if (_feedItems.isNotEmpty) {
-      String fromId = _feedItems.first.id;
-      for (int i = 0; i < _feedItems.length; i++) {
-        final box = _messageKeys[_feedItems[i].id]
-            ?.currentContext
-            ?.findRenderObject() as RenderBox?;
-        if (box != null && box.attached && box.hasSize) {
-          fromId = _feedItems[i].id;
-          break;
-        }
-      }
-      if (fromId.isNotEmpty &&
-          (_jumpHistory.isEmpty || _jumpHistory.last != fromId)) {
-        _jumpHistory.add(fromId);
-        _showScrollDownFabNotifier.value = true;
+  void _pushCurrentPositionToJumpHistory() {
+    if (_feedItems.isEmpty) return;
+    String fromId = _feedItems.first.id;
+    for (int i = 0; i < _feedItems.length; i++) {
+      final box = _messageKeys[_feedItems[i].id]
+          ?.currentContext
+          ?.findRenderObject() as RenderBox?;
+      if (box != null && box.attached && box.hasSize) {
+        fromId = _feedItems[i].id;
+        break;
       }
     }
+    if (fromId.isNotEmpty &&
+        (_jumpHistory.isEmpty || _jumpHistory.last != fromId)) {
+      _jumpHistory.add(fromId);
+      _showScrollDownFabNotifier.value = true;
+    }
+  }
+
+  Future<void> _jumpToCalendarDay(ChatCalendarDayInfo dayInfo) async {
+    // Save current visible message into _jumpHistory so ScrollDownFab returns back
+    _pushCurrentPositionToJumpHistory();
 
     await _scrollToMessage(
       dayInfo.firstMessageId,
@@ -5837,6 +6233,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           participant.id,
           chatId: widget.chatId,
         );
+        unawaited(_loadNonContactMetadata());
         break;
       }
     }
@@ -5885,7 +6282,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
 
     final userId = await userIdFuture;
-    if (_isStaleChatSession(targetChatId, epoch)) return;
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
     if (userId != _currentUserId) {
       setState(() {
         _currentUserId = userId;
@@ -5893,6 +6290,25 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           _updateFeedItems();
         }
       });
+      _searchController.resetForChat(
+        chatId: targetChatId,
+        accountEpoch: epoch,
+        currentUserId: userId,
+      );
+      _searchController.updateLoadedMessages(_messages);
+      _outboxController.resetForSession(
+        chatId: targetChatId,
+        accountEpoch: epoch,
+        ownerUserId: userId,
+      );
+      _outboxController.bindExecutor(_retryMessageWithResult);
+      _outboxController.syncFailedMessages(_messages);
+      unawaited(
+        _initTranslateControllerForSession(
+          Localizations.maybeLocaleOf(context)?.languageCode ?? 'ru',
+        ),
+      );
+      unawaited(_loadNonContactMetadata());
     }
 
     // Apply chat details as soon as available without blocking unread positioning
@@ -7130,12 +7546,16 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
   /// Повторить отправку failed-сообщения
   Future<void> _retryMessage(Message message) async {
+    await _retryMessageWithResult(message);
+  }
+
+  Future<bool> _retryMessageWithResult(Message message) async {
     final targetChatId = widget.chatId;
     final epoch = _chatSessionEpoch;
     final localId = (message.localId != null && message.localId!.isNotEmpty)
         ? message.localId!
         : message.id;
-    if (localId.isEmpty) return;
+    if (localId.isEmpty) return false;
     final syncService = SyncService();
 
     // Обновить UI на "sending"
@@ -7150,16 +7570,68 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       }
     });
 
-    await syncService.retryFailedMessage(localId);
-    if (_isStaleChatSession(targetChatId, epoch)) return;
+    final bool isMediaRetry = message.messageType != 'text' ||
+        (message.fileUrl != null && message.fileUrl!.isNotEmpty) ||
+        (message.groupedId != null && message.groupedId!.isNotEmpty);
 
-    // Перезагрузить сообщение из БД
+    Completer<bool>? mediaCompleter;
+    StreamSubscription<MediaSendEvent>? mediaSub;
+    if (isMediaRetry) {
+      mediaCompleter = Completer<bool>();
+      mediaSub = MediaSendCoordinator.instance.events.listen((event) {
+        if (mediaCompleter == null || mediaCompleter.isCompleted) return;
+        final matchesId = event.localIds.contains(localId) ||
+            (message.groupedId != null &&
+                message.groupedId!.isNotEmpty &&
+                event.groupedId == message.groupedId);
+        if (!matchesId) return;
+        if (event.type == MediaSendEventType.replacedWithServer) {
+          mediaCompleter.complete(true);
+        } else if (event.type == MediaSendEventType.failed ||
+            event.type == MediaSendEventType.cancelled) {
+          mediaCompleter.complete(false);
+        }
+      });
+    }
+
+    try {
+      await syncService.retryFailedMessage(localId);
+      if (_isStaleChatSession(targetChatId, epoch)) return false;
+
+      if (mediaCompleter != null &&
+          (mediaCompleter.isCompleted ||
+              MediaSendCoordinator.instance.hasActiveUploadJob(
+                localId,
+                groupedId: message.groupedId,
+              ))) {
+        final bool mediaSucceeded = await mediaCompleter.future.timeout(
+          const Duration(seconds: 60),
+          onTimeout: () => false,
+        );
+        if (_isStaleChatSession(targetChatId, epoch)) return false;
+        if (mediaSucceeded) {
+          return true;
+        }
+      }
+    } finally {
+      await mediaSub?.cancel();
+    }
+
+    // Перезагрузить сообщение из БД (reconcile if skipped, failed, or timed out).
     final db = AppDatabase();
     try {
       final updated = await db.getMessageByLocalId(localId);
-      if (updated != null &&
-          updated.chatId == targetChatId &&
-          !_isStaleChatSession(targetChatId, epoch)) {
+      if (_isStaleChatSession(targetChatId, epoch)) return false;
+      if (updated != null && updated.chatId == targetChatId) {
+        final bool stillHasActiveJob = isMediaRetry &&
+            MediaSendCoordinator.instance.hasActiveUploadJob(
+              localId,
+              groupedId: message.groupedId,
+            );
+        final int targetSendStatus =
+            (updated.sendStatus == 0 && !stillHasActiveJob)
+                ? 2
+                : updated.sendStatus;
         setState(() {
           final idx = _messages.indexWhere(
             (m) =>
@@ -7167,16 +7639,36 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                 m.id == localId,
           );
           if (idx != -1 &&
-              !(_messages[idx].sendStatus == 1 &&
-                  updated.sendStatus == 1)) {
-            _messages[idx] = Message.fromDbMessage(updated);
+              !(_messages[idx].sendStatus == 1 && targetSendStatus == 1)) {
+            _messages[idx] = Message.fromDbMessage(updated).copyWith(
+              sendStatus: targetSendStatus,
+            );
             _updateFeedItems();
           }
         });
+        return updated.sendStatus == 1;
       }
     } catch (e) {
       debugPrint('Retry getMessageByLocalId error: $e');
     }
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return false;
+    final bool hasActiveUpload = isMediaRetry &&
+        MediaSendCoordinator.instance.hasActiveUploadJob(
+          localId,
+          groupedId: message.groupedId,
+        );
+    final liveIdx = _messages.indexWhere(
+      (m) => (m.localId != null && m.localId == localId) || m.id == localId,
+    );
+    if (liveIdx != -1 &&
+        _messages[liveIdx].sendStatus == 0 &&
+        !hasActiveUpload) {
+      setState(() {
+        _messages[liveIdx] = _messages[liveIdx].copyWith(sendStatus: 2);
+        _updateFeedItems();
+      });
+    }
+    return liveIdx != -1 && _messages[liveIdx].sendStatus == 1;
   }
 
   /// Get message type from mime type
@@ -7543,6 +8035,309 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
   }
 
+  Future<void> _openChatExportSheet() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final title = _isSavedChat
+        ? context.l10n.translate('chat_saved_messages')
+        : (_isSystemChat
+            ? PrivateChatScreen.resolveSystemChatTitle(
+                context,
+                _resolvedPeerTitle,
+              )
+            : (_resolvedPeerTitle.isNotEmpty
+                ? _resolvedPeerTitle
+                : (_chatName.isNotEmpty ? _chatName : 'Чат')));
+    await showChatExportSheet(
+      context,
+      chatId: targetChatId,
+      chatTitle: title,
+      chatType: _chatType,
+      hasProtectedContent: _hasProtectedContent,
+      ownerUserId: _ownerAccountId,
+      accountEpoch: epoch,
+      sessionValidator: (ownerUid, expectedEpoch) =>
+          !_isStaleChatSession(targetChatId, expectedEpoch ?? epoch) &&
+          ownerUid == _ownerAccountId,
+    );
+  }
+
+  Future<void> _toggleAutoTranslateFromMenu() async {
+    if (_translateController.isUnavailable) {
+      GlassToastService().show(
+        context,
+        'Автоперевод временно недоступен на сервере',
+      );
+      return;
+    }
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final next = !_translateController.autoTranslateEnabled;
+    await _translateController.setAutoTranslateEnabled(next);
+    if (next && mounted && !_isStaleChatSession(targetChatId, epoch)) {
+      _maybeRequestAutoTranslation();
+    }
+  }
+
+  Future<void> _openInlineSearchDateFilter() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _searchController.filterDate ?? DateTime.now(),
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+      cancelText: _searchController.filterDate != null ? 'Сбросить' : null,
+    );
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+    if (picked != null) {
+      _searchController.setFilterDate(picked);
+    } else if (_searchController.filterDate != null) {
+      _searchController.setFilterDate(null);
+    }
+  }
+
+  Future<void> _handleNonContactAddContact() async {
+    final peerId = _otherUserId?.trim() ?? '';
+    if (peerId.isEmpty || _isNonContactActionBusy) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    setState(() => _isNonContactActionBusy = true);
+    final res = await ContactsService.addContact(
+      userId: peerId,
+      username: _otherUsername,
+      firstName: _resolvedPeerTitle.isNotEmpty ? _resolvedPeerTitle : _chatName,
+    );
+    if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+    setState(() => _isNonContactActionBusy = false);
+    if (res['success'] == true) {
+      GlassToastService().show(context, 'Контакт добавлен');
+    } else {
+      GlassToastService().showError(
+        context,
+        res['message']?.toString() ?? 'Не удалось добавить контакт',
+      );
+    }
+  }
+
+  Future<void> _handleNonContactBlock() async {
+    final peerId = _otherUserId ?? widget.otherUserId;
+    if (peerId == null || peerId.isEmpty || _isNonContactActionBusy) return;
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    setState(() => _isNonContactActionBusy = true);
+    bool ok = false;
+    try {
+      try {
+        final privacyProvider = context.read<PrivacySettingsProvider>();
+        ok = await privacyProvider.blockUser(peerId);
+      } catch (_) {
+        final res = await ChatService.blockUser(userId: peerId);
+        ok = res['success'] == true;
+      }
+      if (!_isSameAccountSession) return;
+      if (ok) {
+        ProfileInstantCache.instance.setUserBlocked(peerId, true);
+      }
+      if (!mounted || _isStaleChatSession(targetChatId, epoch)) return;
+      if (ok) {
+        setState(() {
+          _isBlockedByMe = true;
+          _canSendMessages = false;
+          _isNonContactActionBusy = false;
+        });
+        _stopMyTyping();
+        _stopRecordingActionBroadcast();
+        GlassToastService().show(context, 'Пользователь заблокирован');
+      } else {
+        setState(() => _isNonContactActionBusy = false);
+        GlassToastService().showError(
+          context,
+          'Не удалось заблокировать пользователя',
+        );
+      }
+    } catch (_) {
+      if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+        setState(() => _isNonContactActionBusy = false);
+        GlassToastService().showError(
+          context,
+          'Не удалось заблокировать пользователя',
+        );
+      }
+    }
+  }
+
+  Future<void> _handleNonContactDismiss() async {
+    final peerId = _otherUserId?.trim() ?? '';
+    final uid = _currentUserId?.trim() ?? '';
+    setState(() => _nonContactBannerDismissed = true);
+    if (peerId.isEmpty) return;
+    final dismissedKey = uid.isNotEmpty
+        ? 'user_${uid}_dismissed_non_contact_$peerId'
+        : 'device_dismissed_non_contact_$peerId';
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(dismissedKey, true);
+    } catch (_) {}
+  }
+
+  Future<void> _cancelAllOutboxMessages() async {
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    final toRemove = List<Message>.from(_outboxController.queuedMessages);
+    _outboxController.cancelAll();
+    if (toRemove.isEmpty) return;
+
+    final removeIds = <String>{
+      for (final m in toRemove) ...[
+        if (m.id.isNotEmpty) m.id,
+        if (m.localId != null && m.localId!.isNotEmpty) m.localId!,
+      ],
+    };
+
+    if (mounted && !_isStaleChatSession(targetChatId, epoch)) {
+      setState(() {
+        _messages.removeWhere(
+          (m) =>
+              removeIds.contains(m.id) ||
+              (m.localId != null && removeIds.contains(m.localId!)),
+        );
+        _updateFeedItems();
+      });
+    }
+
+    if (_isSameAccountSession) {
+      ChatInstantCache.instance.removeMessages(targetChatId, removeIds);
+      final db = AppDatabase();
+      final cancelledAlbums = <String>{};
+      bool deletedPlainText = false;
+      for (final m in toRemove) {
+        if (!_isSameAccountSession) break;
+        final String? gid =
+            (m.groupedId != null && m.groupedId!.trim().isNotEmpty)
+                ? m.groupedId!.trim()
+                : null;
+        if (gid != null) {
+          if (cancelledAlbums.add(gid)) {
+            try {
+              await MediaSendCoordinator.instance
+                  .cancelAlbum(targetChatId, gid);
+            } catch (_) {}
+          }
+          continue;
+        }
+        final lid = (m.localId != null && m.localId!.isNotEmpty)
+            ? m.localId!
+            : m.id;
+        final bool isMediaItem = m.messageType != 'text' ||
+            (m.fileUrl != null && m.fileUrl!.isNotEmpty) ||
+            (lid.isNotEmpty &&
+                MediaSendCoordinator.instance.hasActiveUploadJob(lid));
+        try {
+          if (isMediaItem && lid.isNotEmpty) {
+            await MediaSendCoordinator.instance.cancelUpload(lid);
+          } else {
+            if (m.localId != null && m.localId!.isNotEmpty) {
+              await db.deleteMessage(m.localId!);
+              deletedPlainText = true;
+            }
+            if (!_isSameAccountSession) break;
+            if (m.id.isNotEmpty && m.id != m.localId) {
+              await db.deleteMessage(m.id);
+              deletedPlainText = true;
+            }
+          }
+        } catch (_) {}
+      }
+      if (deletedPlainText && _isSameAccountSession) {
+        try {
+          await db.refreshChatLastMessageFromDb(
+            targetChatId,
+            allowClear: true,
+          );
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _handleTranscribeMessage(Message message) async {
+    final msgId = message.id.trim();
+    if (msgId.isEmpty) return;
+    if (_transcribingIds.contains(msgId)) return;
+    if (_transcripts.containsKey(msgId)) return;
+
+    final targetChatId = widget.chatId;
+    final epoch = _chatSessionEpoch;
+    setState(() => _transcribingIds.add(msgId));
+
+    final res = await DmParityService.transcribeMessage(
+      chatId: targetChatId,
+      messageId: msgId,
+    );
+
+    if (_isStaleChatSession(targetChatId, epoch)) return;
+    setState(() {
+      _transcribingIds.remove(msgId);
+      if (res.success && res.text.trim().isNotEmpty) {
+        _transcripts[msgId] = res.text.trim();
+      }
+    });
+
+    if (!res.success && mounted) {
+      if (res.notConfigured) {
+        GlassToastService().show(
+          context,
+          'Расшифровка голосовых не настроена на сервере',
+        );
+      } else {
+        GlassToastService().showError(
+          context,
+          res.message ?? 'Не удалось расшифровать сообщение',
+        );
+      }
+    } else if (res.success && res.text.trim().isEmpty && mounted) {
+      GlassToastService().show(context, 'Речь не распознана');
+    }
+  }
+
+  bool _computeDropAsDocumentZone(Offset localPosition) {
+    final width = TileViewportScope.widthOf(context);
+    if (width >= 560) {
+      return localPosition.dx > width * 0.5;
+    }
+    return localPosition.dy > (TileViewportScope.heightOf(context) * 0.55);
+  }
+
+  void _scheduleTopBannersMeasure(String sig, bool hasAnyTopBanner) {
+    if (!hasAnyTopBanner) {
+      if (_measuredTopBannersHeight != 0.0) {
+        _measuredTopBannersHeight = 0.0;
+        _lastTopBannersSig = '';
+      }
+      return;
+    }
+    if (_lastTopBannersSig == sig && _measuredTopBannersHeight > 0.0) {
+      return;
+    }
+    if (_topBannersMeasureScheduled) return;
+    _topBannersMeasureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _topBannersMeasureScheduled = false;
+      if (!mounted) return;
+      final box =
+          _topBannersKey.currentContext?.findRenderObject() as RenderBox?;
+      if (box != null && box.hasSize) {
+        final h = box.size.height;
+        _lastTopBannersSig = sig;
+        if ((h - _measuredTopBannersHeight).abs() > 0.5) {
+          setState(() {
+            _measuredTopBannersHeight = h;
+          });
+        }
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     _updateInputHeight();
@@ -7667,7 +8462,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                       ),
                 onVoiceCall: _canCallPeer ? _startVoiceCall : null,
                 onVideoCall: _canCallPeer ? _startVideoCall : null,
-                onSearch: _searchMessages,
+                onSearch: _toggleInlineSearch,
                 onToggleMute: _toggleMuteNotifications,
                 onClearHistory: _showClearHistoryDialog,
                 onReport:
@@ -7676,6 +8471,39 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                     (isSavedChat || _isReadOnlySystemChat) ? null : _openAutoDeleteSheet,
                 onChatAppearance: _openChatAppearanceSheet,
                 onToggleSavedViewMode: isSavedChat ? _toggleSavedPeersMode : null,
+                extraMenuItems: [
+                  if (!isSavedChat && !isSystemChat && !_isPeerDeleted)
+                    FloatingChatMenuItem(
+                      label: _translateController.autoTranslateEnabled
+                          ? 'Отключить автоперевод'
+                          : 'Перевести чат',
+                      iconBuilder: (color) => iconoir.Translate(
+                        width: 18,
+                        height: 18,
+                        color: color,
+                      ),
+                      onTap: _toggleAutoTranslateFromMenu,
+                    ),
+                  FloatingChatMenuItem(
+                    label: 'Экспорт истории',
+                    iconBuilder: (color) => iconoir.Download(
+                      width: 18,
+                      height: 18,
+                      color: color,
+                    ),
+                    onTap: _openChatExportSheet,
+                  ),
+                  if (_scheduledCount > 0 && !_isReadOnlySystemChat)
+                    FloatingChatMenuItem(
+                      label: 'Отложенные ($_scheduledCount)',
+                      iconBuilder: (color) => iconoir.Calendar(
+                        width: 18,
+                        height: 18,
+                        color: color,
+                      ),
+                      onTap: _openScheduledMessages,
+                    ),
+                ],
                 isSelectionMode: _isSelectionMode,
                 selectedCount: _selectedMessageIds.length,
                 hasProtectedContent: _hasProtectedContent,
@@ -7730,8 +8558,37 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             _selectedSavedPeerKey != null);
     final savedBarOffset = hasSavedFilterBar ? 44.0 : 0.0;
     final pinnedOffset = _pinnedMessage != null ? 48.0 : 0.0;
-    final topPadding =
-        topSafePadding + kToolbarHeight + 16.0 + pinnedOffset + savedBarOffset;
+    final bool showSearchBanner = _searchController.isActive;
+    final bool showNonContactBanner = _shouldShowNonContactBanner;
+    final bool showAutoTranslateBanner = !_isSavedChat &&
+        !_isSystemChat &&
+        !_translateController.isUnavailable &&
+        (_translateController.autoTranslateEnabled ||
+            _translateController.shouldOfferBanner(_messages));
+    final bool showOutboxBanner = _outboxController.hasQueuedMessages;
+    final bool hasAnyTopBanner = showSearchBanner ||
+        showNonContactBanner ||
+        showAutoTranslateBanner ||
+        showOutboxBanner;
+    final double estimatedBannersHeight = (showSearchBanner ? 96.0 : 0.0) +
+        (showNonContactBanner ? 88.0 : 0.0) +
+        (showAutoTranslateBanner ? 52.0 : 0.0) +
+        (showOutboxBanner ? 56.0 : 0.0);
+    final int viewportWidthPx = TileViewportScope.widthOf(context).round();
+    final String topBannersSig =
+        '$viewportWidthPx|$showSearchBanner|$showNonContactBanner|$showAutoTranslateBanner|${_translateController.autoTranslateEnabled}|${_translateController.showOriginal}|$showOutboxBanner|${_outboxController.isRetrying}|${_mutualGroupsCount ?? -1}|${_outboxController.queuedCount}';
+    _scheduleTopBannersMeasure(topBannersSig, hasAnyTopBanner);
+    final double topBannersOffset = hasAnyTopBanner
+        ? (_measuredTopBannersHeight > 0.0
+            ? _measuredTopBannersHeight
+            : estimatedBannersHeight)
+        : 0.0;
+    final topPadding = topSafePadding +
+        kToolbarHeight +
+        16.0 +
+        pinnedOffset +
+        savedBarOffset +
+        topBannersOffset;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
     // Cap panel height to ensure it doesn't cover the entire chat in small windows
@@ -7897,34 +8754,31 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               ),
             ),
           );
+        } else if (_isSavedChat) {
+          listContent = const KeyedSubtree(
+            key: ValueKey('private_chat_saved_empty'),
+            child: PrivateChatSavedEmptyCard(),
+          );
         } else {
-          listContent = Center(
-            key: const ValueKey('private_chat_empty'),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  Icons.chat_bubble_outline,
-                  size: 64,
-                  color: Colors.grey[400],
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'No messages yet',
-                  style: TextStyle(
-                    fontSize: 18,
-                    color: Colors.grey[600],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Start the conversation!',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: Colors.grey[500],
-                  ),
-                ),
-              ],
+          final isContact = ContactsService.isContactSync(_otherUserId);
+          listContent = KeyedSubtree(
+            key: const ValueKey('private_chat_dm_empty'),
+            child: PrivateChatDmEmptyCard(
+              peerName: _resolvedPeerTitle.isNotEmpty
+                  ? _resolvedPeerTitle
+                  : (_chatName.isNotEmpty
+                      ? _chatName
+                      : (widget.otherUserName ?? '')),
+              avatarUrl: _resolvedPeerAvatar,
+              userId: _otherUserId,
+              isInContacts: isContact,
+              mutualGroupsCount: _mutualGroupsCount,
+              isMutualGroupsLoading: _isMutualGroupsLoading,
+              isBlocked: _isBlockedByMe,
+              isDeleted: _isPeerDeleted,
+              onWaveTap: !_isComposerBlockedByPeerState
+                  ? () => _sendMessage(cleanText: '👋')
+                  : null,
             ),
           );
         }
@@ -7936,7 +8790,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           key: const ValueKey('private_chat_messages_list'),
           controller: _scrollController,
           reverse: true,
-          cacheExtent: 500.0,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(500.0),
           addRepaintBoundaries: false,
           // В glass-режиме добавляем верхний отступ,
           // чтобы сообщения не прятались за glass AppBar
@@ -7969,8 +8823,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
 
     final messageInput = _buildMessageInput();
+    final bool canAcceptDrop = _isDesktopPlatform &&
+        !_isPeerDeleted &&
+        !_isBlockedByMe &&
+        !_isReadOnlySystemChat &&
+        _canSendMessages &&
+        !_isSelectionMode;
 
-    return Column(
+    Widget chatBody = Column(
       children: [
         Expanded(
           child: AnimatedBuilder(
@@ -8020,6 +8880,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                         totalPinnedCount: math.max(1, _pinnedMessages.length),
                         currentPinnedIndex: _currentPinnedIndex,
                         onTap: () {
+                          _pushCurrentPositionToJumpHistory();
                           if (_pinnedMessages.isNotEmpty) {
                             final idx = _currentPinnedIndex.clamp(0, _pinnedMessages.length - 1);
                             final msg = _pinnedMessages[idx];
@@ -8061,6 +8922,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                           if (_isStaleChatSession(targetChatId, epoch)) return;
                           unawaited(_loadPinnedMessagesList());
                           if (jumpId != null && jumpId.isNotEmpty) {
+                            _pushCurrentPositionToJumpHistory();
                             _scrollToMessage(jumpId);
                           }
                         },
@@ -8082,12 +8944,122 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                         right: 0,
                         child: _buildSavedFilterBar(),
                       ),
+                    if (hasAnyTopBanner)
+                      Positioned(
+                        top: MediaQuery.paddingOf(context).top +
+                            kFloatingAppBarTotalHeight +
+                            pinnedOffset +
+                            savedBarOffset,
+                        left: 0,
+                        right: 0,
+                        child: Column(
+                          key: _topBannersKey,
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (showSearchBanner)
+                              InlineChatSearchBar(
+                                controller: _inlineSearchController,
+                                focusNode: _inlineSearchFocusNode,
+                                onChanged: _searchController.setQuery,
+                                onSubmitted: (_) =>
+                                    _jumpToActiveSearchMatch(),
+                                currentMatch: _searchController.matches.isEmpty
+                                    ? 0
+                                    : (_searchController.currentMatchIndex + 1),
+                                totalMatches: _searchController.matches.length,
+                                isSearching: _searchController.isLoading,
+                                onPrevious: () {
+                                  _searchController.nextMatch();
+                                  _jumpToActiveSearchMatch();
+                                },
+                                onNext: () {
+                                  _searchController.previousMatch();
+                                  _jumpToActiveSearchMatch();
+                                },
+                                senderFilter: switch (
+                                    _searchController.senderFilter) {
+                                  ChatSearchSenderFilter.all =>
+                                    InlineChatSearchSenderFilter.all,
+                                  ChatSearchSenderFilter.mine =>
+                                    InlineChatSearchSenderFilter.me,
+                                  ChatSearchSenderFilter.peer =>
+                                    InlineChatSearchSenderFilter.peer,
+                                },
+                                onSenderFilterChanged: (filter) {
+                                  _searchController.setSenderFilter(
+                                    switch (filter) {
+                                      InlineChatSearchSenderFilter.all =>
+                                        ChatSearchSenderFilter.all,
+                                      InlineChatSearchSenderFilter.me =>
+                                        ChatSearchSenderFilter.mine,
+                                      InlineChatSearchSenderFilter.peer =>
+                                        ChatSearchSenderFilter.peer,
+                                    },
+                                  );
+                                },
+                                onDateFilterTap: _openInlineSearchDateFilter,
+                                hasDateFilter:
+                                    _searchController.filterDate != null,
+                                onClose: _closeInlineSearch,
+                              ),
+                            if (showNonContactBanner)
+                              NonContactBanner(
+                                mutualGroupsCount: _mutualGroupsCount,
+                                isBusy: _isNonContactActionBusy,
+                                onAddContact: _handleNonContactAddContact,
+                                onBlock: _handleNonContactBlock,
+                                onReport: _openChatAbuseReportSheet,
+                                onDismiss: _handleNonContactDismiss,
+                              ),
+                            if (showAutoTranslateBanner)
+                              ChatAutoTranslateBanner(
+                                isEnabled:
+                                    _translateController.autoTranslateEnabled,
+                                langLabel:
+                                    _translateController.targetLang.toUpperCase(),
+                                showingOriginal:
+                                    _translateController.showOriginal,
+                                onTranslateTap: () {
+                                  unawaited(() async {
+                                    await _translateController
+                                        .setAutoTranslateEnabled(true);
+                                    if (!_isStaleChatSession(
+                                        widget.chatId, _chatSessionEpoch)) {
+                                      _maybeRequestAutoTranslation();
+                                    }
+                                  }());
+                                },
+                                onToggleOriginalTap: () {
+                                  _translateController.toggleShowOriginal();
+                                  if (!_translateController.showOriginal) {
+                                    _maybeRequestAutoTranslation();
+                                  }
+                                },
+                                onDisableTap: () => unawaited(
+                                  _translateController
+                                      .setAutoTranslateEnabled(false),
+                                ),
+                                onDismissTap: _translateController.dismissOffer,
+                              ),
+                            if (showOutboxBanner)
+                              ChatOutboxStatusBanner(
+                                count: _outboxController.queuedCount,
+                                isRetrying: _outboxController.isRetrying,
+                                onRetryAll: () =>
+                                    unawaited(_outboxController.retryAll()),
+                                onCancel: _cancelAllOutboxMessages,
+                              ),
+                          ],
+                        ),
+                      ),
                     // Плеер видео/аудио (помещаем в корневой Stack, чтобы hitTest работал)
                     Positioned(
                       top: MediaQuery.paddingOf(context).top +
                           kFloatingAppBarTotalHeight +
                           pinnedOffset +
-                          savedBarOffset,
+                          savedBarOffset +
+                          topBannersOffset,
                       left: 0,
                       right: 0,
                       child: MediaNotePlayerHeader(
@@ -8102,13 +9074,36 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                       ),
                     ),
                     // Закреплённая (sticky) плашка с датой вверху области чтения чата
-                    Positioned(
-                      top: MediaQuery.paddingOf(context).top +
-                          kFloatingAppBarTotalHeight +
-                          pinnedOffset +
-                          savedBarOffset,
-                      left: 0,
-                      right: 0,
+                    ListenableBuilder(
+                      listenable: Listenable.merge([
+                        VoicePlaybackService(),
+                        VideoNotePlaybackService(),
+                      ]),
+                      builder: (context, child) {
+                        final hasMediaNote = VoicePlaybackService().hasActiveAudio ||
+                            VideoNotePlaybackService().hasActiveVideo;
+                        final activeMediaChatId =
+                            MediaPlaybackCoordinator.instance.activeTrack?.chatId ??
+                                VoicePlaybackService().activeChatId ??
+                                VideoNotePlaybackService().activeChatId;
+                        final bool isHeaderVisibleForChat = hasMediaNote &&
+                            (activeMediaChatId == null ||
+                                activeMediaChatId.isEmpty ||
+                                activeMediaChatId == widget.chatId);
+                        final double mediaHeaderOffset =
+                            isHeaderVisibleForChat ? 52.0 : 0.0;
+                        return Positioned(
+                          top: MediaQuery.paddingOf(context).top +
+                              kFloatingAppBarTotalHeight +
+                              pinnedOffset +
+                              savedBarOffset +
+                              topBannersOffset +
+                              mediaHeaderOffset,
+                          left: 0,
+                          right: 0,
+                          child: child!,
+                        );
+                      },
                       child: Center(
                         child: ValueListenableBuilder<StickyDateState>(
                           valueListenable: _stickyDateStateNotifier,
@@ -8133,6 +9128,17 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
+                          if (_jumpHistory.isNotEmpty) ...[
+                            ReplyJumpBackChip(
+                              onTap: () {
+                                if (_jumpHistory.isEmpty) return;
+                                final lastId = _jumpHistory.removeLast();
+                                _scrollToMessage(lastId);
+                                setState(() {});
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                          ],
                           UnreadJumpFabsColumn(
                             unreadMentionsCount: 0,
                             unreadReactionsCount: _unreadReactionsCount,
@@ -8266,6 +9272,11 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
                           onCancelReply: _cancelReply,
                         ),
                       ),
+                    if (_isDraggingFiles && canAcceptDrop)
+                      DesktopDropOverlay(
+                        visible: true,
+                        asDocumentZone: _dropAsDocumentZone,
+                      ),
                   ],
                 );
               },
@@ -8273,6 +9284,56 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           ),
         ],
       );
+
+    if (_isDesktopPlatform) {
+      chatBody = DropTarget(
+        enable: canAcceptDrop,
+        onDragEntered: (details) {
+          if (!canAcceptDrop) return;
+          setState(() {
+            _isDraggingFiles = true;
+            _dropAsDocumentZone =
+                _computeDropAsDocumentZone(details.localPosition);
+          });
+        },
+        onDragUpdated: (details) {
+          if (!canAcceptDrop) return;
+          final nextDoc = _computeDropAsDocumentZone(details.localPosition);
+          if (!_isDraggingFiles || nextDoc != _dropAsDocumentZone) {
+            setState(() {
+              _isDraggingFiles = true;
+              _dropAsDocumentZone = nextDoc;
+            });
+          }
+        },
+        onDragExited: (_) {
+          if (_isDraggingFiles || _dropAsDocumentZone) {
+            setState(() {
+              _isDraggingFiles = false;
+              _dropAsDocumentZone = false;
+            });
+          }
+        },
+        onDragDone: (details) {
+          final asDoc = _dropAsDocumentZone;
+          setState(() {
+            _isDraggingFiles = false;
+            _dropAsDocumentZone = false;
+          });
+          if (!canAcceptDrop) return;
+          final files = details.files
+              .map((xf) => File(xf.path))
+              .where((f) => f.path.isNotEmpty && f.existsSync())
+              .toList();
+          if (files.isNotEmpty) {
+            unawaited(_openMediaSendScreen(files, initialAsDocument: asDoc));
+          }
+        },
+        child: chatBody,
+      );
+    }
+
+    return chatBody;
   }
 
   Widget _buildFeedItem(int index) {
@@ -8728,6 +9789,10 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           message: message,
           isChannel: false,
           onTapUser: (uid) => _openUserProfileById(uid),
+          onTapChangeAppearance: (sysAction == 'chat_appearance_updated' ||
+                  sysAction == 'appearance_updated')
+              ? _openChatAppearanceSheet
+              : null,
         );
       }
       if (!isMe && !message.isRead) {
@@ -8788,6 +9853,18 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     final String resolvedChatTitle = _resolvedPeerTitle;
     final (isFirstInCluster, isLastInCluster) =
         _resolvePrivateCluster(index, message);
+    final TranslationResult? autoTranslation =
+        (!_translateController.showOriginal &&
+                _translateController.autoTranslateEnabled)
+            ? _translateController.translationFor(message.id)
+            : null;
+    final TranslationResult? effectiveTranslation =
+        _translationsByMsgId[message.id] ?? autoTranslation;
+    final bool canTranscribe = !_isEphemeralMessage(message) &&
+        message.sendStatus == 1 &&
+        (message.messageType == 'voice' ||
+            message.messageType == 'audio' ||
+            message.isRound);
 
     Widget messageWidget = MessageBubble(
       key: key,
@@ -8821,11 +9898,21 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
               ),
       formatTime: _formatTime,
       hasProtectedContent: _hasProtectedContent,
-      translation: _translationsByMsgId[message.id],
+      translation: effectiveTranslation,
       isTranslating: _translatingMsgIds.contains(message.id),
       onHideTranslation: () {
-        setState(() => _translationsByMsgId.remove(message.id));
+        if (_translationsByMsgId.containsKey(message.id)) {
+          setState(() => _translationsByMsgId.remove(message.id));
+        } else if (autoTranslation != null) {
+          _translateController.toggleShowOriginal();
+        }
       },
+      searchHighlightQuery:
+          _searchController.isActive ? _searchController.query : null,
+      transcriptText: _transcripts[message.id],
+      isTranscribing: _transcribingIds.contains(message.id),
+      onTranscribeTap:
+          canTranscribe ? () => _handleTranscribeMessage(message) : null,
       onConsumeViewOnce: () => _handleConsumeViewOnce(message),
       onStopLiveLocation: () => _stopLiveLocation(message.id),
       onOpenContactUser: _openUserProfileById,
@@ -9495,6 +10582,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       isPeerOnline: _isOtherUserOnline,
       canSendWhenOnline: _canSendWhenOnline,
       showEffectOption: true,
+      isSavedChat: _chatType == 'saved',
     );
     if (!mounted || _isStaleChatSession(targetChatId, epoch) || choice == null) {
       return;
@@ -9515,7 +10603,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     DateTime? scheduleAt;
     bool sendWhenOnline = false;
     if (choice == SendOptionChoice.schedule) {
-      scheduleAt = await showTheavScheduleSheet(context: context);
+      scheduleAt = _chatType == 'saved'
+          ? await showSavedReminderSheet(context: context)
+          : await showTheavScheduleSheet(context: context);
       if (!mounted ||
           _isStaleChatSession(targetChatId, epoch) ||
           scheduleAt == null) {
@@ -11488,6 +12578,14 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     _inlineQueryController.dispose();
     _scrollController.dispose();
     _inputFocusNode.dispose();
+    _inlineSearchController.dispose();
+    _inlineSearchFocusNode.dispose();
+    _searchController.removeListener(_onModularControllerChanged);
+    _outboxController.removeListener(_onModularControllerChanged);
+    _translateController.removeListener(_onModularControllerChanged);
+    _searchController.dispose();
+    _outboxController.dispose();
+    _translateController.dispose();
     _emojiPanelController.dispose();
     _transitionTimer?.cancel();
     _stickyDateStateNotifier.dispose();
@@ -11542,12 +12640,21 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
   }
 
   Future<bool> _onRaiseToListenFirstUnplayed() async {
-    if (!mounted || _isVoiceRecording || _isVideoRecording) return false;
+    if (!mounted ||
+        !_isSameAccountSession ||
+        !_isAppResumed ||
+        !_isTileVisible ||
+        ModalRoute.of(context)?.isCurrent == false ||
+        _isVoiceRecording ||
+        _isVideoRecording) {
+      return false;
+    }
     // Find the chronologically oldest unlistened incoming voice message
     for (int i = _messages.length - 1; i >= 0; i--) {
       final m = _messages[i];
       if (_isEphemeralMessage(m)) continue;
-      if (m.senderId != _currentUserId &&
+      if (!m.isOwn &&
+          m.senderId != _currentUserId &&
           m.messageType == 'voice' &&
           !m.isListened) {
         final rawUrl = m.fileUrl ?? '';

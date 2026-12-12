@@ -62,6 +62,7 @@ class TextMessageWidget extends StatelessWidget {
   final ValueChanged<String>? onMentionTap;
   final ValueChanged<String>? onCommandTap;
   final ValueChanged<String>? onHashtagTap;
+  final String? searchHighlightQuery;
 
   const TextMessageWidget({
     Key? key,
@@ -75,6 +76,7 @@ class TextMessageWidget extends StatelessWidget {
     this.onMentionTap,
     this.onCommandTap,
     this.onHashtagTap,
+    this.searchHighlightQuery,
   }) : super(key: key);
 
   /// Preserves consecutive spaces and multiple enters inside message text,
@@ -153,11 +155,73 @@ class TextMessageWidget extends StatelessWidget {
       type == 'collapse' ||
       type == 'expandable_blockquote';
 
+  static const Color _kSearchHighlightBg = Color(0xFFFFE082);
+  static const Color _kSearchHighlightFg = Color(0xFF111111);
+
+  static List<({int start, int end})> _findSearchMatchRanges(
+    String text,
+    String? rawQuery,
+  ) {
+    final query = rawQuery?.trim() ?? '';
+    if (query.isEmpty || text.isEmpty) return const [];
+    final pattern = RegExp(RegExp.escape(query), caseSensitive: false);
+    final ranges = <({int start, int end})>[];
+    for (final m in pattern.allMatches(text)) {
+      final s = EntityParser.snapUtf16Offset(text, m.start);
+      final e = EntityParser.snapUtf16Offset(text, m.end);
+      if (s < e) {
+        ranges.add((start: s, end: e));
+      }
+    }
+    return ranges;
+  }
+
+  static TextSpan _buildHighlightedPlainSpan(
+    String text,
+    TextStyle baseStyle,
+    List<({int start, int end})> matches,
+  ) {
+    final children = <InlineSpan>[];
+    int cursor = 0;
+    for (final m in matches) {
+      if (m.start > cursor) {
+        final plain = text.substring(cursor, m.start);
+        children.add(
+          EmojiUtils.hasPotentialEmoji(plain)
+              ? EmojiUtils.buildEmojiTextSpan(plain, style: baseStyle)
+              : TextSpan(text: plain, style: baseStyle),
+        );
+      }
+      final hit = text.substring(m.start, m.end);
+      final hitStyle = baseStyle.copyWith(
+        backgroundColor: _kSearchHighlightBg,
+        color: _kSearchHighlightFg,
+        decorationColor: _kSearchHighlightFg,
+      );
+      children.add(
+        EmojiUtils.hasPotentialEmoji(hit)
+            ? EmojiUtils.buildEmojiTextSpan(hit, style: hitStyle)
+            : TextSpan(text: hit, style: hitStyle),
+      );
+      cursor = m.end;
+    }
+    if (cursor < text.length) {
+      final tail = text.substring(cursor);
+      children.add(
+        EmojiUtils.hasPotentialEmoji(tail)
+            ? EmojiUtils.buildEmojiTextSpan(tail, style: baseStyle)
+            : TextSpan(text: tail, style: baseStyle),
+      );
+    }
+    return TextSpan(style: baseStyle, children: children);
+  }
+
   static TextSpan _buildPureStyleInlineSpan(
     String cleanText,
     List<MessageEntity> entities,
-    TextStyle baseStyle,
-  ) {
+    TextStyle baseStyle, {
+    List<({int start, int end})> highlightRanges = const [],
+  }) {
     final points = <int>{0, cleanText.length};
     for (final e in entities) {
       final s = EntityParser.snapUtf16Offset(cleanText, e.offset);
@@ -167,6 +231,10 @@ class TextMessageWidget extends StatelessWidget {
         points.add(s);
         points.add(end);
       }
+    }
+    for (final r in highlightRanges) {
+      points.add(r.start);
+      points.add(r.end);
     }
     final sortedPoints = points.toList()..sort();
     final children = <InlineSpan>[];
@@ -223,6 +291,13 @@ class TextMessageWidget extends StatelessWidget {
           decorationThickness: isUnderline ? 1.5 : null,
         );
       }
+      if (highlightRanges.any((r) => r.start <= segStart && r.end >= segEnd)) {
+        segStyle = segStyle.copyWith(
+          backgroundColor: _kSearchHighlightBg,
+          color: _kSearchHighlightFg,
+          decorationColor: _kSearchHighlightFg,
+        );
+      }
 
       children.add(EmojiUtils.buildEmojiTextSpan(segText, style: segStyle));
     }
@@ -260,9 +335,26 @@ class TextMessageWidget extends StatelessWidget {
     final parsed = EntityParser.resolveMessageEntities(text, entities);
     final cleanText = parsed.cleanText;
     final resolvedEntities = parsed.entities;
+    final highlightRanges = _findSearchMatchRanges(
+      cleanText,
+      searchHighlightQuery,
+    );
 
     // Fast-path 1: Plain text with zero entities
     if (resolvedEntities.isEmpty) {
+      if (highlightRanges.isNotEmpty) {
+        return MouseRegion(
+          cursor: SystemMouseCursors.text,
+          child: Text.rich(
+            _buildHighlightedPlainSpan(
+              cleanText,
+              effectiveStyle,
+              highlightRanges,
+            ),
+            strutStyle: tightStrut,
+          ),
+        );
+      }
       if (EmojiUtils.hasPotentialEmoji(cleanText)) {
         final spanKey = Object.hash(
           1,
@@ -306,6 +398,20 @@ class TextMessageWidget extends StatelessWidget {
       (e) => _kPureStyleInlineTypes.contains(e.type),
     );
     if (isPureStyleInline) {
+      if (highlightRanges.isNotEmpty) {
+        return MouseRegion(
+          cursor: SystemMouseCursors.text,
+          child: Text.rich(
+            _buildPureStyleInlineSpan(
+              cleanText,
+              resolvedEntities,
+              effectiveStyle,
+              highlightRanges: highlightRanges,
+            ),
+            strutStyle: tightStrut,
+          ),
+        );
+      }
       final entitiesHash = Object.hashAll(
         resolvedEntities.map((e) => Object.hash(e.type, e.offset, e.length)),
       );
@@ -361,6 +467,7 @@ class TextMessageWidget extends StatelessWidget {
           onMentionTap: onMentionTap,
           onCommandTap: onCommandTap,
           onHashtagTap: onHashtagTap,
+          searchHighlightQuery: searchHighlightQuery,
         ),
       ),
     );
@@ -380,6 +487,7 @@ class _DirectEntityMessageRenderer extends StatefulWidget {
   final ValueChanged<String>? onMentionTap;
   final ValueChanged<String>? onCommandTap;
   final ValueChanged<String>? onHashtagTap;
+  final String? searchHighlightQuery;
 
   const _DirectEntityMessageRenderer({
     required this.cleanText,
@@ -394,6 +502,7 @@ class _DirectEntityMessageRenderer extends StatefulWidget {
     this.onMentionTap,
     this.onCommandTap,
     this.onHashtagTap,
+    this.searchHighlightQuery,
   });
 
   @override
@@ -732,6 +841,10 @@ class _DirectEntityMessageRendererState
     }
 
     final segmentText = fullText.substring(rangeStart, rangeEnd);
+    final highlightRanges = TextMessageWidget._findSearchMatchRanges(
+      segmentText,
+      widget.searchHighlightQuery,
+    );
     final bool hasInlineLatex = localEntities.any(
       (e) => e.type == 'latex_inline',
     );
@@ -746,6 +859,16 @@ class _DirectEntityMessageRendererState
           );
 
     if (localEntities.isEmpty) {
+      if (highlightRanges.isNotEmpty) {
+        return Text.rich(
+          TextMessageWidget._buildHighlightedPlainSpan(
+            segmentText,
+            rangeBaseStyle,
+            highlightRanges,
+          ),
+          strutStyle: strutStyle,
+        );
+      }
       if (EmojiUtils.hasPotentialEmoji(segmentText)) {
         return Text.rich(
           EmojiUtils.buildEmojiTextSpan(segmentText, style: rangeBaseStyle),
@@ -770,6 +893,10 @@ class _DirectEntityMessageRendererState
       for (final sr in spoilerRanges) {
         points.add(EntityParser.snapUtf16Offset(segmentText, sr.start));
         points.add(EntityParser.snapUtf16Offset(segmentText, sr.end));
+      }
+      for (final r in highlightRanges) {
+        points.add(r.start);
+        points.add(r.end);
       }
       final sortedPoints = points.toList()..sort();
       final children = <InlineSpan>[];
@@ -1018,6 +1145,14 @@ class _DirectEntityMessageRendererState
             color: Colors.transparent,
             decorationColor: Colors.transparent,
             backgroundColor: Colors.transparent,
+          );
+        } else if (highlightRanges.any(
+          (r) => r.start <= sliceStart && r.end >= sliceEnd,
+        )) {
+          sliceStyle = sliceStyle.copyWith(
+            backgroundColor: TextMessageWidget._kSearchHighlightBg,
+            color: TextMessageWidget._kSearchHighlightFg,
+            decorationColor: TextMessageWidget._kSearchHighlightFg,
           );
         }
 

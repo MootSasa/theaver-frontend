@@ -403,6 +403,7 @@ class _ViewOnceViewerDialog extends StatefulWidget {
 class _ViewOnceViewerDialogState extends State<_ViewOnceViewerDialog> {
   Timer? _timer;
   int _secondsLeft = 0;
+  late final int _totalTimerSeconds;
   late final String _screenProtectionKey =
       'view_once_${widget.message.id}_${identityHashCode(this)}';
   StreamSubscription<void>? _screenshotSub;
@@ -470,6 +471,7 @@ class _ViewOnceViewerDialogState extends State<_ViewOnceViewerDialog> {
         }
       });
     }
+    _totalTimerSeconds = _secondsLeft > 0 ? _secondsLeft : 1;
   }
 
   String _inferAudioContentType(
@@ -902,8 +904,8 @@ class _ViewOnceViewerDialogState extends State<_ViewOnceViewerDialog> {
                   if (_secondsLeft > 0)
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
+                        horizontal: 10,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
                         color: Colors.black54,
@@ -913,17 +915,43 @@ class _ViewOnceViewerDialogState extends State<_ViewOnceViewerDialog> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const iconoir.Timer(
-                            width: 15,
-                            height: 15,
-                            color: Colors.white,
+                          TweenAnimationBuilder<double>(
+                            tween: Tween<double>(
+                              end: (_secondsLeft / _totalTimerSeconds)
+                                  .clamp(0.0, 1.0),
+                            ),
+                            duration: const Duration(milliseconds: 300),
+                            curve: Curves.easeOut,
+                            builder: (context, progress, _) {
+                              return SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    CircularProgressIndicator(
+                                      value: progress,
+                                      strokeWidth: 2.2,
+                                      backgroundColor: Colors.white24,
+                                      color: Colors.white,
+                                    ),
+                                    const iconoir.Timer(
+                                      width: 11,
+                                      height: 11,
+                                      color: Colors.white,
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 7),
                           Text(
                             '$_secondsLeft с',
                             style: const TextStyle(
                               color: Colors.white,
                               fontWeight: FontWeight.w600,
+                              fontFeatures: [FontFeature.tabularFigures()],
                             ),
                           ),
                         ],

@@ -38,6 +38,9 @@ class VoiceMessageWidget extends StatefulWidget {
   final String? chatType;
   final String? chatTitle;
   final String? title;
+  final String? transcriptText;
+  final bool isTranscribing;
+  final VoidCallback? onTranscribeTap;
 
   const VoiceMessageWidget({
     Key? key,
@@ -59,6 +62,9 @@ class VoiceMessageWidget extends StatefulWidget {
     this.chatType,
     this.chatTitle,
     this.title,
+    this.transcriptText,
+    this.isTranscribing = false,
+    this.onTranscribeTap,
   }) : super(key: key);
 
   @override
@@ -73,6 +79,7 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
   double _downloadProgress = 0.0;
   ValueNotifier<double>? _progressNotifier;
   bool _wasActive = false;
+  bool _transcriptExpanded = true;
 
   @override
   void initState() {
@@ -86,6 +93,16 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
   @override
   void didUpdateWidget(VoiceMessageWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.messageId != widget.messageId) {
+      _transcriptExpanded = true;
+      _hasBeenPlayedLocally = false;
+      _wasActive = _playbackService.activeMessageId == widget.messageId;
+    } else if ((oldWidget.transcriptText == null ||
+            oldWidget.transcriptText!.isEmpty) &&
+        widget.transcriptText != null &&
+        widget.transcriptText!.isNotEmpty) {
+      _transcriptExpanded = true;
+    }
     if (oldWidget.audioUrl != widget.audioUrl ||
         oldWidget.sendStatus != widget.sendStatus) {
       _detachProgressListener();
@@ -520,6 +537,65 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                         ),
                         const Spacer(),
 
+                        // Voice-to-Text (→A) button
+                        if (widget.onTranscribeTap != null &&
+                            widget.audioUrl.trim().isNotEmpty &&
+                            widget.sendStatus == 1)
+                          Padding(
+                            padding: EdgeInsets.only(
+                              right: _isThisActive ? 6 : 0,
+                            ),
+                            child: GestureDetector(
+                              onTap: () {
+                                if (widget.transcriptText != null &&
+                                    widget.transcriptText!.isNotEmpty) {
+                                  setState(
+                                    () => _transcriptExpanded =
+                                        !_transcriptExpanded,
+                                  );
+                                } else if (!widget.isTranscribing) {
+                                  widget.onTranscribeTap?.call();
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: widget.isMe
+                                      ? Colors.white.withValues(alpha: 0.2)
+                                      : (isDark
+                                          ? Colors.white12
+                                          : Colors.black
+                                              .withValues(alpha: 0.08)),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: widget.isTranscribing
+                                    ? SizedBox(
+                                        width: 11,
+                                        height: 11,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 1.6,
+                                          color: widget.isMe
+                                              ? Colors.white
+                                              : primaryColor,
+                                        ),
+                                      )
+                                    : Text(
+                                        '→A',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: widget.isMe
+                                              ? Colors.white
+                                              : primaryColor,
+                                        ),
+                                      ),
+                              ),
+                            ),
+                          ),
+
                         // Playback Speed Toggle Pill (1X / 1.5X / 2X)
                         if (_isThisActive)
                           GestureDetector(
@@ -550,6 +626,33 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
               ),
             ],
           ),
+
+          // Collapsible voice transcription
+          if (widget.transcriptText != null &&
+              widget.transcriptText!.isNotEmpty &&
+              _transcriptExpanded) ...[
+            const SizedBox(height: 6),
+            Divider(
+              height: 1,
+              thickness: 0.6,
+              color: (widget.isMe
+                      ? Colors.white
+                      : (theme.textTheme.bodyMedium?.color ?? Colors.black))
+                  .withValues(alpha: 0.16),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              widget.transcriptText!,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.32,
+                color: widget.isMe
+                    ? (themeExt?.palette.chatBubbleOutgoingText ?? Colors.white)
+                    : (themeExt?.palette.chatBubbleIncomingText ??
+                        theme.textTheme.bodyMedium?.color),
+              ),
+            ),
+          ],
 
           // Time and Status pill row
           if (widget.timeText != null && widget.timeText!.isNotEmpty)

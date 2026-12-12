@@ -28,6 +28,7 @@ class TheavServiceMessageWidget extends StatelessWidget {
   final void Function(String userId)? onTapUser;
   final void Function(String messageId)? onTapPinnedMessage;
   final void Function(String photoUrl)? onTapPhoto;
+  final VoidCallback? onTapChangeAppearance;
 
   const TheavServiceMessageWidget({
     super.key,
@@ -36,6 +37,7 @@ class TheavServiceMessageWidget extends StatelessWidget {
     this.onTapUser,
     this.onTapPinnedMessage,
     this.onTapPhoto,
+    this.onTapChangeAppearance,
   });
 
   String? _stringField(Map<String, dynamic>? payload, String key) {
@@ -457,6 +459,54 @@ class TheavServiceMessageWidget extends StatelessWidget {
             text,
             textAlign: TextAlign.center,
             style: baseStyle,
+          ),
+        );
+        break;
+
+      case 'chat_appearance_updated':
+      case 'appearance_updated':
+        final actorId = _resolveActorId(payload);
+        final actorName = _resolveOptionalActorName(payload);
+        final themeId = _stringField(payload, 'theme_id') ?? '';
+        final accentId = _stringField(payload, 'accent_color_id') ?? '';
+        final hasWallpaper = payload?['has_wallpaper'] == true;
+        final isReset = themeId.isEmpty && accentId.isEmpty && !hasWallpaper;
+        final String actionVerb =
+            isReset ? 'сбросил(а) тему чата' : 'изменил(а) тему чата';
+        final String text;
+        if (actorId.isNotEmpty &&
+            _canResolveUser(actorId) &&
+            actorName != null &&
+            actorName.isNotEmpty) {
+          text = '$actorName $actionVerb';
+        } else if (message.content.trim().isNotEmpty) {
+          text = message.content.trim();
+        } else {
+          text = actorName != null
+              ? '$actorName $actionVerb'
+              : (isReset ? 'Тема чата сброшена' : 'Тема чата обновлена');
+        }
+        pillWidget = buildPill(
+          leadingIcon: iconoir.Palette(width: 14, height: 14, color: pillText),
+          onTap: onTapChangeAppearance,
+          child: Text.rich(
+            TextSpan(
+              style: baseStyle,
+              children: [
+                TextSpan(text: text),
+                if (onTapChangeAppearance != null) ...[
+                  const TextSpan(text: ' · '),
+                  TextSpan(
+                    text: 'Изменить',
+                    style: baseStyle.copyWith(
+                      color: linkColor,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            textAlign: TextAlign.center,
           ),
         );
         break;

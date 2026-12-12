@@ -754,6 +754,10 @@ class MessageBubble extends StatelessWidget {
   final ValueChanged<String>? onMentionTap;
   final ValueChanged<String>? onCommandTap;
   final ValueChanged<String>? onHashtagTap;
+  final String? searchHighlightQuery;
+  final String? transcriptText;
+  final bool isTranscribing;
+  final VoidCallback? onTranscribeTap;
 
   const MessageBubble({
     Key? key,
@@ -795,6 +799,10 @@ class MessageBubble extends StatelessWidget {
     this.onMentionTap,
     this.onCommandTap,
     this.onHashtagTap,
+    this.searchHighlightQuery,
+    this.transcriptText,
+    this.isTranscribing = false,
+    this.onTranscribeTap,
   }) : super(key: key);
 
   MessageBubble copyWithKey(Key? newKey) {
@@ -838,6 +846,10 @@ class MessageBubble extends StatelessWidget {
       onMentionTap: onMentionTap,
       onCommandTap: onCommandTap,
       onHashtagTap: onHashtagTap,
+      searchHighlightQuery: searchHighlightQuery,
+      transcriptText: transcriptText,
+      isTranscribing: isTranscribing,
+      onTranscribeTap: onTranscribeTap,
     );
   }
 
@@ -1249,6 +1261,7 @@ class MessageBubble extends StatelessWidget {
 
     final String? effectId = message.effectId?.trim();
     final bool hasEffect = effectId != null && effectId.isNotEmpty;
+    final bool isReminder = _isScheduledReminder;
 
     // Build Metadata Widget
     final Widget metadataWidget = isBigEmoji
@@ -1263,6 +1276,14 @@ class MessageBubble extends StatelessWidget {
               children: [
                 if (hasEffect) ...[
                   _buildEffectBadge(effectId, Colors.white),
+                  const SizedBox(width: 4),
+                ],
+                if (isReminder) ...[
+                  const iconoir.Bell(
+                    width: 11,
+                    height: 11,
+                    color: Colors.white70,
+                  ),
                   const SizedBox(width: 4),
                 ],
                 if (message.isEdited) ...[
@@ -1311,6 +1332,14 @@ class MessageBubble extends StatelessWidget {
               children: [
                 if (hasEffect) ...[
                   _buildEffectBadge(effectId, bubbleSubtextColor),
+                  const SizedBox(width: 4),
+                ],
+                if (isReminder) ...[
+                  iconoir.Bell(
+                    width: 11,
+                    height: 11,
+                    color: bubbleSubtextColor,
+                  ),
                   const SizedBox(width: 4),
                 ],
                 if (message.isEdited) ...[
@@ -1716,6 +1745,7 @@ class MessageBubble extends StatelessWidget {
                 onMentionTap: onMentionTap,
                 onCommandTap: onCommandTap,
                 onHashtagTap: onHashtagTap,
+                searchHighlightQuery: searchHighlightQuery,
               ),
             ),
             if (translationWidget != null) translationWidget,
@@ -1909,6 +1939,7 @@ class MessageBubble extends StatelessWidget {
           onMentionTap: onMentionTap,
           onCommandTap: onCommandTap,
           onHashtagTap: onHashtagTap,
+          searchHighlightQuery: searchHighlightQuery,
         ),
       );
 
@@ -2039,6 +2070,7 @@ class MessageBubble extends StatelessWidget {
             onMentionTap: onMentionTap,
             onCommandTap: onCommandTap,
             onHashtagTap: onHashtagTap,
+            searchHighlightQuery: searchHighlightQuery,
           ),
         );
         if (_isImage || _isVideo) {
@@ -2546,14 +2578,41 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
+  bool get _isScheduledReminder {
+    final raw = message.mediaPayload?['is_scheduled_reminder'];
+    if (raw == true || raw == 1) return true;
+    final s = raw?.toString().trim().toLowerCase();
+    return s == 'true' || s == '1';
+  }
+
+  double? _resolveMediaDimension(int? directValue, dynamic payloadValue) {
+    if (directValue != null && directValue > 0) {
+      return directValue.toDouble();
+    }
+    if (payloadValue is num && payloadValue > 0) {
+      return payloadValue.toDouble();
+    }
+    if (payloadValue != null) {
+      final parsed = double.tryParse(payloadValue.toString().trim());
+      if (parsed != null && parsed > 0) return parsed;
+    }
+    return null;
+  }
+
   Size _computeSingleMediaSize(double maxAllowedWidth) {
-    final w = message.mediaWidth ?? 0;
-    final h = message.mediaHeight ?? 0;
-    if (w > 0 && h > 0) {
-      final double aspect = (w / h).clamp(0.45, 2.5).toDouble();
+    final w = _resolveMediaDimension(
+      message.mediaWidth,
+      message.mediaPayload?['width'],
+    );
+    final h = _resolveMediaDimension(
+      message.mediaHeight,
+      message.mediaPayload?['height'],
+    );
+    if (w != null && h != null && w > 0 && h > 0) {
+      final double aspect = (w / h).clamp(0.45, 2.2).toDouble();
       if (aspect >= 1.0) {
         final double width = maxAllowedWidth;
-        final double height = (width / aspect).clamp(120.0, 340.0).toDouble();
+        final double height = (width / aspect).clamp(110.0, 340.0).toDouble();
         return Size(width, height);
       } else {
         final double height = math.min(360.0, maxAllowedWidth / aspect);
@@ -2765,6 +2824,9 @@ class MessageBubble extends StatelessWidget {
     if (_isRoundVideo) {
       final double circleSize = math.min(240.0, TileViewportScope.widthOf(context) * 0.68);
       final String itemLocalId = message.localId ?? message.id;
+      final bool allowTranscribe = !message.isViewOnce &&
+          message.ttlSeconds == 0 &&
+          message.sendStatus == 1;
       Widget buildRoundWidget(String? effectiveSender) => VideoMessageWidget(
         key: ValueKey('vmsg_$itemLocalId'),
         messageId: message.id,
@@ -2788,6 +2850,9 @@ class MessageBubble extends StatelessWidget {
         chatId: message.chatId,
         chatType: chatType,
         chatTitle: chatTitle ?? (isMe ? null : effectiveSender),
+        transcriptText: allowTranscribe ? transcriptText : null,
+        isTranscribing: allowTranscribe && isTranscribing,
+        onTranscribeTap: allowTranscribe ? onTranscribeTap : null,
       );
       if (canResolvePlaybackSender) {
         return ValueListenableBuilder<int>(
@@ -2800,6 +2865,9 @@ class MessageBubble extends StatelessWidget {
 
     if (_isVoice) {
       final String itemLocalId = message.localId ?? message.id;
+      final bool allowTranscribe = !message.isViewOnce &&
+          message.ttlSeconds == 0 &&
+          message.sendStatus == 1;
       Widget buildVoiceWidget(String? effectiveSender) => VoiceMessageWidget(
         key: ValueKey('voice_$itemLocalId'),
         messageId: message.id,
@@ -2822,6 +2890,9 @@ class MessageBubble extends StatelessWidget {
         chatId: message.chatId,
         chatType: chatType,
         chatTitle: chatTitle ?? (isMe ? null : effectiveSender),
+        transcriptText: allowTranscribe ? transcriptText : null,
+        isTranscribing: allowTranscribe && isTranscribing,
+        onTranscribeTap: allowTranscribe ? onTranscribeTap : null,
       );
       if (canResolvePlaybackSender) {
         return ValueListenableBuilder<int>(
@@ -3018,12 +3089,21 @@ class MessageBubble extends StatelessWidget {
 
   Widget _buildFloatingMetadata(BuildContext context) {
     final effectId = message.effectId?.trim();
+    final isReminder = _isScheduledReminder;
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         if (effectId != null && effectId.isNotEmpty) ...[
           _buildEffectBadge(effectId, Colors.white),
+          const SizedBox(width: 4),
+        ],
+        if (isReminder) ...[
+          const iconoir.Bell(
+            width: 11,
+            height: 11,
+            color: Colors.white70,
+          ),
           const SizedBox(width: 4),
         ],
         if (message.isEdited) ...[
@@ -3083,6 +3163,9 @@ class MessageBubble extends StatelessWidget {
     final eff = message.effectId?.trim();
     if (eff != null && eff.isNotEmpty) {
       width += 16.0;
+    }
+    if (_isScheduledReminder) {
+      width += 15.0;
     }
     if (message.isEdited) {
       width += 28.0; // "изм." / "edited" label + padding

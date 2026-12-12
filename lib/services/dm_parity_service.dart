@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -224,6 +225,48 @@ class TranslationResult {
         'provider': provider,
         'cached': cached,
       };
+}
+
+class MessageTranscriptionResult {
+  final bool success;
+  final String text;
+  final String language;
+  final String provider;
+  final bool cached;
+  final bool notConfigured;
+  final int? statusCode;
+  final String? errorCode;
+  final String? message;
+
+  const MessageTranscriptionResult({
+    required this.success,
+    this.text = '',
+    this.language = '',
+    this.provider = '',
+    this.cached = false,
+    this.notConfigured = false,
+    this.statusCode,
+    this.errorCode,
+    this.message,
+  });
+}
+
+class BatchTranslateResult {
+  final bool success;
+  final bool notConfigured;
+  final String targetLang;
+  final Map<String, TranslationResult> translations;
+  final Map<String, String> errors;
+  final String? message;
+
+  const BatchTranslateResult({
+    required this.success,
+    this.notConfigured = false,
+    this.targetLang = '',
+    this.translations = const {},
+    this.errors = const {},
+    this.message,
+  });
 }
 
 class SharedMediaPage {
@@ -682,6 +725,186 @@ class DmParityService {
     } catch (e) {
       debugPrint('DmParityService.translateMessage error: $e');
       return {'success': false, 'message': e.toString()};
+    }
+  }
+
+  static Future<MessageTranscriptionResult> transcribeMessage({
+    String? chatId,
+    required String messageId,
+    bool force = false,
+    String? language,
+  }) async {
+    try {
+      final cleanChatId = chatId?.trim() ?? '';
+      final url = cleanChatId.isNotEmpty
+          ? '${AppConfig.baseUrl}/api/chats/$cleanChatId/messages/$messageId/transcribe'
+          : '${AppConfig.baseUrl}/api/messages/$messageId/transcribe';
+      final cleanLang = language?.trim() ?? '';
+      final resp = await http
+          .post(
+            Uri.parse(url),
+            headers: await _headers(),
+            body: jsonEncode({
+              if (force) 'force': true,
+              if (cleanLang.isNotEmpty) 'language': cleanLang,
+            }),
+          )
+          .timeout(const Duration(seconds: 60));
+
+      final body = _decodeMap(resp);
+      if (resp.statusCode == 200 &&
+          (body['success'] == true || body['ok'] == true)) {
+        return MessageTranscriptionResult(
+          success: true,
+          text: (body['text'] ?? '').toString(),
+          language: (body['language'] ?? '').toString(),
+          provider: (body['provider'] ?? '').toString(),
+          cached: body['cached'] == true,
+          statusCode: resp.statusCode,
+        );
+      }
+
+      final errorCode =
+          (body['error'] ?? body['code'])?.toString().trim();
+      final notConfigured =
+          resp.statusCode == 503 || errorCode == 'STT_NOT_CONFIGURED';
+      return MessageTranscriptionResult(
+        success: false,
+        notConfigured: notConfigured,
+        statusCode: resp.statusCode,
+        errorCode: (errorCode != null && errorCode.isNotEmpty)
+            ? errorCode
+            : null,
+        message: body['message']?.toString() ?? 'Transcription failed',
+      );
+    } on TimeoutException catch (e) {
+      debugPrint('DmParityService.transcribeMessage timeout: $e');
+      return const MessageTranscriptionResult(
+        success: false,
+        errorCode: 'TIMEOUT',
+        message: 'Transcription request timed out',
+      );
+    } catch (e) {
+      debugPrint('DmParityService.transcribeMessage error: $e');
+      return MessageTranscriptionResult(
+        success: false,
+        message: e.toString(),
+      );
+    }
+  }
+
+  static Future<BatchTranslateResult> translateMessagesBatch({
+    required String chatId,
+    required List<String> messageIds,
+    required String targetLang,
+    String sourceLang = 'auto',
+  }) async {
+    if (messageIds.isEmpty) {
+      return BatchTranslateResult(
+        success: true,
+        targetLang: targetLang,
+      );
+    }
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('${AppConfig.baseUrl}/api/chats/$chatId/translate-batch'),
+            headers: await _headers(),
+            body: jsonEncode({
+              'message_ids': messageIds,
+              'target_lang': targetLang,
+              if (sourceLang.isNotEmpty) 'source_lang': sourceLang,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+
+      final body = _decodeMap(resp);
+      if (resp.statusCode == 200 &&
+          (body['success'] == true || body['ok'] == true)) {
+        final resolvedTargetLang =
+            (body['target_lang'] ?? targetLang).toString();
+        final resolvedChatId = (body['chat_id'] ?? chatId).toString();
+        final parsedTranslations = <String, TranslationResult>{};
+        final rawTranslations = body['translations'];
+        if (rawTranslations is Map) {
+          for (final entry in rawTranslations.entries) {
+            final msgId = entry.key.toString();
+            final rawVal = entry.value;
+            if (rawVal is Map) {
+              final mapVal = Map<String, dynamic>.from(rawVal);
+              parsedTranslations[msgId] = TranslationResult(
+                messageId: msgId,
+                chatId: (mapVal['chat_id'] ?? resolvedChatId).toString(),
+                targetLang:
+                    (mapVal['target_lang'] ?? resolvedTargetLang).toString(),
+                sourceLang: (mapVal['source_lang'] ?? '').toString(),
+                translatedText: (mapVal['translated_text'] ?? '').toString(),
+                provider: (mapVal['provider'] ?? '').toString(),
+                cached: mapVal['cached'] == true,
+              );
+            }
+          }
+        }
+
+        final parsedErrors = <String, String>{};
+        final rawErrors = body['errors'];
+        if (rawErrors is Map) {
+          for (final entry in rawErrors.entries) {
+            parsedErrors[entry.key.toString()] = entry.value.toString();
+          }
+        }
+
+        final normalizedErrValues = parsedErrors.values
+            .map((e) => e.toLowerCase())
+            .toList(growable: false);
+        final allNotConfigured = parsedTranslations.isEmpty &&
+            normalizedErrValues.isNotEmpty &&
+            normalizedErrValues
+                .every((e) => e.contains('not configured'));
+
+        if (allNotConfigured) {
+          return BatchTranslateResult(
+            success: false,
+            notConfigured: true,
+            targetLang: resolvedTargetLang,
+            errors: parsedErrors,
+            message: 'Translation service is not configured',
+          );
+        }
+
+        return BatchTranslateResult(
+          success: true,
+          targetLang: resolvedTargetLang,
+          translations: parsedTranslations,
+          errors: parsedErrors,
+        );
+      }
+
+      final errorCode =
+          (body['error'] ?? body['code'])?.toString().trim();
+      final notConfigured = resp.statusCode == 503 ||
+          errorCode == 'TRANSLATE_UNAVAILABLE' ||
+          errorCode == 'TRANSLATION_NOT_CONFIGURED';
+      return BatchTranslateResult(
+        success: false,
+        notConfigured: notConfigured,
+        targetLang: targetLang,
+        message: body['message']?.toString() ?? 'Batch translation failed',
+      );
+    } on TimeoutException catch (e) {
+      debugPrint('DmParityService.translateMessagesBatch timeout: $e');
+      return BatchTranslateResult(
+        success: false,
+        targetLang: targetLang,
+        message: 'Batch translation request timed out',
+      );
+    } catch (e) {
+      debugPrint('DmParityService.translateMessagesBatch error: $e');
+      return BatchTranslateResult(
+        success: false,
+        targetLang: targetLang,
+        message: e.toString(),
+      );
     }
   }
 }

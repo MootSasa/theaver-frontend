@@ -467,13 +467,34 @@ class _ChatAppearanceSheetBodyState extends State<_ChatAppearanceSheetBody> {
     }
   }
 
+  Color _parseAccentColor(String hex, Color fallback) {
+    final cleaned = hex.replaceFirst('#', '').trim();
+    if (cleaned.isEmpty) return fallback;
+    final val = int.tryParse(
+      cleaned.length == 6 ? 'FF$cleaned' : cleaned,
+      radix: 16,
+    );
+    return val != null ? Color(val) : fallback;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.theav;
+    final selectedPreset = _presets.firstWhere(
+      (p) => p.id == _selectedThemeId,
+      orElse: () => _presets.first,
+    );
+    final accentColor = _parseAccentColor(_selectedAccent, palette.primary);
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _ChatAppearanceLivePreview(
+          preset: selectedPreset,
+          accentColor: accentColor,
+        ),
+        const SizedBox(height: 12),
         SizedBox(
           height: 112,
           child: ListView.separated(
@@ -562,7 +583,7 @@ class _ChatAppearanceSheetBodyState extends State<_ChatAppearanceSheetBody> {
           children: [
             Expanded(
               child: TheavFloatingPillButton(
-                label: 'Сбросить',
+                label: 'Сбросить тему',
                 enabled: !_saving,
                 onTap: _reset,
               ),
@@ -585,6 +606,135 @@ class _ChatAppearanceSheetBodyState extends State<_ChatAppearanceSheetBody> {
           ],
         ),
       ],
+    );
+  }
+}
+
+class _ChatAppearanceLivePreview extends StatelessWidget {
+  final ChatAppearancePreset preset;
+  final Color accentColor;
+
+  const _ChatAppearanceLivePreview({
+    required this.preset,
+    required this.accentColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bool darkAccent =
+        ThemeData.estimateBrightnessForColor(accentColor) == Brightness.dark;
+    final Color outgoingText = darkAccent ? Colors.white : Colors.black87;
+    final Color outgoingSubtext =
+        darkAccent ? Colors.white70 : Colors.black54;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(
+          colors: preset.colors,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.14),
+          width: 0.8,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 230),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.42),
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(15),
+                  topRight: Radius.circular(15),
+                  bottomRight: Radius.circular(15),
+                  bottomLeft: Radius.circular(5),
+                ),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.12),
+                  width: 0.6,
+                ),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Привет! Как тебе эта тема?',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        height: 1.25,
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: 6),
+                  Text(
+                    '14:20',
+                    style: TextStyle(
+                      color: Colors.white60,
+                      fontSize: 10,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              constraints: const BoxConstraints(maxWidth: 230),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: accentColor,
+                borderRadius: const BorderRadius.only(
+                  topLeft: Radius.circular(15),
+                  topRight: Radius.circular(15),
+                  bottomLeft: Radius.circular(15),
+                  bottomRight: Radius.circular(5),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Выглядит отлично ✨',
+                      style: TextStyle(
+                        color: outgoingText,
+                        fontSize: 13,
+                        height: 1.25,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '14:21',
+                    style: TextStyle(
+                      color: outgoingSubtext,
+                      fontSize: 10,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

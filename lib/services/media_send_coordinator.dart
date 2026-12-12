@@ -413,6 +413,26 @@ class MediaSendCoordinator {
   OutgoingUploadProgress? currentProgress(String localId) =>
       _progressNotifiers[localId]?.value;
 
+  /// Returns `true` when [localId] or its album [groupedId] has an active
+  /// upload job currently tracked in memory.
+  bool hasActiveUploadJob(String localId, {String? groupedId}) {
+    final item = _items[localId];
+    if (item != null &&
+        !item.cancelled &&
+        item.phase != OutgoingUploadPhase.failed &&
+        item.phase != OutgoingUploadPhase.cancelled &&
+        item.phase != OutgoingUploadPhase.sent) {
+      return true;
+    }
+    if (groupedId != null && groupedId.isNotEmpty) {
+      final job = _albums[groupedId];
+      if (job != null && job.running) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Reactive progress notifier for a local outgoing bubble or album item.
   ValueNotifier<OutgoingUploadProgress> progressFor(
     String localId, {

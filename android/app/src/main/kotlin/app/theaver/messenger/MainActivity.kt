@@ -6,13 +6,20 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
@@ -26,6 +33,7 @@ import android.view.WindowManager
 import android.webkit.WebView
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.webviewflutter.WebViewFlutterAndroidExternalApi
 import app.theaver.messenger.notifications.CallNotificationRenderer
@@ -38,6 +46,7 @@ import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.min
 
 class MainActivity : FlutterFragmentActivity() {
 
@@ -61,6 +70,35 @@ class MainActivity : FlutterFragmentActivity() {
     private var targetDisplayModeId: Int = 0
     @Volatile
     private var pendingScreenShareCaptureArmedAtMs: Long = 0L
+
+    private var proximityChannel: MethodChannel? = null
+    private var proximityEventChannel: EventChannel? = null
+    private var proximityEventSink: EventChannel.EventSink? = null
+    private var sensorManager: SensorManager? = null
+    private var proximitySensor: Sensor? = null
+    private var isProximityListening: Boolean = false
+    private var shouldRestoreProximityOnResume: Boolean = false
+    private var lastProximityNear: Boolean? = null
+    private var proximityWakeLock: PowerManager.WakeLock? = null
+    private var hasSavedAudioState: Boolean = false
+    private var savedAudioMode: Int = AudioManager.MODE_NORMAL
+    private var savedSpeakerphoneOn: Boolean = false
+
+    private val proximitySensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val sensor = proximitySensor ?: event?.sensor ?: return
+            val distance = event?.values?.firstOrNull() ?: return
+            val isNear = distance < min(sensor.maximumRange, 5.0f)
+            lastProximityNear = isNear
+            mainHandler.post {
+                if (isProximityListening) {
+                    proximityEventSink?.success(isNear)
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
 
     fun armScreenShareCapture() {
         pendingScreenShareCaptureArmedAtMs = android.os.SystemClock.elapsedRealtime()
@@ -117,9 +155,23 @@ class MainActivity : FlutterFragmentActivity() {
         dm?.registerDisplayListener(displayListener, mainHandler)
         applyHighRefreshRate()
         window?.decorView?.post { applyHighRefreshRate() }
+        if (shouldRestoreProximityOnResume) {
+            shouldRestoreProximityOnResume = false
+            if (proximityEventSink != null && !isProximityListening) {
+                startProximityMonitoring()
+            }
+        }
     }
 
     override fun onPause() {
+        val wasListening = isProximityListening
+        if (lastProximityNear == true) {
+            try {
+                proximityEventSink?.success(false)
+            } catch (_: Throwable) {}
+        }
+        stopProximityMonitoring(clearSink = false)
+        shouldRestoreProximityOnResume = wasListening
         try {
             android.webkit.CookieManager.getInstance().flush()
         } catch (_: Throwable) {}
@@ -166,12 +218,14 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        disposeProximityChannels()
         screenSecurityChannel = null
         NativeNotificationsChannel.detach()
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onDestroy() {
+        disposeProximityChannels()
         if (currentActivityRef?.get() === this) {
             currentActivityRef = null
         }
@@ -193,6 +247,7 @@ class MainActivity : FlutterFragmentActivity() {
         AppIconChannel.register(flutterEngine, applicationContext)
         DeviceSystemChannel.register(flutterEngine, applicationContext)
         MediaMuxerChannel.register(flutterEngine)
+        setupProximityChannels(flutterEngine)
         val securityChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "app.theaver.messenger/screen_security"
@@ -652,5 +707,234 @@ class MainActivity : FlutterFragmentActivity() {
         if (isCallIntent) {
             enableCallLockScreenWakeup(true)
         }
+    }
+
+    // ===================== Proximity Raise-to-Ear & Earpiece Routing =====================
+
+    private fun setupProximityChannels(flutterEngine: FlutterEngine) {
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val methodChannel = MethodChannel(messenger, "app.theaver.messenger/proximity")
+        proximityChannel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startMonitoring" -> {
+                    shouldRestoreProximityOnResume = false
+                    result.success(startProximityMonitoring())
+                }
+                "stopMonitoring" -> {
+                    shouldRestoreProximityOnResume = false
+                    stopProximityMonitoring(clearSink = false)
+                    result.success(true)
+                }
+                "setEarpieceMode" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    result.success(setEarpieceMode(enabled))
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        val eventChannel = EventChannel(messenger, "app.theaver.messenger/proximity_events")
+        proximityEventChannel = eventChannel
+        eventChannel.setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                proximityEventSink = events
+                val cachedNear = lastProximityNear
+                if (isProximityListening && cachedNear != null) {
+                    mainHandler.post {
+                        if (isProximityListening) {
+                            proximityEventSink?.success(cachedNear)
+                        }
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                proximityEventSink = null
+            }
+        })
+    }
+
+    private fun startProximityMonitoring(): Boolean {
+        return try {
+            val sm = sensorManager ?: (getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.also {
+                sensorManager = it
+            } ?: return false
+            val sensor = proximitySensor ?: sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.also {
+                proximitySensor = it
+            } ?: return false
+            if (isProximityListening) return true
+            lastProximityNear = null
+            val registered = sm.registerListener(
+                proximitySensorListener,
+                sensor,
+                SensorManager.SENSOR_DELAY_NORMAL
+            )
+            isProximityListening = registered
+            registered
+        } catch (_: Throwable) {
+            isProximityListening = false
+            false
+        }
+    }
+
+    private fun stopProximityMonitoring(clearSink: Boolean) {
+        if (isProximityListening) {
+            try {
+                sensorManager?.unregisterListener(proximitySensorListener)
+            } catch (_: Throwable) {}
+            isProximityListening = false
+        }
+        lastProximityNear = null
+        releaseProximityWakeLock()
+        restoreAudioRoutingIfNeeded(null)
+        if (clearSink) {
+            proximityEventSink = null
+        }
+    }
+
+    private fun disposeProximityChannels() {
+        shouldRestoreProximityOnResume = false
+        stopProximityMonitoring(clearSink = true)
+        proximityChannel?.setMethodCallHandler(null)
+        proximityChannel = null
+        proximityEventChannel?.setStreamHandler(null)
+        proximityEventChannel = null
+    }
+
+    private fun hasActiveCall(audioManager: AudioManager?): Boolean {
+        val mode = audioManager?.mode
+        if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) {
+            return true
+        }
+        if (!hasSavedAudioState && mode == AudioManager.MODE_IN_COMMUNICATION) {
+            return true
+        }
+        if (CallForegroundService.isRunning || CallNotificationRenderer.hasActiveRingingCall()) {
+            return true
+        }
+        return false
+    }
+
+    private fun hasExternalAudioOutput(audioManager: AudioManager): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            for (dev in devices) {
+                when (dev.type) {
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                    AudioDeviceInfo.TYPE_HEARING_AID -> return true
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                    return true
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER) {
+                    return true
+                }
+            }
+            return false
+        }
+        @Suppress("DEPRECATION")
+        return audioManager.isWiredHeadsetOn ||
+            audioManager.isBluetoothA2dpOn ||
+            audioManager.isBluetoothScoOn
+    }
+
+    private fun setEarpieceMode(enabled: Boolean): Boolean {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (hasActiveCall(audioManager)) {
+            if (!enabled) {
+                releaseProximityWakeLock()
+                hasSavedAudioState = false
+            }
+            return false
+        }
+
+        if (enabled) {
+            if (audioManager == null) return false
+            if (hasExternalAudioOutput(audioManager)) {
+                return false
+            }
+            return try {
+                if (!hasSavedAudioState) {
+                    savedAudioMode = audioManager.mode
+                    @Suppress("DEPRECATION")
+                    savedSpeakerphoneOn = audioManager.isSpeakerphoneOn
+                    hasSavedAudioState = true
+                }
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val devices = audioManager.availableCommunicationDevices
+                    val earpiece = devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                    if (earpiece != null) {
+                        audioManager.setCommunicationDevice(earpiece)
+                    }
+                }
+
+                acquireProximityWakeLock()
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        } else {
+            releaseProximityWakeLock()
+            restoreAudioRoutingIfNeeded(audioManager)
+            return true
+        }
+    }
+
+    private fun acquireProximityWakeLock() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            if (!pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+                return
+            }
+            val wakeLock = proximityWakeLock ?: pm.newWakeLock(
+                PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
+                "theaver:proximity"
+            ).apply {
+                setReferenceCounted(false)
+            }.also {
+                proximityWakeLock = it
+            }
+            if (!wakeLock.isHeld) {
+                wakeLock.acquire(10 * 60 * 1000L)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseProximityWakeLock() {
+        try {
+            val wakeLock = proximityWakeLock
+            if (wakeLock != null && wakeLock.isHeld) {
+                wakeLock.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun restoreAudioRoutingIfNeeded(audioManager: AudioManager?) {
+        if (!hasSavedAudioState) return
+        val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+        if (am != null && !hasActiveCall(am)) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                }
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = savedSpeakerphoneOn
+                am.mode = savedAudioMode
+            } catch (_: Throwable) {}
+        }
+        hasSavedAudioState = false
     }
 }

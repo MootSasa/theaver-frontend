@@ -156,6 +156,9 @@ class VideoMessageWidget extends StatefulWidget {
   final String? chatId;
   final String? chatType;
   final String? chatTitle;
+  final String? transcriptText;
+  final bool isTranscribing;
+  final VoidCallback? onTranscribeTap;
 
   const VideoMessageWidget({
     Key? key,
@@ -178,6 +181,9 @@ class VideoMessageWidget extends StatefulWidget {
     this.chatId,
     this.chatType,
     this.chatTitle,
+    this.transcriptText,
+    this.isTranscribing = false,
+    this.onTranscribeTap,
   }) : super(key: key);
 
   @override
@@ -205,6 +211,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   bool _wasPlayingBeforeScrub = false;
   DateTime _lastSeekThrottle = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isInView = false;
+  bool _transcriptExpanded = true;
 
   @override
   bool get wantKeepAlive => true;
@@ -232,6 +239,14 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   @override
   void didUpdateWidget(VideoMessageWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.messageId != widget.messageId) {
+      _transcriptExpanded = true;
+    } else if ((oldWidget.transcriptText == null ||
+            oldWidget.transcriptText!.isEmpty) &&
+        widget.transcriptText != null &&
+        widget.transcriptText!.isNotEmpty) {
+      _transcriptExpanded = true;
+    }
     if (oldWidget.videoUrl != widget.videoUrl) {
       final bool wasUploading =
           oldWidget.sendStatus != 1 && widget.sendStatus == 1;
@@ -1246,12 +1261,104 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   _buildDurationPill(durationText),
+                  if (widget.onTranscribeTap != null &&
+                      widget.videoUrl.trim().isNotEmpty &&
+                      widget.sendStatus == 1)
+                    _buildTranscribePill(),
                   _buildTimePill(context),
                 ],
               ),
             ),
+            if (widget.transcriptText != null &&
+                widget.transcriptText!.isNotEmpty &&
+                _transcriptExpanded)
+              _buildTranscriptCard(context, effectiveDiameter),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildTranscribePill() {
+    return GestureDetector(
+      onTap: () {
+        if (widget.transcriptText != null &&
+            widget.transcriptText!.isNotEmpty) {
+          setState(() => _transcriptExpanded = !_transcriptExpanded);
+        } else if (!widget.isTranscribing) {
+          widget.onTranscribeTap?.call();
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.15),
+            width: 0.8,
+          ),
+        ),
+        child: widget.isTranscribing
+            ? const SizedBox(
+                width: 11,
+                height: 11,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.6,
+                  color: Colors.white,
+                ),
+              )
+            : const Text(
+                '→A',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _buildTranscriptCard(BuildContext context, double diameter) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bgColor = isDark
+        ? const Color(0xFF1F232A).withValues(alpha: 0.90)
+        : Colors.white.withValues(alpha: 0.92);
+    final fgColor = isDark ? Colors.white : Colors.black87;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6.0),
+      constraints: BoxConstraints(maxWidth: math.max(diameter, 220.0)),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: (isDark ? Colors.white : Colors.black).withValues(alpha: 0.12),
+          width: 0.7,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Divider(
+            height: 1,
+            thickness: 0.5,
+            color: fgColor.withValues(alpha: 0.12),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            widget.transcriptText!,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.32,
+              color: fgColor,
+            ),
+          ),
+        ],
       ),
     );
   }
