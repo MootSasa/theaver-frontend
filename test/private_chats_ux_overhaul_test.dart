@@ -18,6 +18,7 @@ import 'package:theaver/services/chat_service.dart';
 import 'package:theaver/services/dm_parity_service.dart';
 import 'package:theaver/services/profile_theme_provider.dart';
 import 'package:theaver/services/search_service.dart';
+import 'package:theaver/widgets/chat/bubble_shimmer_widgets.dart';
 import 'package:theaver/widgets/chat/send_options_popup.dart';
 import 'package:theaver/widgets/message/voice_message_widget.dart';
 
@@ -626,7 +627,7 @@ void main() {
       },
     );
 
-    testWidgets('VoiceMessageWidget renders ->A transcribe action and transcript block', (tester) async {
+    testWidgets('VoiceMessageWidget renders ->A / collapse chevron toggle and transcript block', (tester) async {
       bool tappedTranscribe = false;
       await tester.pumpWidget(
         _wrapTestApp(
@@ -642,18 +643,26 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('→A'), findsOneWidget);
-      // Initially expanded when transcriptText is provided.
+      final toggleFinder = find.byKey(const ValueKey<String>('voice_transcribe_toggle'));
+      expect(toggleFinder, findsOneWidget);
+      // Initially expanded when transcriptText is provided -> shows collapse chevron ("v"), not "→A".
+      expect(find.byKey(TheavTranscribePillContent.collapseIconKey), findsOneWidget);
+      expect(find.text('→A'), findsNothing);
       expect(find.text('Привет, созвон в пять'), findsOneWidget);
 
-      // Tapping ->A toggles collapse then expand.
-      await tester.tap(find.text('→A'));
-      await tester.pump();
+      // Tapping toggle collapses transcript and morphs button back to "→A".
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
       expect(find.text('Привет, созвон в пять'), findsNothing);
+      expect(find.text('→A'), findsOneWidget);
+      expect(find.byKey(TheavTranscribePillContent.collapseIconKey), findsNothing);
 
-      await tester.tap(find.text('→A'));
-      await tester.pump();
+      // Tapping again expands transcript and morphs button back to collapse chevron.
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
       expect(find.text('Привет, созвон в пять'), findsOneWidget);
+      expect(find.byKey(TheavTranscribePillContent.collapseIconKey), findsOneWidget);
+      expect(find.text('→A'), findsNothing);
 
       await tester.pumpWidget(
         _wrapTestApp(
@@ -666,7 +675,8 @@ void main() {
           ),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.text('→A'), findsOneWidget);
       await tester.tap(find.text('→A'));
       expect(tappedTranscribe, isTrue);
     });

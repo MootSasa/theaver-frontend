@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import '../../config/app_config.dart';
 import '../../models/theav_theme.dart';
@@ -538,7 +539,7 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                         ),
                         const Spacer(),
 
-                        // Voice-to-Text (→A) button
+                        // Voice-to-Text (→A / collapse v) button
                         if (widget.onTranscribeTap != null &&
                             widget.audioUrl.trim().isNotEmpty &&
                             widget.sendStatus == 1)
@@ -546,47 +547,64 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                             padding: EdgeInsets.only(
                               right: _isThisActive ? 6 : 0,
                             ),
-                            child: GestureDetector(
-                              onTap: () {
-                                if (widget.transcriptText != null &&
-                                    widget.transcriptText!.isNotEmpty) {
-                                  setState(
-                                    () => _transcriptExpanded =
-                                        !_transcriptExpanded,
-                                  );
-                                } else if (!widget.isTranscribing) {
-                                  widget.onTranscribeTap?.call();
-                                }
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: widget.isMe
-                                      ? Colors.white.withValues(alpha: 0.2)
-                                      : (isDark
-                                          ? Colors.white12
-                                          : Colors.black
-                                              .withValues(alpha: 0.08)),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: TheavShimmerPulse(
-                                  active: widget.isTranscribing,
-                                  child: Text(
-                                    '→A',
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: widget.isMe
-                                          ? Colors.white
-                                          : primaryColor,
+                            child: () {
+                              final bool hasTranscript =
+                                  widget.transcriptText != null &&
+                                      widget.transcriptText!.isNotEmpty;
+                              final bool isTranscriptOpen =
+                                  hasTranscript && _transcriptExpanded;
+                              final fgColor =
+                                  widget.isMe ? Colors.white : primaryColor;
+                              return Semantics(
+                                button: true,
+                                toggled: isTranscriptOpen,
+                                label: isTranscriptOpen
+                                    ? 'Скрыть расшифровку'
+                                    : 'Расшифровать',
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: GestureDetector(
+                                    key: const ValueKey<String>(
+                                      'voice_transcribe_toggle',
+                                    ),
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      if (hasTranscript) {
+                                        setState(
+                                          () => _transcriptExpanded =
+                                              !_transcriptExpanded,
+                                        );
+                                      } else if (!widget.isTranscribing) {
+                                        widget.onTranscribeTap?.call();
+                                      }
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: widget.isMe
+                                            ? Colors.white
+                                                .withValues(alpha: 0.2)
+                                            : (isDark
+                                                ? Colors.white12
+                                                : Colors.black
+                                                    .withValues(alpha: 0.08)),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: TheavTranscribePillContent(
+                                        isExpanded: isTranscriptOpen,
+                                        isTranscribing: widget.isTranscribing,
+                                        foregroundColor: fgColor,
+                                        fontSize: 10.5,
+                                        iconSize: 13.5,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ),
+                              );
+                            }(),
                           ),
 
                         // Playback Speed Toggle Pill (1X / 1.5X / 2X)

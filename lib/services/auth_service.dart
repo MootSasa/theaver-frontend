@@ -35,6 +35,7 @@ import 'presence_store.dart';
 import 'profile_instant_cache.dart';
 import 'sync_service.dart';
 import 'tiling_layout_controller.dart';
+import 'transcript_cache_service.dart';
 import 'unread_count_provider.dart';
 import 'websocket_service.dart';
 import 'notification_service.dart';
@@ -441,6 +442,7 @@ class AuthService {
       ChatInstantCache.instance.clearMemory();
       ProfileInstantCache.instance.clearMemory();
       PeerCustomizationCache.instance.clearMemory();
+      TranscriptCacheService.instance.clearMemory();
       NotificationDedupStore.instance.clear();
       TilingLayoutController.instance.closeAllChats();
       PrivateChatScreen.clearPendingCrossChatReplies();
@@ -490,6 +492,9 @@ class AuthService {
         } catch (_) {}
         try {
           await PeerCustomizationCache.instance.clearUserDisk(currentUserId);
+        } catch (_) {}
+        try {
+          await TranscriptCacheService.instance.clearUserDisk(currentUserId);
         } catch (_) {}
         try {
           await NotificationHistoryStore.clearForUser(currentUserId);
@@ -630,6 +635,7 @@ class AuthService {
       ChatInstantCache.instance.clearMemory();
       ProfileInstantCache.instance.clearMemory();
       PeerCustomizationCache.instance.clearMemory();
+      TranscriptCacheService.instance.clearMemory();
       NotificationDedupStore.instance.clear();
       TilingLayoutController.instance.closeAllChats();
       PrivateChatScreen.clearPendingCrossChatReplies();
@@ -690,6 +696,9 @@ class AuthService {
         } catch (_) {}
         try {
           await PeerCustomizationCache.instance.clearUserDisk(currentUserId);
+        } catch (_) {}
+        try {
+          await TranscriptCacheService.instance.clearUserDisk(currentUserId);
         } catch (_) {}
         try {
           await NotificationHistoryStore.clearForUser(currentUserId);

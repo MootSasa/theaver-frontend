@@ -45,6 +45,7 @@ import '../../services/chat_realtime_manager.dart';
 import '../../services/emoji_interaction_manager.dart';
 import '../../services/notification_service.dart';
 import '../../services/peer_customization_cache.dart';
+import '../../services/transcript_cache_service.dart';
 import '../../services/presence_store.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/profile_theme_provider.dart';
@@ -263,6 +264,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   ChatAppearanceConfig? _chatAppearance;
   final Map<String, TranslationResult> _translationsByMsgId = {};
   final Set<String> _translatingMsgIds = {};
+  final Map<String, String> _transcripts = <String, String>{};
+  final Set<String> _transcribingIds = <String>{};
   final PrivateChatTranslateController _translateController =
       PrivateChatTranslateController();
   int _translateSessionEpoch = 0;
@@ -644,6 +647,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   Future<void> _initTranslateController(String targetLang) async {
     final epoch = ++_translateSessionEpoch;
     final chatId = widget.chatId;
+    unawaited(TranscriptCacheService.instance.init(userId: _currentUserId));
     await _translateController.initForSession(
       chatId: chatId,
       targetLang: targetLang,
@@ -9827,6 +9831,17 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           _translateController.toggleShowOriginal();
         }
       },
+      transcriptText: _transcripts[message.id],
+      isTranscribing: _transcribingIds.contains(message.id),
+      onTranscribeTap: (!message.isViewOnce &&
+              !message.isBurned &&
+              message.ttlSeconds <= 0 &&
+              message.sendStatus == 1 &&
+              (message.messageType == 'voice' ||
+                  message.messageType == 'audio' ||
+                  message.isRound))
+          ? () => _handleTranscribeMessage(message)
+          : null,
       onStopLiveLocation: () => _stopLiveLocation(message.id),
       onOpenContactUser: (uid) {
         if (uid.isEmpty) return;
@@ -12311,6 +12326,79 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         context,
         res['message']?.toString() ?? 'Не удалось перевести сообщение',
       );
+    }
+  }
+
+  Future<void> _handleTranscribeMessage(Message message) async {
+    final msgId = message.id.trim();
+    if (msgId.isEmpty) return;
+    if (_transcribingIds.contains(msgId)) return;
+    if (_transcripts.containsKey(msgId)) return;
+
+    final targetChatId = widget.chatId;
+    final bool cacheable = TranscriptCacheService.isMessageCacheable(message);
+    final String? mediaUrl = message.fileUrl;
+
+    if (cacheable) {
+      final cachedSync = TranscriptCacheService.instance.getSync(
+        messageId: msgId,
+        mediaUrl: mediaUrl,
+      );
+      if (cachedSync != null && cachedSync.isNotEmpty) {
+        setState(() => _transcripts[msgId] = cachedSync);
+        return;
+      }
+      final cachedDisk = await TranscriptCacheService.instance.get(
+        messageId: msgId,
+        mediaUrl: mediaUrl,
+        userId: _currentUserId,
+      );
+      if (!mounted || widget.chatId != targetChatId) return;
+      if (cachedDisk != null && cachedDisk.isNotEmpty) {
+        setState(() => _transcripts[msgId] = cachedDisk);
+        return;
+      }
+    }
+
+    setState(() => _transcribingIds.add(msgId));
+
+    final res = await DmParityService.transcribeMessage(
+      chatId: targetChatId,
+      messageId: msgId,
+    );
+
+    if (!mounted || widget.chatId != targetChatId) return;
+    final cleanText = res.text.trim();
+    setState(() {
+      _transcribingIds.remove(msgId);
+      if (res.success && cleanText.isNotEmpty) {
+        _transcripts[msgId] = cleanText;
+      }
+    });
+
+    if (res.success && cleanText.isNotEmpty && cacheable) {
+      TranscriptCacheService.instance.put(
+        messageId: msgId,
+        mediaUrl: mediaUrl,
+        text: cleanText,
+        userId: _currentUserId,
+      );
+    }
+
+    if (!res.success && mounted) {
+      if (res.notConfigured) {
+        GlassToastService().show(
+          context,
+          'Расшифровка голосовых не настроена на сервере',
+        );
+      } else {
+        GlassToastService().showError(
+          context,
+          res.message ?? 'Не удалось расшифровать сообщение',
+        );
+      }
+    } else if (res.success && cleanText.isEmpty && mounted) {
+      GlassToastService().show(context, 'Речь не распознана');
     }
   }
 

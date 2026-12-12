@@ -40,6 +40,7 @@ import '../../services/sync_service.dart';
 import '../../services/chat_realtime_manager.dart';
 import '../../services/notification_service.dart';
 import '../../services/peer_customization_cache.dart';
+import '../../services/transcript_cache_service.dart';
 import '../../services/profile_instant_cache.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../services/emoji_effect_cache_service.dart';
@@ -985,6 +986,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _isResettingControllers = false;
     }
     unawaited(_initTranslateControllerForSession(targetLang));
+    unawaited(TranscriptCacheService.instance.init(userId: userId));
     unawaited(_loadNonContactMetadata());
   }
 
@@ -8322,6 +8324,30 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
 
     final targetChatId = widget.chatId;
     final epoch = _chatSessionEpoch;
+    final bool cacheable = TranscriptCacheService.isMessageCacheable(message);
+    final String? mediaUrl = message.fileUrl;
+
+    if (cacheable) {
+      final cachedSync = TranscriptCacheService.instance.getSync(
+        messageId: msgId,
+        mediaUrl: mediaUrl,
+      );
+      if (cachedSync != null && cachedSync.isNotEmpty) {
+        setState(() => _transcripts[msgId] = cachedSync);
+        return;
+      }
+      final cachedDisk = await TranscriptCacheService.instance.get(
+        messageId: msgId,
+        mediaUrl: mediaUrl,
+        userId: _currentUserId,
+      );
+      if (_isStaleChatSession(targetChatId, epoch)) return;
+      if (cachedDisk != null && cachedDisk.isNotEmpty) {
+        setState(() => _transcripts[msgId] = cachedDisk);
+        return;
+      }
+    }
+
     setState(() => _transcribingIds.add(msgId));
 
     final res = await DmParityService.transcribeMessage(
@@ -8330,12 +8356,22 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     );
 
     if (_isStaleChatSession(targetChatId, epoch)) return;
+    final cleanText = res.text.trim();
     setState(() {
       _transcribingIds.remove(msgId);
-      if (res.success && res.text.trim().isNotEmpty) {
-        _transcripts[msgId] = res.text.trim();
+      if (res.success && cleanText.isNotEmpty) {
+        _transcripts[msgId] = cleanText;
       }
     });
+
+    if (res.success && cleanText.isNotEmpty && cacheable) {
+      TranscriptCacheService.instance.put(
+        messageId: msgId,
+        mediaUrl: mediaUrl,
+        text: cleanText,
+        userId: _currentUserId,
+      );
+    }
 
     if (!res.success && mounted) {
       if (res.notConfigured) {
@@ -8349,7 +8385,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
           res.message ?? 'Не удалось расшифровать сообщение',
         );
       }
-    } else if (res.success && res.text.trim().isEmpty && mounted) {
+    } else if (res.success && cleanText.isEmpty && mounted) {
       GlassToastService().show(context, 'Речь не распознана');
     }
   }

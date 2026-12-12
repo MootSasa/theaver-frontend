@@ -1270,7 +1270,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                   if (widget.onTranscribeTap != null &&
                       widget.videoUrl.trim().isNotEmpty &&
                       widget.sendStatus == 1)
-                    _buildTranscribePill(),
+                    _buildTranscribePill(context),
                   _buildTimePill(context),
                 ],
               ),
@@ -1291,34 +1291,42 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
     );
   }
 
-  Widget _buildTranscribePill() {
-    return GestureDetector(
-      onTap: () {
-        if (widget.transcriptText != null &&
-            widget.transcriptText!.isNotEmpty) {
-          setState(() => _transcriptExpanded = !_transcriptExpanded);
-        } else if (!widget.isTranscribing) {
-          widget.onTranscribeTap?.call();
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.15),
-            width: 0.8,
-          ),
-        ),
-        child: TheavShimmerPulse(
-          active: widget.isTranscribing,
-          child: const Text(
-            '→A',
-            style: TextStyle(
-              color: Colors.white,
+  Widget _buildTranscribePill(BuildContext context) {
+    final bool hasTranscript =
+        widget.transcriptText != null && widget.transcriptText!.isNotEmpty;
+    final bool isTranscriptOpen = hasTranscript && _transcriptExpanded;
+    return Semantics(
+      button: true,
+      toggled: isTranscriptOpen,
+      label: isTranscriptOpen ? 'Скрыть расшифровку' : 'Расшифровать',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: const ValueKey<String>('video_transcribe_toggle'),
+          onTap: () {
+            HapticFeedback.selectionClick();
+            if (hasTranscript) {
+              setState(() => _transcriptExpanded = !_transcriptExpanded);
+            } else if (!widget.isTranscribing) {
+              widget.onTranscribeTap?.call();
+            }
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.15),
+                width: 0.8,
+              ),
+            ),
+            child: TheavTranscribePillContent(
+              isExpanded: isTranscriptOpen,
+              isTranscribing: widget.isTranscribing,
+              foregroundColor: Colors.white,
               fontSize: 11,
-              fontWeight: FontWeight.w700,
+              iconSize: 14,
             ),
           ),
         ),

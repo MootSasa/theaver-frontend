@@ -38,6 +38,7 @@ import 'settings_service.dart';
 import 'storage_settings_provider.dart';
 import 'sync_service.dart';
 import 'tiling_layout_controller.dart';
+import 'transcript_cache_service.dart';
 import 'unread_count_provider.dart';
 import 'video_note_playback_service.dart';
 import 'video_pip_service.dart';
@@ -201,6 +202,7 @@ class AccountSwitchOrchestrator {
       ChatInstantCache.instance.clearMemory();
       ProfileInstantCache.instance.clearMemory();
       PeerCustomizationCache.instance.clearMemory();
+      TranscriptCacheService.instance.clearMemory();
       NotificationDedupStore.instance.clear();
 
       TilingLayoutController.instance.closeAllChats();
@@ -240,6 +242,7 @@ class AccountSwitchOrchestrator {
       unawaited(ChatInstantCache.instance.init(userId: account.userId));
       unawaited(ProfileInstantCache.instance.init(viewerUserId: account.userId));
       unawaited(PeerCustomizationCache.instance.init(userId: account.userId));
+      unawaited(TranscriptCacheService.instance.init(userId: account.userId));
       unawaited(
         ContactsService.getContacts(forceRefresh: true, includeOverrides: true),
       );
@@ -322,6 +325,9 @@ class AccountSwitchOrchestrator {
       } catch (_) {}
       try {
         await PeerCustomizationCache.instance.clearUserDisk(account.userId);
+      } catch (_) {}
+      try {
+        await TranscriptCacheService.instance.clearUserDisk(account.userId);
       } catch (_) {}
       try {
         await NotificationHistoryStore.clearForUser(account.userId);

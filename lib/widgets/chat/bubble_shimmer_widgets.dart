@@ -484,3 +484,106 @@ class TheavThemePreviewSkeleton extends StatelessWidget {
     );
   }
 }
+
+/// Smoothly morphs the voice/video-note transcription pill between `'→A'`
+/// (collapsed or actively transcribing) and a collapse chevron (`v`) when the
+/// transcript block is expanded.
+///
+/// Honors [TheavBubbleMotion] reduced-motion / power-saving settings and keeps
+/// a consistent compact minimum footprint so surrounding metadata rows never
+/// jump horizontally during the transition.
+class TheavTranscribePillContent extends StatelessWidget {
+  final bool isExpanded;
+  final bool isTranscribing;
+  final Color foregroundColor;
+  final double fontSize;
+  final double iconSize;
+
+  const TheavTranscribePillContent({
+    super.key,
+    required this.isExpanded,
+    required this.isTranscribing,
+    required this.foregroundColor,
+    this.fontSize = 10.5,
+    this.iconSize = 13.5,
+  });
+
+  static const ValueKey<String> labelKey =
+      ValueKey<String>('transcribe_label_arrow_a');
+  static const ValueKey<String> collapseIconKey =
+      ValueKey<String>('transcribe_icon_collapse');
+
+  @override
+  Widget build(BuildContext context) {
+    final bool showChevron = isExpanded && !isTranscribing;
+    final duration = TheavBubbleMotion.crossfadeDuration(context);
+
+    final Widget activeChild = showChevron
+        ? iconoir.NavArrowDown(
+            key: collapseIconKey,
+            width: iconSize,
+            height: iconSize,
+            color: foregroundColor,
+          )
+        : TheavShimmerPulse(
+            key: labelKey,
+            active: isTranscribing,
+            child: Text(
+              '→A',
+              style: TextStyle(
+                fontSize: fontSize,
+                height: 1.1,
+                fontWeight: FontWeight.w700,
+                color: foregroundColor,
+              ),
+            ),
+          );
+
+    final Widget body = duration == Duration.zero
+        ? activeChild
+        : AnimatedSwitcher(
+            duration: duration,
+            reverseDuration: duration,
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            layoutBuilder: (currentChild, previousChildren) => Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                ...previousChildren,
+                if (currentChild != null) currentChild,
+              ],
+            ),
+            transitionBuilder: (child, animation) {
+              final bool isChevronChild = child.key == collapseIconKey;
+              final turns = Tween<double>(
+                begin: isChevronChild ? -0.14 : 0.08,
+                end: 0.0,
+              ).animate(animation);
+              final scale = Tween<double>(
+                begin: 0.72,
+                end: 1.0,
+              ).animate(animation);
+              return FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: scale,
+                  child: RotationTransition(
+                    turns: turns,
+                    child: child,
+                  ),
+                ),
+              );
+            },
+            child: activeChild,
+          );
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 18, minHeight: 15),
+      child: Center(
+        widthFactor: 1.0,
+        heightFactor: 1.0,
+        child: body,
+      ),
+    );
+  }
+}

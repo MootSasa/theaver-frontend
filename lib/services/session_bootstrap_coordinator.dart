@@ -38,6 +38,7 @@ import 'storage_settings_provider.dart';
 import 'sync_service.dart';
 import 'theav_theme_service.dart';
 import 'tiling_layout_controller.dart';
+import 'transcript_cache_service.dart';
 import 'unread_count_provider.dart';
 import 'websocket_service.dart';
 
@@ -138,6 +139,7 @@ class SessionBootstrapCoordinator {
     ChatInstantCache.instance.clearMemory();
     ProfileInstantCache.instance.clearMemory();
     PeerCustomizationCache.instance.clearMemory();
+    TranscriptCacheService.instance.clearMemory();
     NotificationDedupStore.instance.clear();
     await AccountSwitchOrchestrator.stopMediaPlaybackAndClearCache();
 
@@ -335,6 +337,7 @@ class SessionBootstrapCoordinator {
       unawaited(ChatInstantCache.instance.init(userId: userId));
       unawaited(ProfileInstantCache.instance.init(viewerUserId: userId));
       unawaited(PeerCustomizationCache.instance.init(userId: userId));
+      unawaited(TranscriptCacheService.instance.init(userId: userId));
       unawaited(
         ContactsService.getContacts(forceRefresh: true, includeOverrides: true),
       );
