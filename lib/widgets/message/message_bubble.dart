@@ -17,6 +17,7 @@ import '../../services/peer_customization_cache.dart';
 import '../../services/profile_theme_provider.dart';
 import '../../services/websocket_service.dart';
 import '../../utils/emoji_utils.dart';
+import '../chat/bubble_shimmer_widgets.dart';
 import '../chat/message_reply_info.dart';
 import '../chat/reactions_panel.dart';
 import '../design_system/theav_design_system.dart';
@@ -744,6 +745,7 @@ class MessageBubble extends StatelessWidget {
   final bool hasProtectedContent;
   final TranslationResult? translation;
   final bool isAutoTranslation;
+  final bool isAutoTranslating;
   final bool isTranslating;
   final VoidCallback? onHideTranslation;
   final Future<Map<String, dynamic>> Function()? onConsumeViewOnce;
@@ -790,6 +792,7 @@ class MessageBubble extends StatelessWidget {
     this.hasProtectedContent = false,
     this.translation,
     this.isAutoTranslation = false,
+    this.isAutoTranslating = false,
     this.isTranslating = false,
     this.onHideTranslation,
     this.onConsumeViewOnce,
@@ -838,6 +841,7 @@ class MessageBubble extends StatelessWidget {
       hasProtectedContent: hasProtectedContent,
       translation: translation,
       isAutoTranslation: isAutoTranslation,
+      isAutoTranslating: isAutoTranslating,
       isTranslating: isTranslating,
       onHideTranslation: onHideTranslation,
       onConsumeViewOnce: onConsumeViewOnce,
@@ -1317,11 +1321,7 @@ class MessageBubble extends StatelessWidget {
                 if (isMe) ...[
                   const SizedBox(width: 4),
                   if (message.sendStatus == 0)
-                    const SizedBox(
-                      width: 10,
-                      height: 10,
-                      child: CircularProgressIndicator(strokeWidth: 1.0, color: Colors.white),
-                    )
+                    const TheavPendingClockIcon(color: Colors.white)
                   else if (message.sendStatus == 2)
                     GestureDetector(
                       onTap: () => onRetry?.call(message),
@@ -1385,11 +1385,7 @@ class MessageBubble extends StatelessWidget {
                 if (isMe) ...[
                   const SizedBox(width: 4),
                   if (message.sendStatus == 0)
-                    SizedBox(
-                      width: 10,
-                      height: 10,
-                      child: CircularProgressIndicator(strokeWidth: 1.2, color: bubbleSubtextColor),
-                    )
+                    TheavPendingClockIcon(color: bubbleSubtextColor)
                   else if (message.sendStatus == 2)
                     GestureDetector(
                       onTap: () => onRetry?.call(message),
@@ -1408,6 +1404,66 @@ class MessageBubble extends StatelessWidget {
 
     Widget? translationWidget;
     if (isTranslating || (translation != null && !replaceContentWithTranslation)) {
+      final crossfadeDuration = TheavBubbleMotion.crossfadeDuration(context);
+      final Widget translationInner = isTranslating
+          ? Padding(
+              key: const ValueKey<String>('translation_skeleton'),
+              padding: const EdgeInsets.symmetric(vertical: 2.0),
+              child: TheavBubbleTextSkeleton(
+                tintColor: isMe ? Colors.white : bubbleSubtextColor,
+                lineCount: 2,
+                semanticLabel: 'Перевод...',
+              ),
+            )
+          : Column(
+              key: ValueKey<String>(
+                'translation_done_${translation!.targetLang}_${translation!.translatedText.hashCode}',
+              ),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  translation!.translatedText,
+                  style: textStyle,
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    iconoir.Translate(
+                      width: 12,
+                      height: 12,
+                      color: bubbleSubtextColor,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      translation!.targetLang.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: bubbleSubtextColor,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (onHideTranslation != null) ...[
+                      const SizedBox(width: 8),
+                      GestureDetector(
+                        onTap: onHideTranslation,
+                        child: Text(
+                          'Скрыть перевод',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isMe
+                                ? bubbleSubtextColor
+                                : effectivePreset.primaryColor,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            );
       translationWidget = Container(
         margin: const EdgeInsets.only(top: 6.0),
         padding: const EdgeInsets.only(top: 6.0),
@@ -1419,73 +1475,20 @@ class MessageBubble extends StatelessWidget {
             ),
           ),
         ),
-        child: isTranslating
-            ? Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.6,
-                      color: bubbleSubtextColor,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Перевод...',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: bubbleSubtextColor,
-                    ),
-                  ),
-                ],
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    translation!.translatedText,
-                    style: textStyle,
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      iconoir.Translate(
-                        width: 12,
-                        height: 12,
-                        color: bubbleSubtextColor,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        translation!.targetLang.toUpperCase(),
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: bubbleSubtextColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (onHideTranslation != null) ...[
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: onHideTranslation,
-                          child: Text(
-                            'Скрыть перевод',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: isMe
-                                  ? bubbleSubtextColor
-                                  : effectivePreset.primaryColor,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
+        child: crossfadeDuration == Duration.zero
+            ? translationInner
+            : AnimatedSwitcher(
+                duration: crossfadeDuration,
+                switchInCurve: TheavBubbleMotion.crossfadeCurve,
+                switchOutCurve: TheavBubbleMotion.crossfadeCurve,
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  alignment: Alignment.topLeft,
+                  children: [
+                    ...previousChildren,
+                    if (currentChild != null) currentChild,
+                  ],
+                ),
+                child: translationInner,
               ),
       );
     }
@@ -1947,20 +1950,45 @@ class MessageBubble extends StatelessWidget {
         ),
       );
     } else {
+      final crossfadeDuration = TheavBubbleMotion.crossfadeDuration(context);
+      final Widget rawTextWidget = TextMessageWidget(
+        key: ValueKey<String>(
+          replaceContentWithTranslation
+              ? 'auto_tr_${translation!.targetLang}'
+              : 'orig_text',
+        ),
+        text: effectiveDisplayText,
+        style: textStyle,
+        isMe: isMe,
+        entities: effectiveDisplayEntities,
+        nameColorPreset: effectivePreset,
+        replyStripStyle: effectiveStripStyle,
+        replyEmoji: quoteReplyEmoji,
+        onMentionTap: onMentionTap,
+        onCommandTap: onCommandTap,
+        onHashtagTap: onHashtagTap,
+        searchHighlightQuery: searchHighlightQuery,
+      );
       textBodyWidget = MetaData(
         metaData: 'message_selectable_content',
-        child: TextMessageWidget(
-          text: effectiveDisplayText,
-          style: textStyle,
-          isMe: isMe,
-          entities: effectiveDisplayEntities,
-          nameColorPreset: effectivePreset,
-          replyStripStyle: effectiveStripStyle,
-          replyEmoji: quoteReplyEmoji,
-          onMentionTap: onMentionTap,
-          onCommandTap: onCommandTap,
-          onHashtagTap: onHashtagTap,
-          searchHighlightQuery: searchHighlightQuery,
+        child: TheavTextShimmerOverlay(
+          active: isAutoTranslating && !replaceContentWithTranslation,
+          shimmerColor: isMe ? Colors.white : (textStyle.color ?? Colors.white),
+          child: crossfadeDuration == Duration.zero
+              ? rawTextWidget
+              : AnimatedSwitcher(
+                  duration: crossfadeDuration,
+                  switchInCurve: TheavBubbleMotion.crossfadeCurve,
+                  switchOutCurve: TheavBubbleMotion.crossfadeCurve,
+                  layoutBuilder: (currentChild, previousChildren) => Stack(
+                    alignment: Alignment.topLeft,
+                    children: [
+                      ...previousChildren,
+                      if (currentChild != null) currentChild,
+                    ],
+                  ),
+                  child: rawTextWidget,
+                ),
         ),
       );
 
@@ -2078,20 +2106,46 @@ class MessageBubble extends StatelessWidget {
           (_isSticker || _isGif || _isRoundVideo || _isVoice || (_isAudio && !hasCaption))) {
         innerContent = mediaWidget;
       } else if (hasCaption) {
+        final captionCrossfade = TheavBubbleMotion.crossfadeDuration(context);
+        final Widget rawCaptionText = TextMessageWidget(
+          key: ValueKey<String>(
+            replaceContentWithTranslation
+                ? 'cap_auto_tr_${translation!.targetLang}'
+                : 'cap_orig_text',
+          ),
+          text: effectiveDisplayText,
+          style: textStyle,
+          isMe: isMe,
+          entities: effectiveDisplayEntities,
+          nameColorPreset: effectivePreset,
+          replyStripStyle: effectiveStripStyle,
+          replyEmoji: quoteReplyEmoji,
+          onMentionTap: onMentionTap,
+          onCommandTap: onCommandTap,
+          onHashtagTap: onHashtagTap,
+          searchHighlightQuery: searchHighlightQuery,
+        );
         Widget captionWidget = MetaData(
           metaData: 'message_selectable_content',
-          child: TextMessageWidget(
-            text: effectiveDisplayText,
-            style: textStyle,
-            isMe: isMe,
-            entities: effectiveDisplayEntities,
-            nameColorPreset: effectivePreset,
-            replyStripStyle: effectiveStripStyle,
-            replyEmoji: quoteReplyEmoji,
-            onMentionTap: onMentionTap,
-            onCommandTap: onCommandTap,
-            onHashtagTap: onHashtagTap,
-            searchHighlightQuery: searchHighlightQuery,
+          child: TheavTextShimmerOverlay(
+            active: isAutoTranslating && !replaceContentWithTranslation,
+            shimmerColor:
+                isMe ? Colors.white : (textStyle.color ?? Colors.white),
+            child: captionCrossfade == Duration.zero
+                ? rawCaptionText
+                : AnimatedSwitcher(
+                    duration: captionCrossfade,
+                    switchInCurve: TheavBubbleMotion.crossfadeCurve,
+                    switchOutCurve: TheavBubbleMotion.crossfadeCurve,
+                    layoutBuilder: (currentChild, previousChildren) => Stack(
+                      alignment: Alignment.topLeft,
+                      children: [
+                        ...previousChildren,
+                        if (currentChild != null) currentChild,
+                      ],
+                    ),
+                    child: rawCaptionText,
+                  ),
           ),
         );
         if (_isImage || _isVideo) {
@@ -2413,6 +2467,17 @@ class MessageBubble extends StatelessWidget {
       onUserTap: onOpenContactUser,
     );
 
+    // Voice and round-video bubbles own their own TheavBubbleAnimatedSize for
+    // transcript expansion; MessageReactionsRow owns its own AnimatedSize with
+    // Clip.none. Keeping each AnimatedSize non-nested prevents double-damped
+    // lag and preserves reaction bounce geometry without ClipRect slicing.
+    final Widget animatedBubbleContent = (_isVoice || _isRoundVideo)
+        ? bubbleContent
+        : TheavBubbleAnimatedSize(
+            alignment: isMe ? Alignment.topRight : Alignment.topLeft,
+            child: bubbleContent,
+          );
+
     final Widget paddedContent = Padding(
       padding: bubblePadding,
       child: reactionsInsideBubble
@@ -2420,11 +2485,11 @@ class MessageBubble extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                bubbleContent,
+                animatedBubbleContent,
                 reactionsRowWidget,
               ],
             )
-          : bubbleContent,
+          : animatedBubbleContent,
     );
 
     final Widget decoratedBubble = MetaData(
@@ -3149,14 +3214,7 @@ class MessageBubble extends StatelessWidget {
         if (isMe) ...[
           const SizedBox(width: 4),
           if (message.sendStatus == 0)
-            const SizedBox(
-              width: 10,
-              height: 10,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.0,
-                color: Colors.white,
-              ),
-            )
+            const TheavPendingClockIcon(color: Colors.white)
           else if (message.sendStatus == 2)
             GestureDetector(
               onTap: () => onRetry?.call(message),

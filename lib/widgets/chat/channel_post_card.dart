@@ -24,6 +24,7 @@ import '../../utils/entity_parser.dart';
 import '../../utils/haptic_utils.dart';
 import '../../utils/swipe_back_route.dart';
 import '../common/peer_badges_widget.dart';
+import 'bubble_shimmer_widgets.dart';
 import '../message/blurred_media_placeholder.dart';
 import '../message/call_message_widget.dart';
 import '../message/contact_message_widget.dart';
@@ -99,6 +100,7 @@ class ChannelPostCard extends StatelessWidget {
   final ValueChanged<String>? onHashtagTap;
   final TranslationResult? translation;
   final bool isAutoTranslation;
+  final bool isAutoTranslating;
   final bool isTranslating;
   final VoidCallback? onHideTranslation;
 
@@ -140,6 +142,7 @@ class ChannelPostCard extends StatelessWidget {
     this.onHashtagTap,
     this.translation,
     this.isAutoTranslation = false,
+    this.isAutoTranslating = false,
     this.isTranslating = false,
     this.onHideTranslation,
   }) : assert(
@@ -940,24 +943,27 @@ class ChannelPostCard extends StatelessWidget {
       );
 
       final Widget? albumCaptionWidget = album!.hasCaption
-          ? Padding(
-              padding: EdgeInsets.fromLTRB(
-                12.0,
-                msg.invertMedia ? (hasTopHeader ? 2.0 : 10.0) : 8.0,
-                12.0,
-                msg.invertMedia ? 8.0 : 2.0,
-              ),
-              child: MetaData(
-                metaData: 'message_selectable_content',
-                child: _buildRichPostText(
-                  context: context,
-                  msg: msg,
-                  text: album!.caption!,
-                  entities: album!.entities,
-                  textColor: textColor,
-                  themeExt: themeExt,
-                  isDark: isDark,
-                  includeLinkPreview: false,
+          ? TheavBubbleAnimatedSize(
+              alignment: Alignment.topLeft,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  12.0,
+                  msg.invertMedia ? (hasTopHeader ? 2.0 : 10.0) : 8.0,
+                  12.0,
+                  msg.invertMedia ? 8.0 : 2.0,
+                ),
+                child: MetaData(
+                  metaData: 'message_selectable_content',
+                  child: _buildRichPostText(
+                    context: context,
+                    msg: msg,
+                    text: album!.caption!,
+                    entities: album!.entities,
+                    textColor: textColor,
+                    themeExt: themeExt,
+                    isDark: isDark,
+                    includeLinkPreview: false,
+                  ),
                 ),
               ),
             )
@@ -973,20 +979,35 @@ class ChannelPostCard extends StatelessWidget {
         }
       }
     } else {
-      children.addAll(
-        _buildSingleMessageBody(
-          context: context,
-          msg: msg,
-          cardWidth: cardWidth,
-          theme: theme,
-          isDark: isDark,
-          themeExt: themeExt,
-          textColor: textColor,
-          subtextColor: subtextColor,
-          accentColor: accentColor,
-          hasTopHeader: hasTopHeader,
-        ),
+      final List<Widget> bodyWidgets = _buildSingleMessageBody(
+        context: context,
+        msg: msg,
+        cardWidth: cardWidth,
+        theme: theme,
+        isDark: isDark,
+        themeExt: themeExt,
+        textColor: textColor,
+        subtextColor: subtextColor,
+        accentColor: accentColor,
+        hasTopHeader: hasTopHeader,
       );
+      // Voice and round-video notes own their own TheavBubbleAnimatedSize for
+      // transcript expansion; MessageReactionsRow below sits outside this
+      // AnimatedSize so reaction animations never nest or clip.
+      if (_isVoice || _isRoundVideo) {
+        children.addAll(bodyWidgets);
+      } else if (bodyWidgets.isNotEmpty) {
+        children.add(
+          TheavBubbleAnimatedSize(
+            alignment: Alignment.topLeft,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: bodyWidgets,
+            ),
+          ),
+        );
+      }
     }
 
     // 4. Reactions row inside card below text (kept mounted for smooth 1st/last animation)
@@ -1683,8 +1704,14 @@ class ChannelPostCard extends StatelessWidget {
         !isTranslating &&
         translation != null &&
         translation!.translatedText.trim().isNotEmpty;
+    final Duration crossfadeDuration = TheavBubbleMotion.crossfadeDuration(context);
 
-    final Widget textWidget = TextMessageWidget(
+    final Widget rawTextWidget = TextMessageWidget(
+      key: ValueKey<String>(
+        replaceWithTranslation
+            ? 'post_auto_tr_${translation!.targetLang}'
+            : 'post_orig',
+      ),
       text: replaceWithTranslation ? translation!.translatedText : text,
       style: style,
       isMe: false,
@@ -1694,6 +1721,26 @@ class ChannelPostCard extends StatelessWidget {
       onMentionTap: onMentionTap,
       onCommandTap: onCommandTap,
       onHashtagTap: onHashtagTap,
+    );
+
+    final Widget textWidget = TheavTextShimmerOverlay(
+      active: isAutoTranslating && !replaceWithTranslation,
+      shimmerColor: textColor,
+      child: crossfadeDuration == Duration.zero
+          ? rawTextWidget
+          : AnimatedSwitcher(
+              duration: crossfadeDuration,
+              switchInCurve: TheavBubbleMotion.crossfadeCurve,
+              switchOutCurve: TheavBubbleMotion.crossfadeCurve,
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                alignment: Alignment.topLeft,
+                children: [
+                  ...previousChildren,
+                  if (currentChild != null) currentChild,
+                ],
+              ),
+              child: rawTextWidget,
+            ),
     );
 
     final Widget? translationBlock =
@@ -1709,72 +1756,80 @@ class ChannelPostCard extends StatelessWidget {
                 ),
               ),
             ),
-            child: isTranslating
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.6,
-                          color: textColor.withValues(alpha: 0.7),
+            child: () {
+              final Widget inner = isTranslating
+                  ? Padding(
+                      key: const ValueKey<String>('post_tr_skeleton'),
+                      padding: const EdgeInsets.symmetric(vertical: 2.0),
+                      child: TheavBubbleTextSkeleton(
+                        tintColor: textColor,
+                        lineCount: 2,
+                        semanticLabel: 'Перевод...',
+                      ),
+                    )
+                  : Column(
+                      key: ValueKey<String>(
+                        'post_tr_done_${translation!.targetLang}_${translation!.translatedText.hashCode}',
+                      ),
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          translation!.translatedText,
+                          style: style,
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Перевод...',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: textColor.withValues(alpha: 0.7),
-                        ),
-                      ),
-                    ],
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        translation!.translatedText,
-                        style: style,
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          iconoir.Translate(
-                            width: 12,
-                            height: 12,
-                            color: textColor.withValues(alpha: 0.65),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            translation!.targetLang.toUpperCase(),
-                            style: TextStyle(
-                              fontSize: 10.5,
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            iconoir.Translate(
+                              width: 12,
+                              height: 12,
                               color: textColor.withValues(alpha: 0.65),
-                              fontWeight: FontWeight.w600,
                             ),
-                          ),
-                          if (onHideTranslation != null) ...[
-                            const SizedBox(width: 8),
-                            GestureDetector(
-                              onTap: onHideTranslation,
-                              child: Text(
-                                'Скрыть перевод',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: Theme.of(context).colorScheme.primary,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                            const SizedBox(width: 4),
+                            Text(
+                              translation!.targetLang.toUpperCase(),
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: textColor.withValues(alpha: 0.65),
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
+                            if (onHideTranslation != null) ...[
+                              const SizedBox(width: 8),
+                              GestureDetector(
+                                onTap: onHideTranslation,
+                                child: Text(
+                                  'Скрыть перевод',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color:
+                                        Theme.of(context).colorScheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
-                      ),
-                    ],
-                  ),
+                        ),
+                      ],
+                    );
+              if (crossfadeDuration == Duration.zero) return inner;
+              return AnimatedSwitcher(
+                duration: crossfadeDuration,
+                switchInCurve: TheavBubbleMotion.crossfadeCurve,
+                switchOutCurve: TheavBubbleMotion.crossfadeCurve,
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  alignment: Alignment.topLeft,
+                  children: [
+                    ...previousChildren,
+                    if (currentChild != null) currentChild,
+                  ],
+                ),
+                child: inner,
+              );
+            }(),
           )
         : null;
 
@@ -1950,14 +2005,7 @@ class ChannelPostCard extends StatelessWidget {
             Text(timeStr, style: metaStyle),
             if (msg.sendStatus == 0) ...[
               const SizedBox(width: 5.0),
-              SizedBox(
-                width: 10.0,
-                height: 10.0,
-                child: CircularProgressIndicator(
-                  strokeWidth: 1.2,
-                  color: subtextColor,
-                ),
-              ),
+              TheavPendingClockIcon(color: subtextColor),
             ] else if (msg.sendStatus == 2) ...[
               const SizedBox(width: 5.0),
               GestureDetector(

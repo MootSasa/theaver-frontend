@@ -9815,6 +9815,10 @@ class _GroupChatScreenState extends State<GroupChatScreen>
           !_translateController.showOriginal &&
           _translateController.autoTranslateEnabled &&
           _translateController.translationFor(message.id) != null,
+      isAutoTranslating: !_translationsByMsgId.containsKey(message.id) &&
+          !_translateController.showOriginal &&
+          _translateController.autoTranslateEnabled &&
+          _translateController.isMessageInFlight(message.id),
       isTranslating: _translatingMsgIds.contains(message.id),
       onHideTranslation: () {
         if (_translationsByMsgId.containsKey(message.id)) {

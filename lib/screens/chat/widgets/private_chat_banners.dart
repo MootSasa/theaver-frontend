@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
 import '../../../utils/translation_languages.dart';
+import '../../../widgets/chat/bubble_shimmer_widgets.dart';
 import '../../../widgets/design_system/theav_design_system.dart';
 
 String _pluralizeMutualGroups(int count) {
@@ -240,21 +241,14 @@ class InlineChatSearchBar extends StatelessWidget {
           children: [
             Row(
               children: [
-                if (isSearching)
-                  SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: palette.primary,
-                    ),
-                  )
-                else
-                  iconoir.Search(
+                TheavShimmerPulse(
+                  active: isSearching,
+                  child: iconoir.Search(
                     width: 17,
                     height: 17,
-                    color: palette.subtext,
+                    color: isSearching ? palette.primary : palette.subtext,
                   ),
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: TextField(
@@ -395,6 +389,10 @@ class InlineChatSearchBar extends StatelessWidget {
                 ),
               ],
             ),
+            TheavBannerShimmerStrip(
+              active: isSearching,
+              color: palette.primary,
+            ),
           ],
         ),
       ),
@@ -473,103 +471,107 @@ class ChatAutoTranslateBanner extends StatelessWidget {
       child: _buildGlassBannerShell(
         context,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 6,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
               children: [
-                if (isEnabled && isTranslating)
-                  SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: palette.primary,
-                    ),
-                  )
-                else
-                  iconoir.Translate(
-                    width: 16,
-                    height: 16,
-                    color: palette.primary,
-                  ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    titleText,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: palette.onSurface,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (!isEnabled)
-              Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  _CompactActionPill(
-                    label: 'Перевести',
-                    tint: palette.primary,
-                    textColor: palette.primary,
-                    onTap: onTranslateTap,
-                  ),
-                  if (hasMenu)
-                    _buildOverflowMenu(
-                      context,
-                      cleanDetected: cleanDetected,
-                      includeDisable: false,
-                    ),
-                  if (onDismissTap != null)
-                    _BannerIconButton(
-                      tooltip: 'Скрыть',
-                      onTap: onDismissTap,
-                      icon: iconoir.Xmark(
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TheavShimmerPulse(
+                      active: isEnabled && isTranslating,
+                      child: iconoir.Translate(
                         width: 16,
                         height: 16,
-                        color: palette.subtext,
+                        color: palette.primary,
                       ),
                     ),
-                ],
-              )
-            else
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  _CompactActionPill(
-                    label: showingOriginal ? 'Перевод' : 'Оригинал',
-                    tint: showingOriginal ? palette.subtext : palette.primary,
-                    textColor:
-                        showingOriginal ? palette.subtext : palette.primary,
-                    onTap: onToggleOriginalTap,
-                  ),
-                  if (hasMenu)
-                    _buildOverflowMenu(
-                      context,
-                      cleanDetected: cleanDetected,
-                      includeDisable: true,
-                    )
-                  else
-                    _CompactActionPill(
-                      label: 'Выкл',
-                      tint: palette.error,
-                      textColor: palette.error,
-                      onTap: onDisableTap,
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        titleText,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: palette.onSurface,
+                        ),
+                      ),
                     ),
-                ],
-              ),
+                  ],
+                ),
+                if (!isEnabled)
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      _CompactActionPill(
+                        label: 'Перевести',
+                        tint: palette.primary,
+                        textColor: palette.primary,
+                        onTap: onTranslateTap,
+                      ),
+                      if (hasMenu)
+                        _buildOverflowMenu(
+                          context,
+                          cleanDetected: cleanDetected,
+                          includeDisable: false,
+                        ),
+                      if (onDismissTap != null)
+                        _BannerIconButton(
+                          tooltip: 'Скрыть',
+                          onTap: onDismissTap,
+                          icon: iconoir.Xmark(
+                            width: 16,
+                            height: 16,
+                            color: palette.subtext,
+                          ),
+                        ),
+                    ],
+                  )
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      _CompactActionPill(
+                        label: showingOriginal ? 'Перевод' : 'Оригинал',
+                        tint:
+                            showingOriginal ? palette.subtext : palette.primary,
+                        textColor:
+                            showingOriginal ? palette.subtext : palette.primary,
+                        onTap: onToggleOriginalTap,
+                      ),
+                      if (hasMenu)
+                        _buildOverflowMenu(
+                          context,
+                          cleanDetected: cleanDetected,
+                          includeDisable: true,
+                        )
+                      else
+                        _CompactActionPill(
+                          label: 'Выкл',
+                          tint: palette.error,
+                          textColor: palette.error,
+                          onTap: onDisableTap,
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+            TheavBannerShimmerStrip(
+              active: isEnabled && isTranslating,
+              color: palette.primary,
+            ),
           ],
         ),
       ),
@@ -808,65 +810,68 @@ class ChatOutboxStatusBanner extends StatelessWidget {
         context,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         borderColorOverride: palette.error.withValues(alpha: 0.32),
-        child: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 8,
-          runSpacing: 6,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
               children: [
-                if (isRetrying)
-                  SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: palette.primary,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TheavShimmerPulse(
+                      active: isRetrying,
+                      child: iconoir.Wifi(
+                        width: 15,
+                        height: 15,
+                        color: isRetrying ? palette.primary : palette.error,
+                      ),
                     ),
-                  )
-                else
-                  iconoir.Wifi(
-                    width: 15,
-                    height: 15,
-                    color: palette.error,
-                  ),
-                const SizedBox(width: 7),
-                Flexible(
-                  child: Text(
-                    isRetrying
-                        ? 'Повторная отправка...'
-                        : 'Ожидание сети · $count не отправлено',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: palette.onSurface,
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        isRetrying
+                            ? 'Повторная отправка...'
+                            : 'Ожидание сети · $count не отправлено',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: palette.onSurface,
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _CompactActionPill(
+                      label: 'Повторить все',
+                      tint: palette.primary,
+                      textColor: palette.primary,
+                      onTap: isRetrying ? null : onRetryAll,
+                    ),
+                    _CompactActionPill(
+                      label: 'Отменить',
+                      tint: palette.error,
+                      textColor: palette.error,
+                      onTap: onCancel,
+                    ),
+                  ],
                 ),
               ],
             ),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                _CompactActionPill(
-                  label: 'Повторить все',
-                  tint: palette.primary,
-                  textColor: palette.primary,
-                  onTap: isRetrying ? null : onRetryAll,
-                ),
-                _CompactActionPill(
-                  label: 'Отменить',
-                  tint: palette.error,
-                  textColor: palette.error,
-                  onTap: onCancel,
-                ),
-              ],
+            TheavBannerShimmerStrip(
+              active: isRetrying,
+              color: palette.primary,
             ),
           ],
         ),

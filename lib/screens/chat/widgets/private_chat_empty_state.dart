@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 
 import '../../../models/theav_theme.dart';
+import '../../../widgets/chat/bubble_shimmer_widgets.dart';
 import '../../../widgets/design_system/theav_design_system.dart';
 import '../../../widgets/user/avatar_with_status.dart';
 
@@ -164,18 +165,20 @@ class PrivateChatDmEmptyCard extends StatelessWidget {
                   textColor: palette.onSurface,
                 )
               else if (isMutualGroupsLoading && mutualGroupsCount == null)
-                _EmptyStateBadgePill(
-                  icon: SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.6,
-                      color: palette.subtext,
+                Semantics(
+                  label: 'Общие группы...',
+                  child: SkeletonTheme(
+                    data: SkeletonThemeData(
+                      baseColor: palette.subtext.withValues(alpha: 0.14),
+                      highlightColor: palette.subtext.withValues(alpha: 0.30),
+                      effect: SkeletonEffect.shimmer,
+                      animate: TheavBubbleMotion.isEnabled(context),
+                    ),
+                    child: const SkeletonPill(
+                      width: 118,
+                      height: 26,
                     ),
                   ),
-                  label: 'Общие группы...',
-                  tint: palette.subtext,
-                  textColor: palette.subtext,
                 ),
             ],
           ),

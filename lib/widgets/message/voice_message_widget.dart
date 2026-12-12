@@ -8,6 +8,7 @@ import '../../services/voice_playback_service.dart';
 import '../../services/media_playback_coordinator.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
+import '../chat/bubble_shimmer_widgets.dart';
 import 'message_status_widget.dart';
 import 'theav_upload_progress.dart';
 
@@ -571,27 +572,19 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                                               .withValues(alpha: 0.08)),
                                   borderRadius: BorderRadius.circular(8),
                                 ),
-                                child: widget.isTranscribing
-                                    ? SizedBox(
-                                        width: 11,
-                                        height: 11,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 1.6,
-                                          color: widget.isMe
-                                              ? Colors.white
-                                              : primaryColor,
-                                        ),
-                                      )
-                                    : Text(
-                                        '→A',
-                                        style: TextStyle(
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: widget.isMe
-                                              ? Colors.white
-                                              : primaryColor,
-                                        ),
-                                      ),
+                                child: TheavShimmerPulse(
+                                  active: widget.isTranscribing,
+                                  child: Text(
+                                    '→A',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: widget.isMe
+                                          ? Colors.white
+                                          : primaryColor,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -627,32 +620,86 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
             ],
           ),
 
-          // Collapsible voice transcription
-          if (widget.transcriptText != null &&
-              widget.transcriptText!.isNotEmpty &&
-              _transcriptExpanded) ...[
-            const SizedBox(height: 6),
-            Divider(
-              height: 1,
-              thickness: 0.6,
-              color: (widget.isMe
-                      ? Colors.white
-                      : (theme.textTheme.bodyMedium?.color ?? Colors.black))
-                  .withValues(alpha: 0.16),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              widget.transcriptText!,
-              style: TextStyle(
-                fontSize: 13.5,
-                height: 1.32,
-                color: widget.isMe
-                    ? (themeExt?.palette.chatBubbleOutgoingText ?? Colors.white)
-                    : (themeExt?.palette.chatBubbleIncomingText ??
-                        theme.textTheme.bodyMedium?.color),
-              ),
-            ),
-          ],
+          // Collapsible voice transcription (smoothly morphs skeleton -> transcript)
+          TheavBubbleAnimatedSize(
+            alignment: Alignment.topLeft,
+            child: (widget.isTranscribing ||
+                    (widget.transcriptText != null &&
+                        widget.transcriptText!.isNotEmpty &&
+                        _transcriptExpanded))
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 6),
+                      Divider(
+                        height: 1,
+                        thickness: 0.6,
+                        color: (widget.isMe
+                                ? Colors.white
+                                : (theme.textTheme.bodyMedium?.color ??
+                                    Colors.black))
+                            .withValues(alpha: 0.16),
+                      ),
+                      const SizedBox(height: 6),
+                      () {
+                        final crossfade =
+                            TheavBubbleMotion.crossfadeDuration(context);
+                        final Widget inner = widget.isTranscribing
+                            ? Padding(
+                                key: const ValueKey<String>(
+                                  'voice_transcript_skeleton',
+                                ),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 2.0),
+                                child: TheavBubbleTextSkeleton(
+                                  tintColor: widget.isMe
+                                      ? Colors.white
+                                      : (themeExt?.palette
+                                              .chatBubbleIncomingText ??
+                                          theme.textTheme.bodyMedium?.color ??
+                                          Colors.black87),
+                                  lineCount: 2,
+                                  semanticLabel: 'Расшифровка...',
+                                ),
+                              )
+                            : Text(
+                                widget.transcriptText!,
+                                key: ValueKey<String>(
+                                  'voice_transcript_${widget.transcriptText.hashCode}',
+                                ),
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.32,
+                                  color: widget.isMe
+                                      ? (themeExt?.palette
+                                              .chatBubbleOutgoingText ??
+                                          Colors.white)
+                                      : (themeExt?.palette
+                                              .chatBubbleIncomingText ??
+                                          theme.textTheme.bodyMedium?.color),
+                                ),
+                              );
+                        if (crossfade == Duration.zero) return inner;
+                        return AnimatedSwitcher(
+                          duration: crossfade,
+                          switchInCurve: TheavBubbleMotion.crossfadeCurve,
+                          switchOutCurve: TheavBubbleMotion.crossfadeCurve,
+                          layoutBuilder: (currentChild, previousChildren) =>
+                              Stack(
+                            alignment: Alignment.topLeft,
+                            children: [
+                              ...previousChildren,
+                              if (currentChild != null) currentChild,
+                            ],
+                          ),
+                          child: inner,
+                        );
+                      }(),
+                    ],
+                  )
+                : const SizedBox.shrink(),
+          ),
 
           // Time and Status pill row
           if (widget.timeText != null && widget.timeText!.isNotEmpty)
@@ -675,14 +722,7 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                     if (widget.isMe) ...[
                       const SizedBox(width: 4),
                       if (widget.sendStatus == 0)
-                        const SizedBox(
-                          width: 10,
-                          height: 10,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.2,
-                            color: Colors.white70,
-                          ),
-                        )
+                        const TheavPendingClockIcon(color: Colors.white70)
                       else if (widget.sendStatus == 2)
                         GestureDetector(
                           onTap: widget.onRetry,
@@ -718,6 +758,30 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
         color: color,
       );
       if (_isDownloading) {
+        if (_downloadProgress > 0.05) {
+          return Stack(
+            alignment: Alignment.center,
+            children: [
+              SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(
+                  value: _downloadProgress,
+                  strokeWidth: 2.2,
+                  valueColor: AlwaysStoppedAnimation<Color>(color),
+                ),
+              ),
+              icon,
+            ],
+          );
+        }
+        return TheavShimmerPulse(active: true, child: icon);
+      }
+      return icon;
+    }
+
+    if (_isDownloading) {
+      if (_downloadProgress > 0.05) {
         return Stack(
           alignment: Alignment.center,
           children: [
@@ -725,37 +789,26 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
               width: 28,
               height: 28,
               child: CircularProgressIndicator(
-                value: _downloadProgress > 0.05 ? _downloadProgress : null,
+                value: _downloadProgress,
                 strokeWidth: 2.2,
                 valueColor: AlwaysStoppedAnimation<Color>(color),
               ),
             ),
-            icon,
+            Icon(
+              Icons.close_rounded,
+              size: 16,
+              color: color,
+            ),
           ],
         );
       }
-      return icon;
-    }
-
-    if (_isDownloading) {
-      return Stack(
-        alignment: Alignment.center,
-        children: [
-          SizedBox(
-            width: 28,
-            height: 28,
-            child: CircularProgressIndicator(
-              value: _downloadProgress > 0.05 ? _downloadProgress : null,
-              strokeWidth: 2.2,
-              valueColor: AlwaysStoppedAnimation<Color>(color),
-            ),
-          ),
-          Icon(
-            Icons.close_rounded,
-            size: 16,
-            color: color,
-          ),
-        ],
+      return TheavShimmerPulse(
+        active: true,
+        child: Icon(
+          Icons.close_rounded,
+          size: 20,
+          color: color,
+        ),
       );
     }
 

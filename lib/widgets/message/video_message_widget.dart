@@ -15,6 +15,7 @@ import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
 import '../../services/video_note_playback_service.dart';
 import '../../services/media_playback_coordinator.dart';
+import '../chat/bubble_shimmer_widgets.dart';
 import 'blurred_media_placeholder.dart';
 import 'message_status_widget.dart';
 import 'theav_upload_progress.dart';
@@ -893,14 +894,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
           if (widget.isMe) ...[
             if (hasTime) const SizedBox(width: 4),
             if (widget.sendStatus == 0)
-              const SizedBox(
-                width: 10,
-                height: 10,
-                child: CircularProgressIndicator(
-                  strokeWidth: 1.2,
-                  color: Colors.white70,
-                ),
-              )
+              const TheavPendingClockIcon(color: Colors.white70)
             else if (widget.sendStatus == 2)
               GestureDetector(
                 onTap: widget.onRetry,
@@ -1096,7 +1090,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                             );
                           },
                         )
-                      // Downloading Spinner Overlay
+                      // Downloading / Buffering Overlay
                       else if (!_isCached && isInitialized && !_isScrubbing)
                         Container(
                           width: 48,
@@ -1106,15 +1100,27 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                             shape: BoxShape.circle,
                           ),
                           child: Center(
-                            child: SizedBox(
-                              width: 28,
-                              height: 28,
-                              child: CircularProgressIndicator(
-                                value: _isDownloading && _downloadProgress > 0.05 ? _downloadProgress : null,
-                                strokeWidth: 2.5,
-                                valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
-                              ),
-                            ),
+                            child: (_isDownloading && _downloadProgress > 0.05)
+                                ? SizedBox(
+                                    width: 28,
+                                    height: 28,
+                                    child: CircularProgressIndicator(
+                                      value: _downloadProgress,
+                                      strokeWidth: 2.5,
+                                      valueColor:
+                                          const AlwaysStoppedAnimation<Color>(
+                                        Colors.white,
+                                      ),
+                                    ),
+                                  )
+                                : const TheavShimmerPulse(
+                                    active: true,
+                                    child: Icon(
+                                      Icons.play_arrow_rounded,
+                                      size: 26,
+                                      color: Colors.white,
+                                    ),
+                                  ),
                           ),
                         ),
 
@@ -1269,10 +1275,16 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                 ],
               ),
             ),
-            if (widget.transcriptText != null &&
-                widget.transcriptText!.isNotEmpty &&
-                _transcriptExpanded)
-              _buildTranscriptCard(context, effectiveDiameter),
+            TheavBubbleAnimatedSize(
+              alignment:
+                  widget.isMe ? Alignment.topRight : Alignment.topLeft,
+              child: (widget.isTranscribing ||
+                      (widget.transcriptText != null &&
+                          widget.transcriptText!.isNotEmpty &&
+                          _transcriptExpanded))
+                  ? _buildTranscriptCard(context, effectiveDiameter)
+                  : const SizedBox.shrink(),
+            ),
           ],
         ),
       ),
@@ -1299,23 +1311,17 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
             width: 0.8,
           ),
         ),
-        child: widget.isTranscribing
-            ? const SizedBox(
-                width: 11,
-                height: 11,
-                child: CircularProgressIndicator(
-                  strokeWidth: 1.6,
-                  color: Colors.white,
-                ),
-              )
-            : const Text(
-                '→A',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+        child: TheavShimmerPulse(
+          active: widget.isTranscribing,
+          child: const Text(
+            '→A',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1327,6 +1333,29 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
         ? const Color(0xFF1F232A).withValues(alpha: 0.90)
         : Colors.white.withValues(alpha: 0.92);
     final fgColor = isDark ? Colors.white : Colors.black87;
+    final crossfade = TheavBubbleMotion.crossfadeDuration(context);
+
+    final Widget inner = widget.isTranscribing
+        ? Padding(
+            key: const ValueKey<String>('video_transcript_skeleton'),
+            padding: const EdgeInsets.symmetric(vertical: 2.0),
+            child: TheavBubbleTextSkeleton(
+              tintColor: fgColor,
+              lineCount: 2,
+              semanticLabel: 'Расшифровка...',
+            ),
+          )
+        : Text(
+            widget.transcriptText!,
+            key: ValueKey<String>(
+              'video_transcript_${widget.transcriptText.hashCode}',
+            ),
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.32,
+              color: fgColor,
+            ),
+          );
 
     return Container(
       margin: const EdgeInsets.only(top: 6.0),
@@ -1350,14 +1379,21 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
             color: fgColor.withValues(alpha: 0.12),
           ),
           const SizedBox(height: 5),
-          Text(
-            widget.transcriptText!,
-            style: TextStyle(
-              fontSize: 13.5,
-              height: 1.32,
-              color: fgColor,
-            ),
-          ),
+          crossfade == Duration.zero
+              ? inner
+              : AnimatedSwitcher(
+                  duration: crossfade,
+                  switchInCurve: TheavBubbleMotion.crossfadeCurve,
+                  switchOutCurve: TheavBubbleMotion.crossfadeCurve,
+                  layoutBuilder: (currentChild, previousChildren) => Stack(
+                    alignment: Alignment.topLeft,
+                    children: [
+                      ...previousChildren,
+                      if (currentChild != null) currentChild,
+                    ],
+                  ),
+                  child: inner,
+                ),
         ],
       ),
     );
@@ -1435,25 +1471,36 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
           ),
           child: Center(
             child: _isDownloading
-                ? Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      SizedBox(
-                        width: 32,
-                        height: 32,
-                        child: CircularProgressIndicator(
-                          value: _downloadProgress > 0.05 ? _downloadProgress : null,
-                          strokeWidth: 2.5,
-                          valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                ? (_downloadProgress > 0.05
+                    ? Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SizedBox(
+                            width: 32,
+                            height: 32,
+                            child: CircularProgressIndicator(
+                              value: _downloadProgress,
+                              strokeWidth: 2.5,
+                              valueColor: const AlwaysStoppedAnimation<Color>(
+                                Colors.white,
+                              ),
+                            ),
+                          ),
+                          const Icon(
+                            Icons.close_rounded,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                        ],
+                      )
+                    : const TheavShimmerPulse(
+                        active: true,
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 20,
+                          color: Colors.white,
                         ),
-                      ),
-                      const Icon(
-                        Icons.close_rounded,
-                        size: 18,
-                        color: Colors.white,
-                      ),
-                    ],
-                  )
+                      ))
                 : !_isCached
                     ? Column(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -1474,12 +1521,12 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                             ),
                         ],
                       )
-                    : const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.0,
-                          valueColor: AlwaysStoppedAnimation<Color>(Colors.white70),
+                    : const TheavShimmerPulse(
+                        active: true,
+                        child: Icon(
+                          Icons.play_arrow_rounded,
+                          size: 26,
+                          color: Colors.white70,
                         ),
                       ),
           ),

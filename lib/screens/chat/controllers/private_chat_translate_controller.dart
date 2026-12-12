@@ -101,6 +101,8 @@ class PrivateChatTranslateController extends ChangeNotifier {
   TranslationResult? translationFor(String messageId) =>
       _translations[messageId];
 
+  bool isMessageInFlight(String messageId) => _inFlightIds.contains(messageId);
+
   DetectedMessageLanguage? detectedLanguageFor(String messageId) =>
       _detectedLangByMsgId[messageId];
 
