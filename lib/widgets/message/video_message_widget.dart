@@ -11,6 +11,7 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:video_player/video_player.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 import '../../config/app_config.dart';
+import '../../models/theav_theme.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
 import '../../services/on_device_stt_model_manager.dart';
@@ -20,7 +21,9 @@ import '../../services/video_note_playback_service.dart';
 import '../../services/media_playback_coordinator.dart';
 import '../chat/bubble_shimmer_widgets.dart';
 import '../chat/recording/voice_live_transcript_stack.dart';
+import '../theme/viewport_gradient_box.dart';
 import 'blurred_media_placeholder.dart';
+import 'bubble_tail_painter.dart';
 import 'message_status_widget.dart';
 import 'theav_upload_progress.dart';
 import '../tiling/tile_viewport_scope.dart';
@@ -152,6 +155,7 @@ class VideoMessageWidget extends StatefulWidget {
   final String? thumbBase64;
   final int? fileSize;
   final bool isMe;
+  final bool isHighlighted;
   final bool isRead;
   final int sendStatus;
   final String? timeText;
@@ -179,6 +183,7 @@ class VideoMessageWidget extends StatefulWidget {
     this.thumbBase64,
     this.fileSize,
     this.isMe = false,
+    this.isHighlighted = false,
     this.isRead = false,
     this.sendStatus = 1,
     this.timeText,
@@ -1522,11 +1527,19 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
 
   Widget _buildTranscriptCard(BuildContext context, double diameter) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final bgColor = isDark
-        ? const Color(0xFF1F232A).withValues(alpha: 0.90)
-        : Colors.white.withValues(alpha: 0.92);
-    final fgColor = isDark ? Colors.white : Colors.black87;
+    final themeExt = theme.extension<TheavThemeExtension>();
+    final double bubbleRadius = themeExt?.bubbleRadius ?? 16.0;
+    final BubbleSurfaceStyle surfaceStyle = BubbleSurfaceStyle.resolve(
+      theme: theme,
+      themeExt: themeExt,
+      isMe: widget.isMe,
+      isHighlighted: widget.isHighlighted,
+    );
+    final Color fgColor = widget.isMe
+        ? (themeExt?.palette.chatBubbleOutgoingText ??
+            theme.colorScheme.onPrimary)
+        : (themeExt?.palette.chatBubbleIncomingText ??
+            theme.colorScheme.onSecondaryContainer);
     final crossfade = TheavBubbleMotion.crossfadeDuration(context);
 
     final Widget inner = widget.isTranscribing
@@ -1716,26 +1729,20 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
     return Container(
       margin: const EdgeInsets.only(top: 6.0),
       constraints: BoxConstraints(maxWidth: math.max(diameter, 220.0)),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: (isDark ? Colors.white : Colors.black).withValues(alpha: 0.12),
-          width: 0.7,
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Divider(
-            height: 1,
-            thickness: 0.5,
-            color: fgColor.withValues(alpha: 0.12),
-          ),
-          const SizedBox(height: 5),
-          crossfade == Duration.zero
+      child: ViewportGradientBox(
+        key: const ValueKey<String>('video_transcript_bubble_surface'),
+        borderRadius: BorderRadius.circular(bubbleRadius),
+        gradientColors:
+            surfaceStyle.hasGradient ? surfaceStyle.gradientColors : null,
+        solidColor: surfaceStyle.backgroundColor,
+        overlayTintColor: surfaceStyle.hasGradient
+            ? surfaceStyle.selectionOverlayTint
+            : null,
+        hasTail: false,
+        isMe: widget.isMe,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: crossfade == Duration.zero
               ? inner
               : AnimatedSwitcher(
                   duration: crossfade,
@@ -1750,7 +1757,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                   ),
                   child: inner,
                 ),
-        ],
+        ),
       ),
     );
   }

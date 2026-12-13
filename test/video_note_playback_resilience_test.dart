@@ -8,10 +8,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:theaver/models/theav_theme.dart';
 import 'package:theaver/services/media_cache_manager.dart';
 import 'package:theaver/services/media_playback_coordinator.dart';
 import 'package:theaver/services/video_note_recorder_service.dart';
 import 'package:theaver/widgets/message/video_message_widget.dart';
+import 'package:theaver/widgets/theme/viewport_gradient_box.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -681,6 +683,98 @@ void main() {
         expect(spyPlatform.setDescriptionCalls, equals(<String>['back_cam']));
         expect(spyPlatform.disposeCalls, equals(0));
         await ctrl.dispose();
+      },
+    );
+  });
+
+  group('VideoMessageWidget transcript bubble theming', () {
+    testWidgets(
+      'uses ViewportGradientBox with chat bubble color, gradient, radius, and text color',
+      (WidgetTester tester) async {
+        const outgoingGrad = <Color>[Color(0xFF7B4DFF), Color(0xFF2EA6FF)];
+        const incomingGrad = <Color>[Color(0xFF2C313C), Color(0xFF1E222B)];
+        const testPalette = TheavPalette(
+          primary: Color(0xFF2EA6FF),
+          onPrimary: Colors.white,
+          background: Color(0xFF101318),
+          surface: Color(0xFF1A1E26),
+          onSurface: Colors.white,
+          appBarBackground: Color(0xFF1A1E26),
+          appBarForeground: Colors.white,
+          chatBubbleOutgoing: Color(0xFF2EA6FF),
+          chatBubbleOutgoingText: Color(0xFFFDFDFF),
+          chatBubbleOutgoingSubtext: Colors.white70,
+          chatBubbleIncoming: Color(0xFF252A34),
+          chatBubbleIncomingText: Color(0xFFE8EDF5),
+          chatBubbleIncomingSubtext: Colors.white60,
+          chatDateBadge: Colors.grey,
+          chatDateBadgeText: Colors.white,
+          chatBubbleOutgoingGradient: outgoingGrad,
+          chatBubbleIncomingGradient: incomingGrad,
+        );
+        const testExt = TheavThemeExtension(
+          palette: testPalette,
+          wallpaper: TheavWallpaper(type: 'color', backgroundColor: Colors.black),
+          bubbleRadius: 18.0,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark().copyWith(extensions: const [testExt]),
+            home: Scaffold(
+              body: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  VideoMessageWidget(
+                    videoUrl: '',
+                    messageId: 'v_out',
+                    isMe: true,
+                    sendStatus: 1,
+                    transcriptText: 'Исходящая расшифровка',
+                    transcriptLanguage: 'ru',
+                    onTranscribeTap: () {},
+                  ),
+                  VideoMessageWidget(
+                    videoUrl: '',
+                    messageId: 'v_in',
+                    isMe: false,
+                    sendStatus: 1,
+                    transcriptText: 'Входящая расшифровка',
+                    transcriptLanguage: 'ru',
+                    onTranscribeTap: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final surfaces = tester
+            .widgetList<ViewportGradientBox>(
+              find.byKey(const ValueKey<String>('video_transcript_bubble_surface')),
+            )
+            .toList();
+        expect(surfaces.length, equals(2));
+
+        // Outgoing transcript bubble
+        expect(surfaces[0].gradientColors, equals(outgoingGrad));
+        expect(surfaces[0].solidColor, equals(testPalette.chatBubbleOutgoing));
+        expect(surfaces[0].borderRadius, equals(BorderRadius.circular(18.0)));
+        expect(surfaces[0].isMe, isTrue);
+
+        // Incoming transcript bubble
+        expect(surfaces[1].gradientColors, equals(incomingGrad));
+        expect(surfaces[1].solidColor, equals(testPalette.chatBubbleIncoming));
+        expect(surfaces[1].borderRadius, equals(BorderRadius.circular(18.0)));
+        expect(surfaces[1].isMe, isFalse);
+
+        // Text colors match chat bubble palette and no stray Divider exists
+        final outText = tester.widget<Text>(find.text('Исходящая расшифровка'));
+        expect(outText.style?.color, equals(testPalette.chatBubbleOutgoingText));
+        final inText = tester.widget<Text>(find.text('Входящая расшифровка'));
+        expect(inText.style?.color, equals(testPalette.chatBubbleIncomingText));
+        expect(find.byType(Divider), findsNothing);
       },
     );
   });

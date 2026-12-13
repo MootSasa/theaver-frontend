@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
+import 'package:motor/motor.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/l10n/app_localizations.dart';
@@ -2184,7 +2185,32 @@ void main() {
         expect(find.text('RU'), findsOneWidget);
 
         await tester.tap(chip);
-        for (int i = 0; i < 12; i++) {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Inline bubble language popover uses symmetric smooth CurvedMotion
+        // and disables LiquidGlassLens touch stretch.
+        final motionFinder =
+            find.byKey(const ValueKey<String>('inline_chip_morph_motion'));
+        expect(motionFinder, findsOneWidget);
+        final Motion? openMotion =
+            tester.widget<SingleMotionBuilder>(motionFinder).motion;
+        expect(
+          openMotion,
+          equals(
+            const Motion.curved(
+              Duration(milliseconds: 240),
+              Curves.easeOutCubic,
+            ),
+          ),
+        );
+        for (final lens in tester.widgetList<LiquidGlassLens>(
+          find.byType(LiquidGlassLens),
+        )) {
+          expect(lens.touch, isNull);
+        }
+
+        for (int i = 0; i < 11; i++) {
           await tester.pump(const Duration(milliseconds: 50));
         }
 
@@ -2210,8 +2236,13 @@ void main() {
         expect(enRow, findsOneWidget);
         await tester.tap(enRow);
         await tester.pump();
-        // Selection takes effect immediately on tap frame (0ms close-delay).
+        // Selection takes effect immediately on tap frame (0ms close-delay),
+        // and close motion matches open motion identically.
         expect(chosenLang, equals('en'));
+        expect(motionFinder, findsOneWidget);
+        final Motion? closeMotion =
+            tester.widget<SingleMotionBuilder>(motionFinder).motion;
+        expect(closeMotion, equals(openMotion));
         for (int i = 0; i < 8; i++) {
           await tester.pump(const Duration(milliseconds: 50));
         }

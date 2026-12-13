@@ -2932,6 +2932,7 @@ class MessageBubble extends StatelessWidget {
         thumbBase64: message.thumbBase64,
         fileSize: message.mediaFileSize,
         isMe: isMe,
+        isHighlighted: isSelected || isHighlighted,
         isRead: message.isRead,
         sendStatus: message.sendStatus,
         timeText: formatTime(message.createdAt),

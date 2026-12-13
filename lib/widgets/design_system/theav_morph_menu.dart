@@ -276,6 +276,14 @@ const LiquidGlassTouch _kPopoverExpandedTouch = LiquidGlassTouch.flexing(
   LiquidGlassFlex(stretch: 4, squeeze: 0.78, lean: 0.18, grip: 0.45),
 );
 
+/// Symmetric smooth motion for inline bubble language popovers (e.g. `RU ▾`
+/// inside voice & round-video bubbles): identical 240ms easeOutCubic curve on
+/// both opening (`0 -> 1`) and closing (`1 -> 0`) with zero overshoot or stretch.
+const Motion _kInlineChipPopoverMotion = Motion.curved(
+  Duration(milliseconds: 240),
+  Curves.easeOutCubic,
+);
+
 class _TheavMorphPopoverOverlayState<T>
     extends State<_TheavMorphPopoverOverlay<T>> {
   bool _expanded = false;
@@ -384,11 +392,17 @@ class _TheavMorphPopoverOverlayState<T>
     }
     setState(() => _expanded = false);
     _closeTimer?.cancel();
-    // Safety cap matched to _kPopoverCloseMotion (~200ms critically damped) so
-    // a sub-pixel velocity tail never leaves the overlay hanging.
-    _closeTimer = Timer(const Duration(milliseconds: 235), () {
-      _finishDispose(_pendingResult);
-    });
+    final bool isInlineChipMorph = widget.startSurfaceColor != null;
+    // Safety cap slightly above the close animation so onAnimationStatusChanged /
+    // onEnd finishes naturally on the exact final frame without clipping the tail.
+    _closeTimer = Timer(
+      isInlineChipMorph
+          ? const Duration(milliseconds: 280)
+          : const Duration(milliseconds: 235),
+      () {
+        _finishDispose(_pendingResult);
+      },
+    );
   }
 
   @override
@@ -581,7 +595,6 @@ class _TheavMorphPopoverOverlayState<T>
                   baseGlassStyle,
                   glassOp,
                 ),
-                touch: !disableAnim ? _kPopoverExpandedTouch : null,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
@@ -650,10 +663,9 @@ class _TheavMorphPopoverOverlayState<T>
           child: disableAnim
               ? buildInlineFrame(_expanded ? 1.0 : 0.0)
               : SingleMotionBuilder(
+                  key: const ValueKey<String>('inline_chip_morph_motion'),
                   value: _expanded ? 1.0 : 0.0,
-                  motion: _closing
-                      ? const Motion.interactiveSpring(snapToEnd: true)
-                      : const Motion.snappySpring(snapToEnd: true),
+                  motion: _kInlineChipPopoverMotion,
                   onAnimationStatusChanged: (status) {
                     if (_closing &&
                         !_expanded &&
