@@ -9,7 +9,11 @@ import '../../services/voice_playback_service.dart';
 import '../../services/media_playback_coordinator.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
+import '../../services/on_device_stt_model_manager.dart';
+import '../../services/on_device_stt_models.dart';
+import '../../services/settings_service.dart';
 import '../chat/bubble_shimmer_widgets.dart';
+import '../chat/recording/voice_live_transcript_stack.dart';
 import 'message_status_widget.dart';
 import 'theav_upload_progress.dart';
 
@@ -41,8 +45,10 @@ class VoiceMessageWidget extends StatefulWidget {
   final String? chatTitle;
   final String? title;
   final String? transcriptText;
+  final String? transcriptLanguage;
   final bool isTranscribing;
   final VoidCallback? onTranscribeTap;
+  final Future<void> Function(String langCode)? onRetranscribeLanguage;
 
   const VoiceMessageWidget({
     Key? key,
@@ -65,8 +71,10 @@ class VoiceMessageWidget extends StatefulWidget {
     this.chatTitle,
     this.title,
     this.transcriptText,
+    this.transcriptLanguage,
     this.isTranscribing = false,
     this.onTranscribeTap,
+    this.onRetranscribeLanguage,
   }) : super(key: key);
 
   @override
@@ -695,22 +703,42 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                                   semanticLabel: 'Расшифровка...',
                                 ),
                               )
-                            : Text(
-                                widget.transcriptText!,
+                            : Column(
                                 key: ValueKey<String>(
-                                  'voice_transcript_${widget.transcriptText.hashCode}',
+                                  'voice_transcript_${widget.transcriptText.hashCode}_${widget.transcriptLanguage ?? ''}',
                                 ),
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  height: 1.32,
-                                  color: widget.isMe
-                                      ? (themeExt?.palette
-                                              .chatBubbleOutgoingText ??
-                                          Colors.white)
-                                      : (themeExt?.palette
-                                              .chatBubbleIncomingText ??
-                                          theme.textTheme.bodyMedium?.color),
-                                ),
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    widget.transcriptText!,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      height: 1.32,
+                                      color: widget.isMe
+                                          ? (themeExt?.palette
+                                                  .chatBubbleOutgoingText ??
+                                              Colors.white)
+                                          : (themeExt?.palette
+                                                  .chatBubbleIncomingText ??
+                                              theme.textTheme.bodyMedium?.color),
+                                    ),
+                                  ),
+                                  if (widget.onRetranscribeLanguage != null) ...[
+                                    const SizedBox(height: 6),
+                                    _buildTranscriptLangChip(
+                                      context,
+                                      fgColor: widget.isMe
+                                          ? (themeExt?.palette
+                                                  .chatBubbleOutgoingText ??
+                                              Colors.white)
+                                          : (themeExt?.palette
+                                                  .chatBubbleIncomingText ??
+                                              theme.textTheme.bodyMedium?.color ??
+                                              Colors.black87),
+                                    ),
+                                  ],
+                                ],
                               );
                         if (crossfade == Duration.zero) return inner;
                         return AnimatedSwitcher(
@@ -776,6 +804,75 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildTranscriptLangChip(
+    BuildContext context, {
+    required Color fgColor,
+  }) {
+    final normLang = normalizeSttLangCode(widget.transcriptLanguage ?? '');
+    final isRu = Localizations.localeOf(context).languageCode.startsWith('ru');
+    final chipLabel = normLang.isNotEmpty
+        ? normLang.toUpperCase()
+        : (isRu ? 'ЯЗЫК' : 'LANG');
+
+    return Semantics(
+      button: true,
+      label: isRu
+          ? 'Сменить язык расшифровки ($chipLabel)'
+          : 'Change transcription language ($chipLabel)',
+      child: GestureDetector(
+        key: const ValueKey<String>('voice_transcript_lang_chip'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () async {
+          HapticFeedback.selectionClick();
+          final settings = SettingsService();
+          final uiLocale = Localizations.localeOf(context).languageCode;
+          final chosen = await showSttLanguagePickerSheet(
+            context,
+            currentLangCode: normLang,
+            installedPackIds:
+                OnDeviceSttModelManager.instance.installedPackIds,
+            preferredLangs: settings
+                .effectiveDoNotTranslateLanguages(uiLocale)
+                .toList(),
+            isOnDeviceMode: settings.isOnDeviceSttEnabled,
+          );
+          if (chosen != null && chosen.isNotEmpty && mounted) {
+            await widget.onRetranscribeLanguage?.call(chosen);
+          }
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+          decoration: BoxDecoration(
+            color: fgColor.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                chipLabel,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.3,
+                  color: fgColor.withValues(alpha: 0.85),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 13,
+                color: fgColor.withValues(alpha: 0.78),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

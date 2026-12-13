@@ -12,11 +12,13 @@ import '../services/on_device_stt_models.dart';
 class OnDeviceSttPackPromptSheet extends StatefulWidget {
   final OnDeviceSttAsset pack;
   final String? detectedLanguageCode;
+  final OnDeviceSttModelManager? modelManagerOverride;
 
   const OnDeviceSttPackPromptSheet({
     super.key,
     required this.pack,
     this.detectedLanguageCode,
+    this.modelManagerOverride,
   });
 
   /// Shows the prompt sheet. Returns `true` if the user downloaded the pack
@@ -25,6 +27,7 @@ class OnDeviceSttPackPromptSheet extends StatefulWidget {
     BuildContext context, {
     required OnDeviceSttAsset pack,
     String? detectedLanguageCode,
+    OnDeviceSttModelManager? modelManagerOverride,
   }) async {
     final result = await showModalBottomSheet<bool>(
       context: context,
@@ -33,6 +36,7 @@ class OnDeviceSttPackPromptSheet extends StatefulWidget {
       builder: (ctx) => OnDeviceSttPackPromptSheet(
         pack: pack,
         detectedLanguageCode: detectedLanguageCode,
+        modelManagerOverride: modelManagerOverride,
       ),
     );
     return result == true;
@@ -45,7 +49,8 @@ class OnDeviceSttPackPromptSheet extends StatefulWidget {
 
 class _OnDeviceSttPackPromptSheetState
     extends State<OnDeviceSttPackPromptSheet> {
-  final OnDeviceSttModelManager _manager = OnDeviceSttModelManager.instance;
+  late final OnDeviceSttModelManager _manager =
+      widget.modelManagerOverride ?? OnDeviceSttModelManager.instance;
   bool _startedHere = false;
 
   @override

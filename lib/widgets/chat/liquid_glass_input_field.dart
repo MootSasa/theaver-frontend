@@ -796,6 +796,9 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
     final double lockDismissFactor =
         (1.0 - (rec.dragOffsetX.abs() / 60.0)).clamp(0.0, 1.0);
     final double lockLiftOffset = rec.dragOffsetY.clamp(-90.0, 0.0) * -0.5;
+    final double lockSwipeProgress =
+        (rec.dragOffsetY.abs() / ChatMediaRecordingController.kLockThreshold.abs())
+            .clamp(0.0, 1.0);
 
     return Stack(
       clipBehavior: Clip.none,
@@ -841,6 +844,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
             child: IgnorePointer(
               child: FloatingRecordLockPill(
                 dismissFactor: lockDismissFactor,
+                swipeProgress: lockSwipeProgress,
                 glassEnabled: widget.enabled,
                 isLite: widget.isLite,
               ),

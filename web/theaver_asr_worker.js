@@ -359,10 +359,59 @@ async function ensureAsrModelLoaded(packId, wasmBaseUrl) {
   return loadedAsrPtr;
 }
 
+function trimSilenceForLid(pcm) {
+  const win = 320; // 20 ms @ 16 kHz
+  const maxSamples = 30 * 16000;
+  const minVoiced = 6400; // 0.4 s
+  if (!pcm || pcm.length < win) return pcm || new Float32Array(0);
+  const nWin = Math.floor(pcm.length / win);
+  const active = new Uint8Array(nWin);
+  for (let i = 0; i < nWin; i++) {
+    let sq = 0;
+    const base = i * win;
+    for (let j = 0; j < win; j++) {
+      const s = pcm[base + j];
+      sq += s * s;
+    }
+    if (Math.sqrt(sq / win) >= 0.008) active[i] = 1;
+  }
+  const keep = new Uint8Array(nWin);
+  for (let i = 0; i < nWin; i++) {
+    if (!active[i]) continue;
+    const from = Math.max(0, i - 8);
+    const to = Math.min(nWin, i + 12);
+    for (let k = from; k < to; k++) keep[k] = 1;
+  }
+  let keepCount = 0;
+  for (let i = 0; i < nWin; i++) if (keep[i]) keepCount++;
+  const totalOut = Math.min(maxSamples, keepCount * win);
+  if (totalOut < minVoiced) {
+    return pcm.length > maxSamples ? pcm.subarray(0, maxSamples) : pcm;
+  }
+  const out = new Float32Array(totalOut);
+  let offset = 0;
+  for (let i = 0; i < nWin && offset < totalOut; i++) {
+    if (!keep[i]) continue;
+    const take = Math.min(win, totalOut - offset);
+    out.set(pcm.subarray(i * win, i * win + take), offset);
+    offset += take;
+  }
+  return out;
+}
+
 async function handleDetectLanguage(msg) {
   const lidPtr = await ensureLidLoaded(msg.wasmBaseUrl);
-  const pcm = msg.pcm instanceof Float32Array ? msg.pcm : new Float32Array(msg.pcm);
+  let rawPcm;
+  if (msg.pcmI16) {
+    const i16 = new Int16Array(msg.pcmI16);
+    rawPcm = new Float32Array(i16.length);
+    for (let i = 0; i < i16.length; i++) rawPcm[i] = i16[i] / 32768.0;
+  } else {
+    rawPcm = msg.pcm instanceof Float32Array ? msg.pcm : new Float32Array(msg.pcm);
+  }
   const sampleRate = msg.sampleRate || 16000;
+  const pcm = sampleRate === 16000 ? trimSilenceForLid(rawPcm) : rawPcm;
+  const useExact = Boolean(msg.exact) || (sampleRate === 16000 && pcm.length < 4 * 16000);
   const numLangs = lidWasm.tinylid_num_languages(lidPtr);
 
   const audioPtr = lidWasm.tinylid_alloc(pcm.length * 4);
@@ -370,7 +419,7 @@ async function handleDetectLanguage(msg) {
   let langsBuf = null;
   try {
     new Float32Array(lidMem.buffer, audioPtr, pcm.length).set(pcm);
-    const rc = lidWasm.tinylid_predict(lidPtr, audioPtr, pcm.length, sampleRate, msg.exact ? 1 : 0, probsPtr);
+    const rc = lidWasm.tinylid_predict(lidPtr, audioPtr, pcm.length, sampleRate, useExact ? 1 : 0, probsPtr);
     if (rc !== 0) throw new Error(`tinylid_predict failed (${rc})`);
     if (msg.allowedLangs) {
       const enc = textEncoder.encode(`${msg.allowedLangs}\0`);
@@ -431,7 +480,18 @@ async function handleTranscribePcm(msg) {
       for (const w of pieceWords) allWords.push(w);
     }
     const lang = asrReadCString(asrWasm.tinyasr_file_lang(filePtr));
-    return { ok: true, text: joinWords(allWords).trim(), lang };
+    let score = null;
+    if (typeof asrWasm.tinyasr_file_mean_logp === 'function') {
+      const rawScore = asrWasm.tinyasr_file_mean_logp(filePtr);
+      if (Number.isFinite(rawScore)) score = rawScore;
+    }
+    return {
+      ok: true,
+      text: joinWords(allWords).trim(),
+      lang,
+      score,
+      words: allWords,
+    };
   } finally {
     if (filePtr) asrWasm.tinyasr_file_free(filePtr);
     asrFree(langsBuf);
@@ -444,13 +504,15 @@ function normalizeLiveEvents(rawEvents, lang) {
   for (const ev of rawEvents || []) {
     if (!ev) continue;
     if (ev.type === 'commit') {
-      out.push({ type: 'commit', text: joinWords(ev.words) });
+      out.push({ type: 'commit', text: joinWords(ev.words), words: ev.words || [] });
     } else if (ev.type === 'replace') {
-      out.push({ type: 'replace', text: joinWords(ev.words) });
+      out.push({ type: 'replace', text: joinWords(ev.words), words: ev.words || [] });
     } else if (ev.type === 'partial') {
+      const combined = [...(ev.open || []), ...(ev.tail || [])];
       out.push({
         type: 'partial',
-        text: joinWords([...(ev.open || []), ...(ev.tail || [])]),
+        text: joinWords(combined),
+        words: combined,
       });
     } else if (ev.type === 'language') {
       out.push({ type: 'language', lang: ev.lang || '' });

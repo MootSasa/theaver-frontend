@@ -759,8 +759,10 @@ class MessageBubble extends StatelessWidget {
   final ValueChanged<String>? onHashtagTap;
   final String? searchHighlightQuery;
   final String? transcriptText;
+  final String? transcriptLanguage;
   final bool isTranscribing;
   final VoidCallback? onTranscribeTap;
+  final Future<void> Function(String langCode)? onRetranscribeLanguage;
 
   const MessageBubble({
     Key? key,
@@ -806,8 +808,10 @@ class MessageBubble extends StatelessWidget {
     this.onHashtagTap,
     this.searchHighlightQuery,
     this.transcriptText,
+    this.transcriptLanguage,
     this.isTranscribing = false,
     this.onTranscribeTap,
+    this.onRetranscribeLanguage,
   }) : super(key: key);
 
   MessageBubble copyWithKey(Key? newKey) {
@@ -855,8 +859,10 @@ class MessageBubble extends StatelessWidget {
       onHashtagTap: onHashtagTap,
       searchHighlightQuery: searchHighlightQuery,
       transcriptText: transcriptText,
+      transcriptLanguage: transcriptLanguage,
       isTranscribing: isTranscribing,
       onTranscribeTap: onTranscribeTap,
+      onRetranscribeLanguage: onRetranscribeLanguage,
     );
   }
 
@@ -2937,8 +2943,10 @@ class MessageBubble extends StatelessWidget {
         chatType: chatType,
         chatTitle: chatTitle ?? (isMe ? null : effectiveSender),
         transcriptText: allowTranscribe ? transcriptText : null,
+        transcriptLanguage: allowTranscribe ? transcriptLanguage : null,
         isTranscribing: allowTranscribe && isTranscribing,
         onTranscribeTap: allowTranscribe ? onTranscribeTap : null,
+        onRetranscribeLanguage: allowTranscribe ? onRetranscribeLanguage : null,
       );
       if (canResolvePlaybackSender) {
         return ValueListenableBuilder<int>(
@@ -2977,8 +2985,10 @@ class MessageBubble extends StatelessWidget {
         chatType: chatType,
         chatTitle: chatTitle ?? (isMe ? null : effectiveSender),
         transcriptText: allowTranscribe ? transcriptText : null,
+        transcriptLanguage: allowTranscribe ? transcriptLanguage : null,
         isTranscribing: allowTranscribe && isTranscribing,
         onTranscribeTap: allowTranscribe ? onTranscribeTap : null,
+        onRetranscribeLanguage: allowTranscribe ? onRetranscribeLanguage : null,
       );
       if (canResolvePlaybackSender) {
         return ValueListenableBuilder<int>(

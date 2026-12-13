@@ -87,6 +87,76 @@ fn join_words(words: &[Word]) -> String {
     out
 }
 
+fn push_words_json(words: &[Word], out: &mut String) {
+    out.push('[');
+    let mut first = true;
+    for w in words {
+        if w.text.is_empty() {
+            continue;
+        }
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        out.push_str(r#"{"text":""#);
+        out.push_str(&json_escape(&w.text));
+        out.push_str(&format!(
+            r#"","start":{:.3},"end":{:.3},"join":{}}}"#,
+            w.start, w.end, w.join
+        ));
+    }
+    out.push(']');
+}
+
+/// Strips leading/trailing/long internal silence using 20 ms RMS energy frames
+/// before passing audio to `tinylid` so short or padded voice notes detect accurately.
+fn trim_silence_for_lid(pcm_16k: &[f32]) -> Vec<f32> {
+    const WIN: usize = 320; // 20 ms @ 16 kHz
+    const MAX_SAMPLES: usize = 30 * 16_000;
+    const MIN_VOICED: usize = 6_400; // 0.4 s
+    if pcm_16k.len() < WIN {
+        return pcm_16k.to_vec();
+    }
+    let n_win = pcm_16k.len() / WIN;
+    let mut active = vec![false; n_win];
+    for (i, flag) in active.iter_mut().enumerate() {
+        let slice = &pcm_16k[i * WIN..(i + 1) * WIN];
+        let sq: f64 = slice.iter().map(|&s| (s as f64) * (s as f64)).sum();
+        let rms = (sq / WIN as f64).sqrt();
+        if rms >= 0.008 {
+            *flag = true;
+        }
+    }
+    let mut keep = vec![false; n_win];
+    for i in 0..n_win {
+        if active[i] {
+            let from = i.saturating_sub(8); // 160 ms pre-pad
+            let to = (i + 12).min(n_win); // 240 ms post-pad
+            for k in &mut keep[from..to] {
+                *k = true;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(pcm_16k.len().min(MAX_SAMPLES));
+    for (i, &k) in keep.iter().enumerate() {
+        if !k {
+            continue;
+        }
+        let remain = MAX_SAMPLES.saturating_sub(out.len());
+        if remain == 0 {
+            break;
+        }
+        let chunk = &pcm_16k[i * WIN..((i + 1) * WIN).min(pcm_16k.len())];
+        let take = remain.min(chunk.len());
+        out.extend_from_slice(&chunk[..take]);
+    }
+    if out.len() < MIN_VOICED {
+        let take = pcm_16k.len().min(MAX_SAMPLES);
+        return pcm_16k[..take].to_vec();
+    }
+    out
+}
+
 fn parse_csv_langs(ptr: *const c_char) -> Vec<String> {
     if ptr.is_null() {
         return Vec::new();
@@ -111,12 +181,16 @@ fn format_events_json(events: &[Event], current_lang: &str) -> String {
             Event::Commit(words) => {
                 out.push_str(r#"{"type":"commit","text":""#);
                 out.push_str(&json_escape(&join_words(words)));
-                out.push_str(r#""}"#);
+                out.push_str(r#"","words":"#);
+                push_words_json(words, &mut out);
+                out.push('}');
             }
             Event::Replace(words) => {
                 out.push_str(r#"{"type":"replace","text":""#);
                 out.push_str(&json_escape(&join_words(words)));
-                out.push_str(r#""}"#);
+                out.push_str(r#"","words":"#);
+                push_words_json(words, &mut out);
+                out.push('}');
             }
             Event::Partial { open, tail } => {
                 let mut combined = Vec::with_capacity(open.len() + tail.len());
@@ -124,7 +198,9 @@ fn format_events_json(events: &[Event], current_lang: &str) -> String {
                 combined.extend_from_slice(tail);
                 out.push_str(r#"{"type":"partial","text":""#);
                 out.push_str(&json_escape(&join_words(&combined)));
-                out.push_str(r#""}"#);
+                out.push_str(r#"","words":"#);
+                push_words_json(&combined, &mut out);
+                out.push('}');
             }
             Event::Language(code) => {
                 out.push_str(r#"{"type":"language","lang":""#);
@@ -188,8 +264,11 @@ fn run_lid_json(lid: &LidModel, pcm_16k: &[f32], allowed_langs: &[String], exact
     if pcm_16k.is_empty() {
         return r#"{"ok":true,"lang":"","prob":0.0,"top":[]}"#.to_string();
     }
-    let mode = if exact { Mode::Exact } else { Mode::Fast };
-    let mut probs = lid.predict(pcm_16k, mode);
+    let voiced = trim_silence_for_lid(pcm_16k);
+    // Use Mode::Exact automatically for short clips (< 4.0 s) where zero-padding matches training best.
+    let use_exact = exact || voiced.len() < 4 * (audio::TARGET_SAMPLE_RATE as usize);
+    let mode = if use_exact { Mode::Exact } else { Mode::Fast };
+    let mut probs = lid.predict(&voiced, mode);
     if !allowed_langs.is_empty() {
         let refs: Vec<&str> = allowed_langs.iter().map(|s| s.as_str()).collect();
         probs = lid.restrict(&probs, &refs);
@@ -371,12 +450,19 @@ pub unsafe extern "C" fn theaver_asr_transcribe_pcm(
     }
     let text = join_words(&all_words).trim().to_string();
     let lang = tr.lang().to_string();
+    let score_json = match tr.mean_logp() {
+        Some(sc) if sc.is_finite() => format!("{sc:.4}"),
+        _ => "null".to_string(),
+    };
 
-    let json = format!(
-        r#"{{"ok":true,"text":"{}","lang":"{}"}}"#,
+    let mut json = format!(
+        r#"{{"ok":true,"text":"{}","lang":"{}","score":{},"words":"#,
         json_escape(&text),
-        json_escape(&lang)
+        json_escape(&lang),
+        score_json
     );
+    push_words_json(&all_words, &mut json);
+    json.push('}');
     to_owned_c_string(json)
 }
 
@@ -509,5 +595,34 @@ mod tests {
             Word { text: "абзац.".into(), start: 1.2, end: 1.6, join: false },
         ];
         assert_eq!(join_words(&words), "Привет, мир!\n\nНовый абзац.");
+    }
+
+    #[test]
+    fn format_events_json_includes_word_timestamps() {
+        let events = vec![
+            Event::Commit(vec![
+                Word { text: "Привет!".into(), start: 0.12, end: 0.54, join: false },
+            ]),
+            Event::Partial {
+                open: vec![Word { text: "Как".into(), start: 0.60, end: 0.85, join: false }],
+                tail: vec![Word { text: "дела".into(), start: 0.86, end: 1.15, join: false }],
+            },
+        ];
+        let json = format_events_json(&events, "ru");
+        assert!(json.contains(r#""start":0.120"#));
+        assert!(json.contains(r#""end":0.540"#));
+        assert!(json.contains(r#""text":"Как дела""#));
+        assert!(json.contains(r#""start":0.860"#));
+    }
+
+    #[test]
+    fn trim_silence_for_lid_drops_long_silence() {
+        let mut pcm = vec![0.0_f32; 16_000 * 5];
+        for s in &mut pcm[16_000 * 2..16_000 * 3] {
+            *s = 0.25;
+        }
+        let trimmed = trim_silence_for_lid(&pcm);
+        assert!(trimmed.len() >= 16_000);
+        assert!(trimmed.len() < 16_000 * 2);
     }
 }

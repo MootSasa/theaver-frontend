@@ -16,6 +16,7 @@ import 'database/app_database.dart';
 import 'file_service.dart';
 import 'media_cache_manager.dart';
 import 'sync_service.dart';
+import 'transcript_cache_service.dart';
 import 'video_note_recorder_service.dart';
 
 /// Lifecycle phase for an optimistic outgoing media or file message.
@@ -191,6 +192,8 @@ class _TrackedUploadItem {
   bool asDocument;
   bool compressImage;
   bool isMultiSegment;
+  String? liveTranscript;
+  String? liveLanguage;
   OutgoingUploadPhase phase;
   CancelToken? cancelToken;
   bool cancelled = false;
@@ -234,6 +237,8 @@ class _TrackedUploadItem {
     this.asDocument = false,
     this.compressImage = true,
     this.isMultiSegment = false,
+    this.liveTranscript,
+    this.liveLanguage,
     this.phase = OutgoingUploadPhase.uploading,
   })  : ownerUserId = ownerUserId ?? AppDatabase.activeUserId,
         extraPayload = extraPayload ?? <String, dynamic>{};
@@ -780,6 +785,8 @@ class MediaSendCoordinator {
     String? senderAvatarUrl,
     String? senderChatName,
     String? senderChatAvatarUrl,
+    String? liveTranscript,
+    String? liveLanguage,
   }) async {
     final localId = _uuid.v4();
     final staged = await LocalMediaInspector.stageAndInspect(
@@ -822,6 +829,8 @@ class MediaSendCoordinator {
       senderAvatarUrl: senderAvatarUrl,
       senderChatName: senderChatName,
       senderChatAvatarUrl: senderChatAvatarUrl,
+      liveTranscript: liveTranscript,
+      liveLanguage: liveLanguage,
     );
   }
 
@@ -947,6 +956,8 @@ class MediaSendCoordinator {
     String? senderChatAvatarUrl,
     int? width,
     int? height,
+    String? liveTranscript,
+    String? liveLanguage,
   }) async {
     final identity = await _resolveSenderIdentity(
       senderId: senderId,
@@ -1037,6 +1048,8 @@ class MediaSendCoordinator {
       sendAsChatId: sendAsChatId,
       sendAsMode: sendAsMode,
       sendAsAnonymous: sendAsAnonymous,
+      liveTranscript: liveTranscript,
+      liveLanguage: liveLanguage,
       phase: OutgoingUploadPhase.uploading,
     );
     _registerTrackedItem(tracked);
@@ -1456,6 +1469,19 @@ class MediaSendCoordinator {
 
       _setPhase(item, OutgoingUploadPhase.sent);
       _clearTrackingForLocalId(item.localId, item.chatId);
+
+      // Instant live-to-message handoff: seed TranscriptCacheService for newly sent
+      // non-ephemeral voice notes so opening →A resolves in 0 ms.
+      final liveTxt = item.liveTranscript?.trim() ?? '';
+      if (!isEphemeral && serverId.isNotEmpty && liveTxt.isNotEmpty) {
+        TranscriptCacheService.instance.put(
+          messageId: serverId,
+          mediaUrl: finalRemoteUrl,
+          text: liveTxt,
+          language: item.liveLanguage,
+          userId: item.ownerUserId,
+        );
+      }
 
       final normalizedMsg = sentMsg is Message
           ? sentMsg.copyWith(

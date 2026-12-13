@@ -55,6 +55,16 @@ abstract class OnDeviceSttEngine {
     bool exact = false,
   });
 
+  /// Detects spoken language directly from raw 16 kHz mono signed 16-bit PCM bytes
+  /// (used for 2-second live recording auto-switch across installed packs).
+  Future<OnDeviceSttLidResult> detectLanguageFromPcm16({
+    required Uint8List pcm16Bytes,
+    required String lidModelPath,
+    List<String>? allowedLanguages,
+    bool exact = false,
+  }) async =>
+      const OnDeviceSttLidResult(ok: false, error: 'PCM LID not supported');
+
   /// Runs a full-context offline transcription pass (`tinyasr` beam search).
   Future<OnDeviceSttTranscript> transcribe({
     required String mediaPathOrUrl,

@@ -178,6 +178,11 @@ impl Models {
         self.asr.langs.iter().map(|l| l.code.as_str()).collect()
     }
 
+    /// The loaded Silero VAD model.
+    pub fn vad(&self) -> &Vad {
+        &self.vad
+    }
+
     /// The code of the model's `k`-th language.
     fn code(&self, k: usize) -> &str {
         &self.asr.langs[k].code

@@ -500,30 +500,130 @@ class OnDeviceSttCatalog {
   );
 }
 
+/// A single timed word emitted by `tinyasr` (both offline and live streaming).
+class SttTimedWord {
+  final String text;
+  final double startSec;
+  final double endSec;
+  final bool join;
+
+  const SttTimedWord({
+    required this.text,
+    required this.startSec,
+    required this.endSec,
+    this.join = false,
+  });
+
+  double get midSec => (startSec + endSec) * 0.5;
+
+  factory SttTimedWord.fromJson(Map<dynamic, dynamic> json) {
+    final startRaw = json['start'] ?? json['start_sec'] ?? 0;
+    final endRaw = json['end'] ?? json['end_sec'] ?? startRaw;
+    return SttTimedWord(
+      text: (json['text'] ?? '').toString(),
+      startSec: startRaw is num ? startRaw.toDouble() : double.tryParse('$startRaw') ?? 0.0,
+      endSec: endRaw is num ? endRaw.toDouble() : double.tryParse('$endRaw') ?? 0.0,
+      join: json['join'] == true,
+    );
+  }
+
+  static List<SttTimedWord> listFromJson(dynamic raw) {
+    if (raw is! List) return const <SttTimedWord>[];
+    final out = <SttTimedWord>[];
+    for (final item in raw) {
+      if (item is Map) {
+        final w = SttTimedWord.fromJson(item);
+        if (w.text.isNotEmpty) {
+          out.add(w);
+        }
+      }
+    }
+    return out;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SttTimedWord &&
+          text == other.text &&
+          startSec == other.startSec &&
+          endSec == other.endSec &&
+          join == other.join;
+
+  @override
+  int get hashCode => Object.hash(text, startSec, endSec, join);
+}
+
+/// Joins [words] into natural formatted text (preserving `tinypar` `\n\n` breaks
+/// and `join` flags), optionally slicing strictly to words whose midpoint falls
+/// inside `[trimStartSec, trimEndSec]`.
+String joinSttTimedWords(
+  List<SttTimedWord> words, {
+  double? trimStartSec,
+  double? trimEndSec,
+}) {
+  if (words.isEmpty) return '';
+  final buf = StringBuffer();
+  String lastChar = '';
+  for (final w in words) {
+    if (w.text.isEmpty) continue;
+    if (trimStartSec != null && w.midSec < trimStartSec - 1e-4) continue;
+    if (trimEndSec != null && w.midSec > trimEndSec + 1e-4) continue;
+    if (buf.isEmpty && w.text.trim().isEmpty) continue;
+    if (buf.isNotEmpty && !w.join && lastChar != '\n') {
+      buf.write(' ');
+    }
+    buf.write(w.text);
+    lastChar = w.text[w.text.length - 1];
+  }
+  return buf.toString().trim();
+}
+
 class OnDeviceSttLidResult {
   final bool ok;
   final String language;
   final double probability;
+  final List<({String lang, double prob})> top;
   final String? error;
 
   const OnDeviceSttLidResult({
     required this.ok,
     this.language = '',
     this.probability = 0.0,
+    this.top = const <({String lang, double prob})>[],
     this.error,
   });
+
+  static List<({String lang, double prob})> parseTop(dynamic raw) {
+    if (raw is! List) return const <({String lang, double prob})>[];
+    final out = <({String lang, double prob})>[];
+    for (final item in raw) {
+      if (item is Map) {
+        final lang = normalizeSttLangCode((item['lang'] ?? '').toString());
+        final prob = item['prob'] is num ? (item['prob'] as num).toDouble() : 0.0;
+        if (lang.isNotEmpty) {
+          out.add((lang: lang, prob: prob));
+        }
+      }
+    }
+    return out;
+  }
 }
 
 class OnDeviceSttTranscript {
   final bool ok;
   final String text;
   final String language;
+  final double? score;
+  final List<SttTimedWord> words;
   final String? error;
 
   const OnDeviceSttTranscript({
     required this.ok,
     this.text = '',
     this.language = '',
+    this.score,
+    this.words = const <SttTimedWord>[],
     this.error,
   });
 }
@@ -534,11 +634,13 @@ class OnDeviceSttLiveEvent {
   final OnDeviceSttLiveEventType type;
   final String text;
   final String language;
+  final List<SttTimedWord> words;
 
   const OnDeviceSttLiveEvent({
     required this.type,
     this.text = '',
     this.language = '',
+    this.words = const <SttTimedWord>[],
   });
 }
 
@@ -547,10 +649,149 @@ String normalizeSttLangCode(String raw) {
   if (trimmed.isEmpty) return '';
   final sep = trimmed.indexOf(RegExp(r'[-_]'));
   final base = sep >= 0 ? trimmed.substring(0, sep) : trimmed;
+  if (base == 'auto' ||
+      base == 'any' ||
+      base == 'all' ||
+      base == 'other' ||
+      base == 'nospeech') {
+    return '';
+  }
   if (base == 'iw') return 'he';
   if (base == 'in') return 'id';
+  if (base == 'mo') return 'ro';
   if (base == 'nb' || base == 'nn') return 'no';
   return base;
+}
+
+/// Maps an unsupported language code to its closest supported sister language in
+/// `tinyasr`'s 29-pack catalog. Already-supported codes are returned as-is.
+String resolveSisterLanguageFallback(
+  String rawCode, {
+  List<String> preferredLangs = const <String>[],
+}) {
+  final code = normalizeSttLangCode(rawCode);
+  if (code.isEmpty) return '';
+  if (OnDeviceSttCatalog.embeddedDefault.findRecommendedPackForLanguage(code) !=
+      null) {
+    return code;
+  }
+  switch (code) {
+    case 'be':
+      final normPrefs = preferredLangs.map(normalizeSttLangCode).toList();
+      final ukPos = normPrefs.indexOf('uk');
+      final ruPos = normPrefs.indexOf('ru');
+      if (ukPos >= 0 && (ruPos < 0 || ukPos < ruPos)) {
+        return 'uk';
+      }
+      return 'ru';
+    case 'ca':
+    case 'gl':
+    case 'eu':
+      return 'es';
+    case 'tg':
+      return 'fa';
+    case 'tk':
+      return 'tr';
+    case 'tt':
+    case 'ba':
+    case 'mn':
+      return 'ru';
+    case 'ne':
+      return 'hi';
+    case 'tl':
+    case 'cy':
+    case 'ga':
+    case 'mt':
+    case 'sw':
+      return 'en';
+    default:
+      return code;
+  }
+}
+
+/// Canonical display names (RU / EN) for all 55+ languages supported by `tinyasr`.
+const Map<String, ({String ru, String en})> kSttLanguageNames =
+    <String, ({String ru, String en})>{
+  'ru': (ru: 'Русский', en: 'Russian'),
+  'en': (ru: 'Английский', en: 'English'),
+  'uk': (ru: 'Украинский', en: 'Ukrainian'),
+  'de': (ru: 'Немецкий', en: 'German'),
+  'fr': (ru: 'Французский', en: 'French'),
+  'es': (ru: 'Испанский', en: 'Spanish'),
+  'it': (ru: 'Итальянский', en: 'Italian'),
+  'pt': (ru: 'Португальский', en: 'Portuguese'),
+  'tr': (ru: 'Турецкий', en: 'Turkish'),
+  'az': (ru: 'Азербайджанский', en: 'Azerbaijani'),
+  'kk': (ru: 'Казахский', en: 'Kazakh'),
+  'ky': (ru: 'Киргизский', en: 'Kyrgyz'),
+  'uz': (ru: 'Узбекский', en: 'Uzbek'),
+  'ka': (ru: 'Грузинский', en: 'Georgian'),
+  'hy': (ru: 'Армянский', en: 'Armenian'),
+  'pl': (ru: 'Польский', en: 'Polish'),
+  'cs': (ru: 'Чешский', en: 'Czech'),
+  'sk': (ru: 'Словацкий', en: 'Slovak'),
+  'bg': (ru: 'Болгарский', en: 'Bulgarian'),
+  'sr': (ru: 'Сербский', en: 'Serbian'),
+  'hr': (ru: 'Хорватский', en: 'Croatian'),
+  'bs': (ru: 'Боснийский', en: 'Bosnian'),
+  'sl': (ru: 'Словенский', en: 'Slovenian'),
+  'mk': (ru: 'Македонский', en: 'Macedonian'),
+  'nl': (ru: 'Нидерландский', en: 'Dutch'),
+  'sv': (ru: 'Шведский', en: 'Swedish'),
+  'no': (ru: 'Норвежский', en: 'Norwegian'),
+  'da': (ru: 'Датский', en: 'Danish'),
+  'is': (ru: 'Исландский', en: 'Icelandic'),
+  'af': (ru: 'Африкаанс', en: 'Afrikaans'),
+  'zh': (ru: 'Китайский', en: 'Chinese'),
+  'yue': (ru: 'Кантонский', en: 'Cantonese'),
+  'ja': (ru: 'Японский', en: 'Japanese'),
+  'ko': (ru: 'Корейский', en: 'Korean'),
+  'ar': (ru: 'Арабский', en: 'Arabic'),
+  'he': (ru: 'Иврит', en: 'Hebrew'),
+  'fa': (ru: 'Персидский', en: 'Persian'),
+  'hi': (ru: 'Хинди', en: 'Hindi'),
+  'mr': (ru: 'Маратхи', en: 'Marathi'),
+  'ur': (ru: 'Урду', en: 'Urdu'),
+  'vi': (ru: 'Вьетнамский', en: 'Vietnamese'),
+  'id': (ru: 'Индонезийский', en: 'Indonesian'),
+  'ms': (ru: 'Малайский', en: 'Malay'),
+  'th': (ru: 'Тайский', en: 'Thai'),
+  'lo': (ru: 'Лаосский', en: 'Lao'),
+  'hu': (ru: 'Венгерский', en: 'Hungarian'),
+  'fi': (ru: 'Финский', en: 'Finnish'),
+  'et': (ru: 'Эстонский', en: 'Estonian'),
+  'ro': (ru: 'Румынский', en: 'Romanian'),
+  'sq': (ru: 'Албанский', en: 'Albanian'),
+  'el': (ru: 'Греческий', en: 'Greek'),
+  'lt': (ru: 'Литовский', en: 'Lithuanian'),
+  'lv': (ru: 'Латышский', en: 'Latvian'),
+  'km': (ru: 'Кхмерский', en: 'Khmer'),
+  'my': (ru: 'Бирманский', en: 'Burmese'),
+  'gu': (ru: 'Гуджарати', en: 'Gujarati'),
+  'bn': (ru: 'Бенгальский', en: 'Bengali'),
+  'pa': (ru: 'Пенджаби', en: 'Punjabi'),
+  'si': (ru: 'Сингальский', en: 'Sinhala'),
+  'or': (ru: 'Ория', en: 'Odia'),
+  'as': (ru: 'Ассамский', en: 'Assamese'),
+  'ta': (ru: 'Тамильский', en: 'Tamil'),
+  'te': (ru: 'Телугу', en: 'Telugu'),
+  'kn': (ru: 'Каннада', en: 'Kannada'),
+  'ml': (ru: 'Малаялам', en: 'Malayalam'),
+};
+
+List<String> get allSupportedSttLanguages =>
+    kSttLanguageNames.keys.toList(growable: false);
+
+String sttLanguageDisplayName(String rawCode, {bool isRu = true}) {
+  final code = normalizeSttLangCode(rawCode);
+  if (code.isEmpty) {
+    return isRu ? 'Авто' : 'Auto';
+  }
+  final entry = kSttLanguageNames[code];
+  if (entry != null) {
+    return isRu ? entry.ru : entry.en;
+  }
+  return code.toUpperCase();
 }
 
 String formatSttBytes(int bytes, {bool isRu = true}) {

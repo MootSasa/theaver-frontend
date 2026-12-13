@@ -17,6 +17,7 @@ import '../../services/on_device_stt_models.dart';
 import '../../services/settings_service.dart';
 import '../../utils/haptic_utils.dart';
 import '../../widgets/design_system/theav_design_system.dart';
+import '../../widgets/on_device_stt_pack_prompt_sheet.dart';
 import '../../widgets/on_device_stt_packs_sheet.dart';
 import '../../widgets/settings/settings_floating_header.dart';
 
@@ -745,7 +746,7 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
                           )
                         : l10n.trOr(
                             'voice_audio_voice_notes_footer',
-                            'Голосовые записываются в 48 кГц и автоматически сжимаются в компактный M4A; расшифровка работает на всех языках через единую модель Whisper.',
+                            'Голосовые записываются в 48 кГц и автоматически сжимаются в компактный M4A; расшифровка поддерживает 55+ языков с автоопределением.',
                           ),
                     children: [
                       TheavListRow(
@@ -772,6 +773,7 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
                             : null,
                         onTap: () {
                           HapticUtils.tap();
+                          final bool wasOnDevice = isOnDevice;
                           unawaited(
                             SettingsService().setSttEngineMode(
                               SettingsService.sttEngineModeOnDevice,
@@ -780,6 +782,22 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
                           unawaited(
                             _modelManager.init(refreshCatalogFromServer: true),
                           );
+                          if (!wasOnDevice &&
+                              engineAvailable &&
+                              _modelManager.installedPackIds.isEmpty &&
+                              recommendedPack != null) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (!mounted) return;
+                              unawaited(
+                                OnDeviceSttPackPromptSheet.show(
+                                  context,
+                                  pack: recommendedPack,
+                                  detectedLanguageCode: localeCode,
+                                  modelManagerOverride: _modelManager,
+                                ),
+                              );
+                            });
+                          }
                         },
                       ),
                       TheavListRow(
@@ -796,7 +814,7 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
                         ),
                         subtitle: l10n.trOr(
                           'voice_audio_stt_mode_server_subtitle',
-                          'Облачная модель Whisper · не занимает память устройства',
+                          'Быстрая серверная расшифровка (55+ языков) · не занимает память устройства',
                         ),
                         trailing: !isOnDevice
                             ? iconoir.Check(

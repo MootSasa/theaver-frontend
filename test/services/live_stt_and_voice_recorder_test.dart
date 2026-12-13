@@ -191,9 +191,116 @@ void main() {
       expect(service.isConnected, isFalse);
       expect(service.isConnecting, isFalse);
     });
+
+    test('buildLiveSttUri forwards preferred_langs and switchLanguage sends set_lang + transcriptForTrimRange slices timed words',
+        () async {
+      final uri = LiveSttService.buildLiveSttUri(
+        wsBaseUrl: 'wss://api.theaver.app/api/ws',
+        token: 'jwt_123',
+        lang: 'auto',
+        preferredLangs: const <String>['ru', 'en'],
+      );
+      expect(uri.queryParameters['preferred_langs'], equals('ru,en'));
+
+      final fakeChannel = _FakeWebSocketChannel();
+      final service = LiveSttService(
+        channelFactory: (_) => fakeChannel,
+        tokenProvider: () async => 'jwt_123',
+        wsBaseUrlProvider: () => 'wss://api.theaver.app/api/ws',
+      );
+      addTearDown(() async {
+        service.dispose();
+        await fakeChannel.dispose();
+      });
+
+      final started = await service.start(lang: 'ru');
+      expect(started, isTrue);
+
+      fakeChannel.pushJson(<String, dynamic>{
+        'type': 'transcript',
+        'final': 'Привет мир',
+        'partial': 'как дела',
+        'text': 'Привет мир как дела',
+        'language': 'ru',
+        'is_final': false,
+        'words': <Map<String, dynamic>>[
+          <String, dynamic>{'text': 'Привет', 'start': 0.1, 'end': 0.5, 'join': false},
+          <String, dynamic>{'text': 'мир', 'start': 0.6, 'end': 1.1, 'join': false},
+          <String, dynamic>{'text': '\n\n', 'start': 1.3, 'end': 1.4, 'join': true},
+          <String, dynamic>{'text': 'как', 'start': 1.5, 'end': 1.9, 'join': false},
+          <String, dynamic>{'text': 'дела', 'start': 2.0, 'end': 2.5, 'join': false},
+        ],
+      });
+      await pumpEventQueue();
+
+      expect(service.detectedLanguage, equals('ru'));
+      expect(service.timedWords.length, equals(5));
+      expect(
+        service.transcriptForTrimRange(startSec: 0.55, endSec: 2.35),
+        equals('мир\n\nкак дела'),
+      );
+
+      await service.switchLanguage('en');
+      await pumpEventQueue();
+      expect(service.detectedLanguage, equals('en'));
+      expect(
+        fakeChannel.fakeSink.sent.any(
+          (m) => m is String && m.contains('"set_lang"') && m.contains('"en"'),
+        ),
+        isTrue,
+      );
+    });
   });
 
   group('VoiceNoteRecorderService PCM/WAV helpers', () {
+    test('trimWavFile slices a valid 48kHz WAV cleanly and updates duration + waveform',
+        () async {
+      final tmpDir = Directory.systemTemp.createTempSync('theaver_wav_trim_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) {
+          tmpDir.deleteSync(recursive: true);
+        }
+      });
+
+      // Build a real 2.0 second 48 kHz mono 16-bit PCM WAV (192,000 bytes of PCM).
+      const int sampleRate = 48000;
+      const int totalFrames = sampleRate * 2;
+      final pcmBytes = Uint8List(totalFrames * 2);
+      final pcmBd = ByteData.sublistView(pcmBytes);
+      for (int i = 0; i < totalFrames; i++) {
+        // Middle half is loud, outer quarters are quiet so trimmed waveform differs.
+        final amp = (i >= sampleRate ~/ 2 && i < sampleRate * 3 ~/ 2) ? 16000 : 200;
+        pcmBd.setInt16(i * 2, i.isEven ? amp : -amp, Endian.little);
+      }
+      final header = VoiceNoteRecorderService.buildWavHeader(
+        pcmBytes.length,
+        sampleRate: sampleRate,
+      );
+      final srcFile = File('${tmpDir.path}/src.wav');
+      final raf = srcFile.openSync(mode: FileMode.write);
+      raf.writeFromSync(header);
+      raf.writeFromSync(pcmBytes);
+      raf.closeSync();
+
+      final trimmed = await trimWavFile(
+        src: srcFile,
+        startFrac: 0.25,
+        endFrac: 0.75,
+        targetBars: 32,
+      );
+
+      expect(trimmed.file.existsSync(), isTrue);
+      expect(trimmed.duration.inMilliseconds, inInclusiveRange(980, 1020));
+      expect(trimmed.waveform.length, equals(32));
+      expect(trimmed.waveform.every((b) => b >= 2 && b <= 31), isTrue);
+
+      final outBytes = trimmed.file.readAsBytesSync();
+      expect(outBytes.length, equals(44 + sampleRate * 2));
+      expect(ascii.decode(outBytes.sublist(0, 4)), equals('RIFF'));
+      expect(ascii.decode(outBytes.sublist(8, 12)), equals('WAVE'));
+      final outBd = ByteData.sublistView(outBytes);
+      expect(outBd.getUint32(40, Endian.little), equals(sampleRate * 2));
+    });
     test('buildWavHeader encodes valid RIFF/WAVE PCM16 mono headers (48kHz default and 16kHz)', () {
       final header48 = VoiceNoteRecorderService.buildWavHeader(96000);
       expect(header48.length, equals(44));

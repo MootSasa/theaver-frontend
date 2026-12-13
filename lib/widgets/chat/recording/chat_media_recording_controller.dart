@@ -8,6 +8,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../../services/media_playback_coordinator.dart';
+import '../../../services/on_device_stt_models.dart';
 import '../../../services/video_note_recorder_service.dart';
 import '../../../services/voice_note_recorder_service.dart';
 
@@ -79,7 +80,7 @@ class ChatMediaRecordingController extends ChangeNotifier
   int _sessionGen = 0;
   bool _disposed = false;
 
-  // Voice preview player state
+  // Voice preview player & trim state
   AudioPlayer? _voicePreviewPlayer;
   StreamSubscription<PlayerState>? _voicePreviewStateSub;
   StreamSubscription<Duration>? _voicePreviewPosSub;
@@ -87,6 +88,9 @@ class ChatMediaRecordingController extends ChangeNotifier
   bool _isVoicePreviewPlaying = false;
   Duration _voicePreviewPosition = Duration.zero;
   Duration _voicePreviewDuration = Duration.zero;
+  double _trimStartFrac = 0.0;
+  double _trimEndFrac = 1.0;
+  String? _manualTranscriptEdit;
 
   // Video preview player state
   VideoPlayerController? _previewVideoController;
@@ -137,6 +141,62 @@ class ChatMediaRecordingController extends ChangeNotifier
   bool get isVoicePreviewPlaying => _isVoicePreviewPlaying;
   Duration get voicePreviewPosition => _voicePreviewPosition;
   Duration get voicePreviewDuration => _voicePreviewDuration;
+  double get trimStartFrac => _trimStartFrac;
+  double get trimEndFrac => _trimEndFrac;
+  bool get isTrimmed => _trimStartFrac > 0.005 || _trimEndFrac < 0.995;
+  String? get manualTranscriptEdit => _manualTranscriptEdit;
+  bool get canResumeFromPreview =>
+      isVoiceActive && isPreview && voiceRecorder.canResumeFromPreview;
+
+  String get activeLiveLanguage {
+    final live = voiceRecorder.liveTranscriptLanguage;
+    if (live.isNotEmpty) return live;
+    return normalizeSttLangCode(voiceRecorder.previewResult?.liveLanguage ?? '');
+  }
+
+  /// Effective live transcript accounting for real-time word-timestamp trim slicing
+  /// and optional manual edits performed in Paused/Preview mode.
+  String get effectiveLiveTranscript {
+    if (isPreview && _manualTranscriptEdit != null) {
+      return _manualTranscriptEdit!.trim();
+    }
+    final previewRes = voiceRecorder.previewResult;
+    final liveFull = voiceRecorder.liveTranscriptText.trim();
+    final baseText =
+        liveFull.isNotEmpty ? liveFull : (previewRes?.liveTranscript?.trim() ?? '');
+    if (!isPreview || !isTrimmed || baseText.isEmpty) {
+      return baseText;
+    }
+
+    final dur = _voicePreviewDuration > Duration.zero
+        ? _voicePreviewDuration
+        : (previewRes?.duration ?? Duration.zero);
+    final double totalSec = dur.inMilliseconds / 1000.0;
+    if (totalSec <= 0) return baseText;
+
+    final double startSec = totalSec * _trimStartFrac;
+    final double endSec = totalSec * _trimEndFrac;
+    final words = voiceRecorder.liveTimedWords.isNotEmpty
+        ? voiceRecorder.liveTimedWords
+        : (previewRes?.timedWords ?? const <SttTimedWord>[]);
+    if (words.isNotEmpty) {
+      return joinSttTimedWords(
+        words,
+        trimStartSec: startSec,
+        trimEndSec: endSec,
+      );
+    }
+
+    // Proportional word slice fallback when timestamps are unavailable.
+    final tokens = baseText
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    if (tokens.isEmpty) return baseText;
+    final startIdx = (_trimStartFrac * tokens.length).floor().clamp(0, tokens.length);
+    final endIdx = (_trimEndFrac * tokens.length).ceil().clamp(startIdx, tokens.length);
+    return tokens.sublist(startIdx, endIdx).join(' ').trim();
+  }
 
   VideoPlayerController? get previewVideoController => _previewVideoController;
   bool get isVideoPreviewPlaying => _isVideoPreviewPlaying;
@@ -191,10 +251,110 @@ class ChatMediaRecordingController extends ChangeNotifier
     _safeNotify();
   }
 
+  void _resetTrimAndEditState() {
+    _trimStartFrac = 0.0;
+    _trimEndFrac = 1.0;
+    _manualTranscriptEdit = null;
+  }
+
+  /// Updates the active audio trim bounds `[startFrac, endFrac]` in Paused/Preview
+  /// mode, immediately updating live sliced transcript text and clamping playback.
+  void updateTrimRange(double startFrac, double endFrac) {
+    if (!isVoiceActive || !isPreview) return;
+    final clampedStart = startFrac.clamp(0.0, 0.99);
+    final clampedEnd = endFrac.clamp(clampedStart, 1.0);
+    if ((clampedStart - _trimStartFrac).abs() < 0.0005 &&
+        (clampedEnd - _trimEndFrac).abs() < 0.0005) {
+      return;
+    }
+    _trimStartFrac = clampedStart;
+    _trimEndFrac = clampedEnd;
+    _manualTranscriptEdit = null;
+
+    final durMs = _voicePreviewDuration.inMilliseconds;
+    if (durMs > 0) {
+      final startMs = (durMs * _trimStartFrac).round();
+      final endMs = (durMs * _trimEndFrac).round();
+      final curMs = _voicePreviewPosition.inMilliseconds;
+      if (curMs < startMs || curMs > endMs) {
+        final target = Duration(milliseconds: startMs);
+        _voicePreviewPosition = target;
+        _voicePreviewPlayer?.seek(target);
+      }
+    }
+    _safeNotify();
+  }
+
+  void setManualTranscriptEdit(String text) {
+    if (!isVoiceActive || !isPreview) return;
+    _manualTranscriptEdit = text;
+    _safeNotify();
+  }
+
+  /// Unified Telegram-style Pause = Preview: pauses capture, switches into the
+  /// interactive trim/preview bar, while preserving seamless resume into the same WAV.
+  Future<void> pauseToPreview() async {
+    if (!isVoiceActive ||
+        _phase != ChatRecordingPhase.locked ||
+        _isStoppingToPreview) {
+      return;
+    }
+    final int gen = _sessionGen;
+    HapticFeedback.lightImpact();
+    _isStoppingToPreview = true;
+    _safeNotify();
+
+    final res = await voiceRecorder.pauseToPreview();
+    if (_disposed || gen != _sessionGen) return;
+    _isStoppingToPreview = false;
+    if (res == null) {
+      _safeNotify();
+      return;
+    }
+    if (_pendingSendAfterStop) {
+      _pendingSendAfterStop = false;
+      await _deliverVoiceResult(res);
+      return;
+    }
+    _resetTrimAndEditState();
+    _phase = ChatRecordingPhase.preview;
+    _safeNotify();
+    await _initVoicePreviewPlayer(res, gen);
+    if (!_disposed && gen == _sessionGen && _phase == ChatRecordingPhase.preview) {
+      _safeNotify();
+    }
+  }
+
+  /// Resumes recording seamlessly from Paused/Preview back into Locked mode.
+  Future<void> resumeFromPreview() async {
+    if (!canResumeFromPreview || isSending || isCancelling) return;
+    final int gen = _sessionGen;
+    HapticFeedback.lightImpact();
+    await _disposeVoicePreviewPlayer();
+    if (_disposed || gen != _sessionGen) return;
+    final resumed = await voiceRecorder.resumeFromPausePreview();
+    if (_disposed || gen != _sessionGen) return;
+    if (resumed) {
+      _resetTrimAndEditState();
+      _phase = ChatRecordingPhase.locked;
+      _safeNotify();
+    }
+  }
+
+  /// Switches the live transcription language during Locked or Paused/Preview.
+  Future<bool> switchLiveLanguage(String langCode) async {
+    if (!isVoiceActive || isSending || isCancelling) return false;
+    _manualTranscriptEdit = null;
+    final ok = await voiceRecorder.switchLiveLanguage(langCode);
+    _safeNotify();
+    return ok;
+  }
+
   /// Enters voice recording Hold mode after permissions & recorder start.
   void beginVoiceHolding() {
     _sessionGen++;
     unawaited(_disposePreviewPlayers());
+    _resetTrimAndEditState();
     _isPressingRecord = false;
     _mode = ChatRecordingMode.voice;
     _phase = ChatRecordingPhase.holding;
@@ -552,6 +712,17 @@ class ChatMediaRecordingController extends ChangeNotifier
     _voicePreviewPosSub = player.positionStream.listen((pos) {
       if (_disposed || gen != _sessionGen) return;
       _voicePreviewPosition = pos;
+      final durMs = _voicePreviewDuration.inMilliseconds;
+      if (_isVoicePreviewPlaying && isTrimmed && durMs > 0) {
+        final endMs = (durMs * _trimEndFrac).round();
+        if (pos.inMilliseconds >= endMs) {
+          final startTarget = Duration(milliseconds: (durMs * _trimStartFrac).round());
+          unawaited(player.pause());
+          unawaited(player.seek(startTarget));
+          _isVoicePreviewPlaying = false;
+          _voicePreviewPosition = startTarget;
+        }
+      }
       _safeNotify();
     });
 
@@ -570,6 +741,15 @@ class ChatMediaRecordingController extends ChangeNotifier
         await player.setUrl(res.file.path);
       } else {
         await player.setFilePath(res.file.path);
+      }
+      if (_disposed ||
+          gen != _sessionGen ||
+          _phase != ChatRecordingPhase.preview ||
+          !identical(_voicePreviewPlayer, player)) {
+        try {
+          unawaited(player.dispose());
+        } catch (_) {}
+        return;
       }
     } catch (e) {
       debugPrint('[ChatMediaRecordingController] voice preview init error: $e');
@@ -624,6 +804,17 @@ class ChatMediaRecordingController extends ChangeNotifier
     if (_isVoicePreviewPlaying) {
       await player.pause();
     } else {
+      final durMs = _voicePreviewDuration.inMilliseconds;
+      if (durMs > 0 && isTrimmed) {
+        final startMs = (durMs * _trimStartFrac).round();
+        final endMs = (durMs * _trimEndFrac).round();
+        final curMs = _voicePreviewPosition.inMilliseconds;
+        if (curMs < startMs || curMs >= endMs - 40) {
+          final startTarget = Duration(milliseconds: startMs);
+          _voicePreviewPosition = startTarget;
+          await player.seek(startTarget);
+        }
+      }
       await player.play();
     }
   }
@@ -666,6 +857,11 @@ class ChatMediaRecordingController extends ChangeNotifier
   }
 
   Future<void> _deliverVoiceResult(VoiceRecordResult result) async {
+    final double savedTrimStart = _trimStartFrac;
+    final double savedTrimEnd = _trimEndFrac;
+    final String? savedManualEdit = _manualTranscriptEdit;
+    final bool hadTrimOrEdit =
+        savedTrimStart > 0.005 || savedTrimEnd < 0.995 || savedManualEdit != null;
     _sessionGen++;
     final int sendGen = _sessionGen;
     _phase = ChatRecordingPhase.sending;
@@ -675,7 +871,15 @@ class ChatMediaRecordingController extends ChangeNotifier
       _deleteFileQuietly(result.file);
       return;
     }
-    final toSend = await voiceRecorder.stopRecording() ?? result;
+    var toSend = await voiceRecorder.stopRecording() ?? result;
+    if (hadTrimOrEdit && !_disposed && sendGen == _sessionGen) {
+      toSend = await voiceRecorder.applyTrimToResult(
+        toSend,
+        startFrac: savedTrimStart,
+        endFrac: savedTrimEnd,
+        manualTranscriptOverride: savedManualEdit,
+      );
+    }
     if (_disposed || sendGen != _sessionGen) {
       _deleteFileQuietly(toSend.file);
       return;
@@ -717,6 +921,11 @@ class ChatMediaRecordingController extends ChangeNotifier
       _safeNotify();
       return;
     }
+    final double savedTrimStart = _trimStartFrac;
+    final double savedTrimEnd = _trimEndFrac;
+    final String? savedManualEdit = _manualTranscriptEdit;
+    final bool hadTrimOrEdit =
+        savedTrimStart > 0.005 || savedTrimEnd < 0.995 || savedManualEdit != null;
     _sessionGen++;
     final int gen = _sessionGen;
     final currentMode = _mode;
@@ -734,7 +943,15 @@ class ChatMediaRecordingController extends ChangeNotifier
       await _disposePreviewPlayers();
       if (_disposed || gen != _sessionGen) return;
       if (currentMode == ChatRecordingMode.voice) {
-        final result = await voiceRecorder.stopRecording();
+        var result = await voiceRecorder.stopRecording();
+        if (result != null && hadTrimOrEdit && !_disposed && gen == _sessionGen) {
+          result = await voiceRecorder.applyTrimToResult(
+            result,
+            startFrac: savedTrimStart,
+            endFrac: savedTrimEnd,
+            manualTranscriptOverride: savedManualEdit,
+          );
+        }
         if (_disposed || gen != _sessionGen) {
           _deleteFileQuietly(result?.file);
           return;
@@ -885,6 +1102,7 @@ class ChatMediaRecordingController extends ChangeNotifier
         currentMode == ChatRecordingMode.video ? _activeFlipFuture : null;
     _mode = ChatRecordingMode.none;
     _phase = ChatRecordingPhase.idle;
+    _resetTrimAndEditState();
     _isPressingRecord = false;
     _dragOffsetX = 0.0;
     _dragOffsetY = 0.0;
@@ -918,6 +1136,7 @@ class ChatMediaRecordingController extends ChangeNotifier
     if (gen != null && gen != _sessionGen) return;
     _mode = ChatRecordingMode.none;
     _phase = ChatRecordingPhase.idle;
+    _resetTrimAndEditState();
     _isPressingRecord = false;
     _dragOffsetX = 0.0;
     _dragOffsetY = 0.0;
@@ -937,21 +1156,23 @@ class ChatMediaRecordingController extends ChangeNotifier
   }
 
   Future<void> _disposeVoicePreviewPlayer() async {
-    await _voicePreviewStateSub?.cancel();
+    final s1 = _voicePreviewStateSub;
     _voicePreviewStateSub = null;
-    await _voicePreviewPosSub?.cancel();
+    final s2 = _voicePreviewPosSub;
     _voicePreviewPosSub = null;
-    await _voicePreviewDurSub?.cancel();
+    final s3 = _voicePreviewDurSub;
     _voicePreviewDurSub = null;
     _isVoicePreviewPlaying = false;
     _voicePreviewPosition = Duration.zero;
     _voicePreviewDuration = Duration.zero;
     final player = _voicePreviewPlayer;
     _voicePreviewPlayer = null;
+    if (s1 != null) unawaited(s1.cancel().catchError((_) {}));
+    if (s2 != null) unawaited(s2.cancel().catchError((_) {}));
+    if (s3 != null) unawaited(s3.cancel().catchError((_) {}));
     if (player != null) {
       try {
-        await player.stop();
-        await player.dispose();
+        await player.dispose().timeout(const Duration(milliseconds: 150));
       } catch (_) {}
     }
   }

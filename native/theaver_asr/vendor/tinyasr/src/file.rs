@@ -35,6 +35,8 @@ pub struct Transcription<'m> {
     para: crate::tinypar::ParaState,
     pending: alloc::collections::VecDeque<(Vec<Word>, usize)>, // multi-piece lookahead (~4 pieces) when tinypar is bound
     eof: bool,
+    logp_sum: f64,
+    logp_count: usize,
 }
 
 impl<'m> Transcription<'m> {
@@ -60,12 +62,22 @@ impl<'m> Transcription<'m> {
         Transcription {
             m, audio: a, vf, lang: langs[0], langs, beam: beam.max(1), open0: 0, ctx: 0, ended: true, last_end: 0.0,
             para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(), eof: false,
+            logp_sum: 0.0, logp_count: 0,
         }
     }
 
     /// The language's code (with several: of the last piece).
     pub fn lang(&self) -> &str {
         self.m.code(self.lang)
+    }
+
+    /// Mean token log-probability across all decoded pieces (higher is more confident).
+    pub fn mean_logp(&self) -> Option<f32> {
+        if self.logp_count == 0 {
+            None
+        } else {
+            Some((self.logp_sum / self.logp_count as f64) as f32)
+        }
     }
 
     /// Audio length (s).
@@ -172,6 +184,10 @@ impl Transcription<'_> {
             };
             if let Some(l) = picked {
                 self.lang = l;
+            }
+            for t in &tk {
+                self.logp_sum += t.logp as f64;
+                self.logp_count += 1;
             }
             let tk: Vec<Token> = tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect();
             // the left context's own words are dropped

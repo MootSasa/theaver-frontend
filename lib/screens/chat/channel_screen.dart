@@ -8675,6 +8675,8 @@ class _ChannelScreenState extends State<ChannelScreen>
         replyToMessageType: replyTo?.messageType ?? 'text',
         isSilent: _isSilentBroadcast,
         senderId: _currentUserId,
+        liveTranscript: result.liveTranscript,
+        liveLanguage: result.liveLanguage,
       );
     } catch (e) {
       debugPrint('Voice message send error in channel: $e');

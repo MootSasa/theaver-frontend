@@ -18,6 +18,7 @@ import 'package:theaver/services/on_device_stt_storage.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/transcript_cache_service.dart';
 import 'package:theaver/services/voice_transcription_coordinator.dart';
+import 'package:theaver/widgets/on_device_stt_pack_prompt_sheet.dart';
 
 class _RealHttpOverrides extends HttpOverrides {}
 
@@ -97,6 +98,8 @@ class _FakeEngine extends OnDeviceSttEngine {
     text: 'Привет из локальной модели!',
     language: 'ru',
   );
+  OnDeviceSttTranscript Function(String packId, List<String>? languages)?
+      transcribeByPack;
   int lidCalls = 0;
   int transcribeCalls = 0;
   int unloadCalls = 0;
@@ -138,6 +141,9 @@ class _FakeEngine extends OnDeviceSttEngine {
     int beam = 4,
   }) async {
     transcribeCalls++;
+    if (transcribeByPack != null) {
+      return transcribeByPack!(packId, languages);
+    }
     return transcribeResult;
   }
 
@@ -541,6 +547,154 @@ void main() {
         isNull,
       );
     });
+
+    test('2-stage low-confidence LID compares mean_logp score across installed packs',
+        () async {
+      final storage = _FakeStorage();
+      final engine = _FakeEngine()
+        ..lidResult = const OnDeviceSttLidResult(
+          ok: true,
+          language: 'de',
+          probability: 0.42,
+          top: <({String lang, double prob})>[
+            (lang: 'de', prob: 0.42),
+            (lang: 'ru', prob: 0.36),
+          ],
+        )
+        ..transcribeByPack = (packId, languages) {
+          if (packId == 'fr-de') {
+            return const OnDeviceSttTranscript(
+              ok: true,
+              text: 'eh hm',
+              language: 'de',
+              score: -2.4,
+            );
+          }
+          return const OnDeviceSttTranscript(
+            ok: true,
+            text: 'Привет мир',
+            language: 'ru',
+            score: -0.25,
+          );
+        };
+      final manager = OnDeviceSttModelManager.forTest(storage: storage);
+      await manager.downloadPack('en-ru-uk');
+      await manager.downloadPack('fr-de');
+
+      await SettingsService()
+          .setSttEngineMode(SettingsService.sttEngineModeOnDevice);
+      await SettingsService().setSttOnDeviceServerFallback(false);
+
+      final coordinator = VoiceTranscriptionCoordinator(
+        engine: engine,
+        modelManager: manager,
+        resolveMediaTarget: (msg, {required bool ephemeral}) async => (
+          mediaPathOrUrl: '/tmp/short_voice.m4a',
+          headers: null,
+          cleanup: null,
+        ),
+        uiLocaleProvider: () => 'ru',
+      );
+
+      final outcome = await coordinator.transcribe(
+        chatId: 'chat-2stage',
+        message: _voiceMessage(id: 'msg-ambig-1'),
+        userId: 'user-1',
+      );
+
+      expect(outcome.isSuccess, isTrue);
+      expect(outcome.text, 'Привет мир');
+      expect(outcome.language, 'ru');
+      expect(engine.transcribeCalls, greaterThanOrEqualTo(2));
+    });
+
+    test('forceLanguage bypasses cache and updates cached text + language',
+        () async {
+      final storage = _FakeStorage();
+      final engine = _FakeEngine()
+        ..transcribeByPack = (packId, languages) {
+          if (packId == 'fr-de') {
+            return const OnDeviceSttTranscript(
+              ok: true,
+              text: 'Hallo Welt',
+              language: 'de',
+              score: -0.3,
+            );
+          }
+          return const OnDeviceSttTranscript(
+            ok: true,
+            text: 'Привет',
+            language: 'ru',
+            score: -0.3,
+          );
+        };
+      final manager = OnDeviceSttModelManager.forTest(storage: storage);
+      await manager.downloadPack('en-ru-uk');
+      await manager.downloadPack('fr-de');
+
+      await SettingsService()
+          .setSttEngineMode(SettingsService.sttEngineModeOnDevice);
+      await SettingsService().setSttOnDeviceServerFallback(false);
+
+      final coordinator = VoiceTranscriptionCoordinator(
+        engine: engine,
+        modelManager: manager,
+        resolveMediaTarget: (msg, {required bool ephemeral}) async => (
+          mediaPathOrUrl: '/tmp/voice_force.m4a',
+          headers: null,
+          cleanup: null,
+        ),
+        uiLocaleProvider: () => 'ru',
+      );
+
+      final msg = _voiceMessage(id: 'msg-force-lang');
+      final first = await coordinator.transcribe(
+        chatId: 'chat-1',
+        message: msg,
+        userId: 'user-1',
+      );
+      expect(first.text, 'Привет');
+      expect(first.language, 'ru');
+
+      final forced = await coordinator.transcribe(
+        chatId: 'chat-1',
+        message: msg,
+        userId: 'user-1',
+        force: true,
+        forceLanguage: 'de',
+      );
+      expect(forced.isSuccess, isTrue);
+      expect(forced.text, 'Hallo Welt');
+      expect(forced.language, 'de');
+
+      final cached = TranscriptCacheService.instance.getEntrySync(
+        messageId: msg.id,
+        mediaUrl: msg.fileUrl,
+      );
+      expect(cached?.text, 'Hallo Welt');
+      expect(cached?.language, 'de');
+    });
+
+    test('joinSttTimedWords preserves paragraph breaks and sister-language fallback maps correctly',
+        () {
+      const words = <SttTimedWord>[
+        SttTimedWord(text: 'Hello', startSec: 0.0, endSec: 0.5, join: false),
+        SttTimedWord(text: 'world.', startSec: 0.6, endSec: 1.1, join: false),
+        SttTimedWord(text: '\n\n', startSec: 1.4, endSec: 1.5, join: true),
+        SttTimedWord(text: 'Next', startSec: 1.8, endSec: 2.2, join: false),
+        SttTimedWord(text: 'para', startSec: 2.3, endSec: 2.8, join: false),
+      ];
+      expect(joinSttTimedWords(words), 'Hello world.\n\nNext para');
+      expect(
+        joinSttTimedWords(words, trimStartSec: 0.55, trimEndSec: 2.35),
+        'world.\n\nNext',
+      );
+      expect(resolveSisterLanguageFallback('be', preferredLangs: const ['uk']), 'uk');
+      expect(resolveSisterLanguageFallback('be'), 'ru');
+      expect(resolveSisterLanguageFallback('tg'), 'fa');
+      expect(resolveSisterLanguageFallback('tt'), 'ru');
+      expect(resolveSisterLanguageFallback('ru'), 'ru');
+    });
   });
 
   group('LiveSttService on-device streaming', () {
@@ -669,6 +823,12 @@ void main() {
         await tester.tap(onDeviceRow);
         await tester.pumpAndSettle();
         expect(SettingsService().isOnDeviceSttEnabled, isTrue);
+
+        // First switch to On-Device with 0 installed packs auto-prompts the starter pack sheet.
+        expect(find.byType(OnDeviceSttPackPromptSheet), findsOneWidget);
+        await tester.tap(find.byType(OutlinedButton).first);
+        await tester.pumpAndSettle();
+        expect(find.byType(OnDeviceSttPackPromptSheet), findsNothing);
 
         final managePacksRow =
             find.byKey(const ValueKey('voice_audio_stt_manage_packs'));

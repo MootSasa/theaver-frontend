@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -7,7 +8,140 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 import 'audio_input_config_service.dart';
 import 'live_stt_service.dart';
+import 'on_device_stt_models.dart';
 import 'settings_service.dart';
+import 'voice_transcription_coordinator.dart';
+
+/// Pure top-level WAV trimmer executed safely inside [Isolate.run] (captures
+/// only plain primitives so there is zero risk of unsendable closure captures).
+({String path, int durationMs, List<int> waveform}) _trimWavIsolateSync(
+  String srcPath,
+  String dstPath,
+  double startFrac,
+  double endFrac,
+  int targetBars,
+) {
+  final raw = File(srcPath).readAsBytesSync();
+  if (raw.length < 44 ||
+      raw[0] != 0x52 ||
+      raw[1] != 0x49 ||
+      raw[2] != 0x46 ||
+      raw[3] != 0x46) {
+    throw const FormatException('Not a valid RIFF/WAVE file');
+  }
+
+  final bd = ByteData.sublistView(raw);
+  int sampleRate = 48000;
+  int channels = 1;
+  int bitsPerSample = 16;
+  int dataOffset = 44;
+  int dataSize = math.max(0, raw.length - 44);
+
+  int pos = 12;
+  while (pos + 8 <= raw.length) {
+    final chunkId = String.fromCharCodes(raw.sublist(pos, pos + 4));
+    final chunkSize = bd.getUint32(pos + 4, Endian.little);
+    final chunkDataStart = pos + 8;
+    if (chunkId == 'fmt ' && chunkSize >= 16 && chunkDataStart + 16 <= raw.length) {
+      channels = bd.getUint16(chunkDataStart + 2, Endian.little).clamp(1, 8);
+      sampleRate = bd.getUint32(chunkDataStart + 4, Endian.little).clamp(8000, 192000);
+      bitsPerSample = bd.getUint16(chunkDataStart + 14, Endian.little).clamp(8, 32);
+    } else if (chunkId == 'data') {
+      dataOffset = chunkDataStart;
+      dataSize = math.min(chunkSize, math.max(0, raw.length - chunkDataStart));
+      break;
+    }
+    pos = chunkDataStart + chunkSize + (chunkSize.isOdd ? 1 : 0);
+  }
+
+  final int blockAlign = math.max(1, channels * (bitsPerSample ~/ 8));
+  final int totalFrames = dataSize ~/ blockAlign;
+  final double clampedStart = startFrac.clamp(0.0, 0.99);
+  final double clampedEnd = endFrac.clamp(clampedStart, 1.0);
+  final int startFrame = (totalFrames * clampedStart).floor().clamp(0, totalFrames);
+  final int endFrame = (totalFrames * clampedEnd).ceil().clamp(startFrame, totalFrames);
+  final int startByte = dataOffset + startFrame * blockAlign;
+  final int slicedLen = math.max(0, (endFrame - startFrame) * blockAlign);
+  final slicedPcm = Uint8List.sublistView(
+    raw,
+    startByte,
+    math.min(raw.length, startByte + slicedLen),
+  );
+
+  final header = VoiceNoteRecorderService.buildWavHeader(
+    slicedPcm.length,
+    sampleRate: sampleRate,
+    channels: channels,
+    bitsPerSample: bitsPerSample,
+  );
+  final outFile = File(dstPath);
+  final raf = outFile.openSync(mode: FileMode.write);
+  try {
+    raf.writeFromSync(header);
+    raf.writeFromSync(slicedPcm);
+    raf.flushSync();
+  } finally {
+    raf.closeSync();
+  }
+
+  final int durationMs = sampleRate > 0
+      ? ((slicedPcm.length / (sampleRate * blockAlign)) * 1000.0).round()
+      : 0;
+
+  // Recompute clean waveform bars (2..31) directly from trimmed PCM16.
+  final waveform = <int>[];
+  final int barCount = targetBars.clamp(12, 64);
+  if (bitsPerSample == 16 && slicedPcm.length >= blockAlign) {
+    final pcmBd = ByteData.sublistView(slicedPcm);
+    final int slicedFrames = slicedPcm.length ~/ blockAlign;
+    final double framesPerBar = math.max(1.0, slicedFrames / barCount);
+    for (int i = 0; i < barCount; i++) {
+      final int f0 = (i * framesPerBar).floor().clamp(0, slicedFrames - 1);
+      final int f1 = math.min(slicedFrames, ((i + 1) * framesPerBar).ceil());
+      final int step = math.max(1, (f1 - f0) ~/ 64);
+      double sumSq = 0.0;
+      int cnt = 0;
+      for (int f = f0; f < f1; f += step) {
+        final s = pcmBd.getInt16(f * blockAlign, Endian.little) / 32768.0;
+        sumSq += s * s;
+        cnt++;
+      }
+      final rms = cnt > 0 ? math.sqrt(sumSq / cnt) : 0.0;
+      final norm = rms <= 1e-6
+          ? 0.06
+          : (((20.0 * math.log(rms) / math.ln10).clamp(-55.0, 0.0) + 55.0) /
+                  55.0)
+              .clamp(0.06, 1.0);
+      waveform.add((norm * 31).round().clamp(2, 31));
+    }
+  } else {
+    waveform.addAll(List<int>.filled(barCount, 8));
+  }
+
+  return (path: dstPath, durationMs: durationMs, waveform: waveform);
+}
+
+/// Top-level helper that trims a PCM WAV file in a background isolate.
+Future<({File file, Duration duration, List<int> waveform})> trimWavFile({
+  required File src,
+  required double startFrac,
+  required double endFrac,
+  int targetBars = 40,
+}) async {
+  final srcPath = src.path;
+  final ts = DateTime.now().microsecondsSinceEpoch;
+  final dstPath = srcPath.endsWith('.wav')
+      ? '${srcPath.substring(0, srcPath.length - 4)}_trim_$ts.wav'
+      : '${srcPath}_trim_$ts.wav';
+  final res = await Isolate.run(
+    () => _trimWavIsolateSync(srcPath, dstPath, startFrac, endFrac, targetBars),
+  );
+  return (
+    file: File(res.path),
+    duration: Duration(milliseconds: res.durationMs),
+    waveform: res.waveform,
+  );
+}
 
 /// Result data of a completed voice recording.
 class VoiceRecordResult {
@@ -15,12 +149,16 @@ class VoiceRecordResult {
   final Duration duration;
   final List<int> waveform;
   final String? liveTranscript;
+  final String? liveLanguage;
+  final List<SttTimedWord> timedWords;
 
   VoiceRecordResult({
     required this.file,
     required this.duration,
     required this.waveform,
     this.liveTranscript,
+    this.liveLanguage,
+    this.timedWords = const <SttTimedWord>[],
   });
 }
 
@@ -84,9 +222,13 @@ class VoiceNoteRecorderService with ChangeNotifier {
   String get liveTranscriptFinal => _liveStt.finalText;
   String get liveTranscriptPartial => _liveStt.partialText;
   String get liveTranscriptText => _liveStt.combinedText;
+  String get liveTranscriptLanguage => _liveStt.detectedLanguage;
+  List<SttTimedWord> get liveTimedWords => _liveStt.timedWords;
   bool get isLiveTranscriptConnecting => _liveStt.isConnecting;
   bool get isLiveTranscriptConnected => _liveStt.isConnected;
   bool get isLiveTranscriptActive => _liveStt.isActive;
+  bool get canResumeFromPreview =>
+      _isStreamingMode && _isRecording && _isPaused && _isPreview && _currentFilePath != null;
 
   @visibleForTesting
   void debugSetPreviewForTest({
@@ -687,7 +829,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
 
   void _startTimer() {
     _timer?.cancel();
-    _timer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+    _timer = Timer.periodic(const Duration(milliseconds: 50), (_) {
       if (_isRecording && !_isPaused) {
         _elapsed = _stopwatch.elapsed;
         _safeNotify();
@@ -761,6 +903,205 @@ class VoiceNoteRecorderService with ChangeNotifier {
     }
   }
 
+  /// Unified Telegram-style Pause = Preview: pauses capture, flushes a valid
+  /// playable WAV snapshot so the user can listen/trim immediately, while keeping
+  /// the audio stream & live STT session ready for seamless [resumeFromPausePreview].
+  Future<VoiceRecordResult?> pauseToPreview() async {
+    if (_isPreview && _previewResult != null) return _previewResult;
+    if (!_isRecording) return null;
+
+    if (!_isStreamingMode || _currentFilePath == null) {
+      return stopForPreview();
+    }
+
+    try {
+      _stopwatch.stop();
+      _elapsed = _stopwatch.elapsed;
+      _isPaused = true;
+      _setRingAmplitude(0.0);
+
+      // Flush updated 44-byte RIFF/WAVE header and close handle cleanly so
+      // `just_audio` can open and seek the WAV file on Windows/mobile/desktop.
+      final raf = _wavRaf;
+      _wavRaf = null;
+      if (raf != null) {
+        try {
+          raf.setPositionSync(0);
+          raf.writeFromSync(
+            buildWavHeader(_pcmBytesWritten, sampleRate: _activeStreamSampleRate),
+          );
+          raf.flushSync();
+          raf.closeSync();
+        } catch (e) {
+          debugPrint('[VoiceNoteRecorderService] pauseToPreview WAV flush error: $e');
+          try {
+            raf.closeSync();
+          } catch (_) {}
+        }
+      }
+
+      final file = File(_currentFilePath!);
+      if (!kIsWeb && (!file.existsSync() || file.lengthSync() <= 44)) {
+        _safeNotify();
+        return null;
+      }
+
+      final waveform = _generateWaveformSamples(_allAmplitudes, targetCount: 40);
+      final transcript = _liveStt.combinedText.trim();
+      final lang = _liveStt.detectedLanguage;
+      _previewResult = VoiceRecordResult(
+        file: file,
+        duration: _elapsed,
+        waveform: waveform,
+        liveTranscript: transcript.isNotEmpty ? transcript : null,
+        liveLanguage: lang.isNotEmpty ? lang : null,
+        timedWords: _liveStt.timedWords,
+      );
+      _isPreview = true;
+      _safeNotify();
+      return _previewResult;
+    } catch (e) {
+      debugPrint('[VoiceNoteRecorderService] pauseToPreview error: $e');
+      return stopForPreview();
+    }
+  }
+
+  /// Resumes recording seamlessly from [pauseToPreview] into the exact same WAV
+  /// file and live STT session without cuts.
+  Future<bool> resumeFromPausePreview() async {
+    if (!canResumeFromPreview) return false;
+    try {
+      final file = File(_currentFilePath!);
+      final raf = file.openSync(mode: FileMode.append);
+      raf.setPositionSync(44 + _pcmBytesWritten);
+      _wavRaf = raf;
+      _previewResult = null;
+      _isPreview = false;
+      _isPaused = false;
+      _stopwatch.start();
+      _safeNotify();
+      return true;
+    } catch (e) {
+      debugPrint('[VoiceNoteRecorderService] resumeFromPausePreview error: $e');
+      return false;
+    }
+  }
+
+  /// Switches the live transcription language during recording or while paused.
+  /// Returns `false` if on-device mode needs a language pack download first.
+  Future<bool> switchLiveLanguage(String langCode) async {
+    if (_liveStt.isConnected) {
+      final switched = await _liveStt.switchLanguage(langCode);
+      if (switched && _isPreview && _previewResult != null) {
+        final txt = _liveStt.combinedText.trim();
+        final lang = _liveStt.detectedLanguage;
+        _previewResult = VoiceRecordResult(
+          file: _previewResult!.file,
+          duration: _previewResult!.duration,
+          waveform: _previewResult!.waveform,
+          liveTranscript: txt.isNotEmpty ? txt : _previewResult!.liveTranscript,
+          liveLanguage: lang.isNotEmpty ? lang : _previewResult!.liveLanguage,
+          timedWords: _liveStt.timedWords,
+        );
+        _safeNotify();
+      }
+      return switched;
+    }
+
+    // Fallback when paused preview was already finalized in on-device mode.
+    if (_isPreview && _previewResult != null && !kIsWeb) {
+      final res = await VoiceTranscriptionCoordinator.instance
+          .transcribeLocalFileOnDevice(
+        filePath: _previewResult!.file.path,
+        forceLanguage: langCode,
+      );
+      if (res.ok) {
+        _liveStt.replaceTranscriptOverride(
+          text: res.text,
+          language: res.language.isNotEmpty ? res.language : langCode,
+          words: res.words,
+        );
+        _previewResult = VoiceRecordResult(
+          file: _previewResult!.file,
+          duration: _previewResult!.duration,
+          waveform: _previewResult!.waveform,
+          liveTranscript: res.text.trim().isNotEmpty ? res.text.trim() : null,
+          liveLanguage: res.language.isNotEmpty ? res.language : langCode,
+          timedWords: res.words,
+        );
+        _safeNotify();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Applies trim range `[startFrac, endFrac]` to a [VoiceRecordResult] (creating
+  /// a frame-aligned trimmed WAV in a background isolate and slicing live text).
+  Future<VoiceRecordResult> applyTrimToResult(
+    VoiceRecordResult source, {
+    required double startFrac,
+    required double endFrac,
+    String? manualTranscriptOverride,
+  }) async {
+    final bool needsTrim = !kIsWeb &&
+        (startFrac > 0.005 || endFrac < 0.995) &&
+        source.file.path.toLowerCase().endsWith('.wav');
+    final double totalSec = source.duration.inMilliseconds / 1000.0;
+    final double trimStartSec = totalSec * startFrac;
+    final double trimEndSec = totalSec * endFrac;
+
+    String? finalTranscript = manualTranscriptOverride?.trim();
+    if (finalTranscript == null) {
+      if (source.timedWords.isNotEmpty && needsTrim) {
+        final sliced = joinSttTimedWords(
+          source.timedWords,
+          trimStartSec: trimStartSec,
+          trimEndSec: trimEndSec,
+        );
+        finalTranscript = sliced.isNotEmpty ? sliced : source.liveTranscript;
+      } else {
+        finalTranscript = source.liveTranscript;
+      }
+    }
+
+    if (!needsTrim) {
+      return VoiceRecordResult(
+        file: source.file,
+        duration: source.duration,
+        waveform: source.waveform,
+        liveTranscript:
+            (finalTranscript != null && finalTranscript.isNotEmpty)
+                ? finalTranscript
+                : null,
+        liveLanguage: source.liveLanguage,
+        timedWords: source.timedWords,
+      );
+    }
+
+    final trimmed = await trimWavFile(
+      src: source.file,
+      startFrac: startFrac,
+      endFrac: endFrac,
+      targetBars: 40,
+    );
+    try {
+      if (source.file.existsSync() && source.file.path != trimmed.file.path) {
+        source.file.deleteSync();
+      }
+    } catch (_) {}
+    return VoiceRecordResult(
+      file: trimmed.file,
+      duration: trimmed.duration,
+      waveform: trimmed.waveform,
+      liveTranscript: (finalTranscript != null && finalTranscript.isNotEmpty)
+          ? finalTranscript
+          : null,
+      liveLanguage: source.liveLanguage,
+      timedWords: source.timedWords,
+    );
+  }
+
   /// Stops recording into preview state (keeping the overlay open in locked mode).
   Future<VoiceRecordResult?> stopForPreview() async {
     if (_isPreview && _previewResult != null) return _previewResult;
@@ -832,12 +1173,15 @@ class VoiceNoteRecorderService with ChangeNotifier {
       }
 
       final duration = _elapsed;
-      final waveform = _generateWaveformSamples(_allAmplitudes, targetCount: 36);
+      final waveform = _generateWaveformSamples(_allAmplitudes, targetCount: 40);
+      final liveLang = _liveStt.detectedLanguage;
       _previewResult = VoiceRecordResult(
         file: file,
         duration: duration,
         waveform: waveform,
         liveTranscript: transcript.isNotEmpty ? transcript : null,
+        liveLanguage: liveLang.isNotEmpty ? liveLang : null,
+        timedWords: _liveStt.timedWords,
       );
       _isPreview = true;
       _safeNotify();
@@ -856,6 +1200,54 @@ class VoiceNoteRecorderService with ChangeNotifier {
 
   /// Stops recording and returns the file, duration, sampled waveform, and optional live transcript.
   Future<VoiceRecordResult?> stopRecording() async {
+    // Handle sending from unified paused streaming preview (recorder is still open in background).
+    if (_isPreview && _isRecording && _isStreamingMode) {
+      final preview = _previewResult;
+      _previewResult = null;
+      _isPreview = false;
+      _isRecording = false;
+      _isPaused = false;
+      _isLocked = false;
+      _timer?.cancel();
+      _timer = null;
+      _setRingAmplitude(0.0);
+
+      await _pcmSubscription?.cancel();
+      _pcmSubscription = null;
+      try {
+        await _recorder.stop();
+      } catch (_) {}
+      final path = _currentFilePath ?? preview?.file.path;
+      _currentFilePath = null;
+      _isStreamingMode = false;
+      _downsampleCarry = Uint8List(0);
+
+      final transcript =
+          await _liveStt.finish(timeout: const Duration(milliseconds: 500));
+      final lang = _liveStt.detectedLanguage;
+      final words = _liveStt.timedWords;
+      await _liveStt.cancel();
+      _safeNotify();
+
+      if (path == null) return null;
+      final file = File(path);
+      if (!kIsWeb && (!await file.exists() || await file.length() == 0)) {
+        return null;
+      }
+      final effectiveTranscript = transcript.trim().isNotEmpty
+          ? transcript.trim()
+          : preview?.liveTranscript;
+      return VoiceRecordResult(
+        file: file,
+        duration: preview?.duration ?? _elapsed,
+        waveform: preview?.waveform ??
+            _generateWaveformSamples(_allAmplitudes, targetCount: 40),
+        liveTranscript: effectiveTranscript,
+        liveLanguage: lang.isNotEmpty ? lang : preview?.liveLanguage,
+        timedWords: words.isNotEmpty ? words : (preview?.timedWords ?? const []),
+      );
+    }
+
     if (_isPreview && _previewResult != null) {
       final res = _previewResult;
       _previewResult = null;
@@ -894,6 +1286,8 @@ class VoiceNoteRecorderService with ChangeNotifier {
       final transcript = wasStreaming
           ? await _liveStt.finish(timeout: const Duration(milliseconds: 450))
           : '';
+      final liveLang = wasStreaming ? _liveStt.detectedLanguage : '';
+      final words = wasStreaming ? _liveStt.timedWords : const <SttTimedWord>[];
       await _liveStt.cancel();
 
       if (path == null) {
@@ -908,7 +1302,7 @@ class VoiceNoteRecorderService with ChangeNotifier {
       }
 
       final duration = _elapsed;
-      final waveform = _generateWaveformSamples(_allAmplitudes, targetCount: 36);
+      final waveform = _generateWaveformSamples(_allAmplitudes, targetCount: 40);
 
       _safeNotify();
       return VoiceRecordResult(
@@ -916,6 +1310,8 @@ class VoiceNoteRecorderService with ChangeNotifier {
         duration: duration,
         waveform: waveform,
         liveTranscript: transcript.isNotEmpty ? transcript : null,
+        liveLanguage: liveLang.isNotEmpty ? liveLang : null,
+        timedWords: words,
       );
     } catch (e) {
       debugPrint('[VoiceNoteRecorderService] stopRecording error: $e');

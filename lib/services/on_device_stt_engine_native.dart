@@ -533,6 +533,63 @@ void _asrWorkerIsolateMain(SendPort mainSendPort) {
           }
           break;
 
+        case 'detectLanguagePcm16':
+          final lidPath = (rawMsg['lidPath'] ?? '').toString();
+          final allowedCsv = (rawMsg['allowedCsv'] ?? '').toString();
+          final exact = rawMsg['exact'] == true;
+          final TransferableTypedData? ttd =
+              rawMsg['pcm'] as TransferableTypedData?;
+          if (ttd == null) {
+            replyPort.send(<String, dynamic>{
+              'ok': true,
+              'lang': '',
+              'prob': 0.0,
+              'top': const [],
+            });
+            return;
+          }
+          final byteData = ttd.materialize().asUint8List();
+          final sampleCount = byteData.lengthInBytes ~/ 2;
+          if (sampleCount <= 0) {
+            replyPort.send(<String, dynamic>{
+              'ok': true,
+              'lang': '',
+              'prob': 0.0,
+              'top': const [],
+            });
+            return;
+          }
+          final lidErr = ensureLidLoaded(lidPath);
+          if (lidErr != null) {
+            replyPort.send(<String, dynamic>{'ok': false, 'error': lidErr});
+            return;
+          }
+          final bd = ByteData.sublistView(byteData);
+          final f32Ptr = calloc<ffi.Float>(sampleCount);
+          final allowedPtr =
+              allowedCsv.isNotEmpty ? allowedCsv.toNativeUtf8() : ffi.nullptr;
+          try {
+            final f32View = f32Ptr.asTypedList(sampleCount);
+            for (int i = 0; i < sampleCount; i++) {
+              f32View[i] = bd.getInt16(i * 2, Endian.little) / 32768.0;
+            }
+            final jsonStr = bindings!.takeOwnedJson(
+              bindings.lidDetectPcm(
+                lidPtr,
+                f32Ptr,
+                sampleCount,
+                16000,
+                allowedPtr,
+                exact ? 1 : 0,
+              ),
+            );
+            replyPort.send(jsonDecode(jsonStr));
+          } finally {
+            calloc.free(f32Ptr);
+            if (allowedPtr != ffi.nullptr) calloc.free(allowedPtr);
+          }
+          break;
+
         case 'transcribe':
           final filePath = (rawMsg['filePath'] ?? '').toString();
           final asrPath = (rawMsg['asrPath'] ?? '').toString();
@@ -578,7 +635,6 @@ void _asrWorkerIsolateMain(SendPort mainSendPort) {
             replyPort.send(jsonDecode(jsonStr));
           } finally {
             if (langsPtr != ffi.nullptr) calloc.free(langsPtr);
-            clearCachedPcm();
           }
           break;
 
@@ -765,6 +821,7 @@ class _NativeOnDeviceSttEngine extends OnDeviceSttEngine {
             OnDeviceSttLiveEvent(
               type: OnDeviceSttLiveEventType.commit,
               text: (item['text'] ?? '').toString(),
+              words: SttTimedWord.listFromJson(item['words']),
             ),
           );
           break;
@@ -773,6 +830,7 @@ class _NativeOnDeviceSttEngine extends OnDeviceSttEngine {
             OnDeviceSttLiveEvent(
               type: OnDeviceSttLiveEventType.replace,
               text: (item['text'] ?? '').toString(),
+              words: SttTimedWord.listFromJson(item['words']),
             ),
           );
           break;
@@ -781,6 +839,7 @@ class _NativeOnDeviceSttEngine extends OnDeviceSttEngine {
             OnDeviceSttLiveEvent(
               type: OnDeviceSttLiveEventType.partial,
               text: (item['text'] ?? '').toString(),
+              words: SttTimedWord.listFromJson(item['words']),
             ),
           );
           break;
@@ -788,6 +847,7 @@ class _NativeOnDeviceSttEngine extends OnDeviceSttEngine {
           out.add(
             OnDeviceSttLiveEvent(
               type: OnDeviceSttLiveEventType.language,
+              text: (item['lang'] ?? '').toString(),
               language: (item['lang'] ?? '').toString(),
             ),
           );
@@ -825,6 +885,41 @@ class _NativeOnDeviceSttEngine extends OnDeviceSttEngine {
       ok: true,
       language: (resp['lang'] ?? '').toString(),
       probability: (resp['prob'] is num) ? (resp['prob'] as num).toDouble() : 0,
+      top: OnDeviceSttLidResult.parseTop(resp['top']),
+    );
+  }
+
+  @override
+  Future<OnDeviceSttLidResult> detectLanguageFromPcm16({
+    required Uint8List pcm16Bytes,
+    required String lidModelPath,
+    List<String>? allowedLanguages,
+    bool exact = false,
+  }) async {
+    if (!isAvailable) {
+      return OnDeviceSttLidResult(ok: false, error: unavailableReason);
+    }
+    if (pcm16Bytes.length < 4) {
+      return const OnDeviceSttLidResult(ok: true);
+    }
+    final resp = await _callWorker(<String, dynamic>{
+      'cmd': 'detectLanguagePcm16',
+      'pcm': TransferableTypedData.fromList(<Uint8List>[pcm16Bytes]),
+      'lidPath': lidModelPath,
+      'allowedCsv': (allowedLanguages ?? const <String>[]).join(','),
+      'exact': exact,
+    });
+    if (resp['ok'] != true) {
+      return OnDeviceSttLidResult(
+        ok: false,
+        error: resp['error']?.toString() ?? 'Language detection failed',
+      );
+    }
+    return OnDeviceSttLidResult(
+      ok: true,
+      language: (resp['lang'] ?? '').toString(),
+      probability: (resp['prob'] is num) ? (resp['prob'] as num).toDouble() : 0,
+      top: OnDeviceSttLidResult.parseTop(resp['top']),
     );
   }
 
@@ -857,10 +952,13 @@ class _NativeOnDeviceSttEngine extends OnDeviceSttEngine {
         error: resp['error']?.toString() ?? 'On-device transcription failed',
       );
     }
+    final rawScore = resp['score'];
     return OnDeviceSttTranscript(
       ok: true,
       text: (resp['text'] ?? '').toString(),
       language: (resp['lang'] ?? '').toString(),
+      score: rawScore is num ? rawScore.toDouble() : null,
+      words: SttTimedWord.listFromJson(resp['words']),
     );
   }
 

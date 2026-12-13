@@ -166,6 +166,7 @@ class _WebOnDeviceSttEngine extends OnDeviceSttEngine {
             OnDeviceSttLiveEvent(
               type: OnDeviceSttLiveEventType.commit,
               text: (item['text'] ?? '').toString(),
+              words: SttTimedWord.listFromJson(item['words']),
             ),
           );
           break;
@@ -174,6 +175,7 @@ class _WebOnDeviceSttEngine extends OnDeviceSttEngine {
             OnDeviceSttLiveEvent(
               type: OnDeviceSttLiveEventType.replace,
               text: (item['text'] ?? '').toString(),
+              words: SttTimedWord.listFromJson(item['words']),
             ),
           );
           break;
@@ -182,6 +184,7 @@ class _WebOnDeviceSttEngine extends OnDeviceSttEngine {
             OnDeviceSttLiveEvent(
               type: OnDeviceSttLiveEventType.partial,
               text: (item['text'] ?? '').toString(),
+              words: SttTimedWord.listFromJson(item['words']),
             ),
           );
           break;
@@ -189,6 +192,7 @@ class _WebOnDeviceSttEngine extends OnDeviceSttEngine {
           out.add(
             OnDeviceSttLiveEvent(
               type: OnDeviceSttLiveEventType.language,
+              text: (item['lang'] ?? '').toString(),
               language: (item['lang'] ?? '').toString(),
             ),
           );
@@ -291,6 +295,45 @@ class _WebOnDeviceSttEngine extends OnDeviceSttEngine {
         language: (resp['lang'] ?? '').toString(),
         probability:
             (resp['prob'] is num) ? (resp['prob'] as num).toDouble() : 0,
+        top: OnDeviceSttLidResult.parseTop(resp['top']),
+      );
+    } catch (e) {
+      return OnDeviceSttLidResult(ok: false, error: e.toString());
+    }
+  }
+
+  @override
+  Future<OnDeviceSttLidResult> detectLanguageFromPcm16({
+    required Uint8List pcm16Bytes,
+    required String lidModelPath,
+    List<String>? allowedLanguages,
+    bool exact = false,
+  }) async {
+    if (!isAvailable) {
+      return OnDeviceSttLidResult(ok: false, error: unavailableReason);
+    }
+    if (pcm16Bytes.length < 4) return const OnDeviceSttLidResult(ok: true);
+    try {
+      final aligned = Uint8List.fromList(pcm16Bytes);
+      final resp = await _request(<String, Object?>{
+        'type': 'detectLanguage',
+        'pcmI16': aligned.buffer,
+        'sampleRate': 16000,
+        'allowedLangs': (allowedLanguages ?? const <String>[]).join(','),
+        'exact': exact,
+      });
+      if (resp['ok'] != true) {
+        return OnDeviceSttLidResult(
+          ok: false,
+          error: resp['error']?.toString() ?? 'Language detection failed',
+        );
+      }
+      return OnDeviceSttLidResult(
+        ok: true,
+        language: (resp['lang'] ?? '').toString(),
+        probability:
+            (resp['prob'] is num) ? (resp['prob'] as num).toDouble() : 0,
+        top: OnDeviceSttLidResult.parseTop(resp['top']),
       );
     } catch (e) {
       return OnDeviceSttLidResult(ok: false, error: e.toString());
@@ -320,18 +363,19 @@ class _WebOnDeviceSttEngine extends OnDeviceSttEngine {
         'langsCsv': (languages ?? const <String>[]).join(','),
         'beam': beam,
       });
-      _cachedMediaUrl = null;
-      _cachedPcm16k = null;
       if (resp['ok'] != true) {
         return OnDeviceSttTranscript(
           ok: false,
           error: resp['error']?.toString() ?? 'Transcription failed',
         );
       }
+      final rawScore = resp['score'];
       return OnDeviceSttTranscript(
         ok: true,
         text: (resp['text'] ?? '').toString(),
         language: (resp['lang'] ?? '').toString(),
+        score: rawScore is num ? rawScore.toDouble() : null,
+        words: SttTimedWord.listFromJson(resp['words']),
       );
     } catch (e) {
       return OnDeviceSttTranscript(ok: false, error: e.toString());

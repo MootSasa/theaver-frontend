@@ -898,6 +898,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       TextEditingController();
   final FocusNode _inlineSearchFocusNode = FocusNode();
   final Map<String, String> _transcripts = <String, String>{};
+  final Map<String, String> _transcriptLanguages = <String, String>{};
   final Set<String> _transcribingIds = <String>{};
   int? _mutualGroupsCount;
   bool _isMutualGroupsLoading = false;
@@ -985,6 +986,7 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       _outboxController.bindExecutor(_retryMessageWithResult);
       _inlineSearchController.clear();
       _transcripts.clear();
+      _transcriptLanguages.clear();
       _transcribingIds.clear();
       _mutualGroupsCount = null;
       _isMutualGroupsLoading = _isHumanDm;
@@ -8346,24 +8348,35 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
     }
   }
 
-  Future<void> _handleTranscribeMessage(Message message) async {
+  Future<void> _handleTranscribeMessage(
+    Message message, {
+    String? forceLanguage,
+  }) async {
     final msgId = message.id.trim();
     if (msgId.isEmpty) return;
     if (_transcribingIds.contains(msgId)) return;
-    if (_transcripts.containsKey(msgId)) return;
+    final bool isForce =
+        forceLanguage != null && forceLanguage.trim().isNotEmpty;
+    if (!isForce && _transcripts.containsKey(msgId)) return;
 
     final targetChatId = widget.chatId;
     final epoch = _chatSessionEpoch;
     final bool cacheable = TranscriptCacheService.isMessageCacheable(message);
     final String? mediaUrl = message.fileUrl;
 
-    if (cacheable) {
-      final cachedSync = TranscriptCacheService.instance.getSync(
+    if (!isForce && cacheable) {
+      final cachedEntry = TranscriptCacheService.instance.getEntrySync(
         messageId: msgId,
         mediaUrl: mediaUrl,
       );
-      if (cachedSync != null && cachedSync.isNotEmpty) {
-        setState(() => _transcripts[msgId] = cachedSync);
+      if (cachedEntry != null && cachedEntry.text.isNotEmpty) {
+        final cachedLang = (cachedEntry.language ?? '').trim();
+        setState(() {
+          _transcripts[msgId] = cachedEntry.text;
+          if (cachedLang.isNotEmpty) {
+            _transcriptLanguages[msgId] = cachedLang;
+          }
+        });
         return;
       }
     }
@@ -8374,14 +8387,20 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       chatId: targetChatId,
       message: message,
       userId: _currentUserId,
+      force: isForce,
+      forceLanguage: forceLanguage,
     );
 
     if (_isStaleChatSession(targetChatId, epoch)) return;
     final cleanText = outcome.text.trim();
+    final cleanLang = outcome.language.trim();
     setState(() {
       _transcribingIds.remove(msgId);
       if (outcome.isSuccess && cleanText.isNotEmpty) {
         _transcripts[msgId] = cleanText;
+        if (cleanLang.isNotEmpty) {
+          _transcriptLanguages[msgId] = cleanLang;
+        }
       }
     });
 
@@ -8401,7 +8420,9 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
             detectedLanguageCode: outcome.detectedLanguageCode,
           );
           if (downloaded && !_isStaleChatSession(targetChatId, epoch)) {
-            unawaited(_handleTranscribeMessage(message));
+            unawaited(
+              _handleTranscribeMessage(message, forceLanguage: forceLanguage),
+            );
           }
         } else {
           GlassToastService().show(
@@ -10116,9 +10137,13 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
       searchHighlightQuery:
           _searchController.isActive ? _searchController.query : null,
       transcriptText: _transcripts[message.id],
+      transcriptLanguage: _transcriptLanguages[message.id],
       isTranscribing: _transcribingIds.contains(message.id),
       onTranscribeTap:
           canTranscribe ? () => _handleTranscribeMessage(message) : null,
+      onRetranscribeLanguage: canTranscribe
+          ? (lang) => _handleTranscribeMessage(message, forceLanguage: lang)
+          : null,
       onConsumeViewOnce: () => _handleConsumeViewOnce(message),
       onStopLiveLocation: () => _stopLiveLocation(message.id),
       onOpenContactUser: _openUserProfileById,
@@ -11614,6 +11639,8 @@ class _PrivateChatScreenState extends State<PrivateChatScreen>
         replyToChatId: replyChatId,
         replyToChatName: replyChatName,
         senderId: _currentUserId,
+        liveTranscript: result.liveTranscript,
+        liveLanguage: result.liveLanguage,
       );
     } catch (e) {
       debugPrint('Voice message send error: $e');

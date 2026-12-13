@@ -11,15 +11,18 @@ import 'media_cache_manager.dart';
 
 class _TranscriptCacheEntry {
   final String text;
+  final String? language;
   final String? mediaKey;
 
   const _TranscriptCacheEntry({
     required this.text,
+    this.language,
     this.mediaKey,
   });
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         't': text,
+        if (language != null && language!.isNotEmpty) 'l': language,
         if (mediaKey != null && mediaKey!.isNotEmpty) 'm': mediaKey,
       };
 
@@ -32,9 +35,14 @@ class _TranscriptCacheEntry {
     if (raw is Map) {
       final text = (raw['t'] ?? raw['text'] ?? '').toString().trim();
       if (text.isEmpty) return null;
+      final langRaw = (raw['l'] ?? raw['lang'] ?? raw['language'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       final mediaRaw = (raw['m'] ?? raw['media_key'] ?? '').toString().trim();
       return _TranscriptCacheEntry(
         text: text,
+        language: langRaw.isNotEmpty ? langRaw : null,
         mediaKey: mediaRaw.isNotEmpty ? mediaRaw : null,
       );
     }
@@ -207,9 +215,7 @@ class TranscriptCacheService {
     return _initialized && _activeUserId == uid && _inFlightInit == null;
   }
 
-  /// Synchronous lookup from the in-memory LRU cache.
-  /// Returns `null` on miss or before [init] has hydrated disk state.
-  String? getSync({
+  _TranscriptCacheEntry? _lookupSync({
     required String messageId,
     String? mediaUrl,
   }) {
@@ -218,7 +224,7 @@ class TranscriptCacheService {
       final entry = _entriesByMsgId.remove(cleanId);
       if (entry != null) {
         _entriesByMsgId[cleanId] = entry;
-        return entry.text;
+        return entry;
       }
     }
 
@@ -229,12 +235,30 @@ class TranscriptCacheService {
         final entry = _entriesByMsgId.remove(linkedMsgId);
         if (entry != null) {
           _entriesByMsgId[linkedMsgId] = entry;
-          return entry.text;
+          return entry;
         }
         _msgIdByMediaKey.remove(mediaKey);
       }
     }
     return null;
+  }
+
+  /// Synchronous lookup from the in-memory LRU cache.
+  /// Returns `null` on miss or before [init] has hydrated disk state.
+  String? getSync({
+    required String messageId,
+    String? mediaUrl,
+  }) =>
+      _lookupSync(messageId: messageId, mediaUrl: mediaUrl)?.text;
+
+  /// Synchronous lookup returning both cached text and detected language code.
+  ({String text, String? language})? getEntrySync({
+    required String messageId,
+    String? mediaUrl,
+  }) {
+    final entry = _lookupSync(messageId: messageId, mediaUrl: mediaUrl);
+    if (entry == null) return null;
+    return (text: entry.text, language: entry.language);
   }
 
   /// Ensures disk state is hydrated for the active account, then looks up the
@@ -244,11 +268,25 @@ class TranscriptCacheService {
     String? mediaUrl,
     String? userId,
   }) async {
+    final entry = await getEntry(
+      messageId: messageId,
+      mediaUrl: mediaUrl,
+      userId: userId,
+    );
+    return entry?.text;
+  }
+
+  /// Ensures disk state is hydrated and returns both cached text and language code.
+  Future<({String text, String? language})?> getEntry({
+    required String messageId,
+    String? mediaUrl,
+    String? userId,
+  }) async {
     final uid = _resolveUserId(userId);
     if (!_initialized || _activeUserId != uid || _inFlightInit != null) {
       await init(userId: uid);
     }
-    return getSync(messageId: messageId, mediaUrl: mediaUrl);
+    return getEntrySync(messageId: messageId, mediaUrl: mediaUrl);
   }
 
   /// Stores a verified non-empty transcript in memory and schedules a
@@ -257,6 +295,7 @@ class TranscriptCacheService {
     required String messageId,
     String? mediaUrl,
     required String text,
+    String? language,
     String? userId,
   }) {
     final cleanId = messageId.trim();
@@ -274,10 +313,15 @@ class TranscriptCacheService {
     }
     _activeUserId = uid;
 
+    final cleanLang = language?.trim().toLowerCase();
     final mediaKey = canonicalRemoteMediaKey(mediaUrl);
     _insertInternal(
       cleanId,
-      _TranscriptCacheEntry(text: cleanText, mediaKey: mediaKey),
+      _TranscriptCacheEntry(
+        text: cleanText,
+        language: (cleanLang != null && cleanLang.isNotEmpty) ? cleanLang : null,
+        mediaKey: mediaKey,
+      ),
     );
     _schedulePersist(uid, _accountEpoch);
   }

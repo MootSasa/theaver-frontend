@@ -408,6 +408,15 @@ pub unsafe extern "C" fn tinyasr_file_progress(f: *const CFile) -> f32 {
     if f.duration() > 0.0 { (f.position() / f.duration()).min(1.0) } else { 1.0 }
 }
 
+/// Mean token log-probability across decoded pieces (`NaN` if none).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinyasr_file_mean_logp(f: *const CFile) -> f32 {
+    // SAFETY: f is null or came from tinyasr_file_new.
+    unsafe { f.as_ref() }
+        .and_then(|f| f.f.mean_logp())
+        .unwrap_or(f32::NAN)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tinyasr_file_free(f: *mut CFile) {
     if !f.is_null() {

@@ -13,9 +13,13 @@ import 'package:visibility_detector/visibility_detector.dart';
 import '../../config/app_config.dart';
 import '../../services/media_cache_manager.dart';
 import '../../services/media_send_coordinator.dart';
+import '../../services/on_device_stt_model_manager.dart';
+import '../../services/on_device_stt_models.dart';
+import '../../services/settings_service.dart';
 import '../../services/video_note_playback_service.dart';
 import '../../services/media_playback_coordinator.dart';
 import '../chat/bubble_shimmer_widgets.dart';
+import '../chat/recording/voice_live_transcript_stack.dart';
 import 'blurred_media_placeholder.dart';
 import 'message_status_widget.dart';
 import 'theav_upload_progress.dart';
@@ -158,8 +162,10 @@ class VideoMessageWidget extends StatefulWidget {
   final String? chatType;
   final String? chatTitle;
   final String? transcriptText;
+  final String? transcriptLanguage;
   final bool isTranscribing;
   final VoidCallback? onTranscribeTap;
+  final Future<void> Function(String langCode)? onRetranscribeLanguage;
 
   const VideoMessageWidget({
     Key? key,
@@ -183,8 +189,10 @@ class VideoMessageWidget extends StatefulWidget {
     this.chatType,
     this.chatTitle,
     this.transcriptText,
+    this.transcriptLanguage,
     this.isTranscribing = false,
     this.onTranscribeTap,
+    this.onRetranscribeLanguage,
   }) : super(key: key);
 
   @override
@@ -1358,16 +1366,98 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
               semanticLabel: 'Расшифровка...',
             ),
           )
-        : Text(
-            widget.transcriptText!,
+        : Column(
             key: ValueKey<String>(
-              'video_transcript_${widget.transcriptText.hashCode}',
+              'video_transcript_${widget.transcriptText.hashCode}_${widget.transcriptLanguage ?? ''}',
             ),
-            style: TextStyle(
-              fontSize: 13.5,
-              height: 1.32,
-              color: fgColor,
-            ),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.transcriptText!,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.32,
+                  color: fgColor,
+                ),
+              ),
+              if (widget.onRetranscribeLanguage != null) ...[
+                const SizedBox(height: 6),
+                Builder(
+                  builder: (ctx) {
+                    final normLang =
+                        normalizeSttLangCode(widget.transcriptLanguage ?? '');
+                    final isRu = Localizations.localeOf(ctx)
+                        .languageCode
+                        .toLowerCase()
+                        .startsWith('ru');
+                    final chipLabel = normLang.isNotEmpty
+                        ? normLang.toUpperCase()
+                        : (isRu ? 'Язык' : 'Lang');
+                    return Semantics(
+                      button: true,
+                      label: isRu
+                          ? 'Сменить язык расшифровки ($chipLabel)'
+                          : 'Change transcription language ($chipLabel)',
+                      child: GestureDetector(
+                        key: const ValueKey<String>('video_transcript_lang_chip'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () async {
+                          HapticFeedback.selectionClick();
+                          final settings = SettingsService();
+                          final uiLocale = Localizations.localeOf(ctx).languageCode;
+                          final chosen = await showSttLanguagePickerSheet(
+                            ctx,
+                            currentLangCode: normLang,
+                            installedPackIds:
+                                OnDeviceSttModelManager.instance.installedPackIds,
+                            preferredLangs: settings
+                                .effectiveDoNotTranslateLanguages(uiLocale)
+                                .toList(),
+                            isOnDeviceMode: settings.isOnDeviceSttEnabled,
+                          );
+                          if (chosen != null && chosen.isNotEmpty && mounted) {
+                            await widget.onRetranscribeLanguage?.call(chosen);
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: fgColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                chipLabel,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.3,
+                                  color: fgColor.withValues(alpha: 0.85),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 13,
+                                color: fgColor.withValues(alpha: 0.78),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
           );
 
     return Container(

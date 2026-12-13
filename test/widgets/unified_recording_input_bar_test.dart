@@ -24,7 +24,10 @@ import 'package:theaver/widgets/chat/chat_scaffold.dart';
 import 'package:theaver/widgets/chat/chat_snow_shelf.dart';
 import 'package:theaver/widgets/chat/recording/chat_media_recording_controller.dart';
 import 'package:theaver/widgets/chat/recording/round_video_recording_stage.dart';
+import 'package:theaver/widgets/chat/recording/voice_live_transcript_stack.dart';
 import 'package:theaver/widgets/chat/recording/voice_mono_ring.dart';
+import 'package:theaver/widgets/chat/recording/voice_trim_waveform_bar.dart';
+import 'package:theaver/widgets/message/voice_message_widget.dart';
 
 class _TestAppLocalizations extends AppLocalizations {
   _TestAppLocalizations(super.locale);
@@ -77,6 +80,10 @@ class _MockVoiceRecorder extends VoiceNoteRecorderService {
   bool pauseCalled = false;
   bool resumeCalled = false;
   File? mockFile;
+  String mockLiveFinal = '';
+  String mockLivePartial = '';
+  String mockLiveLang = 'ru';
+  bool mockLiveActive = false;
 
   @override
   bool get isRecording => _recording;
@@ -92,6 +99,60 @@ class _MockVoiceRecorder extends VoiceNoteRecorderService {
 
   @override
   List<double> get liveAmplitudes => List.unmodifiable(_amps);
+
+  @override
+  bool get isLiveTranscriptActive => mockLiveActive;
+
+  @override
+  String get liveTranscriptFinal => mockLiveFinal;
+
+  @override
+  String get liveTranscriptPartial => mockLivePartial;
+
+  @override
+  String get liveTranscriptText {
+    if (mockLiveFinal.isNotEmpty && mockLivePartial.isNotEmpty) {
+      return '$mockLiveFinal $mockLivePartial';
+    }
+    return mockLiveFinal.isNotEmpty ? mockLiveFinal : mockLivePartial;
+  }
+
+  @override
+  String get liveTranscriptLanguage => mockLiveLang;
+
+  @override
+  bool get canResumeFromPreview => _paused;
+
+  @override
+  Future<VoiceRecordResult?> pauseToPreview() async {
+    pauseCalled = true;
+    _recording = false;
+    _paused = true;
+    final file = mockFile ??
+        File('${Directory.systemTemp.path}/theaver_voice_pause_${DateTime.now().microsecondsSinceEpoch}.wav');
+    if (!file.existsSync()) {
+      file.writeAsBytesSync(const <int>[1, 2, 3, 4]);
+    }
+    final res = VoiceRecordResult(
+      file: file,
+      duration: _elapsed,
+      waveform: List<int>.filled(36, 15),
+      liveTranscript: liveTranscriptText.isNotEmpty ? liveTranscriptText : null,
+      liveLanguage: mockLiveLang,
+    );
+    debugSetPreviewForTest(result: res, locked: true);
+    return res;
+  }
+
+  @override
+  Future<bool> resumeFromPausePreview() async {
+    resumeCalled = true;
+    _recording = true;
+    _paused = false;
+    _locked = true;
+    notifyListeners();
+    return true;
+  }
 
   void startMock({
     Duration elapsed = const Duration(seconds: 3),
@@ -1792,6 +1853,259 @@ void main() {
         } finally {
           debugDefaultTargetPlatformOverride = null;
         }
+      },
+    );
+  });
+
+  group('Telegram-style voice live transcript, trim bar & language chip', () {
+    testWidgets(
+      'Hold hides live stack; Locked shows 2-tier stack (no AI button); Pause morphs to editable TextField + trim bar without overflow at 320px @ 1.3x',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder()
+          ..mockLiveActive = true
+          ..mockLiveFinal = 'Привет!'
+          ..mockLiveLang = 'ru';
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController();
+        String? sentAsText;
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVoice: (_) async {},
+          onSendVoiceAsText: (t) async => sentAsText = t,
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() {
+          controller.dispose();
+          voice.dispose();
+          video.dispose();
+          textCtrl.dispose();
+        });
+
+        for (final glassMode in <GlassMode>[GlassMode.lite, GlassMode.disabled]) {
+          final lgProvider = LiquidGlassProvider();
+          await lgProvider.setMode(glassMode);
+
+          // 1. HOLD state: live transcript stack MUST stay hidden, tenths timer visible.
+          voice.startMock(elapsed: const Duration(milliseconds: 4900));
+          controller.beginVoiceHolding();
+
+          await tester.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<LiquidGlassProvider>.value(value: lgProvider),
+                ChangeNotifierProvider<ProfileThemeProvider>(
+                  create: (_) => ProfileThemeProvider(),
+                ),
+              ],
+              child: MaterialApp(
+                locale: const Locale('ru'),
+                theme: ThemeData.dark(),
+                localizationsDelegates: const [_TestAppLocalizationsDelegate()],
+                home: MediaQuery(
+                  data: const MediaQueryData(
+                    size: Size(320, 740),
+                    textScaler: TextScaler.linear(1.3),
+                  ),
+                  child: Scaffold(
+                    body: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: SizedBox(
+                        width: 320,
+                        child: ChatInputBar(
+                          controller: textCtrl,
+                          recordingController: controller,
+                          onAttach: () {},
+                          onEmoji: () {},
+                          onSend: () {},
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 60));
+
+          expect(find.byType(VoiceLiveTranscriptStack), findsNothing);
+          expect(find.text('0:04,9'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+
+          // 2. LOCKED state: 2-tier stack appears with settings, lang, send-text, pause; NO AI button.
+          controller.lock();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(find.byType(VoiceLiveTranscriptStack), findsOneWidget);
+          expect(find.byKey(const ValueKey<String>('voice_live_settings_pill')), findsOneWidget);
+          expect(find.byKey(const ValueKey<String>('voice_live_lang_pill')), findsOneWidget);
+          expect(find.byKey(const ValueKey<String>('voice_live_stt_send_text_btn')), findsOneWidget);
+          expect(find.byKey(const ValueKey<String>('voice_live_pause_resume_pill')), findsOneWidget);
+          expect(find.byKey(const ValueKey<String>('pill_pause_icon')), findsOneWidget);
+          expect(find.textContaining('Улучшить'), findsNothing);
+          expect(find.textContaining('Improve'), findsNothing);
+          expect(tester.takeException(), isNull);
+
+          // 3. PAUSE -> PREVIEW + TRIM: tapping pause switches to editable TextField + trim bar + resume mic.
+          await tester.tap(find.byKey(const ValueKey<String>('voice_live_pause_resume_pill')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+
+          expect(controller.phase, ChatRecordingPhase.preview);
+          expect(find.byKey(const ValueKey<String>('pill_resume_mic')), findsOneWidget);
+          expect(find.byKey(const ValueKey<String>('voice_live_transcript_field')), findsOneWidget);
+          expect(find.byType(VoiceTrimWaveformBar), findsOneWidget);
+          expect(find.textContaining('Улучшить'), findsNothing);
+          expect(tester.takeException(), isNull);
+
+          // 4. Tap resume mic -> returns seamlessly to locked recording.
+          await tester.tap(find.byKey(const ValueKey<String>('voice_live_pause_resume_pill')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(controller.phase, ChatRecordingPhase.locked);
+          expect(find.byKey(const ValueKey<String>('pill_pause_icon')), findsOneWidget);
+
+          // Reset to idle before next theme mode iteration.
+          await controller.cancel();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(sentAsText, isNull);
+        }
+      },
+    );
+
+    testWidgets(
+      'VoiceTrimWaveformBar enforces 1s min span, emits/decays spoiler dust, and respects disableAnimations',
+      (WidgetTester tester) async {
+        double startFrac = 0.0;
+        double endFrac = 1.0;
+
+        Widget buildBar({required bool disableAnimations}) {
+          return _wrapTestApp(
+            width: 260,
+            disableAnimations: disableAnimations,
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                return VoiceTrimWaveformBar(
+                  waveform: List<int>.generate(32, (i) => 6 + (i % 20)),
+                  totalDuration: const Duration(seconds: 10),
+                  playbackPosition: Duration.zero,
+                  isPlaying: false,
+                  trimStartFrac: startFrac,
+                  trimEndFrac: endFrac,
+                  accentColor: const Color(0xFFD6C260),
+                  textColor: Colors.white,
+                  onTogglePlayPause: () {},
+                  onSeek: (_) {},
+                  onTrimChanged: (s, e) {
+                    setState(() {
+                      startFrac = s;
+                      endFrac = e;
+                    });
+                  },
+                );
+              },
+            ),
+          );
+        }
+
+        // Normal animations: dragging left handle updates startFrac, spawns dust, then decays & stops ticker.
+        await tester.pumpWidget(buildBar(disableAnimations: false));
+        await tester.pump();
+
+        final area = find.byKey(const ValueKey<String>('voice_trim_gesture_area'));
+        final rect = tester.getRect(area);
+        final gesture = await tester.startGesture(
+          Offset(rect.left + 8, rect.center.dy),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        await gesture.moveBy(const Offset(24, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+        await gesture.moveBy(const Offset(40, 0));
+        await tester.pump(const Duration(milliseconds: 32));
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 16));
+
+        expect(startFrac, greaterThan(0.15));
+        expect(endFrac - startFrac, greaterThanOrEqualTo(0.099));
+
+        final dynamic state = tester.state(find.byType(VoiceTrimWaveformBar));
+        expect(state.aliveParticleCount as int, greaterThan(0));
+        expect(state.isParticleTickerActive as bool, isTrue);
+
+        // Advance time until all dust particles decay (~0.7s) -> ticker MUST stop cleanly.
+        for (int i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(state.aliveParticleCount as int, equals(0));
+        expect(state.isParticleTickerActive as bool, isFalse);
+
+        // Reduced motion (disableAnimations: true): dragging spawns 0 particles & never starts ticker.
+        startFrac = 0.0;
+        endFrac = 1.0;
+        await tester.pumpWidget(buildBar(disableAnimations: true));
+        await tester.pump();
+
+        final reducedGesture = await tester.startGesture(
+          Offset(rect.left + 8, rect.center.dy),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        await reducedGesture.moveBy(const Offset(24, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+        await reducedGesture.moveBy(const Offset(36, 0));
+        await tester.pump(const Duration(milliseconds: 32));
+        await reducedGesture.up();
+        await tester.pump(const Duration(milliseconds: 16));
+
+        expect(startFrac, greaterThan(0.1));
+        final dynamic reducedState =
+            tester.state(find.byType(VoiceTrimWaveformBar));
+        expect(reducedState.aliveParticleCount as int, equals(0));
+        expect(reducedState.isParticleTickerActive as bool, isFalse);
+      },
+    );
+
+    testWidgets(
+      'VoiceMessageWidget language chip opens picker and invokes onRetranscribeLanguage',
+      (WidgetTester tester) async {
+        String? chosenLang;
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 340,
+            child: VoiceMessageWidget(
+              messageId: 'voice-msg-1',
+              audioUrl: 'https://example.com/voice.m4a',
+              duration: const Duration(seconds: 7),
+              waveform: List<int>.filled(28, 14),
+              isMe: true,
+              isRead: true,
+              transcriptText: 'Привет мир!',
+              transcriptLanguage: 'ru',
+              onTranscribeTap: () {},
+              onRetranscribeLanguage: (lang) async {
+                chosenLang = lang;
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final chip = find.byKey(const ValueKey<String>('voice_transcript_lang_chip'));
+        expect(chip, findsOneWidget);
+        expect(find.text('RU'), findsOneWidget);
+
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+
+        // Pick English from the searchable 55-language picker sheet.
+        final enTile = find.text('EN');
+        expect(enTile, findsWidgets);
+        await tester.tap(enTile.first);
+        await tester.pumpAndSettle();
+
+        expect(chosenLang, equals('en'));
+        expect(tester.takeException(), isNull);
       },
     );
   });

@@ -264,7 +264,6 @@ class SettingsSearchIndex {
           'transcription',
           'speech to text',
           'stt',
-          'whisper',
           'tinyasr',
           'on-device',
           'offline',

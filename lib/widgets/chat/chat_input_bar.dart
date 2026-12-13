@@ -5,8 +5,11 @@ import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:theav_blur/theav_blur.dart';
 import '../../l10n/app_localizations.dart';
+import '../../models/theav_theme.dart';
+import '../../screens/settings/voice_audio_settings_screen.dart';
 import '../../services/chat_service.dart';
 import '../../services/liquid_glass_provider.dart';
+import '../../services/on_device_stt_model_manager.dart';
 import '../../utils/blur_utils.dart';
 import '../../utils/entity_parser.dart';
 import '../design_system/theav_design_system.dart';
@@ -14,8 +17,9 @@ import '../user/avatar_with_status.dart';
 import 'chat_snow_shelf.dart';
 import 'link_preview_input_bar.dart';
 import 'liquid_glass_input_field.dart';
+import '../on_device_stt_pack_prompt_sheet.dart';
 import 'recording/chat_media_recording_controller.dart';
-import 'recording/chat_recording_bar_content.dart';
+import 'recording/voice_live_transcript_stack.dart';
 import 'reply_preview_bar.dart';
 
 /// Callback when sending message with complete rich-text and preview options.
@@ -672,7 +676,14 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }) {
     final rec = widget.recordingController;
     final bool isRecActive = rec?.isActive ?? false;
-    final bool showLiveTranscript = rec?.hasLiveTranscript ?? false;
+    // Ref 1–3: Keep Hold clean; reveal the Telegram-style live transcript & control stack
+    // smoothly when entering Locked or Paused/Preview.
+    final bool showLiveTranscript = rec != null &&
+        rec.hasLiveTranscript &&
+        (rec.isLocked || rec.isPreview);
+    final theme = Theme.of(context);
+    final accentColor = theme.extension<TheavThemeExtension>()?.palette.chatSendButton ??
+        theme.colorScheme.primary;
 
     final hasLinkPreview = !isRecActive &&
         _detectedUrls.isNotEmpty &&
@@ -685,19 +696,37 @@ class _ChatInputBarState extends State<ChatInputBar> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 0. Live speech-to-text transcript card during voice recording / preview
+        // 0. Telegram-style 2-tier Liquid Glass live transcript stack (Locked & Paused/Preview)
         _GlassSafeAnimatedSection(
           visible: showLiveTranscript,
-          child: showLiveTranscript && rec != null
-              ? VoiceLiveTranscriptCard(
-                  recorderService: rec.voiceRecorder,
-                  isPreview: rec.isPreview,
-                  onSendAsText: rec.onSendVoiceAsText != null
-                      ? rec.sendTranscriptAsText
-                      : null,
+          child: showLiveTranscript
+              ? VoiceLiveTranscriptStack(
+                  controller: rec,
+                  accentColor: accentColor,
                   glassEnabled: glassEnabled,
                   isLite: isLite,
-                  reserveRightForLockPill: rec.isHolding,
+                  onOpenSettings: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const VoiceAudioSettingsScreen(),
+                      ),
+                    );
+                  },
+                  onRequestDownloadPackForLang: (langCode) async {
+                    final manager = OnDeviceSttModelManager.instance;
+                    await manager.init();
+                    final pack =
+                        manager.catalog.findRecommendedPackForLanguage(langCode);
+                    if (!context.mounted || pack == null) return;
+                    final downloaded = await OnDeviceSttPackPromptSheet.show(
+                      context,
+                      pack: pack,
+                      detectedLanguageCode: langCode,
+                    );
+                    if (downloaded && context.mounted) {
+                      await rec.switchLiveLanguage(langCode);
+                    }
+                  },
                 )
               : null,
         ),

@@ -267,6 +267,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
   final Map<String, TranslationResult> _translationsByMsgId = {};
   final Set<String> _translatingMsgIds = {};
   final Map<String, String> _transcripts = <String, String>{};
+  final Map<String, String> _transcriptLanguages = <String, String>{};
   final Set<String> _transcribingIds = <String>{};
   final PrivateChatTranslateController _translateController =
       PrivateChatTranslateController();
@@ -9856,6 +9857,7 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         }
       },
       transcriptText: _transcripts[message.id],
+      transcriptLanguage: _transcriptLanguages[message.id],
       isTranscribing: _transcribingIds.contains(message.id),
       onTranscribeTap: (!message.isViewOnce &&
               !message.isBurned &&
@@ -9865,6 +9867,15 @@ class _GroupChatScreenState extends State<GroupChatScreen>
                   message.messageType == 'audio' ||
                   message.isRound))
           ? () => _handleTranscribeMessage(message)
+          : null,
+      onRetranscribeLanguage: (!message.isViewOnce &&
+              !message.isBurned &&
+              message.ttlSeconds <= 0 &&
+              message.sendStatus == 1 &&
+              (message.messageType == 'voice' ||
+                  message.messageType == 'audio' ||
+                  message.isRound))
+          ? (lang) => _handleTranscribeMessage(message, forceLanguage: lang)
           : null,
       onStopLiveLocation: () => _stopLiveLocation(message.id),
       onOpenContactUser: (uid) {
@@ -11212,6 +11223,8 @@ class _GroupChatScreenState extends State<GroupChatScreen>
         senderAvatarUrl: pendingSenderAvatar,
         senderChatName: sendingAsChannel ? activePeer?.name : null,
         senderChatAvatarUrl: sendingAsChannel ? activePeer?.avatarUrl : null,
+        liveTranscript: result.liveTranscript,
+        liveLanguage: result.liveLanguage,
       );
     } catch (e) {
       debugPrint('Voice message send error: $e');
@@ -12401,23 +12414,34 @@ class _GroupChatScreenState extends State<GroupChatScreen>
     }
   }
 
-  Future<void> _handleTranscribeMessage(Message message) async {
+  Future<void> _handleTranscribeMessage(
+    Message message, {
+    String? forceLanguage,
+  }) async {
     final msgId = message.id.trim();
     if (msgId.isEmpty) return;
     if (_transcribingIds.contains(msgId)) return;
-    if (_transcripts.containsKey(msgId)) return;
+    final bool isForce =
+        forceLanguage != null && forceLanguage.trim().isNotEmpty;
+    if (!isForce && _transcripts.containsKey(msgId)) return;
 
     final targetChatId = widget.chatId;
     final bool cacheable = TranscriptCacheService.isMessageCacheable(message);
     final String? mediaUrl = message.fileUrl;
 
-    if (cacheable) {
-      final cachedSync = TranscriptCacheService.instance.getSync(
+    if (!isForce && cacheable) {
+      final cachedEntry = TranscriptCacheService.instance.getEntrySync(
         messageId: msgId,
         mediaUrl: mediaUrl,
       );
-      if (cachedSync != null && cachedSync.isNotEmpty) {
-        setState(() => _transcripts[msgId] = cachedSync);
+      if (cachedEntry != null && cachedEntry.text.isNotEmpty) {
+        final cachedLang = (cachedEntry.language ?? '').trim();
+        setState(() {
+          _transcripts[msgId] = cachedEntry.text;
+          if (cachedLang.isNotEmpty) {
+            _transcriptLanguages[msgId] = cachedLang;
+          }
+        });
         return;
       }
     }
@@ -12428,14 +12452,20 @@ class _GroupChatScreenState extends State<GroupChatScreen>
       chatId: targetChatId,
       message: message,
       userId: _currentUserId,
+      force: isForce,
+      forceLanguage: forceLanguage,
     );
 
     if (!mounted || widget.chatId != targetChatId) return;
     final cleanText = outcome.text.trim();
+    final cleanLang = outcome.language.trim();
     setState(() {
       _transcribingIds.remove(msgId);
       if (outcome.isSuccess && cleanText.isNotEmpty) {
         _transcripts[msgId] = cleanText;
+        if (cleanLang.isNotEmpty) {
+          _transcriptLanguages[msgId] = cleanLang;
+        }
       }
     });
 
@@ -12454,7 +12484,9 @@ class _GroupChatScreenState extends State<GroupChatScreen>
             detectedLanguageCode: outcome.detectedLanguageCode,
           );
           if (downloaded && mounted && widget.chatId == targetChatId) {
-            unawaited(_handleTranscribeMessage(message));
+            unawaited(
+              _handleTranscribeMessage(message, forceLanguage: forceLanguage),
+            );
           }
         } else {
           GlassToastService().show(

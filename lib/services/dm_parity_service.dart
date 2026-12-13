@@ -769,6 +769,7 @@ class DmParityService {
     required String messageId,
     bool force = false,
     String? language,
+    List<String>? preferredLangs,
   }) async {
     try {
       final cleanChatId = chatId?.trim() ?? '';
@@ -776,6 +777,10 @@ class DmParityService {
           ? '${AppConfig.baseUrl}/api/chats/$cleanChatId/messages/$messageId/transcribe'
           : '${AppConfig.baseUrl}/api/messages/$messageId/transcribe';
       final cleanLang = language?.trim() ?? '';
+      final cleanPrefs = (preferredLangs ?? const <String>[])
+          .map((e) => e.trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
       final resp = await http
           .post(
             Uri.parse(url),
@@ -783,6 +788,7 @@ class DmParityService {
             body: jsonEncode({
               if (force) 'force': true,
               if (cleanLang.isNotEmpty) 'language': cleanLang,
+              if (cleanPrefs.isNotEmpty) 'preferred_langs': cleanPrefs,
             }),
           )
           .timeout(const Duration(seconds: 60));

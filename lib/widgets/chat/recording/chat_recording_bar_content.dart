@@ -11,6 +11,7 @@ import '../../../services/liquid_glass_provider.dart';
 import '../../../services/voice_note_recorder_service.dart';
 import '../../../utils/blur_utils.dart';
 import 'chat_media_recording_controller.dart';
+import 'voice_trim_waveform_bar.dart';
 
 /// Height of the single-row recording capsule interior, matching normal input.
 const double kUnifiedRecordingBarMinHeight = 50.0;
@@ -25,6 +26,16 @@ String formatRecordingDuration(Duration d) {
   final minutes = (totalSeconds ~/ 60).toString();
   final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
   return '$minutes:$seconds';
+}
+
+/// Formats [Duration] as `M:SS,d` (with tenths of a second, Ref 1–3).
+String formatRecordingDurationTenths(Duration d) {
+  final totalMs = d.inMilliseconds < 0 ? 0 : d.inMilliseconds;
+  final totalSeconds = totalMs ~/ 1000;
+  final minutes = (totalSeconds ~/ 60).toString();
+  final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
+  final tenths = ((totalMs % 1000) ~/ 100).toString();
+  return '$minutes:$seconds,$tenths';
 }
 
 /// Strict 1-row interior layout replacing the text input inside
@@ -188,12 +199,19 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
     );
   }
 
-  Widget _buildTimerText(Duration duration, {double fontSize = 14.5}) {
+  Widget _buildTimerText(
+    Duration duration, {
+    double fontSize = 14.5,
+    bool withTenths = false,
+  }) {
+    final label = withTenths
+        ? formatRecordingDurationTenths(duration)
+        : formatRecordingDuration(duration);
     return Semantics(
       liveRegion: true,
       label: formatRecordingDuration(duration),
       child: Text(
-        formatRecordingDuration(duration),
+        label,
         maxLines: 1,
         softWrap: false,
         style: TextStyle(
@@ -257,7 +275,7 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
         const SizedBox(width: 4),
         _buildRecordingDot(paused: false),
         const SizedBox(width: 8),
-        _buildTimerText(c.elapsed, fontSize: 15),
+        _buildTimerText(c.elapsed, fontSize: 15, withTenths: !isVideo),
         const SizedBox(width: 8),
         Expanded(
           child: ClipRect(
@@ -308,13 +326,63 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
     );
   }
 
-  /// Voice Locked: Trash + Dot + Timer + Compact Waveform + Pause/Resume + Preview.
+  /// Voice Locked:
+  /// - When live transcript stack is visible (Ref 3): clean `[●] 0:03,7 Отмена` row
+  ///   (Pause/Resume pill sits in the upper Liquid Glass toolbar right above Send).
+  /// - When live STT is disabled: compact 1-row with Trash, timer, live waveform, and Pause-to-Preview.
   Widget _buildVoiceLockedRow(
     BuildContext context,
     ChatMediaRecordingController c,
   ) {
     final isPaused = c.voiceRecorder.isPaused;
     final l10n = AppLocalizations.of(context);
+    final isRu =
+        Localizations.localeOf(context).languageCode.toLowerCase().startsWith('ru');
+
+    if (c.hasLiveTranscript) {
+      final cancelLabel =
+          l10n?.trOr('cancel', isRu ? 'Отмена' : 'Cancel') ??
+              (isRu ? 'Отмена' : 'Cancel');
+      return Row(
+        children: [
+          const SizedBox(width: 4),
+          _buildRecordingDot(paused: isPaused),
+          const SizedBox(width: 8),
+          _buildTimerText(c.elapsed, fontSize: 15, withTenths: true),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Center(
+              child: Semantics(
+                button: true,
+                label: cancelLabel,
+                child: GestureDetector(
+                  key: const ValueKey<String>('voice_locked_cancel_btn'),
+                  onTap: () => c.cancel(),
+                  behavior: HitTestBehavior.opaque,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    child: Text(
+                      cancelLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: widget.accentColor,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     return Row(
       children: [
         _CompactBarActionButton(
@@ -330,7 +398,7 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
         const SizedBox(width: 6),
         _buildRecordingDot(paused: isPaused),
         const SizedBox(width: 5),
-        _buildTimerText(c.elapsed, fontSize: 13.5),
+        _buildTimerText(c.elapsed, fontSize: 13.5, withTenths: true),
         const SizedBox(width: 8),
         Expanded(
           child: ExcludeSemantics(
@@ -347,22 +415,11 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
         ),
         const SizedBox(width: 6),
         _CompactBarActionButton(
-          semanticsLabel: isPaused ? 'Продолжить запись' : 'Пауза',
-          onTap: () => c.togglePause(),
+          semanticsLabel: isPaused ? 'Продолжить запись' : 'Пауза и предпросмотр',
+          onTap: () => isPaused ? c.togglePause() : c.pauseToPreview(),
           size: 32,
           child: Icon(
             isPaused ? Icons.mic_rounded : Icons.pause_rounded,
-            size: 22,
-            color: widget.accentColor,
-          ),
-        ),
-        const SizedBox(width: 2),
-        _CompactBarActionButton(
-          semanticsLabel: 'Прослушать перед отправкой',
-          onTap: () => c.stopToPreview(),
-          size: 32,
-          child: Icon(
-            Icons.stop_circle_outlined,
             size: 22,
             color: widget.accentColor,
           ),
@@ -372,7 +429,7 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
     );
   }
 
-  /// Voice Preview: Trash + Play/Pause + Interactive Waveform Scrubber + Timer.
+  /// Voice Paused/Preview (Ref 4): Trash + Interactive Trimmable Waveform Bar (`| ... |` + `▶ 0:07` + spoiler particles).
   Widget _buildVoicePreviewRow(
     BuildContext context,
     ChatMediaRecordingController c,
@@ -382,21 +439,13 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
     final dur = c.voicePreviewDuration > Duration.zero
         ? c.voicePreviewDuration
         : (previewRes?.duration ?? Duration.zero);
-    final totalMs = dur.inMilliseconds;
-    final progress = totalMs > 0
-        ? (c.voicePreviewPosition.inMilliseconds / totalMs).clamp(0.0, 1.0)
-        : 0.0;
-    final shownDuration =
-        (c.isVoicePreviewPlaying || c.voicePreviewPosition > Duration.zero)
-            ? c.voicePreviewPosition
-            : dur;
 
     return Row(
       children: [
         _CompactBarActionButton(
           semanticsLabel: 'Удалить',
           onTap: () => c.cancel(),
-          size: 32,
+          size: 34,
           child: const iconoir.Trash(
             width: 20,
             height: 20,
@@ -404,58 +453,21 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
           ),
         ),
         const SizedBox(width: 6),
-        GestureDetector(
-          onTap: c.toggleVoicePreviewPlayPause,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: widget.accentColor.withValues(alpha: 0.16),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              c.isVoicePreviewPlaying
-                  ? Icons.pause_rounded
-                  : Icons.play_arrow_rounded,
-              size: 20,
-              color: widget.accentColor,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (d) {
-                  if (constraints.maxWidth > 0) {
-                    c.seekVoicePreview(d.localPosition.dx / constraints.maxWidth);
-                  }
-                },
-                onHorizontalDragUpdate: (d) {
-                  if (constraints.maxWidth > 0) {
-                    c.seekVoicePreview(d.localPosition.dx / constraints.maxWidth);
-                  }
-                },
-                child: SizedBox(
-                  height: 26,
-                  child: CustomPaint(
-                    painter: _PreviewWaveformPainter(
-                      waveform: waveform,
-                      progress: progress,
-                      activeColor: widget.accentColor,
-                      inactiveColor: widget.accentColor.withValues(alpha: 0.28),
-                    ),
-                  ),
-                ),
-              );
-            },
+          child: VoiceTrimWaveformBar(
+            waveform: waveform,
+            totalDuration: dur,
+            playbackPosition: c.voicePreviewPosition,
+            isPlaying: c.isVoicePreviewPlaying,
+            trimStartFrac: c.trimStartFrac,
+            trimEndFrac: c.trimEndFrac,
+            accentColor: widget.accentColor,
+            textColor: widget.textColor,
+            onTogglePlayPause: c.toggleVoicePreviewPlayPause,
+            onSeek: c.seekVoicePreview,
+            onTrimChanged: c.updateTrimRange,
           ),
         ),
-        const SizedBox(width: 8),
-        _buildTimerText(shownDuration, fontSize: 13.0),
         const SizedBox(width: 6),
       ],
     );
@@ -632,17 +644,21 @@ class _CompactBarActionButton extends StatelessWidget {
 }
 
 /// Floating vertical lock capsule anchored above the record button while holding.
+/// Compresses smoothly from a `40×56` capsule (`🔓 ^`, Ref 1) to a `40×40` circle
+/// (`🔓`, Ref 2) as [swipeProgress] advances `0.0 → 1.0`.
 class FloatingRecordLockPill extends StatelessWidget {
   const FloatingRecordLockPill({
     super.key,
     required this.dismissFactor,
     required this.glassEnabled,
     required this.isLite,
+    this.swipeProgress = 0.0,
   });
 
   final double dismissFactor;
   final bool glassEnabled;
   final bool isLite;
+  final double swipeProgress;
 
   @override
   Widget build(BuildContext context) {
@@ -650,6 +666,13 @@ class FloatingRecordLockPill extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final glassProvider = LiquidGlassProvider.maybeOf(context);
     final bool useGlass = glassEnabled && glassProvider != null;
+    final bool reduced = MediaQuery.disableAnimationsOf(context);
+
+    final double swipe = reduced ? 0.0 : swipeProgress.clamp(0.0, 1.0);
+    final double pillHeight = ui.lerpDouble(56.0, 40.0, swipe)!;
+    final double arrowProgress = (1.0 - (swipe / 0.45)).clamp(0.0, 1.0);
+    final double arrowGap = ui.lerpDouble(0.0, 4.0, arrowProgress)!;
+    final double arrowSize = ui.lerpDouble(0.0, 15.0, arrowProgress)!;
 
     final innerContent = Opacity(
       opacity: dismissFactor.clamp(0.0, 1.0),
@@ -659,8 +682,17 @@ class FloatingRecordLockPill extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             iconoir.Lock(width: 18, height: 18, color: p.textSecondary),
-            const SizedBox(height: 4),
-            iconoir.NavArrowUp(width: 15, height: 15, color: p.textSecondary),
+            if (arrowSize > 0.5) ...[
+              SizedBox(height: arrowGap),
+              Opacity(
+                opacity: arrowProgress,
+                child: iconoir.NavArrowUp(
+                  width: arrowSize,
+                  height: arrowSize,
+                  color: p.textSecondary,
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -670,7 +702,7 @@ class FloatingRecordLockPill extends StatelessWidget {
     if (useGlass) {
       pill = SizedBox(
         width: 40,
-        height: 56,
+        height: pillHeight,
         child: LiquidGlassLens(
           style: glassProvider.createStyle(
             context: context,
@@ -696,7 +728,7 @@ class FloatingRecordLockPill extends StatelessWidget {
           filter: BlurUtils.createMaterialHudBlur(sigma: 14.0),
           child: Container(
             width: 40,
-            height: 56,
+            height: pillHeight,
             decoration: BoxDecoration(
               color: pillBg,
               borderRadius: BorderRadius.circular(20),
@@ -1028,54 +1060,6 @@ class _VoiceLiveTranscriptCardState extends State<VoiceLiveTranscriptCard>
         child: surface,
       ),
     );
-  }
-}
-
-class _PreviewWaveformPainter extends CustomPainter {
-  _PreviewWaveformPainter({
-    required this.waveform,
-    required this.progress,
-    required this.activeColor,
-    required this.inactiveColor,
-  });
-
-  final List<int> waveform;
-  final double progress;
-  final Color activeColor;
-  final Color inactiveColor;
-
-  final Paint _paint = Paint()..strokeCap = StrokeCap.round;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (waveform.isEmpty || size.width <= 0) return;
-
-    final int count = waveform.length;
-    final double spacing = size.width / count;
-    final double strokeWidth = (spacing * 0.58).clamp(1.8, 3.0);
-    final double centerY = size.height / 2;
-    _paint.strokeWidth = strokeWidth;
-
-    for (int i = 0; i < count; i++) {
-      final double x = (i + 0.5) * spacing;
-      final double norm = (waveform[i].clamp(2, 31)) / 31.0;
-      final double barH = math.max(3.0, norm * size.height * 0.88);
-      final bool isPlayed = (i / count) <= progress;
-      _paint.color = isPlayed ? activeColor : inactiveColor;
-      canvas.drawLine(
-        Offset(x, centerY - barH / 2),
-        Offset(x, centerY + barH / 2),
-        _paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _PreviewWaveformPainter oldDelegate) {
-    return oldDelegate.progress != progress ||
-        oldDelegate.waveform != waveform ||
-        oldDelegate.activeColor != activeColor ||
-        oldDelegate.inactiveColor != inactiveColor;
   }
 }
 
