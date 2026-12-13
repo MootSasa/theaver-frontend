@@ -357,6 +357,56 @@ class VideoNoteRecorderService with ChangeNotifier {
     }
   }
 
+  /// Brief warm-up wait after switching camera sensors so the new sensor pushes
+  /// its first auto-exposed frames into the reused GPU texture before the UI
+  /// clears the flip blur overlay.
+  static const Duration _kFlipSensorSettleDelay = Duration(milliseconds: 140);
+
+  /// Whether the current platform supports in-place camera switching via
+  /// [CameraController.setDescription] while a persistent recording is active
+  /// (keeping the same GPU surface texture and audio stream alive so no black
+  /// flash or audio gap occurs).
+  static bool supportsSeamlessRecordingFlip({
+    TargetPlatform? platformOverride,
+    bool isWebOverride = kIsWeb,
+  }) {
+    if (isWebOverride) return false;
+    final platform = platformOverride ?? defaultTargetPlatform;
+    return platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+  }
+
+  /// Attempts an in-place camera switch using [CameraController.setDescription]
+  /// while a persistent recording is active. Returns `true` when the switch
+  /// succeeded without disposing the controller or stopping the recording, or
+  /// `false` when the caller should fall back to segment-split reinitialization.
+  @visibleForTesting
+  static Future<bool> trySeamlessCameraSwitch(
+    CameraController ctrl,
+    CameraDescription nextCam, {
+    TargetPlatform? platformOverride,
+    bool isWebOverride = kIsWeb,
+  }) async {
+    if (!supportsSeamlessRecordingFlip(
+      platformOverride: platformOverride,
+      isWebOverride: isWebOverride,
+    )) {
+      return false;
+    }
+    if (!ctrl.value.isInitialized || !ctrl.value.isRecordingVideo) {
+      return false;
+    }
+    try {
+      await ctrl.setDescription(nextCam);
+      return true;
+    } catch (e) {
+      debugPrint(
+        'VideoNoteRecorderService: seamless setDescription switch failed, '
+        'falling back to segment reinit: $e',
+      );
+      return false;
+    }
+  }
+
   /// Configures capture orientation after [CameraController.initialize] so recorded
   /// video notes follow the live display orientation instead of forcing portrait.
   ///
@@ -563,7 +613,9 @@ class VideoNoteRecorderService with ChangeNotifier {
       // 1. CameraController path (hardware encoded MP4 with synchronized audio)
       if (_cameraController != null && _cameraController!.value.isInitialized) {
         try {
-          await _cameraController!.startVideoRecording();
+          await _cameraController!.startVideoRecording(
+            enablePersistentRecording: true,
+          );
         } catch (startErr) {
           if (_disposed || opGen != _startGen) return false;
           debugPrint(
@@ -584,7 +636,9 @@ class VideoNoteRecorderService with ChangeNotifier {
           }
           if (opGen != _startGen) return false;
           if (reinit && _cameraController != null) {
-            await _cameraController!.startVideoRecording();
+            await _cameraController!.startVideoRecording(
+              enablePersistentRecording: true,
+            );
           } else {
             rethrow;
           }
@@ -792,6 +846,55 @@ class VideoNoteRecorderService with ChangeNotifier {
             ),
           );
           final wasRecording = _isRecording;
+
+          // Seamless in-place switch on Android (CameraX persistent recording)
+          // and iOS (AVCaptureSession swap): reuses the same GPU SurfaceTexture
+          // and active recording stream so no black screen or audio gap occurs.
+          if (wasRecording && oldCtrl.value.isRecordingVideo) {
+            _zoomLevel = 1.0;
+            _hardwareZoomQueueGen++;
+            _pendingHardwareZoom = null;
+            _hardwareZoomInFlight = false;
+            _lastAppliedHardwareZoom = null;
+
+            final switchedInPlace =
+                await trySeamlessCameraSwitch(oldCtrl, nextCam);
+            if (_disposed || flipGen != _startGen) return;
+            if (switchedInPlace) {
+              _isFrontCamera = !_isFrontCamera;
+              double minZ = 1.0;
+              double maxZ = 1.0;
+              bool hwZoom = false;
+              try {
+                minZ = await oldCtrl.getMinZoomLevel();
+                maxZ = await oldCtrl.getMaxZoomLevel();
+                hwZoom = maxZ > 1.05;
+                if (hwZoom) {
+                  final resetZoom = 1.0.clamp(minZ, maxZ).toDouble();
+                  await oldCtrl.setZoomLevel(resetZoom);
+                  _lastAppliedHardwareZoom = resetZoom;
+                }
+              } catch (_) {
+                minZ = 1.0;
+                maxZ = 1.0;
+                hwZoom = false;
+              }
+              if (_disposed || flipGen != _startGen) return;
+              _minHardwareZoom = minZ;
+              _maxHardwareZoom = maxZ;
+              _hardwareZoomActive = hwZoom;
+
+              // Hold flipping state briefly so the newly bound sensor pushes
+              // its first lit frames into the reused texture under the blur.
+              await Future<void>.delayed(_kFlipSensorSettleDelay);
+              if (_disposed || flipGen != _startGen) return;
+              notifyListeners();
+              return;
+            }
+          }
+
+          // Fallback path (desktop, non-recording preview, or OEM where
+          // persistent setDescription is unsupported): segment-split & reinit.
           if (wasRecording && oldCtrl.value.isRecordingVideo) {
             try {
               final segXFile = await oldCtrl.stopVideoRecording();
@@ -842,7 +945,9 @@ class VideoNoteRecorderService with ChangeNotifier {
           if (initialized && _cameraController != null) {
             _isFrontCamera = !_isFrontCamera;
             if (wasRecording) {
-              await _cameraController!.startVideoRecording();
+              await _cameraController!.startVideoRecording(
+                enablePersistentRecording: true,
+              );
               if (_disposed || flipGen != _startGen) {
                 try {
                   if (_cameraController != null &&
@@ -861,6 +966,9 @@ class VideoNoteRecorderService with ChangeNotifier {
                 } catch (_) {}
               }
             }
+            // Let the newly initialized sensor emit its first frame under blur.
+            await Future<void>.delayed(_kFlipSensorSettleDelay);
+            if (_disposed || flipGen != _startGen) return;
           }
           notifyListeners();
         } else {

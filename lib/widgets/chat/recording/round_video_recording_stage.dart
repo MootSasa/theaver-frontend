@@ -13,6 +13,7 @@ import 'package:flutter/services.dart' show DeviceOrientation;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../../services/video_note_recorder_service.dart';
 import '../../tiling/static_tile_cache_boundary.dart';
 import '../../tiling/tile_viewport_scope.dart';
 import '../message_context_menu.dart';
@@ -365,12 +366,21 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
         _flipUnblurDelayTimer?.cancel();
         _flipUnblurDelayTimer = null;
         _flipPendingUnblur = false;
-        _captureFlipFrozenFrame();
+        final activeCam = c.videoRecorder.cameraController;
+        final bool usesSeamlessTextureReuse = activeCam != null &&
+            activeCam.value.isInitialized &&
+            activeCam.value.isRecordingVideo &&
+            VideoNoteRecorderService.supportsSeamlessRecordingFlip();
+        if (!usesSeamlessTextureReuse) {
+          _captureFlipFrozenFrame();
+        } else {
+          _clearFlipFrozenFrame();
+        }
         _flipPeakReached = false;
         _flipBlurController
             .animateTo(
           1.0,
-          duration: const Duration(milliseconds: 170),
+          duration: const Duration(milliseconds: 145),
           curve: Curves.easeOutCubic,
         )
             .then((_) {
@@ -888,12 +898,12 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
                     fit: StackFit.expand,
                     children: [
                       Transform.scale(
-                        scale: 1.0 + 0.05 * blurT,
+                        scale: 1.0 + 0.04 * blurT,
                         child: ImageFiltered(
                           key: const ValueKey<String>('video_stage_flip_blur'),
                           imageFilter: ui.ImageFilter.blur(
-                            sigmaX: blurT * 20.0,
-                            sigmaY: blurT * 20.0,
+                            sigmaX: blurT * 24.0,
+                            sigmaY: blurT * 24.0,
                             tileMode: TileMode.mirror,
                           ),
                           child: child,
@@ -902,7 +912,7 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
                       Positioned.fill(
                         child: IgnorePointer(
                           child: ColoredBox(
-                            color: Colors.black.withValues(alpha: 0.18 * blurT),
+                            color: Colors.white.withValues(alpha: 0.06 * blurT),
                           ),
                         ),
                       ),

@@ -18,6 +18,10 @@ import 'package:visibility_detector/visibility_detector.dart';
 class _RecordingOrientationSpyCameraPlatform extends CameraPlatform
     with MockPlatformInterfaceMixin {
   final List<String> orientationCalls = <String>[];
+  final List<String> setDescriptionCalls = <String>[];
+  final List<bool> persistentRecordingFlags = <bool>[];
+  int disposeCalls = 0;
+  bool failSetDescription = false;
   final StreamController<DeviceOrientationChangedEvent> _orientationEvents =
       StreamController<DeviceOrientationChangedEvent>.broadcast();
   final StreamController<CameraInitializedEvent> _initEvents =
@@ -93,7 +97,27 @@ class _RecordingOrientationSpyCameraPlatform extends CameraPlatform
   }
 
   @override
-  Future<void> dispose(int cameraId) async {}
+  Future<void> startVideoCapturing(VideoCaptureOptions options) async {
+    persistentRecordingFlags.add(options.enablePersistentRecording);
+  }
+
+  @override
+  Future<void> setDescriptionWhileRecording(
+    CameraDescription description,
+  ) async {
+    setDescriptionCalls.add(description.name);
+    if (failSetDescription) {
+      throw PlatformException(
+        code: 'setDescriptionWhileRecordingFailed',
+        message: 'Simulated OEM persistent switch failure',
+      );
+    }
+  }
+
+  @override
+  Future<void> dispose(int cameraId) async {
+    disposeCalls++;
+  }
 
   Future<void> closeStreams() async {
     await _orientationEvents.close();
@@ -494,6 +518,168 @@ void main() {
 
         expect(spyPlatform.orientationCalls, isEmpty);
         expect(ctrl.value.isCaptureOrientationLocked, isFalse);
+        await ctrl.dispose();
+      },
+    );
+  });
+
+  group('VideoNoteRecorderService seamless camera flip', () {
+    const fakeFrontCamera = CameraDescription(
+      name: 'front_cam',
+      lensDirection: CameraLensDirection.front,
+      sensorOrientation: 270,
+    );
+    const fakeBackCamera = CameraDescription(
+      name: 'back_cam',
+      lensDirection: CameraLensDirection.back,
+      sensorOrientation: 90,
+    );
+
+    test('supportsSeamlessRecordingFlip enables only Android and iOS non-web',
+        () {
+      expect(
+        VideoNoteRecorderService.supportsSeamlessRecordingFlip(
+          platformOverride: TargetPlatform.android,
+          isWebOverride: false,
+        ),
+        isTrue,
+      );
+      expect(
+        VideoNoteRecorderService.supportsSeamlessRecordingFlip(
+          platformOverride: TargetPlatform.iOS,
+          isWebOverride: false,
+        ),
+        isTrue,
+      );
+      expect(
+        VideoNoteRecorderService.supportsSeamlessRecordingFlip(
+          platformOverride: TargetPlatform.windows,
+          isWebOverride: false,
+        ),
+        isFalse,
+      );
+      expect(
+        VideoNoteRecorderService.supportsSeamlessRecordingFlip(
+          platformOverride: TargetPlatform.macOS,
+          isWebOverride: false,
+        ),
+        isFalse,
+      );
+      expect(
+        VideoNoteRecorderService.supportsSeamlessRecordingFlip(
+          platformOverride: TargetPlatform.android,
+          isWebOverride: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test(
+      'Android and iOS switch camera in-place via setDescription without disposing controller',
+      () async {
+        final prevCameraPlatform = CameraPlatform.instance;
+        final spyPlatform = _RecordingOrientationSpyCameraPlatform();
+        CameraPlatform.instance = spyPlatform;
+        addTearDown(() async {
+          CameraPlatform.instance = prevCameraPlatform;
+          await spyPlatform.closeStreams();
+        });
+
+        final ctrl = CameraController(
+          fakeFrontCamera,
+          ResolutionPreset.high,
+          enableAudio: true,
+        );
+        await ctrl.initialize();
+        await ctrl.startVideoRecording(enablePersistentRecording: true);
+        expect(spyPlatform.persistentRecordingFlags, equals(<bool>[true]));
+
+        final androidOk = await VideoNoteRecorderService.trySeamlessCameraSwitch(
+          ctrl,
+          fakeBackCamera,
+          platformOverride: TargetPlatform.android,
+          isWebOverride: false,
+        );
+        expect(androidOk, isTrue);
+        expect(ctrl.description, equals(fakeBackCamera));
+        expect(ctrl.value.isRecordingVideo, isTrue);
+        expect(ctrl.value.isInitialized, isTrue);
+        expect(spyPlatform.disposeCalls, equals(0));
+
+        final iosOk = await VideoNoteRecorderService.trySeamlessCameraSwitch(
+          ctrl,
+          fakeFrontCamera,
+          platformOverride: TargetPlatform.iOS,
+          isWebOverride: false,
+        );
+        expect(iosOk, isTrue);
+        expect(ctrl.description, equals(fakeFrontCamera));
+        expect(
+          spyPlatform.setDescriptionCalls,
+          equals(<String>['back_cam', 'front_cam']),
+        );
+        expect(spyPlatform.disposeCalls, equals(0));
+        await ctrl.dispose();
+      },
+    );
+
+    test(
+      'returns false to trigger fallback when not recording, on desktop, or when OEM rejects switch',
+      () async {
+        final prevCameraPlatform = CameraPlatform.instance;
+        final spyPlatform = _RecordingOrientationSpyCameraPlatform();
+        CameraPlatform.instance = spyPlatform;
+        addTearDown(() async {
+          CameraPlatform.instance = prevCameraPlatform;
+          await spyPlatform.closeStreams();
+        });
+
+        final ctrl = CameraController(
+          fakeFrontCamera,
+          ResolutionPreset.high,
+          enableAudio: true,
+        );
+        await ctrl.initialize();
+
+        // Not recording yet -> false
+        expect(
+          await VideoNoteRecorderService.trySeamlessCameraSwitch(
+            ctrl,
+            fakeBackCamera,
+            platformOverride: TargetPlatform.android,
+            isWebOverride: false,
+          ),
+          isFalse,
+        );
+        expect(spyPlatform.setDescriptionCalls, isEmpty);
+
+        await ctrl.startVideoRecording(enablePersistentRecording: true);
+
+        // Desktop -> false
+        expect(
+          await VideoNoteRecorderService.trySeamlessCameraSwitch(
+            ctrl,
+            fakeBackCamera,
+            platformOverride: TargetPlatform.windows,
+            isWebOverride: false,
+          ),
+          isFalse,
+        );
+        expect(spyPlatform.setDescriptionCalls, isEmpty);
+
+        // Simulated OEM failure -> catches and returns false cleanly
+        spyPlatform.failSetDescription = true;
+        expect(
+          await VideoNoteRecorderService.trySeamlessCameraSwitch(
+            ctrl,
+            fakeBackCamera,
+            platformOverride: TargetPlatform.android,
+            isWebOverride: false,
+          ),
+          isFalse,
+        );
+        expect(spyPlatform.setDescriptionCalls, equals(<String>['back_cam']));
+        expect(spyPlatform.disposeCalls, equals(0));
         await ctrl.dispose();
       },
     );
