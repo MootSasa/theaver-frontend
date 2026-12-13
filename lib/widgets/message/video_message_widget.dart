@@ -221,6 +221,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   DateTime _lastSeekThrottle = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isInView = false;
   bool _transcriptExpanded = true;
+  bool _isLangMenuOpening = false;
   bool _isLangMenuOpen = false;
 
   @override
@@ -1446,12 +1447,18 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                           ),
                           behavior: HitTestBehavior.opaque,
                           onTap: () async {
-                            if (_isLangMenuOpen) return;
+                            if (_isLangMenuOpening || _isLangMenuOpen) return;
+                            _isLangMenuOpening = true;
                             HapticFeedback.selectionClick();
-                            setState(() => _isLangMenuOpen = true);
                             final settings = SettingsService();
                             final uiLocale =
                                 Localizations.localeOf(ctx).languageCode;
+                            bool handledEarly = false;
+                            Future<void> triggerRetranscribe(String code) async {
+                              if (handledEarly || code.isEmpty || !mounted) return;
+                              handledEarly = true;
+                              await widget.onRetranscribeLanguage?.call(code);
+                            }
                             String? chosen;
                             try {
                               chosen = await showSttLanguagePickerSheet(
@@ -1466,14 +1473,25 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                                 isOnDeviceMode: settings.isOnDeviceSttEnabled,
                                 collapsedBuilder: (_) =>
                                     Center(child: buildChipVisual()),
+                                onSeeded: () {
+                                  if (mounted) {
+                                    setState(() => _isLangMenuOpen = true);
+                                  }
+                                },
+                                onWillClose: (selected) {
+                                  if (selected != null && selected.isNotEmpty) {
+                                    triggerRetranscribe(selected);
+                                  }
+                                },
                               );
                             } finally {
+                              _isLangMenuOpening = false;
                               if (mounted) {
                                 setState(() => _isLangMenuOpen = false);
                               }
                             }
                             if (chosen != null && chosen.isNotEmpty && mounted) {
-                              await widget.onRetranscribeLanguage?.call(chosen);
+                              await triggerRetranscribe(chosen);
                             }
                           },
                           child: buildChipVisual(),

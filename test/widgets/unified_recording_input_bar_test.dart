@@ -2202,11 +2202,13 @@ void main() {
         final enRow = find.byKey(const ValueKey<String>('stt_lang_row_en'));
         expect(enRow, findsOneWidget);
         await tester.tap(enRow);
-        for (int i = 0; i < 10; i++) {
+        await tester.pump();
+        // Selection takes effect immediately on tap frame (0ms close-delay).
+        expect(chosenLang, equals('en'));
+        for (int i = 0; i < 6; i++) {
           await tester.pump(const Duration(milliseconds: 50));
         }
 
-        expect(chosenLang, equals('en'));
         expect(langListFinder, findsNothing);
         expect(tester.takeException(), isNull);
       },

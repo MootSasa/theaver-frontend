@@ -31,6 +31,7 @@ Future<String?> showSttLanguagePickerSheet(
   bool isOnDeviceMode = false,
   Widget Function(BuildContext context)? collapsedBuilder,
   VoidCallback? onSeeded,
+  ValueChanged<String?>? onWillClose,
 }) {
   final screenSize = MediaQuery.sizeOf(anchorContext);
   final double textScale =
@@ -46,6 +47,7 @@ Future<String?> showSttLanguagePickerSheet(
     cornerRadius: 20.0,
     collapsedBuilder: collapsedBuilder,
     onSeeded: onSeeded,
+    onWillClose: onWillClose,
     menuBuilder: (menuCtx, close) => _SttLanguageMorphMenuBody(
       currentLangCode: currentLangCode,
       includeAutoOption: includeAutoOption,
@@ -567,10 +569,26 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
     final settings = SettingsService();
     final anchorCtx = _langPillKey.currentContext ?? context;
     final uiLocale = Localizations.localeOf(anchorCtx).languageCode;
+    final isRu = uiLocale.toLowerCase().startsWith('ru');
     final prefs = settings.effectiveDoNotTranslateLanguages(uiLocale).toList();
     final installed = OnDeviceSttModelManager.instance.installedPackIds;
 
     HapticUtils.tap();
+    String displayLangLabel = langLabel;
+    bool handledEarly = false;
+    Future<void> applySelection(String code) async {
+      if (handledEarly || code.isEmpty || !mounted) return;
+      handledEarly = true;
+      final ok = await c.switchLiveLanguage(code);
+      if (!mounted) return;
+      if (!ok &&
+          code != 'auto' &&
+          settings.isOnDeviceSttEnabled &&
+          widget.onRequestDownloadPackForLang != null) {
+        await widget.onRequestDownloadPackForLang!(code);
+      }
+    }
+
     String? chosen;
     try {
       chosen = await showSttLanguagePickerSheet(
@@ -581,11 +599,22 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
         preferredLangs: prefs,
         isOnDeviceMode: settings.isOnDeviceSttEnabled,
         collapsedBuilder: (ctx) => Center(
-          child: _buildLangPillInner(ctx, langLabel),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: _buildLangPillInner(ctx, displayLangLabel),
+          ),
         ),
         onSeeded: () {
           if (mounted) {
             setState(() => _isLangMenuOpen = true);
+          }
+        },
+        onWillClose: (selected) {
+          if (selected != null && selected.isNotEmpty) {
+            displayLangLabel = selected == 'auto'
+                ? (isRu ? 'Авто' : 'Auto')
+                : sttLanguageDisplayName(selected, isRu: isRu);
+            unawaited(applySelection(selected));
           }
         },
       );
@@ -596,15 +625,7 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
       }
     }
     if (!mounted || chosen == null || chosen.isEmpty) return;
-
-    final ok = await c.switchLiveLanguage(chosen);
-    if (!mounted) return;
-    if (!ok &&
-        chosen != 'auto' &&
-        settings.isOnDeviceSttEnabled &&
-        widget.onRequestDownloadPackForLang != null) {
-      await widget.onRequestDownloadPackForLang!(chosen);
-    }
+    await applySelection(chosen);
   }
 
   Widget _buildGlassPill(

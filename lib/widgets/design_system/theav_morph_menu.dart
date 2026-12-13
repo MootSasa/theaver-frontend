@@ -29,6 +29,7 @@ Future<T?> openTheavMorphPopover<T>({
   required TheavMorphMenuBuilder<T> menuBuilder,
   Widget Function(BuildContext context)? collapsedBuilder,
   VoidCallback? onSeeded,
+  ValueChanged<T?>? onWillClose,
   double cornerRadius = 22.0,
   double screenMargin = 12.0,
 }) {
@@ -67,6 +68,7 @@ Future<T?> openTheavMorphPopover<T>({
         collapsedBuilder: collapsedBuilder,
         menuBuilder: menuBuilder,
         onSeeded: onSeeded,
+        onWillClose: onWillClose,
         onDisposed: ([T? result]) {
           if (entry.mounted) {
             entry.remove();
@@ -208,6 +210,7 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
   final Widget Function(BuildContext context)? collapsedBuilder;
   final TheavMorphMenuBuilder<T> menuBuilder;
   final VoidCallback? onSeeded;
+  final ValueChanged<T?>? onWillClose;
   final void Function([T? result]) onDisposed;
 
   const _TheavMorphPopoverOverlay({
@@ -219,6 +222,7 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
     this.collapsedBuilder,
     required this.menuBuilder,
     this.onSeeded,
+    this.onWillClose,
     required this.onDisposed,
   });
 
@@ -226,6 +230,26 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
   State<_TheavMorphPopoverOverlay<T>> createState() =>
       _TheavMorphPopoverOverlayState<T>();
 }
+
+/// Critically-damped, zero-followDelay exit motion for morphing popovers.
+/// Eliminates the 40ms initial anchor stall and 450ms spring tail of `.fluid`
+/// so closing starts immediately on frame 0 and lands crisply in ~200ms.
+final LiquidGlassMorphMotion _kPopoverCloseMotion =
+    LiquidGlassMorphMotion.spring(
+  duration: const Duration(milliseconds: 200),
+  bounce: 0.0,
+  stretch: 0.22,
+  advanced: const LiquidGlassMorphAdvanced(
+    leadBounce: 0,
+    followDelay: 0,
+    linger: 0,
+    sourceFollows: true,
+    contentOutEnd: 0.28,
+    contentInStart: 0.14,
+    contentInEnd: 0.60,
+    contentBlur: 4.5,
+  ),
+);
 
 class _TheavMorphPopoverOverlayState<T>
     extends State<_TheavMorphPopoverOverlay<T>> {
@@ -279,6 +303,9 @@ class _TheavMorphPopoverOverlayState<T>
     if (_closing) return;
     _closing = true;
     _pendingResult = result;
+    // Notify caller synchronously on the tap frame (0ms latency) so selections
+    // take effect and collapsed pill content updates before the shrink plays.
+    widget.onWillClose?.call(result);
     final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     if (disableAnim || !_expanded) {
       _finishDispose(result);
@@ -286,8 +313,9 @@ class _TheavMorphPopoverOverlayState<T>
     }
     setState(() => _expanded = false);
     _closeTimer?.cancel();
-    // Safety cap in case onEnd doesn't fire; LiquidGlassMorph.onEnd resolves earlier.
-    _closeTimer = Timer(const Duration(milliseconds: 360), () {
+    // Safety cap matched to _kPopoverCloseMotion (~200ms critically damped) so
+    // a sub-pixel velocity tail never leaves the overlay hanging.
+    _closeTimer = Timer(const Duration(milliseconds: 235), () {
       _finishDispose(_pendingResult);
     });
   }
@@ -362,18 +390,21 @@ class _TheavMorphPopoverOverlayState<T>
     );
 
     final Widget expandedContent = RepaintBoundary(
-      child: SizedBox(
-        width: menuW,
-        height: menuH,
-        child: OverflowBox(
-          alignment: morphAlignment,
-          minWidth: menuW,
-          maxWidth: menuW,
-          minHeight: menuH,
-          maxHeight: menuH,
-          child: Material(
-            type: MaterialType.transparency,
-            child: widget.menuBuilder(context, _close),
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        child: SizedBox(
+          width: menuW,
+          height: menuH,
+          child: OverflowBox(
+            alignment: morphAlignment,
+            minWidth: menuW,
+            maxWidth: menuW,
+            minHeight: menuH,
+            maxHeight: menuH,
+            child: Material(
+              type: MaterialType.transparency,
+              child: widget.menuBuilder(context, _close),
+            ),
           ),
         ),
       ),
@@ -409,8 +440,10 @@ class _TheavMorphPopoverOverlayState<T>
                   width: _expanded ? menuW : collapsedW,
                   height: _expanded ? menuH : collapsedH,
                   alignment: morphAlignment,
-                  motion: LiquidGlassMorphMotion.fluid,
-                  smoothness: 28,
+                  motion: _closing
+                      ? _kPopoverCloseMotion
+                      : LiquidGlassMorphMotion.fluid,
+                  smoothness: _closing ? 18 : 28,
                   style: glassStyle,
                   onEnd: () {
                     if (_closing && !_expanded) {
@@ -454,7 +487,9 @@ class _TheavMorphPopoverOverlayState<T>
                 )
               : SingleMotionBuilder(
                   value: _expanded ? 1.0 : 0.0,
-                  motion: const Motion.snappySpring(snapToEnd: true),
+                  motion: _closing
+                      ? const Motion.interactiveSpring(snapToEnd: true)
+                      : const Motion.snappySpring(snapToEnd: true),
                   onAnimationStatusChanged: (status) {
                     if (_closing &&
                         !_expanded &&
@@ -526,20 +561,23 @@ class _TheavMorphPopoverOverlayState<T>
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _close();
       },
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: () => _close(),
+      child: IgnorePointer(
+        ignoring: _closing,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (_) => _close(),
+              ),
             ),
-          ),
-          Positioned(
-            left: clampedLeft,
-            top: clampedTop,
-            child: morphBody,
-          ),
-        ],
+            Positioned(
+              left: clampedLeft,
+              top: clampedTop,
+              child: morphBody,
+            ),
+          ],
+        ),
       ),
     );
 

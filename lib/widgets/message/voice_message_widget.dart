@@ -90,6 +90,7 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
   ValueNotifier<double>? _progressNotifier;
   bool _wasActive = false;
   bool _transcriptExpanded = true;
+  bool _isLangMenuOpening = false;
   bool _isLangMenuOpen = false;
 
   @override
@@ -866,11 +867,17 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
             key: const ValueKey<String>('voice_transcript_lang_chip'),
             behavior: HitTestBehavior.opaque,
             onTap: () async {
-              if (_isLangMenuOpen) return;
+              if (_isLangMenuOpening || _isLangMenuOpen) return;
+              _isLangMenuOpening = true;
               HapticFeedback.selectionClick();
-              setState(() => _isLangMenuOpen = true);
               final settings = SettingsService();
               final uiLocale = Localizations.localeOf(chipCtx).languageCode;
+              bool handledEarly = false;
+              Future<void> triggerRetranscribe(String code) async {
+                if (handledEarly || code.isEmpty || !mounted) return;
+                handledEarly = true;
+                await widget.onRetranscribeLanguage?.call(code);
+              }
               String? chosen;
               try {
                 chosen = await showSttLanguagePickerSheet(
@@ -883,14 +890,25 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                       .toList(),
                   isOnDeviceMode: settings.isOnDeviceSttEnabled,
                   collapsedBuilder: (_) => Center(child: buildChipVisual()),
+                  onSeeded: () {
+                    if (mounted) {
+                      setState(() => _isLangMenuOpen = true);
+                    }
+                  },
+                  onWillClose: (selected) {
+                    if (selected != null && selected.isNotEmpty) {
+                      triggerRetranscribe(selected);
+                    }
+                  },
                 );
               } finally {
+                _isLangMenuOpening = false;
                 if (mounted) {
                   setState(() => _isLangMenuOpen = false);
                 }
               }
               if (chosen != null && chosen.isNotEmpty && mounted) {
-                await widget.onRetranscribeLanguage?.call(chosen);
+                await triggerRetranscribe(chosen);
               }
             },
             child: buildChipVisual(),
