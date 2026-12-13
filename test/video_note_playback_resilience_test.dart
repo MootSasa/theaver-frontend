@@ -1,15 +1,106 @@
 // ignore_for_file: depend_on_referenced_packages
+import 'dart:async';
 import 'dart:io';
 
+import 'package:camera/camera.dart';
+import 'package:camera_platform_interface/camera_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:theaver/services/media_cache_manager.dart';
 import 'package:theaver/services/media_playback_coordinator.dart';
+import 'package:theaver/services/video_note_recorder_service.dart';
 import 'package:theaver/widgets/message/video_message_widget.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:visibility_detector/visibility_detector.dart';
+
+class _RecordingOrientationSpyCameraPlatform extends CameraPlatform
+    with MockPlatformInterfaceMixin {
+  final List<String> orientationCalls = <String>[];
+  final StreamController<DeviceOrientationChangedEvent> _orientationEvents =
+      StreamController<DeviceOrientationChangedEvent>.broadcast();
+  final StreamController<CameraInitializedEvent> _initEvents =
+      StreamController<CameraInitializedEvent>.broadcast();
+  final StreamController<CameraClosingEvent> _closingEvents =
+      StreamController<CameraClosingEvent>.broadcast();
+  int _nextId = 1;
+
+  void emitOrientation(DeviceOrientation orientation) {
+    _orientationEvents.add(DeviceOrientationChangedEvent(orientation));
+  }
+
+  @override
+  Future<int> createCamera(
+    CameraDescription cameraDescription,
+    ResolutionPreset? resolutionPreset, {
+    bool enableAudio = false,
+  }) async =>
+      _nextId++;
+
+  @override
+  Future<int> createCameraWithSettings(
+    CameraDescription cameraDescription,
+    MediaSettings? mediaSettings,
+  ) async =>
+      _nextId++;
+
+  @override
+  Future<void> initializeCamera(
+    int cameraId, {
+    ImageFormatGroup imageFormatGroup = ImageFormatGroup.unknown,
+  }) async {
+    _initEvents.add(
+      CameraInitializedEvent(
+        cameraId,
+        1280,
+        720,
+        ExposureMode.auto,
+        true,
+        FocusMode.auto,
+        true,
+      ),
+    );
+  }
+
+  @override
+  Stream<CameraInitializedEvent> onCameraInitialized(int cameraId) =>
+      _initEvents.stream.where((e) => e.cameraId == cameraId);
+
+  @override
+  Stream<CameraClosingEvent> onCameraClosing(int cameraId) =>
+      _closingEvents.stream.where((e) => e.cameraId == cameraId);
+
+  @override
+  Stream<CameraErrorEvent> onCameraError(int cameraId) =>
+      Stream<CameraErrorEvent>.fromFuture(Completer<CameraErrorEvent>().future);
+
+  @override
+  Stream<DeviceOrientationChangedEvent> onDeviceOrientationChanged() =>
+      _orientationEvents.stream;
+
+  @override
+  Future<void> lockCaptureOrientation(
+    int cameraId,
+    DeviceOrientation orientation,
+  ) async {
+    orientationCalls.add('lock:${orientation.name}');
+  }
+
+  @override
+  Future<void> unlockCaptureOrientation(int cameraId) async {
+    orientationCalls.add('unlock');
+  }
+
+  @override
+  Future<void> dispose(int cameraId) async {}
+
+  Future<void> closeStreams() async {
+    await _orientationEvents.close();
+    await _initEvents.close();
+    await _closingEvents.close();
+  }
+}
 
 class _TrackingFailingVideoPlayerPlatform extends VideoPlayerPlatform
     with MockPlatformInterfaceMixin {
@@ -285,6 +376,125 @@ void main() {
         // Corrupted non-video file in cache dir must be deleted
         final stillExists = await tester.runAsync(() => corruptMp4.exists());
         expect(stillExists, isFalse);
+      },
+    );
+  });
+
+  group('VideoNoteRecorderService.configureMobileCaptureOrientation', () {
+    const fakeFrontCamera = CameraDescription(
+      name: '1',
+      lensDirection: CameraLensDirection.front,
+      sensorOrientation: 270,
+    );
+
+    test(
+      'Android in landscape primes CameraX default display rotation without forcing portraitUp',
+      () async {
+        final prevCameraPlatform = CameraPlatform.instance;
+        final spyPlatform = _RecordingOrientationSpyCameraPlatform();
+        CameraPlatform.instance = spyPlatform;
+        addTearDown(() async {
+          CameraPlatform.instance = prevCameraPlatform;
+          await spyPlatform.closeStreams();
+        });
+
+        final ctrl = CameraController(
+          fakeFrontCamera,
+          ResolutionPreset.high,
+          enableAudio: true,
+        );
+        await ctrl.initialize();
+        spyPlatform.emitOrientation(DeviceOrientation.landscapeLeft);
+        await Future<void>.delayed(Duration.zero);
+        expect(ctrl.value.deviceOrientation, DeviceOrientation.landscapeLeft);
+
+        await VideoNoteRecorderService.configureMobileCaptureOrientation(
+          ctrl,
+          platformOverride: TargetPlatform.android,
+          isWebOverride: false,
+        );
+
+        expect(
+          spyPlatform.orientationCalls,
+          equals(<String>['lock:landscapeLeft', 'unlock']),
+        );
+        expect(ctrl.value.isCaptureOrientationLocked, isFalse);
+        await ctrl.dispose();
+      },
+    );
+
+    test(
+      'Android in portrait primes default rotation and leaves capture unlocked',
+      () async {
+        final prevCameraPlatform = CameraPlatform.instance;
+        final spyPlatform = _RecordingOrientationSpyCameraPlatform();
+        CameraPlatform.instance = spyPlatform;
+        addTearDown(() async {
+          CameraPlatform.instance = prevCameraPlatform;
+          await spyPlatform.closeStreams();
+        });
+
+        final ctrl = CameraController(
+          fakeFrontCamera,
+          ResolutionPreset.high,
+          enableAudio: true,
+        );
+        await ctrl.initialize();
+        spyPlatform.emitOrientation(DeviceOrientation.portraitUp);
+        await Future<void>.delayed(Duration.zero);
+
+        await VideoNoteRecorderService.configureMobileCaptureOrientation(
+          ctrl,
+          platformOverride: TargetPlatform.android,
+          isWebOverride: false,
+        );
+
+        expect(
+          spyPlatform.orientationCalls,
+          equals(<String>['lock:portraitUp', 'unlock']),
+        );
+        expect(ctrl.value.isCaptureOrientationLocked, isFalse);
+        await ctrl.dispose();
+      },
+    );
+
+    test(
+      'iOS, desktop, and web keep capture orientation untouched and unlocked',
+      () async {
+        final prevCameraPlatform = CameraPlatform.instance;
+        final spyPlatform = _RecordingOrientationSpyCameraPlatform();
+        CameraPlatform.instance = spyPlatform;
+        addTearDown(() async {
+          CameraPlatform.instance = prevCameraPlatform;
+          await spyPlatform.closeStreams();
+        });
+
+        final ctrl = CameraController(
+          fakeFrontCamera,
+          ResolutionPreset.high,
+          enableAudio: true,
+        );
+        await ctrl.initialize();
+
+        await VideoNoteRecorderService.configureMobileCaptureOrientation(
+          ctrl,
+          platformOverride: TargetPlatform.iOS,
+          isWebOverride: false,
+        );
+        await VideoNoteRecorderService.configureMobileCaptureOrientation(
+          ctrl,
+          platformOverride: TargetPlatform.windows,
+          isWebOverride: false,
+        );
+        await VideoNoteRecorderService.configureMobileCaptureOrientation(
+          ctrl,
+          platformOverride: TargetPlatform.android,
+          isWebOverride: true,
+        );
+
+        expect(spyPlatform.orientationCalls, isEmpty);
+        expect(ctrl.value.isCaptureOrientationLocked, isFalse);
+        await ctrl.dispose();
       },
     );
   });

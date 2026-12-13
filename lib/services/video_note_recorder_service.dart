@@ -357,9 +357,43 @@ class VideoNoteRecorderService with ChangeNotifier {
     }
   }
 
+  /// Configures capture orientation after [CameraController.initialize] so recorded
+  /// video notes follow the live display orientation instead of forcing portrait.
+  ///
+  /// On Android (`camera_android_camerax`), `VideoCapture` is created without an
+  /// explicit `targetRotation` (so CameraX defaults to `Surface.ROTATION_0`), and
+  /// `startVideoCapturing()` only applies `deviceOrientationManager.getDefaultDisplayRotation()`
+  /// when `!captureOrientationLocked && shouldSetDefaultRotation`. Calling
+  /// `lockCaptureOrientation()` (using the controller's current `deviceOrientation`)
+  /// immediately followed by `unlockCaptureOrientation()` flips
+  /// `shouldSetDefaultRotation` to `true` while leaving capture unlocked, ensuring
+  /// `startVideoCapturing()` always syncs `VideoCapture` to the real display rotation
+  /// on phones, portrait-natural tablets, and landscape-natural tablets alike.
+  ///
+  /// On iOS (`camera_avfoundation`), leaving capture orientation unlocked lets
+  /// `AVCaptureConnection.videoOrientation` track the live device orientation directly.
+  @visibleForTesting
+  static Future<void> configureMobileCaptureOrientation(
+    CameraController ctrl, {
+    TargetPlatform? platformOverride,
+    bool isWebOverride = kIsWeb,
+  }) async {
+    if (isWebOverride) return;
+    final platform = platformOverride ?? defaultTargetPlatform;
+    if (platform != TargetPlatform.android) {
+      return;
+    }
+    try {
+      await ctrl.lockCaptureOrientation();
+    } catch (_) {}
+    try {
+      await ctrl.unlockCaptureOrientation();
+    } catch (_) {}
+  }
+
   /// Initializes [CameraController] trying multiple [ResolutionPreset]s (`high` -> `medium` -> `low`)
-  /// and locks capture orientation to [DeviceOrientation.portraitUp] on mobile so tilted devices
-  /// never record sideways or upside-down video notes.
+  /// and synchronizes capture orientation to the live display orientation on mobile so
+  /// phones and tablets record upright video notes in both portrait and landscape.
   Future<bool> _initCameraControllerWithFallback(
     CameraDescription cam, {
     List<ResolutionPreset> presets = const [
@@ -384,13 +418,7 @@ class VideoNoteRecorderService with ChangeNotifier {
           } catch (_) {}
           return false;
         }
-        if (!kIsWeb &&
-            (defaultTargetPlatform == TargetPlatform.android ||
-             defaultTargetPlatform == TargetPlatform.iOS)) {
-          try {
-            await ctrl.lockCaptureOrientation(DeviceOrientation.portraitUp);
-          } catch (_) {}
-        }
+        await configureMobileCaptureOrientation(ctrl);
         if (_disposed || (opGen != null && opGen != _startGen)) {
           try {
             await ctrl.dispose();
