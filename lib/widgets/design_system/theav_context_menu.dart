@@ -493,6 +493,8 @@ class _TheavContextMenuCard<T> extends StatelessWidget {
 
     Widget surface;
     if (style.isGlass && style.glassProvider != null) {
+      final bool disableAnim =
+          MediaQuery.maybeDisableAnimationsOf(context) ?? false;
       final baseGlassStyle = style.glassProvider!.createStyle(
         context: context,
         cornerRadius: _kBorderRadius,
@@ -507,6 +509,16 @@ class _TheavContextMenuCard<T> extends StatelessWidget {
           baseGlassStyle,
           op,
         ),
+        touch: (!disableAnim && op > 0.95)
+            ? const LiquidGlassTouch.flexing(
+                LiquidGlassFlex(
+                  stretch: 4,
+                  squeeze: 0.78,
+                  lean: 0.18,
+                  grip: 0.45,
+                ),
+              )
+            : null,
         child: op < 0.999
             ? Opacity(opacity: op, child: innerContent)
             : innerContent,

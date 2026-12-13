@@ -2182,13 +2182,22 @@ void main() {
         final chip = find.byKey(const ValueKey<String>('voice_transcript_lang_chip'));
         expect(chip, findsOneWidget);
         expect(find.text('RU'), findsOneWidget);
+        final Rect chipRectBefore = tester.getRect(chip);
 
         await tester.tap(chip);
-        for (int i = 0; i < 14; i++) {
+        for (int i = 0; i < 8; i++) {
           await tester.pump(const Duration(milliseconds: 50));
         }
 
-        // Compact morphing popover opens with narrow language list (no search/header).
+        // Inline chip keeps its exact identity & stays visible in place (chevron rotated 180deg),
+        // while a compact anchored context popover opens beside it.
+        expect(chip, findsOneWidget);
+        expect(tester.getRect(chip), equals(chipRectBefore));
+        final AnimatedRotation chevronRot = tester.widget<AnimatedRotation>(
+          find.descendant(of: chip, matching: find.byType(AnimatedRotation)),
+        );
+        expect(chevronRot.turns, equals(0.5));
+
         final langListFinder =
             find.byKey(const ValueKey<String>('stt_lang_popover_list'));
         expect(langListFinder, findsOneWidget);
@@ -2211,6 +2220,59 @@ void main() {
         }
 
         expect(langListFinder, findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'VoiceMessageWidget maintains exact bubble dimensions when upload completes and ->A smoothly appears',
+      (WidgetTester tester) async {
+        const bubbleKey = ValueKey<String>('voice_upload_transition_bubble');
+        Widget buildBubble({required int sendStatus}) => _wrapTestApp(
+              width: 340,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: VoiceMessageWidget(
+                  key: bubbleKey,
+                  messageId: 'voice-upload-1',
+                  localId: 'voice-local-1',
+                  audioUrl: 'https://example.com/voice.m4a',
+                  duration: const Duration(seconds: 7),
+                  waveform: List<int>.filled(28, 14),
+                  isMe: true,
+                  isRead: false,
+                  sendStatus: sendStatus,
+                  timeText: '22:15',
+                  onTranscribeTap: sendStatus == 1 ? () {} : null,
+                ),
+              ),
+            );
+
+        // 1. Uploading state (sendStatus == 0): no ->A button yet.
+        await tester.pumpWidget(buildBubble(sendStatus: 0));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        final Rect uploadingRect = tester.getRect(find.byKey(bubbleKey));
+        expect(
+          find.byKey(const ValueKey<String>('voice_transcribe_toggle')),
+          findsNothing,
+        );
+
+        // 2. Upload completes (sendStatus == 1): ->A fades/scales in with ZERO size jump.
+        await tester.pumpWidget(buildBubble(sendStatus: 1));
+        await tester.pump();
+        final Rect midRect = tester.getRect(find.byKey(bubbleKey));
+        await tester.pump(const Duration(milliseconds: 300));
+        final Rect settledRect = tester.getRect(find.byKey(bubbleKey));
+
+        expect(midRect.width, closeTo(uploadingRect.width, 0.1));
+        expect(midRect.height, closeTo(uploadingRect.height, 0.1));
+        expect(settledRect.width, closeTo(uploadingRect.width, 0.1));
+        expect(settledRect.height, closeTo(uploadingRect.height, 0.1));
+        expect(
+          find.byKey(const ValueKey<String>('voice_transcribe_toggle')),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
       },
     );

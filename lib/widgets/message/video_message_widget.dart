@@ -903,23 +903,28 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
             ),
           if (widget.isMe) ...[
             if (hasTime) const SizedBox(width: 4),
-            if (widget.sendStatus == 0)
-              const TheavPendingClockIcon(color: Colors.white70)
-            else if (widget.sendStatus == 2)
-              GestureDetector(
-                onTap: widget.onRetry,
-                child: const iconoir.WarningCircle(
-                  width: 13,
-                  height: 13,
-                  color: Colors.redAccent,
-                ),
-              )
-            else
-              MessageStatusWidget(
-                isRead: widget.isRead,
-                isOutgoing: widget.isMe,
-                colorOverride: Colors.white,
+            SizedBox(
+              width: 15,
+              height: 15,
+              child: Center(
+                child: widget.sendStatus == 0
+                    ? const TheavPendingClockIcon(color: Colors.white70)
+                    : widget.sendStatus == 2
+                        ? GestureDetector(
+                            onTap: widget.onRetry,
+                            child: const iconoir.WarningCircle(
+                              width: 13,
+                              height: 13,
+                              color: Colors.redAccent,
+                            ),
+                          )
+                        : MessageStatusWidget(
+                            isRead: widget.isRead,
+                            isOutgoing: widget.isMe,
+                            colorOverride: Colors.white,
+                          ),
               ),
+            ),
           ],
         ],
       ),
@@ -1273,16 +1278,46 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
               curve: Curves.easeOutCubic,
               width: effectiveDiameter,
               padding: const EdgeInsets.symmetric(horizontal: 4.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _buildDurationPill(durationText),
-                  if (widget.onTranscribeTap != null &&
-                      widget.videoUrl.trim().isNotEmpty &&
-                      widget.sendStatus == 1)
-                    _buildTranscribePill(context),
-                  _buildTimePill(context),
-                ],
+              child: SizedBox(
+                height: 24,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    _buildDurationPill(durationText),
+                    () {
+                      final bool reduced =
+                          MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+                      final Widget slotChild = (widget.onTranscribeTap != null &&
+                              widget.videoUrl.trim().isNotEmpty &&
+                              widget.sendStatus == 1)
+                          ? KeyedSubtree(
+                              key: const ValueKey<String>(
+                                'video_transcribe_slot_visible',
+                              ),
+                              child: _buildTranscribePill(context),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey<String>(
+                                'video_transcribe_slot_hidden',
+                              ),
+                            );
+                      if (reduced) return slotChild;
+                      return AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, anim) => ScaleTransition(
+                          scale: Tween<double>(begin: 0.76, end: 1.0)
+                              .animate(anim),
+                          child: FadeTransition(opacity: anim, child: child),
+                        ),
+                        child: slotChild,
+                      );
+                    }(),
+                    _buildTimePill(context),
+                  ],
+                ),
               ),
             ),
             TheavBubbleAnimatedSize(
@@ -1393,108 +1428,128 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                         .languageCode
                         .toLowerCase()
                         .startsWith('ru');
+                    final bool reduced =
+                        MediaQuery.maybeDisableAnimationsOf(ctx) ?? false;
                     final chipLabel = normLang.isNotEmpty
                         ? normLang.toUpperCase()
                         : (isRu ? 'ЯЗЫК' : 'LANG');
-                    Widget buildChipVisual() {
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2.5,
+                    final Widget chipVisual = AnimatedContainer(
+                      duration: reduced
+                          ? Duration.zero
+                          : const Duration(milliseconds: 160),
+                      curve: Curves.easeOutCubic,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: fgColor.withValues(
+                          alpha: _isLangMenuOpen ? 0.22 : 0.12,
                         ),
-                        decoration: BoxDecoration(
-                          color: fgColor.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              chipLabel,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.3,
-                                color: fgColor.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            chipLabel,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.3,
+                              color: fgColor.withValues(
+                                alpha: _isLangMenuOpen ? 0.96 : 0.85,
                               ),
                             ),
-                            const SizedBox(width: 2),
-                            Icon(
+                          ),
+                          const SizedBox(width: 2),
+                          AnimatedRotation(
+                            turns: _isLangMenuOpen ? 0.5 : 0.0,
+                            duration: reduced
+                                ? Duration.zero
+                                : const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            child: Icon(
                               Icons.keyboard_arrow_down_rounded,
                               size: 13,
-                              color: fgColor.withValues(alpha: 0.78),
+                              color: fgColor.withValues(
+                                alpha: _isLangMenuOpen ? 0.92 : 0.78,
+                              ),
                             ),
-                          ],
-                        ),
-                      );
-                    }
-
-                    return Semantics(
-                      button: true,
-                      label: isRu
-                          ? 'Сменить язык расшифровки ($chipLabel)'
-                          : 'Change transcription language ($chipLabel)',
-                      child: Visibility(
-                        visible: !_isLangMenuOpen,
-                        maintainSize: true,
-                        maintainAnimation: true,
-                        maintainState: true,
-                        child: GestureDetector(
-                          key: const ValueKey<String>(
-                            'video_transcript_lang_chip',
                           ),
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () async {
-                            if (_isLangMenuOpening || _isLangMenuOpen) return;
-                            _isLangMenuOpening = true;
-                            HapticFeedback.selectionClick();
-                            final settings = SettingsService();
-                            final uiLocale =
-                                Localizations.localeOf(ctx).languageCode;
-                            bool handledEarly = false;
-                            Future<void> triggerRetranscribe(String code) async {
-                              if (handledEarly || code.isEmpty || !mounted) return;
-                              handledEarly = true;
-                              await widget.onRetranscribeLanguage?.call(code);
-                            }
-                            String? chosen;
-                            try {
-                              chosen = await showSttLanguagePickerSheet(
-                                ctx,
-                                currentLangCode: normLang,
-                                installedPackIds: OnDeviceSttModelManager
-                                    .instance
-                                    .installedPackIds,
-                                preferredLangs: settings
-                                    .effectiveDoNotTranslateLanguages(uiLocale)
-                                    .toList(),
-                                isOnDeviceMode: settings.isOnDeviceSttEnabled,
-                                collapsedBuilder: (_) =>
-                                    Center(child: buildChipVisual()),
-                                onSeeded: () {
-                                  if (mounted) {
-                                    setState(() => _isLangMenuOpen = true);
-                                  }
-                                },
-                                onWillClose: (selected) {
-                                  if (selected != null && selected.isNotEmpty) {
-                                    triggerRetranscribe(selected);
-                                  }
-                                },
-                              );
-                            } finally {
-                              _isLangMenuOpening = false;
-                              if (mounted) {
-                                setState(() => _isLangMenuOpen = false);
+                        ],
+                      ),
+                    );
+
+                    return MetaData(
+                      metaData: kNoDoubleTapReactionMeta,
+                      behavior: HitTestBehavior.translucent,
+                      child: Semantics(
+                        button: true,
+                        label: isRu
+                            ? 'Сменить язык расшифровки ($chipLabel)'
+                            : 'Change transcription language ($chipLabel)',
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            key: const ValueKey<String>(
+                              'video_transcript_lang_chip',
+                            ),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () async {
+                              if (_isLangMenuOpening || _isLangMenuOpen) return;
+                              _isLangMenuOpening = true;
+                              HapticFeedback.selectionClick();
+                              setState(() => _isLangMenuOpen = true);
+                              final settings = SettingsService();
+                              final uiLocale =
+                                  Localizations.localeOf(ctx).languageCode;
+                              bool handledEarly = false;
+                              Future<void> triggerRetranscribe(
+                                  String code) async {
+                                if (handledEarly || code.isEmpty || !mounted) {
+                                  return;
+                                }
+                                handledEarly = true;
+                                await widget.onRetranscribeLanguage?.call(code);
                               }
-                            }
-                            if (chosen != null && chosen.isNotEmpty && mounted) {
-                              await triggerRetranscribe(chosen);
-                            }
-                          },
-                          child: buildChipVisual(),
+                              String? chosen;
+                              try {
+                                chosen = await showSttLanguagePickerSheet(
+                                  ctx,
+                                  currentLangCode: normLang,
+                                  installedPackIds: OnDeviceSttModelManager
+                                      .instance
+                                      .installedPackIds,
+                                  preferredLangs: settings
+                                      .effectiveDoNotTranslateLanguages(
+                                          uiLocale)
+                                      .toList(),
+                                  isOnDeviceMode: settings.isOnDeviceSttEnabled,
+                                  morphFromTrigger: false,
+                                  onWillClose: (selected) {
+                                    if (selected != null &&
+                                        selected.isNotEmpty) {
+                                      triggerRetranscribe(selected);
+                                    }
+                                  },
+                                );
+                              } finally {
+                                _isLangMenuOpening = false;
+                                if (mounted) {
+                                  setState(() => _isLangMenuOpen = false);
+                                }
+                              }
+                              if (chosen != null &&
+                                  chosen.isNotEmpty &&
+                                  mounted) {
+                                await triggerRetranscribe(chosen);
+                              }
+                            },
+                            child: chipVisual,
+                          ),
                         ),
                       ),
                     );

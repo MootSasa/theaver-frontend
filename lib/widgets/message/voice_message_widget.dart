@@ -415,6 +415,33 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
     final bool showUnplayedDot =
         !widget.isMe && !widget.isListened && !_hasBeenPlayedLocally && !_isThisActive;
 
+    final bool reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final bool isUploading = widget.sendStatus != 1 &&
+        (widget.localId ?? widget.messageId).isNotEmpty;
+    final bool showTranscribeBtn = widget.onTranscribeTap != null &&
+        widget.audioUrl.trim().isNotEmpty &&
+        widget.sendStatus == 1;
+
+    Widget maybeSwitch({
+      required Widget child,
+      required Duration duration,
+      double beginScale = 1.0,
+    }) {
+      if (reduced) return child;
+      return AnimatedSwitcher(
+        duration: duration,
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (c, anim) => beginScale < 1.0
+            ? ScaleTransition(
+                scale: Tween<double>(begin: beginScale, end: 1.0).animate(anim),
+                child: FadeTransition(opacity: anim, child: c),
+              )
+            : FadeTransition(opacity: anim, child: c),
+        child: child,
+      );
+    }
+
     return Container(
       constraints: const BoxConstraints(minWidth: 200, maxWidth: 260),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -426,54 +453,65 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               // 1. Play / Pause Button OR inline upload radial indicator
-              if (widget.sendStatus != 1 &&
-                  (widget.localId ?? widget.messageId).isNotEmpty)
-                ValueListenableBuilder<OutgoingUploadProgress>(
-                  valueListenable: MediaSendCoordinator.instance.progressFor(
-                    widget.localId ?? widget.messageId,
-                    chatId: widget.chatId,
-                    totalBytes: widget.fileSize,
-                    sendStatus: widget.sendStatus,
-                  ),
-                  builder: (context, progress, _) {
-                    final effId = widget.localId ?? widget.messageId;
-                    return TheavRadialUploadIndicator(
-                      progress: progress,
-                      size: 44,
-                      badgeColor: widget.isMe
-                          ? Colors.white.withValues(alpha: 0.22)
-                          : btnColor.withValues(alpha: 0.18),
-                      strokeColor: widget.isMe ? Colors.white : btnColor,
-                      onCancel: widget.onCancelUpload ??
-                          () => MediaSendCoordinator.instance
-                              .cancelUpload(effId),
-                      onRetry: widget.onRetry ??
-                          () => MediaSendCoordinator.instance
-                              .retryMessage(effId),
-                    );
-                  },
-                )
-              else
-                MetaData(
-                  metaData: kNoDoubleTapReactionMeta,
-                  behavior: HitTestBehavior.translucent,
-                  child: GestureDetector(
-                    onTap: _handlePlayPause,
-                    child: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: widget.isMe
-                            ? Colors.white.withValues(alpha: 0.22)
-                            : btnColor.withValues(alpha: 0.15),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Center(
-                        child: _buildButtonIcon(btnColor),
-                      ),
-                    ),
-                  ),
+              //    (fixed 44x44 slot with smooth crossfade so upload completion never pops)
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: maybeSwitch(
+                  duration: const Duration(milliseconds: 180),
+                  beginScale: 0.84,
+                  child: isUploading
+                      ? ValueListenableBuilder<OutgoingUploadProgress>(
+                          key: const ValueKey<String>('voice_btn_upload'),
+                          valueListenable:
+                              MediaSendCoordinator.instance.progressFor(
+                            widget.localId ?? widget.messageId,
+                            chatId: widget.chatId,
+                            totalBytes: widget.fileSize,
+                            sendStatus: widget.sendStatus,
+                          ),
+                          builder: (context, progress, _) {
+                            final effId = widget.localId ?? widget.messageId;
+                            return TheavRadialUploadIndicator(
+                              progress: progress,
+                              size: 44,
+                              badgeColor: widget.isMe
+                                  ? Colors.white.withValues(alpha: 0.22)
+                                  : btnColor.withValues(alpha: 0.18),
+                              strokeColor:
+                                  widget.isMe ? Colors.white : btnColor,
+                              onCancel: widget.onCancelUpload ??
+                                  () => MediaSendCoordinator.instance
+                                      .cancelUpload(effId),
+                              onRetry: widget.onRetry ??
+                                  () => MediaSendCoordinator.instance
+                                      .retryMessage(effId),
+                            );
+                          },
+                        )
+                      : MetaData(
+                          key: const ValueKey<String>('voice_btn_play'),
+                          metaData: kNoDoubleTapReactionMeta,
+                          behavior: HitTestBehavior.translucent,
+                          child: GestureDetector(
+                            onTap: _handlePlayPause,
+                            child: Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: widget.isMe
+                                    ? Colors.white.withValues(alpha: 0.22)
+                                    : btnColor.withValues(alpha: 0.15),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Center(
+                                child: _buildButtonIcon(btnColor),
+                              ),
+                            ),
+                          ),
+                        ),
                 ),
+              ),
               const SizedBox(width: 10),
 
               // 2. Waveform & Controls
@@ -524,82 +562,152 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                     ),
                     const SizedBox(height: 4),
 
-                    // Duration, Unplayed Dot, and Speed Button Row
-                    Row(
-                      children: [
-                        // Unplayed Blue Dot
-                        if (showUnplayedDot) ...[
-                          Container(
-                            width: 6,
-                            height: 6,
-                            margin: const EdgeInsets.only(right: 5),
-                            decoration: BoxDecoration(
-                              color: primaryColor,
-                              shape: BoxShape.circle,
+                    // Duration, Unplayed Dot, Transcribe, and Speed Button Row.
+                    // Fixed 22px height guarantees ZERO vertical bubble jump when
+                    // the →A button smoothly fades in after upload finishes.
+                    SizedBox(
+                      height: 22,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          // Unplayed Blue Dot
+                          if (showUnplayedDot) ...[
+                            Container(
+                              width: 6,
+                              height: 6,
+                              margin: const EdgeInsets.only(right: 5),
+                              decoration: BoxDecoration(
+                                color: primaryColor,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
+
+                          // Duration text
+                          Text(
+                            durationText,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: widget.isMe
+                                  ? Colors.white.withValues(alpha: 0.85)
+                                  : theme.textTheme.bodySmall?.color,
                             ),
                           ),
-                        ],
+                          const Spacer(),
 
-                        // Duration text
-                        Text(
-                          durationText,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            color: widget.isMe
-                                ? Colors.white.withValues(alpha: 0.85)
-                                : theme.textTheme.bodySmall?.color,
+                          // Voice-to-Text (→A / collapse v) button — smooth scale+fade
+                          // entrance on upload completion with zero bubble resize.
+                          maybeSwitch(
+                            duration: const Duration(milliseconds: 220),
+                            beginScale: 0.76,
+                            child: showTranscribeBtn
+                                ? Padding(
+                                    key: const ValueKey<String>(
+                                      'voice_transcribe_slot_visible',
+                                    ),
+                                    padding: EdgeInsets.only(
+                                      right: _isThisActive ? 6 : 0,
+                                    ),
+                                    child: () {
+                                      final bool hasTranscript =
+                                          widget.transcriptText != null &&
+                                              widget.transcriptText!.isNotEmpty;
+                                      final bool isTranscriptOpen =
+                                          hasTranscript && _transcriptExpanded;
+                                      final fgColor = widget.isMe
+                                          ? Colors.white
+                                          : primaryColor;
+                                      return MetaData(
+                                        metaData: kNoDoubleTapReactionMeta,
+                                        behavior: HitTestBehavior.translucent,
+                                        child: Semantics(
+                                          button: true,
+                                          toggled: isTranscriptOpen,
+                                          label: isTranscriptOpen
+                                              ? 'Скрыть расшифровку'
+                                              : 'Расшифровать',
+                                          child: MouseRegion(
+                                            cursor: SystemMouseCursors.click,
+                                            child: GestureDetector(
+                                              key: const ValueKey<String>(
+                                                'voice_transcribe_toggle',
+                                              ),
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: () {
+                                                HapticFeedback.selectionClick();
+                                                if (hasTranscript) {
+                                                  setState(
+                                                    () => _transcriptExpanded =
+                                                        !_transcriptExpanded,
+                                                  );
+                                                } else if (!widget
+                                                    .isTranscribing) {
+                                                  widget.onTranscribeTap
+                                                      ?.call();
+                                                }
+                                              },
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: widget.isMe
+                                                      ? Colors.white.withValues(
+                                                          alpha: 0.2,
+                                                        )
+                                                      : (isDark
+                                                          ? Colors.white12
+                                                          : Colors.black
+                                                              .withValues(
+                                                              alpha: 0.08,
+                                                            )),
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                ),
+                                                child:
+                                                    TheavTranscribePillContent(
+                                                  isExpanded: isTranscriptOpen,
+                                                  isTranscribing:
+                                                      widget.isTranscribing,
+                                                  foregroundColor: fgColor,
+                                                  fontSize: 10.5,
+                                                  iconSize: 13.5,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    }(),
+                                  )
+                                : const SizedBox.shrink(
+                                    key: ValueKey<String>(
+                                      'voice_transcribe_slot_hidden',
+                                    ),
+                                  ),
                           ),
-                        ),
-                        const Spacer(),
 
-                        // Voice-to-Text (→A / collapse v) button
-                        if (widget.onTranscribeTap != null &&
-                            widget.audioUrl.trim().isNotEmpty &&
-                            widget.sendStatus == 1)
-                          Padding(
-                            padding: EdgeInsets.only(
-                              right: _isThisActive ? 6 : 0,
-                            ),
-                            child: () {
-                              final bool hasTranscript =
-                                  widget.transcriptText != null &&
-                                      widget.transcriptText!.isNotEmpty;
-                              final bool isTranscriptOpen =
-                                  hasTranscript && _transcriptExpanded;
-                              final fgColor =
-                                  widget.isMe ? Colors.white : primaryColor;
-                              return MetaData(
-                                metaData: kNoDoubleTapReactionMeta,
-                                behavior: HitTestBehavior.translucent,
-                                child: Semantics(
-                                  button: true,
-                                  toggled: isTranscriptOpen,
-                                  label: isTranscriptOpen
-                                      ? 'Скрыть расшифровку'
-                                      : 'Расшифровать',
-                                  child: MouseRegion(
-                                    cursor: SystemMouseCursors.click,
+                          // Playback Speed Toggle Pill (1X / 1.5X / 2X)
+                          maybeSwitch(
+                            duration: const Duration(milliseconds: 180),
+                            beginScale: 0.8,
+                            child: _isThisActive
+                                ? MetaData(
+                                    key: const ValueKey<String>(
+                                      'voice_speed_pill_visible',
+                                    ),
+                                    metaData: kNoDoubleTapReactionMeta,
+                                    behavior: HitTestBehavior.translucent,
                                     child: GestureDetector(
-                                      key: const ValueKey<String>(
-                                        'voice_transcribe_toggle',
-                                      ),
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        HapticFeedback.selectionClick();
-                                        if (hasTranscript) {
-                                          setState(
-                                            () => _transcriptExpanded =
-                                                !_transcriptExpanded,
-                                          );
-                                        } else if (!widget.isTranscribing) {
-                                          widget.onTranscribeTap?.call();
-                                        }
-                                      },
+                                      onTap:
+                                          _playbackService.cyclePlaybackSpeed,
                                       child: Container(
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 2,
+                                          horizontal: 5,
+                                          vertical: 1.5,
                                         ),
                                         decoration: BoxDecoration(
                                           color: widget.isMe
@@ -607,54 +715,33 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                                                   .withValues(alpha: 0.2)
                                               : (isDark
                                                   ? Colors.white12
-                                                  : Colors.black
-                                                      .withValues(alpha: 0.08)),
+                                                  : Colors.black.withValues(
+                                                      alpha: 0.08,
+                                                    )),
                                           borderRadius:
                                               BorderRadius.circular(8),
                                         ),
-                                        child: TheavTranscribePillContent(
-                                          isExpanded: isTranscriptOpen,
-                                          isTranscribing: widget.isTranscribing,
-                                          foregroundColor: fgColor,
-                                          fontSize: 10.5,
-                                          iconSize: 13.5,
+                                        child: Text(
+                                          '${_playbackService.playbackSpeed.toString().replaceAll('.0', '')}X',
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                            color: widget.isMe
+                                                ? Colors.white
+                                                : primaryColor,
+                                          ),
                                         ),
                                       ),
                                     ),
+                                  )
+                                : const SizedBox.shrink(
+                                    key: ValueKey<String>(
+                                      'voice_speed_pill_hidden',
+                                    ),
                                   ),
-                                ),
-                              );
-                            }(),
                           ),
-
-                        // Playback Speed Toggle Pill (1X / 1.5X / 2X)
-                        if (_isThisActive)
-                          MetaData(
-                            metaData: kNoDoubleTapReactionMeta,
-                            behavior: HitTestBehavior.translucent,
-                            child: GestureDetector(
-                              onTap: _playbackService.cyclePlaybackSpeed,
-                              child: Container(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                                decoration: BoxDecoration(
-                                  color: widget.isMe
-                                      ? Colors.white.withValues(alpha: 0.2)
-                                      : (isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.08)),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  '${_playbackService.playbackSpeed.toString().replaceAll('.0', '')}X',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                    color: widget.isMe ? Colors.white : primaryColor,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -783,23 +870,41 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                     ),
                     if (widget.isMe) ...[
                       const SizedBox(width: 4),
-                      if (widget.sendStatus == 0)
-                        const TheavPendingClockIcon(color: Colors.white70)
-                      else if (widget.sendStatus == 2)
-                        GestureDetector(
-                          onTap: widget.onRetry,
-                          child: const iconoir.WarningCircle(
-                            width: 13,
-                            height: 13,
-                            color: Colors.redAccent,
+                      SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: Center(
+                          child: maybeSwitch(
+                            duration: const Duration(milliseconds: 180),
+                            child: widget.sendStatus == 0
+                                ? const TheavPendingClockIcon(
+                                    key: ValueKey<String>('voice_status_pending'),
+                                    color: Colors.white70,
+                                  )
+                                : widget.sendStatus == 2
+                                    ? GestureDetector(
+                                        key: const ValueKey<String>(
+                                          'voice_status_failed',
+                                        ),
+                                        onTap: widget.onRetry,
+                                        child: const iconoir.WarningCircle(
+                                          width: 13,
+                                          height: 13,
+                                          color: Colors.redAccent,
+                                        ),
+                                      )
+                                    : MessageStatusWidget(
+                                        key: ValueKey<String>(
+                                          'voice_status_sent_${widget.isRead}',
+                                        ),
+                                        isRead: widget.isRead,
+                                        isOutgoing: widget.isMe,
+                                        colorOverride: Colors.white
+                                            .withValues(alpha: 0.7),
+                                      ),
                           ),
-                        )
-                      else
-                        MessageStatusWidget(
-                          isRead: widget.isRead,
-                          isOutgoing: widget.isMe,
-                          colorOverride: Colors.white.withValues(alpha: 0.7),
                         ),
+                      ),
                     ],
                   ],
                 ),
@@ -816,102 +921,109 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
   }) {
     final normLang = normalizeSttLangCode(widget.transcriptLanguage ?? '');
     final isRu = Localizations.localeOf(context).languageCode.startsWith('ru');
+    final bool reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final chipLabel = normLang.isNotEmpty
         ? normLang.toUpperCase()
         : (isRu ? 'ЯЗЫК' : 'LANG');
 
-    Widget buildChipVisual() {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-        decoration: BoxDecoration(
-          color: fgColor.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              chipLabel,
-              maxLines: 1,
-              softWrap: false,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.3,
-                color: fgColor.withValues(alpha: 0.85),
-              ),
+    // Keeps its native inline bubble chip identity at all times (never hidden or
+    // replaced with a floating glass blob), giving subtle active-tint + chevron
+    // rotation while the anchored Liquid Glass context popover is open beside it.
+    final Widget chipVisual = AnimatedContainer(
+      duration: reduced ? Duration.zero : const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: fgColor.withValues(alpha: _isLangMenuOpen ? 0.22 : 0.12),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            chipLabel,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+              color: fgColor.withValues(alpha: _isLangMenuOpen ? 0.96 : 0.85),
             ),
-            const SizedBox(width: 2),
-            Icon(
+          ),
+          const SizedBox(width: 2),
+          AnimatedRotation(
+            turns: _isLangMenuOpen ? 0.5 : 0.0,
+            duration:
+                reduced ? Duration.zero : const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            child: Icon(
               Icons.keyboard_arrow_down_rounded,
               size: 13,
-              color: fgColor.withValues(alpha: 0.78),
+              color: fgColor.withValues(alpha: _isLangMenuOpen ? 0.92 : 0.78),
             ),
-          ],
-        ),
-      );
-    }
+          ),
+        ],
+      ),
+    );
 
     return Builder(
-      builder: (chipCtx) => Semantics(
-        button: true,
-        label: isRu
-            ? 'Сменить язык расшифровки ($chipLabel)'
-            : 'Change transcription language ($chipLabel)',
-        child: Visibility(
-          visible: !_isLangMenuOpen,
-          maintainSize: true,
-          maintainAnimation: true,
-          maintainState: true,
-          child: GestureDetector(
-            key: const ValueKey<String>('voice_transcript_lang_chip'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () async {
-              if (_isLangMenuOpening || _isLangMenuOpen) return;
-              _isLangMenuOpening = true;
-              HapticFeedback.selectionClick();
-              final settings = SettingsService();
-              final uiLocale = Localizations.localeOf(chipCtx).languageCode;
-              bool handledEarly = false;
-              Future<void> triggerRetranscribe(String code) async {
-                if (handledEarly || code.isEmpty || !mounted) return;
-                handledEarly = true;
-                await widget.onRetranscribeLanguage?.call(code);
-              }
-              String? chosen;
-              try {
-                chosen = await showSttLanguagePickerSheet(
-                  chipCtx,
-                  currentLangCode: normLang,
-                  installedPackIds:
-                      OnDeviceSttModelManager.instance.installedPackIds,
-                  preferredLangs: settings
-                      .effectiveDoNotTranslateLanguages(uiLocale)
-                      .toList(),
-                  isOnDeviceMode: settings.isOnDeviceSttEnabled,
-                  collapsedBuilder: (_) => Center(child: buildChipVisual()),
-                  onSeeded: () {
-                    if (mounted) {
-                      setState(() => _isLangMenuOpen = true);
-                    }
-                  },
-                  onWillClose: (selected) {
-                    if (selected != null && selected.isNotEmpty) {
-                      triggerRetranscribe(selected);
-                    }
-                  },
-                );
-              } finally {
-                _isLangMenuOpening = false;
-                if (mounted) {
-                  setState(() => _isLangMenuOpen = false);
+      builder: (chipCtx) => MetaData(
+        metaData: kNoDoubleTapReactionMeta,
+        behavior: HitTestBehavior.translucent,
+        child: Semantics(
+          button: true,
+          label: isRu
+              ? 'Сменить язык расшифровки ($chipLabel)'
+              : 'Change transcription language ($chipLabel)',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              key: const ValueKey<String>('voice_transcript_lang_chip'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () async {
+                if (_isLangMenuOpening || _isLangMenuOpen) return;
+                _isLangMenuOpening = true;
+                HapticFeedback.selectionClick();
+                setState(() => _isLangMenuOpen = true);
+                final settings = SettingsService();
+                final uiLocale = Localizations.localeOf(chipCtx).languageCode;
+                bool handledEarly = false;
+                Future<void> triggerRetranscribe(String code) async {
+                  if (handledEarly || code.isEmpty || !mounted) return;
+                  handledEarly = true;
+                  await widget.onRetranscribeLanguage?.call(code);
                 }
-              }
-              if (chosen != null && chosen.isNotEmpty && mounted) {
-                await triggerRetranscribe(chosen);
-              }
-            },
-            child: buildChipVisual(),
+                String? chosen;
+                try {
+                  chosen = await showSttLanguagePickerSheet(
+                    chipCtx,
+                    currentLangCode: normLang,
+                    installedPackIds:
+                        OnDeviceSttModelManager.instance.installedPackIds,
+                    preferredLangs: settings
+                        .effectiveDoNotTranslateLanguages(uiLocale)
+                        .toList(),
+                    isOnDeviceMode: settings.isOnDeviceSttEnabled,
+                    morphFromTrigger: false,
+                    onWillClose: (selected) {
+                      if (selected != null && selected.isNotEmpty) {
+                        triggerRetranscribe(selected);
+                      }
+                    },
+                  );
+                } finally {
+                  _isLangMenuOpening = false;
+                  if (mounted) {
+                    setState(() => _isLangMenuOpen = false);
+                  }
+                }
+                if (chosen != null && chosen.isNotEmpty && mounted) {
+                  await triggerRetranscribe(chosen);
+                }
+              },
+              child: chipVisual,
+            ),
           ),
         ),
       ),

@@ -13,16 +13,22 @@ import '../../../services/on_device_stt_models.dart';
 import '../../../services/settings_service.dart';
 import '../../../utils/blur_utils.dart';
 import '../../../utils/haptic_utils.dart';
+import '../../design_system/theav_context_menu.dart';
 import '../../design_system/theav_morph_menu.dart';
 import '../chat_snow_shelf.dart';
 import 'chat_media_recording_controller.dart';
 
-/// Opens a compact morphing Liquid Glass / spring-eased language list
-/// expanding fluidly from the trigger widget's [Rect] (matching the chat
-/// three-dots menu in `FloatingGlassAppBar` via [openTheavMorphPopover]).
+/// Opens a compact Liquid Glass / frosted language list anchored to [anchorContext].
+///
+/// - When [morphFromTrigger] is `true` (default, used by floating Liquid Glass
+///   triggers like the live recording `🌐 Русский ^` pill), expands directly
+///   from the glass pill via [openTheavMorphPopover] (`LiquidGlassMorph`).
+/// - When [morphFromTrigger] is `false` (used by inline non-glass chips inside
+///   chat bubbles like `RU ▾`), keeps the inline chip untouched in place and
+///   opens Theaver's native anchored [showTheavContextPopover] beside it.
 ///
 /// Intentionally minimal — just a narrow, clean scrollable list of languages
-/// (no header, no search field) so the morph opens instantaneously with zero jank.
+/// (no header, no search field) so it opens instantaneously with zero jank.
 Future<String?> showSttLanguagePickerSheet(
   BuildContext anchorContext, {
   String? currentLangCode,
@@ -30,6 +36,7 @@ Future<String?> showSttLanguagePickerSheet(
   Set<String> installedPackIds = const <String>{},
   List<String> preferredLangs = const <String>[],
   bool isOnDeviceMode = false,
+  bool morphFromTrigger = true,
   Widget Function(BuildContext context)? collapsedBuilder,
   VoidCallback? onSeeded,
   ValueChanged<String?>? onWillClose,
@@ -40,6 +47,41 @@ Future<String?> showSttLanguagePickerSheet(
   final double menuW =
       (176.0 * textScale.clamp(1.0, 1.2)).clamp(160.0, screenSize.width - 24.0);
   final double menuH = (screenSize.height * 0.40).clamp(210.0, 296.0);
+
+  if (!morphFromTrigger) {
+    final renderObj = anchorContext.findRenderObject();
+    Offset anchorPos = Offset(screenSize.width / 2, screenSize.height / 2);
+    if (renderObj is RenderBox && renderObj.hasSize) {
+      final Rect box = renderObj.localToGlobal(Offset.zero) & renderObj.size;
+      final bool onRightHalf = box.center.dx > screenSize.width * 0.54;
+      anchorPos = Offset(
+        onRightHalf ? box.right : box.left,
+        box.bottom,
+      );
+    }
+    return showTheavContextPopover<String>(
+      context: anchorContext,
+      anchorPosition: anchorPos,
+      minWidth: menuW,
+      maxWidth: menuW,
+      maxHeight: menuH,
+      useRootNavigator: false,
+      builder: (menuCtx, close) => SizedBox(
+        height: menuH - 12.0,
+        child: _SttLanguageMorphMenuBody(
+          currentLangCode: currentLangCode,
+          includeAutoOption: includeAutoOption,
+          installedPackIds: installedPackIds,
+          preferredLangs: preferredLangs,
+          isOnDeviceMode: isOnDeviceMode,
+          onSelected: (code) {
+            onWillClose?.call(code);
+            close(code);
+          },
+        ),
+      ),
+    );
+  }
 
   return openTheavMorphPopover<String>(
     anchorContext: anchorContext,
