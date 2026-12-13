@@ -814,6 +814,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         (rec.dragOffsetY.abs() / ChatMediaRecordingController.kLockThreshold.abs())
             .clamp(0.0, 1.0);
 
+    final double lockBaseGap = rec.isVoiceActive ? 30.0 : 16.0;
+
     return Stack(
       clipBehavior: Clip.none,
       alignment: Alignment.center,
@@ -821,18 +823,20 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         if (rec.isVoiceActive)
           Positioned(
             key: const ValueKey<String>('input_voice_mono_ring_slot'),
-            left: -31,
-            top: -31,
-            width: 112,
-            height: 112,
+            left: -71,
+            top: -71,
+            width: 192,
+            height: 192,
             child: IgnorePointer(
               child: VoiceMonoRingView(
                 amplitudeListenable: rec.voiceRecorder.currentAmplitudeListenable,
                 accentColor: rightButtonBg,
                 isDark: isDark,
                 active: showVoiceRing,
-                targetScale: rec.isLocked ? 0.74 : 1.0,
-                size: 112.0,
+                targetScale: rec.isLocked ? 0.56 : 1.0,
+                size: 192.0,
+                baseRadius: 46.0,
+                maxRadius: 72.0,
               ),
             ),
           ),
@@ -841,8 +845,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
           child: OverflowBox(
             minWidth: 0,
             minHeight: 0,
-            maxWidth: 64,
-            maxHeight: 64,
+            maxWidth: 96,
+            maxHeight: 96,
             alignment: Alignment.center,
             child: _buildSendButton(
               rightButtonBg,
@@ -854,7 +858,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
           PositionedDirectional(
             key: const ValueKey<String>('input_lock_pill_slot'),
             end: 5,
-            bottom: (barHeight + 50.0) / 2.0 + 16.0 + lockLiftOffset,
+            bottom: (barHeight + 50.0) / 2.0 + lockBaseGap + lockLiftOffset,
             child: IgnorePointer(
               child: FloatingRecordLockPill(
                 dismissFactor: lockDismissFactor,
@@ -1494,7 +1498,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         final bool isEnlargedHold = isRecActive && rec.isHolding;
         final double buttonDiameter;
         if (isEnlargedHold) {
-          buttonDiameter = 56.0;
+          buttonDiameter = rec.isVoiceActive ? 80.0 : 56.0;
         } else if (isRecActive) {
           buttonDiameter = 40.0;
         } else {
@@ -1546,8 +1550,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         } else if (isRecActive && rec.isHolding && rec.isVoiceActive) {
           activeIcon = const iconoir.MicrophoneSolid(
             key: ValueKey('rec_hold_voice'),
-            width: 24,
-            height: 24,
+            width: 30,
+            height: 30,
             color: Colors.white,
           );
         } else if (isSlowmodeLocked) {
@@ -1746,8 +1750,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
                       ? [
                           BoxShadow(
                             color: color.withValues(alpha: 0.36),
-                            blurRadius: 16,
-                            spreadRadius: 1,
+                            blurRadius: rec.isVoiceActive ? 22 : 16,
+                            spreadRadius: rec.isVoiceActive ? 2 : 1,
                           ),
                         ]
                       : null,

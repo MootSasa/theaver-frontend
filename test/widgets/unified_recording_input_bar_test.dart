@@ -1369,7 +1369,7 @@ void main() {
     );
 
     testWidgets(
-      'renders enlarging 56px action button, VoiceMonoRingView, and lock pill inside ChatForegroundOverlayLayer above snow caps with continuous gestures',
+      'renders enlarging 80px voice action button, larger VoiceMonoRingView, and lock pill inside ChatForegroundOverlayLayer above snow caps with continuous gestures',
       (WidgetTester tester) async {
         final voice = _MockVoiceRecorder();
         final video = _MockVideoRecorder();
@@ -1436,18 +1436,20 @@ void main() {
 
         // Wait for 220ms easeOutBack enlarge animation
         await tester.pump(const Duration(milliseconds: 250));
-        expect(tester.getSize(btnFinder).width, closeTo(56.0, 0.5));
-        expect(tester.getSize(btnFinder).height, closeTo(56.0, 0.5));
+        expect(tester.getSize(btnFinder).width, closeTo(80.0, 0.5));
+        expect(tester.getSize(btnFinder).height, closeTo(80.0, 0.5));
 
         // 3D ring and lock pill render inside ChatForegroundOverlayLayer (above snow) without duplicates
-        expect(
-          find.descendant(
-            of: layerFinder,
-            matching: find.byType(VoiceMonoRingView),
-          ),
-          findsOneWidget,
+        final ringFinder = find.descendant(
+          of: layerFinder,
+          matching: find.byType(VoiceMonoRingView),
         );
+        expect(ringFinder, findsOneWidget);
         expect(find.byType(VoiceMonoRingView), findsOneWidget);
+        final ringWidget = tester.widget<VoiceMonoRingView>(ringFinder);
+        expect(ringWidget.size, equals(192.0));
+        expect(ringWidget.baseRadius, equals(46.0));
+        expect(ringWidget.maxRadius, equals(72.0));
         expect(
           find.descendant(
             of: layerFinder,

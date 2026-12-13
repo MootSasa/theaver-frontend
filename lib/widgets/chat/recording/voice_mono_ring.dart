@@ -129,9 +129,9 @@ class VoiceMonoRingView extends StatefulWidget {
     required this.isDark,
     required this.active,
     this.targetScale = 1.0,
-    this.size = 112.0,
-    this.baseRadius = 28.0,
-    this.maxRadius = 48.0,
+    this.size = 192.0,
+    this.baseRadius = 46.0,
+    this.maxRadius = 72.0,
   });
 
   final ValueListenable<double> amplitudeListenable;
@@ -372,15 +372,15 @@ class VoiceMonoRingPainter extends CustomPainter {
 
     if (scene.reducedMotion) {
       final double r1 =
-          (scene.baseRadius + amp * 10.0) * modeScale * (0.8 + 0.2 * presence);
+          (scene.baseRadius + amp * 12.0) * modeScale * (0.8 + 0.2 * presence);
       final double r2 = r1 * 0.90;
       _strokePaint
-        ..strokeWidth = 1.75
+        ..strokeWidth = 2.1
         ..color = scene.frontColor.withValues(alpha: presence * 0.92);
       canvas.drawCircle(Offset(cx, cy), r1, _strokePaint);
 
       _strokePaint
-        ..strokeWidth = 1.35
+        ..strokeWidth = 1.6
         ..color = scene.midColor.withValues(alpha: presence * 0.55);
       canvas.drawCircle(Offset(cx, cy), r2, _strokePaint);
       return;
@@ -487,7 +487,7 @@ class VoiceMonoRingPainter extends CustomPainter {
 
           _strokePaint
             ..color = segBase.withValues(alpha: segBase.a * combinedAlpha)
-            ..strokeWidth = (1.25 + depthT * 0.90) * (k == 2 ? 0.82 : 1.0);
+            ..strokeWidth = (1.55 + depthT * 1.15) * (k == 2 ? 0.84 : 1.0);
 
           canvas.drawLine(
             Offset(xs[i], ys[i]),
