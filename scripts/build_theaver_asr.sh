@@ -37,6 +37,8 @@ case "$TARGET" in
     mkdir -p "$OUT_DIR"
     (
       cd "$CRATE_DIR"
+      # tinyasr/tinylid ARMv7 SIMD kernels use NEON (required on Android API >= 24).
+      export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="${CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS:-} -C target-feature=+neon"
       cargo ndk \
         -t arm64-v8a \
         -t armeabi-v7a \
