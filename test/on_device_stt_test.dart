@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:isolate';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +18,8 @@ import 'package:theaver/services/on_device_stt_storage.dart';
 import 'package:theaver/services/settings_service.dart';
 import 'package:theaver/services/transcript_cache_service.dart';
 import 'package:theaver/services/voice_transcription_coordinator.dart';
+
+class _RealHttpOverrides extends HttpOverrides {}
 
 class _TestL10n extends AppLocalizations {
   _TestL10n(super.locale);
@@ -322,6 +327,54 @@ void main() {
       expect(manager.hasRequiredCoreAssets, isFalse);
       expect(manager.totalInstalledBytes, 0);
     });
+
+    test(
+      'IO storage downloads and gunzips in background Isolate even when onProgress captures unsendable ReceivePort',
+      () async {
+        final rawPayload = List<int>.generate(4096, (i) => i & 0xff);
+        final gzPayload = gzip.encode(rawPayload);
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        server.listen((req) async {
+          req.response.headers.contentType = ContentType.binary;
+          req.response.headers.contentLength = gzPayload.length;
+          req.response.add(gzPayload);
+          await req.response.close();
+        });
+        final tmpDir = await Directory.systemTemp.createTemp('theaver_stt_io_');
+        final unsendablePort = ReceivePort();
+        try {
+          await HttpOverrides.runWithHttpOverrides(() async {
+            final storage =
+                createPlatformOnDeviceSttStorage(overrideRootPath: tmpDir.path);
+            final asset = OnDeviceSttCatalog.embeddedDefault.core.first;
+            double lastProgress = 0;
+
+            final installedBytes = await storage.downloadAndInstall(
+              asset: asset,
+              url: 'http://127.0.0.1:${server.port}/${asset.filename}',
+              onProgress: (p) {
+                // Deliberately captures an unsendable ReceivePort (mirrors Flutter
+                // ChangeNotifier -> State -> Element listener references).
+                final _ = unsendablePort;
+                lastProgress = p;
+              },
+            );
+
+            expect(installedBytes, rawPayload.length);
+            expect(lastProgress, 1.0);
+            final resolved = await storage.resolveInstalledPath(asset);
+            expect(resolved, isNotNull);
+            expect(await File(resolved!).readAsBytes(), rawPayload);
+          }, _RealHttpOverrides());
+        } finally {
+          unsendablePort.close();
+          await server.close(force: true);
+          if (await tmpDir.exists()) {
+            await tmpDir.delete(recursive: true);
+          }
+        }
+      },
+    );
   });
 
   group('VoiceTranscriptionCoordinator privacy & routing', () {

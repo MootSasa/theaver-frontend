@@ -15,13 +15,13 @@ Future<int> _gunzipFileAtomically(List<String> paths) async {
   final finalOutPath = paths[2];
 
   final srcFile = File(srcPath);
-  final header = await srcFile.openRead(0, 2).fold<List<int>>(
-    <int>[],
-    (acc, chunk) {
-      acc.addAll(chunk);
-      return acc;
-    },
-  );
+  final raf = srcFile.openSync(mode: FileMode.read);
+  final List<int> header;
+  try {
+    header = raf.readSync(2);
+  } finally {
+    raf.closeSync();
+  }
   if (header.length < 2 || header[0] != 0x1f || header[1] != 0x8b) {
     throw const FormatException('Downloaded model archive is not valid gzip');
   }
@@ -55,6 +55,19 @@ Future<int> _gunzipFileAtomically(List<String> paths) async {
   }
   await tmpFile.rename(finalOutPath);
   return stat.size;
+}
+
+/// Top-level trampoline so `Isolate.run` ONLY captures the 3 plain String paths
+/// and never captures `_IoOnDeviceSttStorage` (`Dio`, `CancelToken`) or the
+/// caller's `onProgress` closure (which holds Flutter `ChangeNotifier`/UI refs).
+Future<int> _runGunzipInIsolate(
+  String srcPath,
+  String tmpOutPath,
+  String finalOutPath,
+) {
+  return Isolate.run(
+    () => _gunzipFileAtomically(<String>[srcPath, tmpOutPath, finalOutPath]),
+  );
 }
 
 class _IoOnDeviceSttStorage implements OnDeviceSttStorage {
@@ -165,12 +178,10 @@ class _IoOnDeviceSttStorage implements OnDeviceSttStorage {
       int finalBytes;
       if (isGzip) {
         onProgress(0.90);
-        finalBytes = await Isolate.run(
-          () => _gunzipFileAtomically(<String>[
-            downloadPath,
-            extractTmpPath,
-            finalPath,
-          ]),
+        finalBytes = await _runGunzipInIsolate(
+          downloadPath,
+          extractTmpPath,
+          finalPath,
         );
       } else {
         final finalFile = File(finalPath);

@@ -988,6 +988,7 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
     final bool installed = _modelManager.isPackInstalled(pack.id);
     final bool downloading = _modelManager.isPackDownloading(pack.id);
     final double progress = _modelManager.downloadProgressFor(pack.id) ?? 0.0;
+    final String? downloadError = _modelManager.lastErrorFor(pack.id);
     final int extraCore = _modelManager.hasAllCoreAssets ? 0 : 6524866;
     final String sizeText = formatSttBytes(
       installed && _modelManager.installedBytesForPack(pack.id) > 0
@@ -1002,19 +1003,24 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
               'Загрузка модели… {pct}%',
             )
             .replaceAll('{pct}', '${(progress * 100).round()}')
-        : (installed
-            ? l10n
-                .trOr(
-                  'voice_audio_stt_pack_ready_subtitle',
-                  'Скачан и готов к работе · {size}',
-                )
-                .replaceAll('{size}', sizeText)
-            : l10n
-                .trOr(
-                  'voice_audio_stt_pack_recommended_subtitle',
-                  'Рекомендуемый пакет · {size}',
-                )
-                .replaceAll('{size}', sizeText));
+        : (downloadError != null && downloadError.isNotEmpty && !installed
+            ? l10n.trOr(
+                'voice_audio_stt_pack_download_failed',
+                'Ошибка загрузки — нажмите, чтобы повторить',
+              )
+            : (installed
+                ? l10n
+                    .trOr(
+                      'voice_audio_stt_pack_ready_subtitle',
+                      'Скачан и готов к работе · {size}',
+                    )
+                    .replaceAll('{size}', sizeText)
+                : l10n
+                    .trOr(
+                      'voice_audio_stt_pack_recommended_subtitle',
+                      'Рекомендуемый пакет · {size}',
+                    )
+                    .replaceAll('{size}', sizeText)));
 
     return TheavListRow(
       key: ValueKey('voice_audio_stt_recommended_${pack.id}'),
