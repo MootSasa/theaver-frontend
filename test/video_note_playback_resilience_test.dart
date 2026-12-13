@@ -777,5 +777,64 @@ void main() {
         expect(find.byType(Divider), findsNothing);
       },
     );
+
+    testWidgets(
+      'video transcript bubble opens and closes smoothly without outer hard-edge clip',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: VideoMessageWidget(
+                  videoUrl: 'https://example.com/note.mp4',
+                  messageId: 'v_anim_1',
+                  isMe: true,
+                  sendStatus: 1,
+                  transcriptText: 'Плавная расшифровка кружочка',
+                  transcriptLanguage: 'ru',
+                  onTranscribeTap: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final revealFinder =
+            find.byKey(const ValueKey<String>('video_transcript_reveal'));
+        final surfaceFinder =
+            find.byKey(const ValueKey<String>('video_transcript_bubble_surface'));
+        final toggleFinder =
+            find.byKey(const ValueKey<String>('video_transcribe_toggle'));
+
+        expect(revealFinder, findsOneWidget);
+        expect(surfaceFinder, findsOneWidget);
+        // No AnimatedSize clipping OUTSIDE the rounded ViewportGradientBox.
+        expect(
+          find.ancestor(
+            of: surfaceFinder,
+            matching: find.byType(AnimatedSize),
+          ),
+          findsNothing,
+        );
+
+        // Collapse via toggle -> stays mounted mid-animation (smooth exit),
+        // then unmounts cleanly after 210ms reverseDuration.
+        await tester.tap(toggleFinder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(surfaceFinder, findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(surfaceFinder, findsNothing);
+
+        // Re-expand via toggle -> blooms smoothly back to full scale & opacity.
+        await tester.tap(toggleFinder);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+        expect(surfaceFinder, findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(surfaceFinder, findsOneWidget);
+      },
+    );
   });
 }

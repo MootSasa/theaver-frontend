@@ -1461,15 +1461,19 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                 ),
               ),
             ),
-            TheavBubbleAnimatedSize(
-              alignment:
-                  widget.isMe ? Alignment.topRight : Alignment.topLeft,
+            _VideoTranscriptBubbleReveal(
+              key: const ValueKey<String>('video_transcript_reveal'),
+              visible: widget.isTranscribing ||
+                  (widget.transcriptText != null &&
+                      widget.transcriptText!.isNotEmpty &&
+                      _transcriptExpanded),
+              isMe: widget.isMe,
               child: (widget.isTranscribing ||
                       (widget.transcriptText != null &&
                           widget.transcriptText!.isNotEmpty &&
                           _transcriptExpanded))
                   ? _buildTranscriptCard(context, effectiveDiameter)
-                  : const SizedBox.shrink(),
+                  : null,
             ),
           ],
         ),
@@ -1740,23 +1744,29 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
             : null,
         hasTail: false,
         isMe: widget.isMe,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: crossfade == Duration.zero
-              ? inner
-              : AnimatedSwitcher(
-                  duration: crossfade,
-                  switchInCurve: TheavBubbleMotion.crossfadeCurve,
-                  switchOutCurve: TheavBubbleMotion.crossfadeCurve,
-                  layoutBuilder: (currentChild, previousChildren) => Stack(
-                    alignment: Alignment.topLeft,
-                    children: [
-                      ...previousChildren,
-                      if (currentChild != null) currentChild,
-                    ],
-                  ),
-                  child: inner,
-                ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(bubbleRadius),
+          child: TheavBubbleAnimatedSize(
+            alignment: widget.isMe ? Alignment.topRight : Alignment.topLeft,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: crossfade == Duration.zero
+                  ? inner
+                  : AnimatedSwitcher(
+                      duration: crossfade,
+                      switchInCurve: TheavBubbleMotion.crossfadeCurve,
+                      switchOutCurve: TheavBubbleMotion.crossfadeCurve,
+                      layoutBuilder: (currentChild, previousChildren) => Stack(
+                        alignment: Alignment.topLeft,
+                        children: [
+                          ...previousChildren,
+                          if (currentChild != null) currentChild,
+                        ],
+                      ),
+                      child: inner,
+                    ),
+            ),
+          ),
         ),
       ),
     );
@@ -2034,5 +2044,144 @@ class _RenderRingHitTest extends RenderProxyBox {
       return super.hitTest(result, position: position);
     }
     return false;
+  }
+}
+
+/// Clip-free, interruptible reveal animation for the standalone transcript
+/// bubble beneath a circular video note.
+///
+/// Unlike `AnimatedSize(clipBehavior: Clip.hardEdge)`, this never guillotines
+/// the rounded bubble corners: it smoothly opens vertical layout space via
+/// `Align(heightFactor: t)` while blooming the intact bubble downward from the
+/// transcribe button (`scale 0.88 -> 1.0`, `translateY -8 -> 0`, `opacity 0 -> 1`),
+/// and reverses smoothly on collapse instead of popping away on frame 0.
+class _VideoTranscriptBubbleReveal extends StatefulWidget {
+  final bool visible;
+  final bool isMe;
+  final Widget? child;
+
+  const _VideoTranscriptBubbleReveal({
+    super.key,
+    required this.visible,
+    required this.isMe,
+    required this.child,
+  });
+
+  @override
+  State<_VideoTranscriptBubbleReveal> createState() =>
+      _VideoTranscriptBubbleRevealState();
+}
+
+class _VideoTranscriptBubbleRevealState
+    extends State<_VideoTranscriptBubbleReveal>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+  Widget? _cachedChild;
+  bool _motionEnabled = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _cachedChild = widget.child;
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      reverseDuration: const Duration(milliseconds: 210),
+      value: widget.visible ? 1.0 : 0.0,
+    );
+    _anim.addStatusListener(_onStatusChanged);
+  }
+
+  void _onStatusChanged(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && !widget.visible && mounted) {
+      setState(() => _cachedChild = null);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _motionEnabled = TheavBubbleMotion.isEnabled(context);
+    if (!_motionEnabled) {
+      _anim.value = widget.visible ? 1.0 : 0.0;
+      if (!widget.visible) {
+        _cachedChild = null;
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _VideoTranscriptBubbleReveal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.child != null) {
+      _cachedChild = widget.child;
+    }
+    if (widget.visible != oldWidget.visible) {
+      if (!_motionEnabled) {
+        _anim.value = widget.visible ? 1.0 : 0.0;
+        if (!widget.visible) {
+          _cachedChild = null;
+        }
+      } else if (widget.visible) {
+        _anim.forward();
+      } else {
+        _anim.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.removeStatusListener(_onStatusChanged);
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, _) {
+        final Widget? effectiveChild = widget.child ?? _cachedChild;
+        if (effectiveChild == null || (!widget.visible && _anim.isDismissed)) {
+          return const SizedBox.shrink();
+        }
+        if (!_motionEnabled) {
+          return widget.visible ? effectiveChild : const SizedBox.shrink();
+        }
+        final double raw = _anim.value.clamp(0.0, 1.0);
+        if (raw >= 0.999 && widget.visible) {
+          return effectiveChild;
+        }
+        final bool isReversing = _anim.status == AnimationStatus.reverse;
+        final double t = isReversing
+            ? Curves.easeInOutCubic.transform(raw)
+            : Curves.easeOutCubic.transform(raw);
+        final double opacity = isReversing
+            ? Curves.easeIn.transform((raw / 0.85).clamp(0.0, 1.0))
+            : Curves.easeOut.transform((raw / 0.65).clamp(0.0, 1.0));
+        final double scale = 0.88 + 0.12 * t;
+        final double translateY = -8.0 * (1.0 - t);
+
+        return IgnorePointer(
+          ignoring: !widget.visible,
+          child: Align(
+            alignment: widget.isMe ? Alignment.topRight : Alignment.topLeft,
+            heightFactor: t.clamp(0.0, 1.0),
+            child: Transform.translate(
+              offset: Offset(0.0, translateY),
+              child: Transform.scale(
+                scale: scale,
+                alignment: Alignment.topCenter,
+                child: Opacity(
+                  opacity: opacity,
+                  child: effectiveChild,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }
