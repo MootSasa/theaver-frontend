@@ -31,6 +31,9 @@ Future<T?> openTheavMorphPopover<T>({
   Widget Function(BuildContext context)? collapsedBuilder,
   VoidCallback? onSeeded,
   ValueChanged<T?>? onWillClose,
+  Color? startSurfaceColor,
+  Color? startBorderColor,
+  double? startCornerRadius,
   double cornerRadius = 22.0,
   double screenMargin = 12.0,
 }) {
@@ -71,6 +74,9 @@ Future<T?> openTheavMorphPopover<T>({
         menuBuilder: menuBuilder,
         onSeeded: onSeeded,
         onWillClose: onWillClose,
+        startSurfaceColor: startSurfaceColor,
+        startBorderColor: startBorderColor,
+        startCornerRadius: startCornerRadius,
         snowController: snowController,
         overlayBox: overlayBox,
         onDisposed: ([T? result]) {
@@ -215,6 +221,9 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
   final TheavMorphMenuBuilder<T> menuBuilder;
   final VoidCallback? onSeeded;
   final ValueChanged<T?>? onWillClose;
+  final Color? startSurfaceColor;
+  final Color? startBorderColor;
+  final double? startCornerRadius;
   final ChatSnowShelfController? snowController;
   final RenderBox? overlayBox;
   final void Function([T? result]) onDisposed;
@@ -229,6 +238,9 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
     required this.menuBuilder,
     this.onSeeded,
     this.onWillClose,
+    this.startSurfaceColor,
+    this.startBorderColor,
+    this.startCornerRadius,
     this.snowController,
     this.overlayBox,
     required this.onDisposed,
@@ -307,7 +319,19 @@ class _TheavMorphPopoverOverlayState<T>
   @override
   void initState() {
     super.initState();
-    // Two-frame handshake matching GlassToastService:
+    if (widget.startSurfaceColor != null) {
+      // Inline-chip single-entity morph renders the exact resting chip at t=0
+      // immediately on Frame 0 (no LiquidGlassMorph seeding frame required),
+      // so it begins expanding right on Frame 1 with zero delay or flash.
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _closing) return;
+        widget.onSeeded?.call();
+        setState(() => _expanded = true);
+      });
+      return;
+    }
+
+    // Two-frame handshake matching GlassToastService for floating LiquidGlassMorph:
     // - Frame 0 mounts collapsed at anchorRect so LiquidGlassMorph's
     //   _RenderMorphMeasure measures & seeds `_seeded = true` at collapsed size.
     // - Frame 0 post-frame notifies `onSeeded` (seamless 1:1 handoff hiding the
@@ -458,9 +482,190 @@ class _TheavMorphPopoverOverlayState<T>
     );
 
     final bool disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final bool isInlineChipMorph = widget.startSurfaceColor != null;
+    final double effectiveStartRadius =
+        widget.startCornerRadius ?? collapsedRadius;
 
     Widget morphBody;
-    if (surfaceStyle.isGlass && surfaceStyle.glassProvider != null) {
+    if (isInlineChipMorph) {
+      // Unified single-entity morph for inline non-glass chips (e.g. RU ▾ inside
+      // voice/video bubbles): starts at exact pixel-for-pixel chip geometry & tint
+      // (t=0) and smoothly crystallizes into Theaver Liquid Glass / frosted surface
+      // as it grows into the compact menu (t=1), with zero material pop or separate box.
+      final double startW = widget.anchorRect.width.clamp(24.0, menuW);
+      final double startH = widget.anchorRect.height.clamp(18.0, menuH);
+      final Color startFill = widget.startSurfaceColor!;
+      final Color? startBorder = widget.startBorderColor;
+      final bool useGlass =
+          surfaceStyle.isGlass && surfaceStyle.glassProvider != null;
+
+      Widget buildInlineFrame(double rawT) {
+        final double t = rawT.clamp(0.0, 1.0);
+        final double curW = startW + (menuW - startW) * t;
+        final double curH = startH + (menuH - startH) * t;
+        final double curRadius =
+            effectiveStartRadius + (widget.cornerRadius - effectiveStartRadius) * t;
+        final Rect alignedRect = morphAlignment.inscribe(
+          Size(curW, curH),
+          Offset.zero & Size(boxW, boxH),
+        );
+        _syncSnowOccluder(
+          primary: RRect.fromRectAndRadius(
+            alignedRect,
+            Radius.circular(curRadius),
+          ),
+          clampedLeft: clampedLeft,
+          clampedTop: clampedTop,
+        );
+
+        final double collapsedOp = (1.0 - (t / 0.26)).clamp(0.0, 1.0);
+        final double expandedOp = ((t - 0.14) / 0.44).clamp(0.0, 1.0);
+        final double chipBgOp = (1.0 - (t / 0.42)).clamp(0.0, 1.0);
+        final double glassOp = ((t - 0.04) / 0.62).clamp(0.0, 1.0);
+
+        final Widget contentStack = ClipRRect(
+          borderRadius: BorderRadius.circular(curRadius),
+          child: Stack(
+            alignment: morphAlignment,
+            children: [
+              if (collapsedOp > 0.01)
+                IgnorePointer(
+                  child: Opacity(
+                    opacity: collapsedOp,
+                    child: OverflowBox(
+                      alignment: morphAlignment,
+                      minWidth: startW,
+                      maxWidth: startW,
+                      minHeight: startH,
+                      maxHeight: startH,
+                      child: collapsedChild,
+                    ),
+                  ),
+                ),
+              IgnorePointer(
+                ignoring: expandedOp < 0.25,
+                child: Opacity(
+                  opacity: expandedOp,
+                  child: OverflowBox(
+                    alignment: morphAlignment,
+                    minWidth: menuW,
+                    maxWidth: menuW,
+                    minHeight: menuH,
+                    maxHeight: menuH,
+                    child: expandedContent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
+        if (useGlass) {
+          final baseGlassStyle = surfaceStyle.glassProvider!.createStyle(
+            context: context,
+            cornerRadius: curRadius,
+            refractionIndex: 1.09,
+            refractionWidth: 18.0,
+            borderWidth: 1.0,
+            color: surfaceStyle.hudFill.withValues(
+              alpha: surfaceStyle.isDark ? 0.78 : 0.85,
+            ),
+          );
+          return SizedBox(
+            width: curW,
+            height: curH,
+            child: LiquidGlassBatch.exclude(
+              child: LiquidGlassLens(
+                opacity: glassOp,
+                style: surfaceStyle.glassProvider!.scaleStyleForLensOpacity(
+                  baseGlassStyle,
+                  glassOp,
+                ),
+                touch: !disableAnim ? _kPopoverExpandedTouch : null,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (chipBgOp > 0.01)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: startFill.withValues(
+                            alpha: startFill.a * chipBgOp,
+                          ),
+                          borderRadius: BorderRadius.circular(curRadius),
+                          border: startBorder != null
+                              ? Border.all(
+                                  color: startBorder.withValues(
+                                    alpha: startBorder.a * chipBgOp,
+                                  ),
+                                  width: 0.6,
+                                )
+                              : null,
+                        ),
+                      ),
+                    contentStack,
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        final Color endFill = surfaceStyle.overlayFill;
+        final Color blendedFill = Color.lerp(startFill, endFill, t)!;
+        final Color blendedBorder = Color.lerp(
+          startBorder ?? Colors.transparent,
+          surfaceStyle.hudBorder,
+          t,
+        )!;
+        return SizedBox(
+          width: curW,
+          height: curH,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: blendedFill,
+              borderRadius: BorderRadius.circular(curRadius),
+              border: Border.all(color: blendedBorder, width: 0.6),
+              boxShadow: t > 0.05
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: (surfaceStyle.isDark ? 0.28 : 0.10) * t,
+                        ),
+                        blurRadius: 16.0 * t,
+                        offset: Offset(0, 4.0 * t),
+                      ),
+                    ]
+                  : const [],
+            ),
+            child: contentStack,
+          ),
+        );
+      }
+
+      morphBody = SizedBox(
+        width: boxW,
+        height: boxH,
+        child: Align(
+          alignment: morphAlignment,
+          child: disableAnim
+              ? buildInlineFrame(_expanded ? 1.0 : 0.0)
+              : SingleMotionBuilder(
+                  value: _expanded ? 1.0 : 0.0,
+                  motion: _closing
+                      ? const Motion.interactiveSpring(snapToEnd: true)
+                      : const Motion.snappySpring(snapToEnd: true),
+                  onAnimationStatusChanged: (status) {
+                    if (_closing &&
+                        !_expanded &&
+                        status == AnimationStatus.completed) {
+                      _finishDispose(_pendingResult);
+                    }
+                  },
+                  builder: (ctx, rawT, _) => buildInlineFrame(rawT),
+                ),
+        ),
+      );
+    } else if (surfaceStyle.isGlass && surfaceStyle.glassProvider != null) {
       // Constant glass style matching FloatingGlassAppBar's three-dots morph:
       // never changes tint/radius mid-morph, preventing shader cache invalidation
       // and frame-2 stutters.

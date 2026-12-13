@@ -2182,21 +2182,18 @@ void main() {
         final chip = find.byKey(const ValueKey<String>('voice_transcript_lang_chip'));
         expect(chip, findsOneWidget);
         expect(find.text('RU'), findsOneWidget);
-        final Rect chipRectBefore = tester.getRect(chip);
 
         await tester.tap(chip);
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 12; i++) {
           await tester.pump(const Duration(milliseconds: 50));
         }
 
-        // Inline chip keeps its exact identity & stays visible in place (chevron rotated 180deg),
-        // while a compact anchored context popover opens beside it.
-        expect(chip, findsOneWidget);
-        expect(tester.getRect(chip), equals(chipRectBefore));
-        final AnimatedRotation chevronRot = tester.widget<AnimatedRotation>(
-          find.descendant(of: chip, matching: find.byType(AnimatedRotation)),
+        // Single-entity morph: inline chip seamlessly morphs into the compact
+        // language list (no orphaned duplicate chip visible, no search field).
+        final Visibility chipVis = tester.widget<Visibility>(
+          find.ancestor(of: chip, matching: find.byType(Visibility)).first,
         );
-        expect(chevronRot.turns, equals(0.5));
+        expect(chipVis.visible, isFalse);
 
         final langListFinder =
             find.byKey(const ValueKey<String>('stt_lang_popover_list'));
@@ -2215,11 +2212,16 @@ void main() {
         await tester.pump();
         // Selection takes effect immediately on tap frame (0ms close-delay).
         expect(chosenLang, equals('en'));
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 8; i++) {
           await tester.pump(const Duration(milliseconds: 50));
         }
 
         expect(langListFinder, findsNothing);
+        // Inline chip seamlessly restored after morph closes.
+        final Visibility chipVisAfter = tester.widget<Visibility>(
+          find.ancestor(of: chip, matching: find.byType(Visibility)).first,
+        );
+        expect(chipVisAfter.visible, isTrue);
         expect(tester.takeException(), isNull);
       },
     );

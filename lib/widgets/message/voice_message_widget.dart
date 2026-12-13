@@ -921,51 +921,42 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
   }) {
     final normLang = normalizeSttLangCode(widget.transcriptLanguage ?? '');
     final isRu = Localizations.localeOf(context).languageCode.startsWith('ru');
-    final bool reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final chipLabel = normLang.isNotEmpty
         ? normLang.toUpperCase()
         : (isRu ? 'ЯЗЫК' : 'LANG');
+    final Color chipSurfaceColor = fgColor.withValues(alpha: 0.14);
+    final Color chipBorderColor = fgColor.withValues(alpha: 0.18);
+    const double chipRadius = 11.0;
 
-    // Keeps its native inline bubble chip identity at all times (never hidden or
-    // replaced with a floating glass blob), giving subtle active-tint + chevron
-    // rotation while the anchored Liquid Glass context popover is open beside it.
-    final Widget chipVisual = AnimatedContainer(
-      duration: reduced ? Duration.zero : const Duration(milliseconds: 160),
-      curve: Curves.easeOutCubic,
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-      decoration: BoxDecoration(
-        color: fgColor.withValues(alpha: _isLangMenuOpen ? 0.22 : 0.12),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            chipLabel,
-            maxLines: 1,
-            softWrap: false,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.3,
-              color: fgColor.withValues(alpha: _isLangMenuOpen ? 0.96 : 0.85),
+    // Bare chip inner content (no container box) so the single-entity morphing
+    // surface itself IS the pill's background from t=0 -> t=1 (zero double box).
+    Widget buildChipContent(String label) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.3,
+                color: fgColor.withValues(alpha: 0.88),
+              ),
             ),
-          ),
-          const SizedBox(width: 2),
-          AnimatedRotation(
-            turns: _isLangMenuOpen ? 0.5 : 0.0,
-            duration:
-                reduced ? Duration.zero : const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            child: Icon(
+            const SizedBox(width: 2),
+            Icon(
               Icons.keyboard_arrow_down_rounded,
               size: 13,
-              color: fgColor.withValues(alpha: _isLangMenuOpen ? 0.92 : 0.78),
+              color: fgColor.withValues(alpha: 0.80),
             ),
-          ),
-        ],
-      ),
-    );
+          ],
+        ),
+      );
+    }
 
     return Builder(
       builder: (chipCtx) => MetaData(
@@ -976,53 +967,76 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
           label: isRu
               ? 'Сменить язык расшифровки ($chipLabel)'
               : 'Change transcription language ($chipLabel)',
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              key: const ValueKey<String>('voice_transcript_lang_chip'),
-              behavior: HitTestBehavior.opaque,
-              onTap: () async {
-                if (_isLangMenuOpening || _isLangMenuOpen) return;
-                _isLangMenuOpening = true;
-                HapticFeedback.selectionClick();
-                setState(() => _isLangMenuOpen = true);
-                final settings = SettingsService();
-                final uiLocale = Localizations.localeOf(chipCtx).languageCode;
-                bool handledEarly = false;
-                Future<void> triggerRetranscribe(String code) async {
-                  if (handledEarly || code.isEmpty || !mounted) return;
-                  handledEarly = true;
-                  await widget.onRetranscribeLanguage?.call(code);
-                }
-                String? chosen;
-                try {
-                  chosen = await showSttLanguagePickerSheet(
-                    chipCtx,
-                    currentLangCode: normLang,
-                    installedPackIds:
-                        OnDeviceSttModelManager.instance.installedPackIds,
-                    preferredLangs: settings
-                        .effectiveDoNotTranslateLanguages(uiLocale)
-                        .toList(),
-                    isOnDeviceMode: settings.isOnDeviceSttEnabled,
-                    morphFromTrigger: false,
-                    onWillClose: (selected) {
-                      if (selected != null && selected.isNotEmpty) {
-                        triggerRetranscribe(selected);
-                      }
-                    },
-                  );
-                } finally {
-                  _isLangMenuOpening = false;
-                  if (mounted) {
-                    setState(() => _isLangMenuOpen = false);
+          child: Visibility(
+            visible: !_isLangMenuOpen,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: const ValueKey<String>('voice_transcript_lang_chip'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () async {
+                  if (_isLangMenuOpening || _isLangMenuOpen) return;
+                  _isLangMenuOpening = true;
+                  HapticFeedback.selectionClick();
+                  setState(() => _isLangMenuOpen = true);
+                  final settings = SettingsService();
+                  final uiLocale = Localizations.localeOf(chipCtx).languageCode;
+                  String displayLabel = chipLabel;
+                  bool handledEarly = false;
+                  Future<void> triggerRetranscribe(String code) async {
+                    if (handledEarly || code.isEmpty || !mounted) return;
+                    handledEarly = true;
+                    await widget.onRetranscribeLanguage?.call(code);
                   }
-                }
-                if (chosen != null && chosen.isNotEmpty && mounted) {
-                  await triggerRetranscribe(chosen);
-                }
-              },
-              child: chipVisual,
+                  String? chosen;
+                  try {
+                    chosen = await showSttLanguagePickerSheet(
+                      chipCtx,
+                      currentLangCode: normLang,
+                      installedPackIds:
+                          OnDeviceSttModelManager.instance.installedPackIds,
+                      preferredLangs: settings
+                          .effectiveDoNotTranslateLanguages(uiLocale)
+                          .toList(),
+                      isOnDeviceMode: settings.isOnDeviceSttEnabled,
+                      startSurfaceColor: chipSurfaceColor,
+                      startBorderColor: chipBorderColor,
+                      startCornerRadius: chipRadius,
+                      collapsedBuilder: (_) => Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: buildChipContent(displayLabel),
+                        ),
+                      ),
+                      onWillClose: (selected) {
+                        if (selected != null && selected.isNotEmpty) {
+                          displayLabel = selected.toUpperCase();
+                          triggerRetranscribe(selected);
+                        }
+                      },
+                    );
+                  } finally {
+                    _isLangMenuOpening = false;
+                    if (mounted) {
+                      setState(() => _isLangMenuOpen = false);
+                    }
+                  }
+                  if (chosen != null && chosen.isNotEmpty && mounted) {
+                    await triggerRetranscribe(chosen);
+                  }
+                },
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: chipSurfaceColor,
+                    borderRadius: BorderRadius.circular(chipRadius),
+                    border: Border.all(color: chipBorderColor, width: 0.6),
+                  ),
+                  child: buildChipContent(chipLabel),
+                ),
+              ),
             ),
           ),
         ),
