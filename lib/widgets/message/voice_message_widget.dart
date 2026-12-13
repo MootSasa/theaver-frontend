@@ -925,7 +925,6 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
         ? normLang.toUpperCase()
         : (isRu ? 'ЯЗЫК' : 'LANG');
     final Color chipSurfaceColor = fgColor.withValues(alpha: 0.14);
-    final Color chipBorderColor = fgColor.withValues(alpha: 0.18);
     const double chipRadius = 11.0;
 
     // Bare chip inner content (no container box) so the single-entity morphing
@@ -1003,7 +1002,6 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                           .toList(),
                       isOnDeviceMode: settings.isOnDeviceSttEnabled,
                       startSurfaceColor: chipSurfaceColor,
-                      startBorderColor: chipBorderColor,
                       startCornerRadius: chipRadius,
                       collapsedBuilder: (_) => Center(
                         child: FittedBox(
@@ -1032,7 +1030,6 @@ class _VoiceMessageWidgetState extends State<VoiceMessageWidget> {
                   decoration: BoxDecoration(
                     color: chipSurfaceColor,
                     borderRadius: BorderRadius.circular(chipRadius),
-                    border: Border.all(color: chipBorderColor, width: 0.6),
                   ),
                   child: buildChipContent(chipLabel),
                 ),

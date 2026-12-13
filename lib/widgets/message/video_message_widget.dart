@@ -983,10 +983,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.15),
-          width: 0.8,
-        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1020,10 +1016,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.15),
-          width: 0.8,
-        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1301,10 +1293,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.75),
                             borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.25),
-                              width: 1,
-                            ),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -1394,21 +1382,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                             },
                           ),
                         ),
-
-                      // 4. Subtle Outer Border
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          child: Container(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.2),
-                                width: 1.2,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
                     ],
                   ),
                 ),
@@ -1510,10 +1483,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
               decoration: BoxDecoration(
                 color: Colors.black.withValues(alpha: 0.55),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.15),
-                  width: 0.8,
-                ),
               ),
               child: TheavTranscribePillContent(
                 isExpanded: isTranscriptOpen,
@@ -1586,8 +1555,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                         : (isRu ? 'ЯЗЫК' : 'LANG');
                     final Color chipSurfaceColor =
                         fgColor.withValues(alpha: 0.14);
-                    final Color chipBorderColor =
-                        fgColor.withValues(alpha: 0.18);
                     const double chipRadius = 11.0;
 
                     Widget buildChipContent(String label) {
@@ -1679,7 +1646,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                                     isOnDeviceMode:
                                         settings.isOnDeviceSttEnabled,
                                     startSurfaceColor: chipSurfaceColor,
-                                    startBorderColor: chipBorderColor,
                                     startCornerRadius: chipRadius,
                                     collapsedBuilder: (_) => Center(
                                       child: FittedBox(
@@ -1712,10 +1678,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                                   color: chipSurfaceColor,
                                   borderRadius:
                                       BorderRadius.circular(chipRadius),
-                                  border: Border.all(
-                                    color: chipBorderColor,
-                                    width: 0.6,
-                                  ),
                                 ),
                                 child: buildChipContent(chipLabel),
                               ),
@@ -1837,10 +1799,6 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
           decoration: BoxDecoration(
             color: Colors.black.withValues(alpha: 0.65),
             shape: BoxShape.circle,
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.3),
-              width: 1.5,
-            ),
           ),
           child: Center(
             child: _isDownloading

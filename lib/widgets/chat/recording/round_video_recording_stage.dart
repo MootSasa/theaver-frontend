@@ -616,10 +616,6 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
         decoration: BoxDecoration(
           color: Colors.black.withValues(alpha: 0.65),
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.16),
-            width: 1,
-          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -655,10 +651,6 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
           decoration: BoxDecoration(
             color: Colors.black.withValues(alpha: 0.65),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.16),
-              width: 1,
-            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -704,12 +696,6 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
         decoration: BoxDecoration(
           color: Colors.black.withValues(alpha: 0.60),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isZoomed
-                ? const Color(0xFF2EA6FF)
-                : Colors.white.withValues(alpha: 0.25),
-            width: 1.2,
-          ),
         ),
         child: Text(
           label,
@@ -733,16 +719,9 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
     if (c.isPreview) {
       return GestureDetector(
         onTap: c.toggleVideoPreviewPlayback,
-        child: Container(
+        child: SizedBox(
           width: diameter,
           height: diameter,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.35),
-              width: 2.0,
-            ),
-          ),
           child: ClipOval(
             child: previewCtrl != null && previewCtrl.value.isInitialized
                 ? Stack(
@@ -873,16 +852,9 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
                 gestureTracking: true);
           }
         },
-        child: Container(
+        child: SizedBox(
           width: diameter,
           height: diameter,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.25),
-              width: 2.0,
-            ),
-          ),
           child: ClipOval(
             child: Transform.scale(
               key: const ValueKey<String>('video_stage_digital_zoom'),

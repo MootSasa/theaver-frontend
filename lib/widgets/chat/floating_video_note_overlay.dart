@@ -319,22 +319,7 @@ class _FloatingVideoNoteOverlayState extends State<FloatingVideoNoteOverlay>
                       ),
                     ),
 
-                    // 3. Subtle Outer Glass Border
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.3),
-                              width: 1.2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-
-                    // 4. Close Button in Top Corner
+                    // 3. Close Button in Top Corner
                     Positioned(
                       top: 2,
                       right: 2,
@@ -348,10 +333,6 @@ class _FloatingVideoNoteOverlayState extends State<FloatingVideoNoteOverlay>
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.65),
                             shape: BoxShape.circle,
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.3),
-                              width: 1.0,
-                            ),
                           ),
                           child: const Center(
                             child: Icon(
