@@ -56,3 +56,8 @@
 -keep class com.google.firebase.messaging.** { *; }
 -keep class com.google.android.gms.common.GoogleApiAvailability { *; }
 -dontwarn com.google.android.gms.common.GoogleApiAvailability
+
+# Keep FlutterRenderer SurfaceProducer GL texture fallback flag used for Huawei/Kirin API 31+
+-keepclassmembers class io.flutter.embedding.engine.renderer.FlutterRenderer {
+    public static boolean debugForceSurfaceProducerGlTextures;
+}

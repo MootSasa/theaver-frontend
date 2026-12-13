@@ -90,6 +90,7 @@ class MediaPlaybackCoordinator with ChangeNotifier {
   PlaybackTrack? _activeTrack;
   List<PlaybackTrack> _queue = [];
   double _playbackSpeed = 1.0;
+  int _playbackSession = 0;
 
   // Per-chat registered callbacks supporting 2+ simultaneously mounted chat tiles
   final Map<String, ChatPlaybackCallbacks> _chatCallbacks = {};
@@ -204,23 +205,11 @@ class MediaPlaybackCoordinator with ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Begins playing a track and registers the remaining playlist for continuous playback.
-  Future<void> startPlayback({
-    required PlaybackTrack track,
-    List<PlaybackTrack>? remainingQueue,
-    bool isIncomingUnplayed = false,
-  }) async {
-    _activeTrack = track;
-    final chatCb = _chatCallbacks[track.chatId];
-    if (remainingQueue != null) {
-      _queue = List.from(remainingQueue);
-    } else if (chatCb != null) {
-      _queue = chatCb.onBuildPlaylistRequested(track.messageId);
-    } else if (onBuildPlaylistRequested != null) {
-      _queue = onBuildPlaylistRequested!(track.messageId);
-    }
-    notifyListeners();
-
+  void _markTrackListened(
+    PlaybackTrack track,
+    ChatPlaybackCallbacks? chatCb, {
+    required bool isIncomingUnplayed,
+  }) {
     if (!track.isAudio &&
         (!track.isMe || isIncomingUnplayed) &&
         track.chatId.isNotEmpty &&
@@ -243,10 +232,34 @@ class MediaPlaybackCoordinator with ChangeNotifier {
         ),
       );
     }
+  }
+
+  /// Begins playing a track and registers the remaining playlist for continuous playback.
+  Future<void> startPlayback({
+    required PlaybackTrack track,
+    List<PlaybackTrack>? remainingQueue,
+    bool isIncomingUnplayed = false,
+  }) async {
+    final int session = ++_playbackSession;
+    _activeTrack = track;
+    final chatCb = _chatCallbacks[track.chatId];
+    if (remainingQueue != null) {
+      _queue = List.from(remainingQueue);
+    } else if (chatCb != null) {
+      _queue = chatCb.onBuildPlaylistRequested(track.messageId);
+    } else if (onBuildPlaylistRequested != null) {
+      _queue = onBuildPlaylistRequested!(track.messageId);
+    }
+    notifyListeners();
 
     final resolvedUrl = AppConfig.resolveMediaUrl(track.mediaUrl) ?? track.mediaUrl;
 
     if (track.isVoice || track.isAudio) {
+      _markTrackListened(
+        track,
+        chatCb,
+        isIncomingUnplayed: isIncomingUnplayed,
+      );
       // 1. Voice or music/audio playback
       VideoNotePlaybackService().stopActivePlayback();
       await VoicePlaybackService().playVoice(
@@ -266,11 +279,17 @@ class MediaPlaybackCoordinator with ChangeNotifier {
     } else {
       // 2. Video note playback
       await VoicePlaybackService().stopVoice();
+      if (session != _playbackSession) return;
       final bool inForeground = isChatInForeground(track.chatId);
       final bool inView = inForeground && VideoNotePlaybackService().isMessageInView(track.messageId);
 
       final cached = VideoNoteControllerPool.get(resolvedUrl);
       if (cached != null && cached.value.isInitialized) {
+        _markTrackListened(
+          track,
+          chatCb,
+          isIncomingUnplayed: isIncomingUnplayed,
+        );
         cached.seekTo(Duration.zero);
         cached.setLooping(false);
         cached.setVolume(1.0);
@@ -296,55 +315,124 @@ class MediaPlaybackCoordinator with ChangeNotifier {
           try {
             cachedDisk = await MediaCacheManager.instance.getCachedFile(resolvedUrl);
           } catch (_) {}
+          if (session != _playbackSession) return;
         }
 
-        final VideoPlayerController ctrl;
-        if (cachedDisk != null && await cachedDisk.exists()) {
-          ctrl = VideoPlayerController.file(cachedDisk);
-        } else if (isNetwork) {
+        Future<void> safeDispose(VideoPlayerController? ctrl) async {
+          if (ctrl == null) return;
+          try {
+            await ctrl.dispose().timeout(const Duration(milliseconds: 500));
+          } catch (_) {}
+        }
+
+        Future<VideoPlayerController?> tryInitNetwork() async {
+          if (!isNetwork) return null;
           final target = await MediaCacheManager.instance
               .resolveStreamableVideoTarget(resolvedUrl);
-          ctrl = target != null
+          if (session != _playbackSession) return null;
+          final netCtrl = target != null
               ? VideoPlayerController.networkUrl(
                   target.uri,
                   httpHeaders: target.headers,
                 )
               : VideoPlayerController.networkUrl(uri);
-        } else {
-          ctrl = VideoPlayerController.file(File(
+          try {
+            await netCtrl.initialize().timeout(const Duration(seconds: 10));
+            if (session != _playbackSession) {
+              await safeDispose(netCtrl);
+              return null;
+            }
+            return netCtrl;
+          } catch (e) {
+            debugPrint('[MediaPlaybackCoordinator] Video note network init error: $e');
+            await safeDispose(netCtrl);
+            return null;
+          }
+        }
+
+        VideoPlayerController? readyCtrl;
+        bool failedCachedDisk = false;
+
+        if (cachedDisk != null && await cachedDisk.exists()) {
+          final fileCtrl = VideoPlayerController.file(cachedDisk);
+          try {
+            await fileCtrl.initialize().timeout(const Duration(seconds: 10));
+            if (session != _playbackSession) {
+              await safeDispose(fileCtrl);
+              return;
+            }
+            readyCtrl = fileCtrl;
+          } catch (e) {
+            failedCachedDisk = true;
+            debugPrint('[MediaPlaybackCoordinator] Video note file init error: $e');
+            await safeDispose(fileCtrl);
+          }
+        }
+
+        if (readyCtrl == null && isNetwork && session == _playbackSession) {
+          readyCtrl = await tryInitNetwork();
+          if (readyCtrl != null && failedCachedDisk) {
+            // Network stream succeeded while local disk copy failed -> local file was corrupt.
+            unawaited(MediaCacheManager.instance.evict(resolvedUrl));
+          }
+        } else if (readyCtrl == null && !isNetwork && session == _playbackSession) {
+          final localCtrl = VideoPlayerController.file(File(
             resolvedUrl.startsWith('file://')
                 ? Uri.parse(resolvedUrl).toFilePath()
                 : resolvedUrl,
           ));
+          try {
+            await localCtrl.initialize().timeout(const Duration(seconds: 10));
+            if (session != _playbackSession) {
+              await safeDispose(localCtrl);
+              return;
+            }
+            readyCtrl = localCtrl;
+          } catch (e) {
+            debugPrint('[MediaPlaybackCoordinator] Video note local init error: $e');
+            await safeDispose(localCtrl);
+          }
         }
 
-        try {
-          await ctrl.initialize().timeout(const Duration(seconds: 10));
-          ctrl.setLooping(false);
-          ctrl.setVolume(1.0);
-          ctrl.setPlaybackSpeed(_playbackSpeed);
-          ctrl.play();
-
-          VideoNoteControllerPool.put(resolvedUrl, ctrl);
-          VideoNotePlaybackService().setActivePlayback(
-            messageId: track.messageId,
-            videoUrl: resolvedUrl,
-            controller: ctrl,
-            senderId: track.senderId,
-            senderName: track.senderName,
-            chatId: track.chatId,
-            chatType: track.chatType,
-            chatTitle: track.chatTitle,
-            initialInView: inView,
-          );
-        } catch (e) {
-          debugPrint('[MediaPlaybackCoordinator] Video note init error: $e');
-          try {
-            await ctrl.dispose();
-          } catch (_) {}
-          onTrackCompleted(track.messageId);
+        if (session != _playbackSession) {
+          await safeDispose(readyCtrl);
           return;
         }
+
+        if (readyCtrl == null) {
+          // Do not silently call onTrackCompleted() and cascade-skip to the next message
+          // on decoder/init failure; cleanly reset active playback state instead.
+          if (_activeTrack?.messageId == track.messageId) {
+            _activeTrack = null;
+            _queue.clear();
+            VideoNotePlaybackService().stopActivePlayback(track.messageId);
+            notifyListeners();
+          }
+          return;
+        }
+
+        _markTrackListened(
+          track,
+          chatCb,
+          isIncomingUnplayed: isIncomingUnplayed,
+        );
+        readyCtrl.setLooping(false);
+        readyCtrl.setVolume(1.0);
+        readyCtrl.setPlaybackSpeed(_playbackSpeed);
+        readyCtrl.play();
+
+        VideoNoteControllerPool.put(resolvedUrl, readyCtrl);
+        VideoNotePlaybackService().setActivePlayback(
+          messageId: track.messageId,
+          videoUrl: resolvedUrl,
+          controller: readyCtrl,
+          senderId: track.senderId,
+          senderName: track.senderName,
+          chatId: track.chatId,
+          chatType: track.chatType,
+          chatTitle: track.chatTitle,
+          initialInView: inView,
+        );
       }
     }
   }
@@ -385,6 +473,7 @@ class MediaPlaybackCoordinator with ChangeNotifier {
 
   /// Stops all media notes and clears active session and queue.
   Future<void> stopAll({bool stopVideoPip = true}) async {
+    _playbackSession++;
     _activeTrack = null;
     _queue.clear();
     await VoicePlaybackService().stopVoice();

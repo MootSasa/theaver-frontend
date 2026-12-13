@@ -33,6 +33,7 @@ import android.view.WindowManager
 import android.webkit.WebView
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.renderer.FlutterRenderer
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.webviewflutter.WebViewFlutterAndroidExternalApi
@@ -112,7 +113,30 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    private fun shouldForceGlTexturesForSurfaceProducer(): Boolean {
+        val manufacturer = Build.MANUFACTURER.orEmpty()
+        val brand = Build.BRAND.orEmpty()
+        val hardware = Build.HARDWARE.orEmpty().lowercase(java.util.Locale.ROOT)
+        val board = Build.BOARD.orEmpty().lowercase(java.util.Locale.ROOT)
+        val isHuawei = manufacturer.equals("HUAWEI", ignoreCase = true) ||
+            brand.equals("HUAWEI", ignoreCase = true)
+        val isKirinHardware = hardware.contains("kirin") ||
+            board.contains("kirin") ||
+            hardware.startsWith("hi3") ||
+            hardware.startsWith("hi6")
+        return isHuawei || isKirinHardware
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Work around Flutter's ImageReaderSurfaceProducer buffer negotiation bug on
+        // Huawei / Kirin Android 12+ (API 31+) devices (flutter/flutter#188560, #195782):
+        // Flutter's built-in hasAndroidHardwareBufferDefect() only covers Huawei <= API 29,
+        // causing OMX.hisi.video.decoder.avc to fail with EINVAL on ImageReader surfaces.
+        if (shouldForceGlTexturesForSurfaceProducer()) {
+            try {
+                FlutterRenderer.debugForceSurfaceProducerGlTextures = true
+            } catch (_: Throwable) {}
+        }
         super.onCreate(savedInstanceState)
         currentActivityRef = WeakReference(this)
         AppIconChannel.applyCurrentTaskDescription(this)

@@ -1,7 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -197,6 +197,42 @@ class VideoMessageWidget extends StatefulWidget {
 
   @override
   State<VideoMessageWidget> createState() => _VideoMessageWidgetState();
+
+  /// Returns whether [file] starts with a recognized MP4/MOV/3GP (ISO-BMFF) or
+  /// WebM/Matroska container header. Used to distinguish corrupted/HTML error
+  /// responses on disk from valid cached video files when a device decoder fails.
+  @visibleForTesting
+  static Future<bool> hasValidVideoContainerHeader(File file) async {
+    try {
+      if (!await file.exists()) return false;
+      final raf = await file.open(mode: FileMode.read);
+      try {
+        final bytes = await raf.read(12);
+        if (bytes.length < 12) return false;
+        // WebM / Matroska EBML header: 1A 45 DF A3
+        if (bytes[0] == 0x1A &&
+            bytes[1] == 0x45 &&
+            bytes[2] == 0xDF &&
+            bytes[3] == 0xA3) {
+          return true;
+        }
+        // ISO-BMFF box type at bytes 4..7 (MP4 / MOV / M4V / 3GP)
+        final box = String.fromCharCodes(bytes.sublist(4, 8));
+        return box == 'ftyp' ||
+            box == 'moov' ||
+            box == 'mdat' ||
+            box == 'wide' ||
+            box == 'free' ||
+            box == 'skip' ||
+            box == 'pnot' ||
+            box == 'moof';
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
+    }
+  }
 }
 
 class _VideoMessageWidgetState extends State<VideoMessageWidget>
@@ -212,6 +248,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
 
   bool _isCached = false;
   bool _isDownloading = false;
+  bool _isInitializing = false;
   double _downloadProgress = 0.0;
   ValueNotifier<double>? _progressNotifier;
 
@@ -220,6 +257,8 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   bool _wasPlayingBeforeScrub = false;
   DateTime _lastSeekThrottle = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isInView = false;
+  bool _playWithSoundOnReady = false;
+  int _localInitFailureCount = 0;
   bool _transcriptExpanded = true;
   bool _isLangMenuOpening = false;
   bool _isLangMenuOpen = false;
@@ -295,6 +334,9 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
       _isCached = kIsWeb ||
           MediaCacheManager.instance.getCachedFileSync(widget.videoUrl) != null;
       _isDownloading = false;
+      _isInitializing = false;
+      _playWithSoundOnReady = false;
+      _localInitFailureCount = 0;
       _initializeVideoPlayer();
     }
   }
@@ -360,6 +402,17 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
 
   Future<void> _initializeVideoPlayer() async {
     final currentSession = ++_initSession;
+    _isInitializing = true;
+    try {
+      await _initializeVideoPlayerBody(currentSession);
+    } finally {
+      if (currentSession == _initSession) {
+        _isInitializing = false;
+      }
+    }
+  }
+
+  Future<void> _initializeVideoPlayerBody(int currentSession) async {
     if (widget.videoUrl.isEmpty) {
       if (mounted && currentSession == _initSession) {
         setState(() => _hasError = true);
@@ -441,17 +494,9 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
 
     _isCached = false;
 
-    // Check if in-flight download exists
+    // Check if in-flight download exists (deduplicated inside MediaCacheManager.downloadFile)
     if (MediaCacheManager.instance.isDownloading(widget.videoUrl)) {
-      _detachProgressListener();
-      _progressNotifier = MediaCacheManager.instance.getProgressNotifier(widget.videoUrl);
-      _progressNotifier?.addListener(_onDownloadProgress);
-      if (mounted && currentSession == _initSession) {
-        setState(() {
-          _isDownloading = true;
-          _downloadProgress = _progressNotifier?.value ?? 0.0;
-        });
-      }
+      await _startDownload(currentSession);
       return;
     }
 
@@ -506,15 +551,19 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
       });
       await _initControllerFromFile(file, currentSession);
     } else {
+      final wasCancelled =
+          MediaCacheManager.instance.wasCancelledByUser(widget.videoUrl);
+      _playWithSoundOnReady = false;
       setState(() {
         _isDownloading = false;
         _isCached = false;
-        _hasError = true;
+        _hasError = !wasCancelled;
       });
     }
   }
 
   void _cancelDownload() {
+    _playWithSoundOnReady = false;
     MediaCacheManager.instance.cancelDownload(widget.videoUrl);
     _detachProgressListener();
     if (mounted) {
@@ -525,13 +574,14 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   }
 
   Future<void> _initControllerFromNetwork(Uri uri, int session) async {
+    VideoPlayerController? controller;
     try {
       final target =
           await MediaCacheManager.instance.resolveStreamableVideoTarget(
         widget.videoUrl,
       );
       if (!mounted || session != _initSession) return;
-      final controller = target != null
+      controller = target != null
           ? VideoPlayerController.networkUrl(
               target.uri,
               httpHeaders: target.headers,
@@ -558,14 +608,25 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
         await controller.setVolume(1.0);
       }
 
+      final shouldStartSound = _playWithSoundOnReady && !isCurrentlyActive;
+      _playWithSoundOnReady = false;
+
       setState(() {
         _hasError = false;
       });
-      if (isCurrentlyActive || !_playbackService.hasActiveVideo) {
+      if (shouldStartSound) {
+        _startCoordinatorOrLocalPlayback();
+      } else if (isCurrentlyActive || !_playbackService.hasActiveVideo) {
         _controller!.play();
       }
     } catch (e) {
       debugPrint('[VideoMessageWidget] Network controller init failed: $e');
+      _playWithSoundOnReady = false;
+      if (controller != null && !identical(_controller, controller)) {
+        try {
+          await controller.dispose();
+        } catch (_) {}
+      }
       if (mounted && session == _initSession) {
         setState(() => _hasError = true);
       }
@@ -573,8 +634,9 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   }
 
   Future<void> _initControllerFromFile(File file, int session) async {
+    VideoPlayerController? controller;
     try {
-      final controller = VideoPlayerController.file(file);
+      controller = VideoPlayerController.file(file);
       await controller.initialize();
       await controller.setLooping(true);
       await controller.setVolume(0.0);
@@ -596,28 +658,53 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
         await controller.setVolume(1.0);
       }
 
+      final shouldStartSound = _playWithSoundOnReady && !isCurrentlyActive;
+      _playWithSoundOnReady = false;
+      _localInitFailureCount = 0;
+
       setState(() {
         _hasError = false;
       });
-      if (isCurrentlyActive || !_playbackService.hasActiveVideo) {
+      if (shouldStartSound) {
+        _startCoordinatorOrLocalPlayback();
+      } else if (isCurrentlyActive || !_playbackService.hasActiveVideo) {
         _controller!.play();
       }
     } catch (e) {
       debugPrint('[VideoMessageWidget] Controller init failed: $e');
-      try {
-        await MediaCacheManager.instance.evict(widget.videoUrl);
-      } catch (_) {}
-      try {
-        if (await file.exists()) {
-          final cacheDir = await MediaCacheManager.instance.getMediaCacheDirectory();
-          if (file.path.startsWith(cacheDir.path)) {
-            await file.delete();
+      _playWithSoundOnReady = false;
+      _localInitFailureCount++;
+      if (controller != null && !identical(_controller, controller)) {
+        try {
+          await controller.dispose();
+        } catch (_) {}
+      }
+      // Only evict and delete the cached file if it is missing/corrupted (e.g. truncated
+      // or HTML/JSON error body). Preserve valid video container files so a transient or
+      // device-level decoder error does not wipe the cache and force repeated re-downloads.
+      final hasValidHeader =
+          await VideoMessageWidget.hasValidVideoContainerHeader(file);
+      if (!hasValidHeader) {
+        try {
+          await MediaCacheManager.instance.evict(widget.videoUrl);
+        } catch (_) {}
+        try {
+          if (await file.exists()) {
+            final cacheDir = await MediaCacheManager.instance.getMediaCacheDirectory();
+            if (file.path.startsWith(cacheDir.path)) {
+              await file.delete();
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
 
       if (mounted && session == _initSession) {
-        setState(() => _hasError = true);
+        setState(() {
+          if (!hasValidHeader) {
+            _isCached = false;
+          }
+          _hasError = true;
+        });
       }
     }
   }
@@ -772,6 +859,8 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   @override
   void dispose() {
     _initSession++;
+    _isInitializing = false;
+    _playWithSoundOnReady = false;
     VideoNoteControllerPool.unregisterEvictionCallback(widget.videoUrl, _onControllerEvicted);
     _playbackService.removeListener(_onPlaybackServiceUpdate);
     if (widget.messageId != null) {
@@ -784,18 +873,65 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   }
 
   Future<void> _retryDownloadOrInit() async {
+    _playWithSoundOnReady = false;
     setState(() {
       _hasError = false;
     });
-    try {
-      await MediaCacheManager.instance.evict(widget.videoUrl);
-    } catch (_) {}
-    final uri = Uri.tryParse(widget.videoUrl);
+    final resolvedUrl =
+        AppConfig.resolveMediaUrl(widget.videoUrl) ?? widget.videoUrl;
+    final uri = Uri.tryParse(resolvedUrl);
     final isNetwork = uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
-    if (isNetwork) {
-      _startDownload();
+    if (isNetwork && !kIsWeb) {
+      // On the first retry tap, re-try initializing from an existing valid-header
+      // cached file to recover from transient decoder contention without wasting
+      // bandwidth. If that already failed too (>= 2 failures), evict & re-download
+      // in case the cached file was truncated mid-stream.
+      final cachedFile =
+          await MediaCacheManager.instance.getCachedFile(widget.videoUrl);
+      if (!mounted) return;
+      if (_localInitFailureCount < 2 &&
+          cachedFile != null &&
+          await VideoMessageWidget.hasValidVideoContainerHeader(cachedFile)) {
+        _isCached = true;
+        final retrySession = ++_initSession;
+        _isInitializing = true;
+        try {
+          await _initControllerFromFile(cachedFile, retrySession);
+        } finally {
+          if (retrySession == _initSession) {
+            _isInitializing = false;
+          }
+        }
+        return;
+      }
+      _localInitFailureCount = 0;
+      try {
+        await MediaCacheManager.instance.evict(widget.videoUrl);
+      } catch (_) {}
+      if (!mounted) return;
+      await _startDownload();
     } else {
-      _initializeVideoPlayer();
+      await _initializeVideoPlayer();
+    }
+  }
+
+  void _startCoordinatorOrLocalPlayback() {
+    if (widget.messageId != null) {
+      MediaPlaybackCoordinator.instance.startPlayback(
+        track: PlaybackTrack(
+          messageId: widget.messageId!,
+          chatId: widget.chatId ?? '',
+          chatType: widget.chatType ?? 'private',
+          mediaType: 'video_note',
+          mediaUrl: widget.videoUrl,
+          senderName: widget.isMe ? null : widget.senderName,
+          chatTitle: widget.chatTitle ?? (widget.isMe ? null : widget.senderName),
+          duration: widget.duration,
+          isMe: widget.isMe,
+        ),
+      );
+    } else if (!_isPlayingWithSound && _isCached && _controller != null) {
+      _startSoundPlayback(restart: true);
     }
   }
 
@@ -805,34 +941,29 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
       return;
     }
 
-    if (!_isCached && !_isDownloading) {
-      _startDownload();
-    }
-
     if (_isPlayingWithSound) {
       _playbackService.togglePlayPause();
-    } else {
-      if (_controller != null && _controller!.value.isInitialized) {
-        VideoNoteControllerPool.put(widget.videoUrl, _controller!);
-      }
-      if (widget.messageId != null) {
-        MediaPlaybackCoordinator.instance.startPlayback(
-          track: PlaybackTrack(
-            messageId: widget.messageId!,
-            chatId: widget.chatId ?? '',
-            chatType: widget.chatType ?? 'private',
-            mediaType: 'video_note',
-            mediaUrl: widget.videoUrl,
-            senderName: widget.isMe ? null : widget.senderName,
-            chatTitle: widget.chatTitle ?? (widget.isMe ? null : widget.senderName),
-            duration: widget.duration,
-            isMe: widget.isMe,
-          ),
-        );
-      } else if (!_isPlayingWithSound && _isCached && _controller != null) {
-        _startSoundPlayback(restart: true);
-      }
+      return;
     }
+
+    if (_controller != null && _controller!.value.isInitialized) {
+      VideoNoteControllerPool.put(widget.videoUrl, _controller!);
+      _startCoordinatorOrLocalPlayback();
+      return;
+    }
+
+    if (!kIsWeb && !_isCached) {
+      // Avoid launching both MediaCacheManager.downloadFile and a parallel
+      // presigned ExoPlayer network stream at the same time. Download once,
+      // initialize locally, and start sound playback as soon as ready.
+      _playWithSoundOnReady = true;
+      if (!_isDownloading) {
+        _startDownload();
+      }
+      return;
+    }
+
+    _startCoordinatorOrLocalPlayback();
   }
 
   String _formatDuration(Duration d) {
@@ -985,7 +1116,12 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
         if (widget.messageId != null) {
           _playbackService.setInView(widget.messageId!, inView);
         }
-        if (inView && _controller == null && _isCached && !_isDownloading && !_hasError) {
+        if (inView &&
+            _controller == null &&
+            _isCached &&
+            !_isDownloading &&
+            !_isInitializing &&
+            !_hasError) {
           _initializeVideoPlayer();
           return;
         }
