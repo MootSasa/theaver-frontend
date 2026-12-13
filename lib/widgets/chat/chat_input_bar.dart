@@ -697,39 +697,37 @@ class _ChatInputBarState extends State<ChatInputBar> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // 0. Telegram-style 2-tier Liquid Glass live transcript stack (Locked & Paused/Preview)
-        _GlassSafeAnimatedSection(
-          visible: showLiveTranscript,
-          child: showLiveTranscript
-              ? VoiceLiveTranscriptStack(
-                  controller: rec,
-                  accentColor: accentColor,
-                  glassEnabled: glassEnabled,
-                  isLite: isLite,
-                  onOpenSettings: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const VoiceAudioSettingsScreen(),
-                      ),
-                    );
-                  },
-                  onRequestDownloadPackForLang: (langCode) async {
-                    final manager = OnDeviceSttModelManager.instance;
-                    await manager.init();
-                    final pack =
-                        manager.catalog.findRecommendedPackForLanguage(langCode);
-                    if (!context.mounted || pack == null) return;
-                    final downloaded = await OnDeviceSttPackPromptSheet.show(
-                      context,
-                      pack: pack,
-                      detectedLanguageCode: langCode,
-                    );
-                    if (downloaded && context.mounted) {
-                      await rec.switchLiveLanguage(langCode);
-                    }
-                  },
-                )
-              : null,
-        ),
+        // Uses clip-free, glass-safe asymmetric bloom (zero ClipRect guillotine slicing).
+        if (rec != null)
+          VoiceLiveTranscriptStackAnimator(
+            visible: showLiveTranscript,
+            controller: rec,
+            accentColor: accentColor,
+            glassEnabled: glassEnabled,
+            isLite: isLite,
+            onOpenSettings: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const VoiceAudioSettingsScreen(),
+                ),
+              );
+            },
+            onRequestDownloadPackForLang: (langCode) async {
+              final manager = OnDeviceSttModelManager.instance;
+              await manager.init();
+              final pack =
+                  manager.catalog.findRecommendedPackForLanguage(langCode);
+              if (!context.mounted || pack == null) return;
+              final downloaded = await OnDeviceSttPackPromptSheet.show(
+                context,
+                pack: pack,
+                detectedLanguageCode: langCode,
+              );
+              if (downloaded && context.mounted) {
+                await rec.switchLiveLanguage(langCode);
+              }
+            },
+          ),
 
         // 1. Link Preview Input Bar (when URLs detected and not disabled)
         _GlassSafeAnimatedSection(

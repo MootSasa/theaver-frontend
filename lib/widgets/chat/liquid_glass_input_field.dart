@@ -648,6 +648,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       baseBg,
       isDark: isDark,
       blurEnabled: blurEnabled,
+      darkAlpha: 0.56,
+      lightAlpha: 0.68,
     );
 
     final Widget container = Container(
@@ -1414,6 +1416,9 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
                           disabledBorder: InputBorder.none,
                           focusedErrorBorder: InputBorder.none,
                           filled: false,
+                          fillColor: Colors.transparent,
+                          hoverColor: Colors.transparent,
+                          focusColor: Colors.transparent,
                           isCollapsed: true,
                           contentPadding: const EdgeInsets.only(
                             left: 4,

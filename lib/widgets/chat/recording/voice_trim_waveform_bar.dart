@@ -464,60 +464,87 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
                     ),
                   ),
                 ),
-                // Centered Play/Pause + Trimmed Duration pill (exact Ref 4 look)
-                Semantics(
-                  button: true,
-                  label: widget.isPlaying
-                      ? 'Пауза $durationText'
-                      : 'Воспроизвести $durationText',
-                  child: GestureDetector(
-                    key: const ValueKey<String>('voice_trim_play_pill'),
-                    onTap: widget.onTogglePlayPause,
-                    behavior: HitTestBehavior.opaque,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Color.lerp(
-                          widget.accentColor,
-                          isDark ? Colors.black : Colors.black87,
-                          0.22,
-                        )!
-                            .withValues(alpha: 0.90),
-                        borderRadius: BorderRadius.circular(14),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.14),
-                            blurRadius: 6,
-                            offset: const Offset(0, 1),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            widget.isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            size: 16,
-                            color: onAccent,
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            durationText,
-                            maxLines: 1,
-                            softWrap: false,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: onAccent,
-                              fontFeatures: const [FontFeature.tabularFigures()],
+                // Play/Pause + Trimmed Duration pill centered dynamically within
+                // the active trimmed selection segment (clamped safely inside track).
+                Align(
+                  alignment: Alignment(
+                    (((widget.trimStartFrac + widget.trimEndFrac) - 1.0))
+                        .clamp(-0.90, 0.90),
+                    0.0,
+                  ),
+                  child: Semantics(
+                    button: true,
+                    label: widget.isPlaying
+                        ? 'Пауза $durationText'
+                        : 'Воспроизвести $durationText',
+                    child: GestureDetector(
+                      key: const ValueKey<String>('voice_trim_play_pill'),
+                      onTap: widget.onTogglePlayPause,
+                      behavior: HitTestBehavior.opaque,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Color.lerp(
+                            widget.accentColor,
+                            isDark ? Colors.black : Colors.black87,
+                            0.22,
+                          )!
+                              .withValues(alpha: 0.90),
+                          borderRadius: BorderRadius.circular(14),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.14),
+                              blurRadius: 6,
+                              offset: const Offset(0, 1),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            AnimatedSwitcher(
+                              duration: _reducedMotion
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 140),
+                              switchInCurve: Curves.easeOutCubic,
+                              switchOutCurve: Curves.easeInCubic,
+                              transitionBuilder: (child, anim) =>
+                                  ScaleTransition(
+                                scale: Tween<double>(begin: 0.82, end: 1.0)
+                                    .animate(anim),
+                                child: FadeTransition(
+                                  opacity: anim,
+                                  child: child,
+                                ),
+                              ),
+                              child: Icon(
+                                widget.isPlaying
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
+                                key: ValueKey<bool>(widget.isPlaying),
+                                size: 16,
+                                color: onAccent,
+                              ),
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              durationText,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: onAccent,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

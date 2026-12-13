@@ -221,6 +221,7 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
   DateTime _lastSeekThrottle = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isInView = false;
   bool _transcriptExpanded = true;
+  bool _isLangMenuOpen = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -1393,64 +1394,89 @@ class _VideoMessageWidgetState extends State<VideoMessageWidget>
                         .startsWith('ru');
                     final chipLabel = normLang.isNotEmpty
                         ? normLang.toUpperCase()
-                        : (isRu ? 'Язык' : 'Lang');
+                        : (isRu ? 'ЯЗЫК' : 'LANG');
+                    Widget buildChipVisual() {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: fgColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              chipLabel,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.3,
+                                color: fgColor.withValues(alpha: 0.85),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 13,
+                              color: fgColor.withValues(alpha: 0.78),
+                            ),
+                          ],
+                        ),
+                      );
+                    }
+
                     return Semantics(
                       button: true,
                       label: isRu
                           ? 'Сменить язык расшифровки ($chipLabel)'
                           : 'Change transcription language ($chipLabel)',
-                      child: GestureDetector(
-                        key: const ValueKey<String>('video_transcript_lang_chip'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () async {
-                          HapticFeedback.selectionClick();
-                          final settings = SettingsService();
-                          final uiLocale = Localizations.localeOf(ctx).languageCode;
-                          final chosen = await showSttLanguagePickerSheet(
-                            ctx,
-                            currentLangCode: normLang,
-                            installedPackIds:
-                                OnDeviceSttModelManager.instance.installedPackIds,
-                            preferredLangs: settings
-                                .effectiveDoNotTranslateLanguages(uiLocale)
-                                .toList(),
-                            isOnDeviceMode: settings.isOnDeviceSttEnabled,
-                          );
-                          if (chosen != null && chosen.isNotEmpty && mounted) {
-                            await widget.onRetranscribeLanguage?.call(chosen);
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2.5,
+                      child: Visibility(
+                        visible: !_isLangMenuOpen,
+                        maintainSize: true,
+                        maintainAnimation: true,
+                        maintainState: true,
+                        child: GestureDetector(
+                          key: const ValueKey<String>(
+                            'video_transcript_lang_chip',
                           ),
-                          decoration: BoxDecoration(
-                            color: fgColor.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                chipLabel,
-                                maxLines: 1,
-                                softWrap: false,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.3,
-                                  color: fgColor.withValues(alpha: 0.85),
-                                ),
-                              ),
-                              const SizedBox(width: 2),
-                              Icon(
-                                Icons.keyboard_arrow_down_rounded,
-                                size: 13,
-                                color: fgColor.withValues(alpha: 0.78),
-                              ),
-                            ],
-                          ),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () async {
+                            if (_isLangMenuOpen) return;
+                            HapticFeedback.selectionClick();
+                            setState(() => _isLangMenuOpen = true);
+                            final settings = SettingsService();
+                            final uiLocale =
+                                Localizations.localeOf(ctx).languageCode;
+                            String? chosen;
+                            try {
+                              chosen = await showSttLanguagePickerSheet(
+                                ctx,
+                                currentLangCode: normLang,
+                                installedPackIds: OnDeviceSttModelManager
+                                    .instance
+                                    .installedPackIds,
+                                preferredLangs: settings
+                                    .effectiveDoNotTranslateLanguages(uiLocale)
+                                    .toList(),
+                                isOnDeviceMode: settings.isOnDeviceSttEnabled,
+                                collapsedBuilder: (_) =>
+                                    Center(child: buildChipVisual()),
+                              );
+                            } finally {
+                              if (mounted) {
+                                setState(() => _isLangMenuOpen = false);
+                              }
+                            }
+                            if (chosen != null && chosen.isNotEmpty && mounted) {
+                              await widget.onRetranscribeLanguage?.call(chosen);
+                            }
+                          },
+                          child: buildChipVisual(),
                         ),
                       ),
                     );

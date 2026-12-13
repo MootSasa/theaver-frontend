@@ -252,7 +252,7 @@ class _TheavMorphPopoverOverlayState<T>
     }
     setState(() => _expanded = false);
     _closeTimer?.cancel();
-    _closeTimer = Timer(const Duration(milliseconds: 195), () {
+    _closeTimer = Timer(const Duration(milliseconds: 185), () {
       widget.onDisposed(result);
     });
   }
@@ -328,11 +328,20 @@ class _TheavMorphPopoverOverlayState<T>
     final Widget expandedContent = SizedBox(
       width: menuW,
       height: menuH,
-      child: Material(
-        type: MaterialType.transparency,
-        child: widget.menuBuilder(context, _close),
+      child: OverflowBox(
+        alignment: morphAlignment,
+        minWidth: menuW,
+        maxWidth: menuW,
+        minHeight: menuH,
+        maxHeight: menuH,
+        child: Material(
+          type: MaterialType.transparency,
+          child: widget.menuBuilder(context, _close),
+        ),
       ),
     );
+
+    final bool disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
     Widget morphBody;
     if (surfaceStyle.isGlass && surfaceStyle.glassProvider != null) {
@@ -357,62 +366,112 @@ class _TheavMorphPopoverOverlayState<T>
         width: boxW,
         height: boxH,
         child: LiquidGlassBatch(
-          child: LiquidGlassMorph(
-            alignment: morphAlignment,
-            motion: LiquidGlassMorphMotion.fluid,
-            smoothness: 28,
-            style: glassStyle,
-            child: _expanded
-                ? KeyedSubtree(
-                    key: const ValueKey<String>('morph_expanded'),
-                    child: expandedContent,
-                  )
-                : KeyedSubtree(
-                    key: const ValueKey<String>('morph_collapsed'),
-                    child: collapsedChild,
+          child: disableAnim
+              ? Align(
+                  alignment: morphAlignment,
+                  child: LiquidGlassLens(
+                    style: glassStyle,
+                    child: _expanded ? expandedContent : collapsedChild,
                   ),
-          ),
+                )
+              : LiquidGlassMorph(
+                  alignment: morphAlignment,
+                  motion: LiquidGlassMorphMotion.fluid,
+                  smoothness: 28,
+                  style: glassStyle,
+                  child: _expanded
+                      ? KeyedSubtree(
+                          key: const ValueKey<String>('morph_expanded'),
+                          child: expandedContent,
+                        )
+                      : KeyedSubtree(
+                          key: const ValueKey<String>('morph_collapsed'),
+                          child: collapsedChild,
+                        ),
+                ),
         ),
       );
     } else {
-      final startW = widget.anchorRect.width.clamp(36.0, menuW);
-      final startH = widget.anchorRect.height.clamp(36.0, menuH);
+      final startW = widget.anchorRect.width.clamp(28.0, menuW);
+      final startH = widget.anchorRect.height.clamp(22.0, menuH);
       morphBody = SizedBox(
         width: boxW,
         height: boxH,
         child: Align(
           alignment: morphAlignment,
-          child: SingleMotionBuilder(
-            value: _expanded ? 1.0 : 0.0,
-            motion: const Motion.snappySpring(snapToEnd: true),
-            builder: (ctx, rawT, _) {
-              final t = rawT.clamp(0.0, 1.0);
-              final curW = startW + (menuW - startW) * t;
-              final curH = startH + (menuH - startH) * t;
-              final double curRadius = widget.cornerRadius +
-                  ((math.min(startW, startH) / 2 - widget.cornerRadius) *
-                      (1.0 - t));
-              return SizedBox(
-                width: curW,
-                height: curH,
-                child: TheavFloatingSurface(
-                  borderRadius: curRadius,
-                  enableFlex: false,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(curRadius),
-                    child: OverflowBox(
-                      alignment: morphAlignment,
-                      minWidth: menuW,
-                      maxWidth: menuW,
-                      minHeight: menuH,
-                      maxHeight: menuH,
-                      child: t < 0.15 ? collapsedChild : expandedContent,
+          child: disableAnim
+              ? SizedBox(
+                  width: _expanded ? menuW : startW,
+                  height: _expanded ? menuH : startH,
+                  child: TheavFloatingSurface(
+                    borderRadius: _expanded ? widget.cornerRadius : collapsedRadius,
+                    enableFlex: false,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        _expanded ? widget.cornerRadius : collapsedRadius,
+                      ),
+                      child: _expanded ? expandedContent : collapsedChild,
                     ),
                   ),
+                )
+              : SingleMotionBuilder(
+                  value: _expanded ? 1.0 : 0.0,
+                  motion: const Motion.snappySpring(snapToEnd: true),
+                  builder: (ctx, rawT, _) {
+                    final t = rawT.clamp(0.0, 1.0);
+                    final curW = startW + (menuW - startW) * t;
+                    final curH = startH + (menuH - startH) * t;
+                    final double curRadius = widget.cornerRadius +
+                        ((math.min(startW, startH) / 2 - widget.cornerRadius) *
+                            (1.0 - t));
+                    final double collapsedOp = (1.0 - (t / 0.28)).clamp(0.0, 1.0);
+                    final double expandedOp = ((t - 0.14) / 0.45).clamp(0.0, 1.0);
+                    return SizedBox(
+                      width: curW,
+                      height: curH,
+                      child: TheavFloatingSurface(
+                        borderRadius: curRadius,
+                        enableFlex: false,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(curRadius),
+                          child: Stack(
+                            alignment: morphAlignment,
+                            children: [
+                              if (collapsedOp > 0.01)
+                                IgnorePointer(
+                                  child: Opacity(
+                                    opacity: collapsedOp,
+                                    child: OverflowBox(
+                                      alignment: morphAlignment,
+                                      minWidth: startW,
+                                      maxWidth: startW,
+                                      minHeight: startH,
+                                      maxHeight: startH,
+                                      child: collapsedChild,
+                                    ),
+                                  ),
+                                ),
+                              IgnorePointer(
+                                ignoring: expandedOp < 0.25,
+                                child: Opacity(
+                                  opacity: expandedOp,
+                                  child: OverflowBox(
+                                    alignment: morphAlignment,
+                                    minWidth: menuW,
+                                    maxWidth: menuW,
+                                    minHeight: menuH,
+                                    maxHeight: menuH,
+                                    child: expandedContent,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
-              );
-            },
-          ),
         ),
       );
     }

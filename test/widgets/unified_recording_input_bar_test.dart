@@ -1875,7 +1875,11 @@ void main() {
           onSendVoiceAsText: (t) async => sentAsText = t,
           onSendVideo: (_) async {},
         );
+        tester.view.physicalSize = const Size(320, 740);
+        tester.view.devicePixelRatio = 1.0;
         addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
           controller.dispose();
           voice.dispose();
           video.dispose();
@@ -1930,9 +1934,12 @@ void main() {
 
           expect(find.byType(VoiceLiveTranscriptStack), findsNothing);
           expect(find.text('0:04,9'), findsOneWidget);
+          final Rect holdCapsuleRect =
+              tester.getRect(find.byKey(const ValueKey<String>('input_capsule_slot')));
           expect(tester.takeException(), isNull);
 
-          // 2. LOCKED state: 2-tier stack appears with settings, lang, send-text, pause; NO AI button.
+          // 2. LOCKED state: 2-tier stack appears cleanly WITHOUT ClipRect guillotine,
+          //    exact flush 8px horizontal alignment, uniform 38px top pills, 0px bottom capsule shift.
           controller.lock();
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
@@ -1945,31 +1952,102 @@ void main() {
           expect(find.byKey(const ValueKey<String>('pill_pause_icon')), findsOneWidget);
           expect(find.textContaining('Улучшить'), findsNothing);
           expect(find.textContaining('Improve'), findsNothing);
+
+          // Zero bottom capsule shift when live stack appears above it.
+          final Rect lockedCapsuleRect =
+              tester.getRect(find.byKey(const ValueKey<String>('input_capsule_slot')));
+          expect(lockedCapsuleRect.top, closeTo(holdCapsuleRect.top, 0.5));
+          expect(lockedCapsuleRect.bottom, closeTo(holdCapsuleRect.bottom, 0.5));
+          expect(lockedCapsuleRect.left, closeTo(holdCapsuleRect.left, 0.5));
+          expect(lockedCapsuleRect.right, closeTo(holdCapsuleRect.right, 0.5));
+
+          // Uniform 38px top-row pill heights & exact pause/send vertical center alignment.
+          final Rect settingsRect = tester.getRect(
+            find.byKey(const ValueKey<String>('voice_live_settings_pill')),
+          );
+          final Rect langRect = tester.getRect(
+            find.byKey(const ValueKey<String>('voice_live_lang_pill')),
+          );
+          final Rect pauseRect = tester.getRect(
+            find.byKey(const ValueKey<String>('voice_live_pause_resume_pill')),
+          );
+          final Rect sendSlotRect = tester.getRect(
+            find.byKey(const ValueKey<String>('input_unified_action_slot')),
+          );
+          expect(settingsRect.height, closeTo(38.0, 0.5));
+          expect(langRect.height, closeTo(38.0, 0.5));
+          expect(pauseRect.height, closeTo(38.0, 0.5));
+          expect(pauseRect.center.dx, closeTo(sendSlotRect.center.dx, 0.5));
+
+          final Rect lockedCardRect = tester.getRect(
+            find.byKey(const ValueKey<String>('voice_live_transcript_card')),
+          );
+          expect(lockedCardRect.left, closeTo(lockedCapsuleRect.left, 0.5));
+          expect(lockedCardRect.right, closeTo(lockedCapsuleRect.right, 0.5));
+
+          // Tap language pill -> opens morphing glass/spring popover anchored to pill
+          // while keeping neighboring pills at their exact coordinates (zero shift).
+          await tester.tap(find.byKey(const ValueKey<String>('voice_live_lang_pill')));
+          for (int i = 0; i < 12; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(
+            find.byKey(const ValueKey<String>('stt_lang_popover_search')),
+            findsOneWidget,
+          );
+          expect(
+            tester.getRect(find.byKey(const ValueKey<String>('voice_live_settings_pill'))),
+            equals(settingsRect),
+          );
+          expect(
+            tester.getRect(find.byKey(const ValueKey<String>('voice_live_pause_resume_pill'))),
+            equals(pauseRect),
+          );
+          await tester.tap(find.text('EN').first);
+          for (int i = 0; i < 8; i++) {
+            await tester.pump(const Duration(milliseconds: 50));
+          }
+          expect(
+            find.byKey(const ValueKey<String>('stt_lang_popover_search')),
+            findsNothing,
+          );
           expect(tester.takeException(), isNull);
 
-          // 3. PAUSE -> PREVIEW + TRIM: tapping pause switches to editable TextField + trim bar + resume mic.
+          // 3. PAUSE -> PREVIEW + TRIM: transparent editable TextField (filled == false),
+          //    exact same transcript pill height (zero jump!), and trim bar.
           await tester.tap(find.byKey(const ValueKey<String>('voice_live_pause_resume_pill')));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
 
           expect(controller.phase, ChatRecordingPhase.preview);
           expect(find.byKey(const ValueKey<String>('pill_resume_mic')), findsOneWidget);
-          expect(find.byKey(const ValueKey<String>('voice_live_transcript_field')), findsOneWidget);
+          final editFieldFinder =
+              find.byKey(const ValueKey<String>('voice_live_transcript_field'));
+          expect(editFieldFinder, findsOneWidget);
+          final TextField editField = tester.widget<TextField>(editFieldFinder);
+          expect(editField.decoration?.filled, isFalse);
+          expect(editField.decoration?.fillColor, equals(Colors.transparent));
+
+          final Rect previewCardRect = tester.getRect(
+            find.byKey(const ValueKey<String>('voice_live_transcript_card')),
+          );
+          expect(previewCardRect.height, closeTo(lockedCardRect.height, 0.5));
           expect(find.byType(VoiceTrimWaveformBar), findsOneWidget);
           expect(find.textContaining('Улучшить'), findsNothing);
           expect(tester.takeException(), isNull);
 
-          // 4. Tap resume mic -> returns seamlessly to locked recording.
+          // 4. Tap resume mic -> returns seamlessly to locked recording with 0px jump.
           await tester.tap(find.byKey(const ValueKey<String>('voice_live_pause_resume_pill')));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
           expect(controller.phase, ChatRecordingPhase.locked);
           expect(find.byKey(const ValueKey<String>('pill_pause_icon')), findsOneWidget);
 
-          // Reset to idle before next theme mode iteration.
+          // 5. Interruptible Lock -> Cancel exit animation cleanly dismisses stack.
           await controller.cancel();
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 250));
+          expect(find.byType(VoiceLiveTranscriptStack), findsNothing);
           expect(sentAsText, isNull);
         }
       },
@@ -2096,13 +2174,20 @@ void main() {
         expect(find.text('RU'), findsOneWidget);
 
         await tester.tap(chip);
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump(const Duration(milliseconds: 350));
 
-        // Pick English from the searchable 55-language picker sheet.
+        // Morphing popover opens with searchable language input & rows.
+        expect(
+          find.byKey(const ValueKey<String>('stt_lang_popover_search')),
+          findsOneWidget,
+        );
         final enTile = find.text('EN');
         expect(enTile, findsWidgets);
         await tester.tap(enTile.first);
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
 
         expect(chosenLang, equals('en'));
         expect(tester.takeException(), isNull);

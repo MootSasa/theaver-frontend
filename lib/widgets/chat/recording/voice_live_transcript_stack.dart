@@ -13,40 +13,53 @@ import '../../../services/on_device_stt_models.dart';
 import '../../../services/settings_service.dart';
 import '../../../utils/blur_utils.dart';
 import '../../../utils/haptic_utils.dart';
+import '../../design_system/theav_morph_menu.dart';
 import 'chat_media_recording_controller.dart';
 
-/// Compact searchable bottom sheet for picking any of the 55+ `tinyasr`
-/// languages (shared by the live recording `🌐 Русский ^` pill AND the
-/// chat voice-message `RU ▾` re-transcribe chip!).
+/// Opens a compact morphing Liquid Glass / spring-eased language selector
+/// expanding fluidly from the trigger widget's [Rect] (matching the chat
+/// three-dots menu in `FloatingGlassAppBar` via [openTheavMorphPopover]).
+///
+/// Shared by both the live recording `🌐 Русский ^` pill AND the chat
+/// voice/video-note `RU ▾` re-transcribe chip.
 Future<String?> showSttLanguagePickerSheet(
-  BuildContext context, {
+  BuildContext anchorContext, {
   String? currentLangCode,
   bool includeAutoOption = false,
   Set<String> installedPackIds = const <String>{},
   List<String> preferredLangs = const <String>[],
   bool isOnDeviceMode = false,
+  Widget Function(BuildContext context)? collapsedBuilder,
 }) {
-  return showModalBottomSheet<String>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    builder: (ctx) => _SttLanguagePickerSheet(
+  final screenSize = MediaQuery.sizeOf(anchorContext);
+  final double menuW = (screenSize.width - 24.0).clamp(220.0, 276.0);
+  final double menuH = (screenSize.height * 0.46).clamp(240.0, 344.0);
+
+  return openTheavMorphPopover<String>(
+    anchorContext: anchorContext,
+    menuWidth: menuW,
+    menuHeight: menuH,
+    cornerRadius: 22.0,
+    collapsedBuilder: collapsedBuilder,
+    menuBuilder: (menuCtx, close) => _SttLanguageMorphMenuBody(
       currentLangCode: currentLangCode,
       includeAutoOption: includeAutoOption,
       installedPackIds: installedPackIds,
       preferredLangs: preferredLangs,
       isOnDeviceMode: isOnDeviceMode,
+      onSelected: (code) => close(code),
     ),
   );
 }
 
-class _SttLanguagePickerSheet extends StatefulWidget {
-  const _SttLanguagePickerSheet({
+class _SttLanguageMorphMenuBody extends StatefulWidget {
+  const _SttLanguageMorphMenuBody({
     this.currentLangCode,
     required this.includeAutoOption,
     required this.installedPackIds,
     required this.preferredLangs,
     required this.isOnDeviceMode,
+    required this.onSelected,
   });
 
   final String? currentLangCode;
@@ -54,12 +67,14 @@ class _SttLanguagePickerSheet extends StatefulWidget {
   final Set<String> installedPackIds;
   final List<String> preferredLangs;
   final bool isOnDeviceMode;
+  final ValueChanged<String> onSelected;
 
   @override
-  State<_SttLanguagePickerSheet> createState() => _SttLanguagePickerSheetState();
+  State<_SttLanguageMorphMenuBody> createState() =>
+      _SttLanguageMorphMenuBodyState();
 }
 
-class _SttLanguagePickerSheetState extends State<_SttLanguagePickerSheet> {
+class _SttLanguageMorphMenuBodyState extends State<_SttLanguageMorphMenuBody> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
 
@@ -74,20 +89,23 @@ class _SttLanguagePickerSheetState extends State<_SttLanguagePickerSheet> {
     final p = context.theav;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final isRu =
-        Localizations.localeOf(context).languageCode.toLowerCase().startsWith('ru');
+    final isRu = Localizations.localeOf(context)
+        .languageCode
+        .toLowerCase()
+        .startsWith('ru');
     final normCurrent = normalizeSttLangCode(widget.currentLangCode ?? '');
     final catalog = OnDeviceSttModelManager.instance.catalog;
 
     final ordered = <String>[];
     void addUnique(String code) {
       final norm = normalizeSttLangCode(code);
-      if (norm.isNotEmpty && kSttLanguageNames.containsKey(norm) && !ordered.contains(norm)) {
+      if (norm.isNotEmpty &&
+          kSttLanguageNames.containsKey(norm) &&
+          !ordered.contains(norm)) {
         ordered.add(norm);
       }
     }
 
-    // Current + preferred + installed-pack languages first for 1-tap access.
     if (normCurrent.isNotEmpty) addUnique(normCurrent);
     for (final pref in widget.preferredLangs) {
       addUnique(pref);
@@ -111,176 +129,362 @@ class _SttLanguagePickerSheetState extends State<_SttLanguagePickerSheet> {
       return code.contains(q) || ru.contains(q) || en.contains(q);
     }).toList(growable: false);
 
-    return SafeArea(
-      top: false,
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.68,
-        ),
-        margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-        decoration: BoxDecoration(
-          color: p.surfaceElevated,
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: p.borderSubtle, width: 0.6),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.14),
-              blurRadius: 20,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          borderRadius: BorderRadius.circular(22),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+    final bool showAutoRow = widget.includeAutoOption && q.isEmpty;
+    final int itemCount = filtered.length + (showAutoRow ? 1 : 0);
+
+    return Column(
+      mainAxisSize: MainAxisSize.max,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+          child: Row(
             children: [
-            const SizedBox(height: 10),
-            Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: p.textSecondary.withValues(alpha: 0.28),
-                borderRadius: BorderRadius.circular(2),
+              iconoir.Globe(
+                width: 16,
+                height: 16,
+                color: theme.colorScheme.primary,
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Row(
-                children: [
-                  iconoir.Globe(width: 18, height: 18, color: theme.colorScheme.primary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      isRu ? 'Язык расшифровки' : 'Transcription language',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-              child: TextField(
-                controller: _searchCtrl,
-                onChanged: (v) => setState(() => _query = v),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: isRu ? 'Поиск языка...' : 'Search language...',
-                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                  filled: true,
-                  fillColor: p.surfaceSecondary.withValues(alpha: 0.7),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  isRu ? 'Язык расшифровки' : 'Transcription language',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: p.textPrimary,
                   ),
                 ),
               ),
-            ),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-                itemCount: filtered.length + (widget.includeAutoOption && q.isEmpty ? 1 : 0),
-                itemBuilder: (ctx, index) {
-                  if (widget.includeAutoOption && q.isEmpty && index == 0) {
-                    final selected = normCurrent.isEmpty;
-                    return ListTile(
-                      dense: true,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      title: Text(
-                        isRu ? 'Автоопределение' : 'Auto-detect',
-                        style: TextStyle(
-                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                      trailing: selected
-                          ? Icon(Icons.check_rounded, color: theme.colorScheme.primary, size: 18)
-                          : null,
-                      onTap: () {
-                        HapticUtils.selection();
-                        Navigator.of(ctx).pop('auto');
-                      },
-                    );
-                  }
-                  final code = filtered[
-                      index - (widget.includeAutoOption && q.isEmpty ? 1 : 0)];
-                  final selected = code == normCurrent;
-                  final display = sttLanguageDisplayName(code, isRu: isRu);
-                  final isInstalled = !widget.isOnDeviceMode ||
-                      catalog.findInstalledPackForLanguage(
-                            code,
-                            widget.installedPackIds,
-                          ) !=
-                          null;
-                  return ListTile(
-                    dense: true,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    title: Text(
-                      display,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                        color: p.textPrimary,
-                      ),
-                    ),
-                    subtitle: Text(
-                      code.toUpperCase(),
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: p.textSecondary,
-                      ),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (widget.isOnDeviceMode && !isInstalled)
-                          Padding(
-                            padding: const EdgeInsetsDirectional.only(end: 6),
-                            child: iconoir.CloudDownload(
-                              width: 15,
-                              height: 15,
-                              color: p.textSecondary.withValues(alpha: 0.75),
-                            ),
-                          ),
-                        if (selected)
-                          Icon(
-                            Icons.check_rounded,
-                            color: theme.colorScheme.primary,
-                            size: 18,
-                          ),
-                      ],
-                    ),
-                    onTap: () {
-                      HapticUtils.selection();
-                      Navigator.of(ctx).pop(code);
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
+            ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+          child: Container(
+            height: 34,
+            decoration: BoxDecoration(
+              color: (isDark ? Colors.white : Colors.black)
+                  .withValues(alpha: isDark ? 0.08 : 0.05),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.search_rounded,
+                  size: 16,
+                  color: p.textSecondary.withValues(alpha: 0.8),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey<String>('stt_lang_popover_search'),
+                    controller: _searchCtrl,
+                    onChanged: (v) => setState(() => _query = v),
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: p.textPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      isCollapsed: true,
+                      filled: false,
+                      fillColor: Colors.transparent,
+                      hoverColor: Colors.transparent,
+                      focusColor: Colors.transparent,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      hintText: isRu ? 'Поиск языка...' : 'Search language...',
+                      hintStyle: TextStyle(
+                        fontSize: 13,
+                        color: p.textSecondary.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ),
+                ),
+                if (_query.isNotEmpty)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      _searchCtrl.clear();
+                      setState(() => _query = '');
+                    },
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 15,
+                      color: p.textSecondary,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        Divider(height: 0.5, thickness: 0.5, color: p.divider),
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            itemCount: itemCount,
+            separatorBuilder: (_, __) => Divider(
+              height: 0.5,
+              thickness: 0.5,
+              indent: 46,
+              endIndent: 12,
+              color: p.divider.withValues(alpha: 0.5),
+            ),
+            itemBuilder: (ctx, index) {
+              if (showAutoRow && index == 0) {
+                final selected = normCurrent.isEmpty;
+                return _LanguagePopoverRow(
+                  codeBadge: 'AUTO',
+                  title: isRu ? 'Автоопределение' : 'Auto-detect',
+                  selected: selected,
+                  showDownloadIcon: false,
+                  accentColor: theme.colorScheme.primary,
+                  onTap: () {
+                    HapticUtils.selection();
+                    widget.onSelected('auto');
+                  },
+                );
+              }
+              final code = filtered[index - (showAutoRow ? 1 : 0)];
+              final selected = code == normCurrent;
+              final display = sttLanguageDisplayName(code, isRu: isRu);
+              final isInstalled = !widget.isOnDeviceMode ||
+                  catalog.findInstalledPackForLanguage(
+                        code,
+                        widget.installedPackIds,
+                      ) !=
+                      null;
+              return _LanguagePopoverRow(
+                codeBadge: code.toUpperCase(),
+                title: display,
+                selected: selected,
+                showDownloadIcon: widget.isOnDeviceMode && !isInstalled,
+                accentColor: theme.colorScheme.primary,
+                onTap: () {
+                  HapticUtils.selection();
+                  widget.onSelected(code);
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _LanguagePopoverRow extends StatelessWidget {
+  const _LanguagePopoverRow({
+    required this.codeBadge,
+    required this.title,
+    required this.selected,
+    required this.showDownloadIcon,
+    required this.accentColor,
+    required this.onTap,
+  });
+
+  final String codeBadge;
+  final String title;
+  final bool selected;
+  final bool showDownloadIcon;
+  final Color accentColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.theav;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 22,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: selected
+                    ? accentColor.withValues(alpha: 0.16)
+                    : p.textSecondary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(7),
+              ),
+              child: Text(
+                codeBadge,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: codeBadge.length > 3 ? 8.5 : 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.2,
+                  color: selected ? accentColor : p.textSecondary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? accentColor : p.textPrimary,
+                ),
+              ),
+            ),
+            if (showDownloadIcon)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: 6),
+                child: iconoir.CloudDownload(
+                  width: 15,
+                  height: 15,
+                  color: p.textSecondary.withValues(alpha: 0.75),
+                ),
+              ),
+            if (selected)
+              Icon(
+                Icons.check_rounded,
+                color: accentColor,
+                size: 17,
+              ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+/// Clip-free, glass-safe asymmetric choreographed entrance/exit wrapper for
+/// [VoiceLiveTranscriptStack] when transitioning `Hold → Locked` and closing.
+///
+/// Unlike `_GlassSafeAnimatedSection`, this NEVER slices floating Liquid Glass
+/// pills with a `ClipRect` guillotine:
+/// - **Lead (Tier 2 transcript card):** 240 ms `easeOutCubic` bloom (`scale 0.94 → 1.0`,
+///   `translateY +14px → 0`, glass-safe `LiquidGlassLens.opacity 0 → 1`).
+/// - **Support (Tier 1 control pills):** 35 ms overlap (`scale 0.93 → 1.0`,
+///   `translateY +10px → 0`, glass-safe `lensOpacity 0 → 1`).
+/// - **Exit:** decisive 150 ms simultaneous `easeInCubic` collapse; fully
+///   interruptible on rapid Lock → Cancel → Lock.
+/// - **Reduced motion:** collapses to instant state swap with zero movement.
+class VoiceLiveTranscriptStackAnimator extends StatefulWidget {
+  const VoiceLiveTranscriptStackAnimator({
+    super.key,
+    required this.visible,
+    required this.controller,
+    required this.accentColor,
+    required this.glassEnabled,
+    required this.isLite,
+    this.onOpenSettings,
+    this.onRequestDownloadPackForLang,
+  });
+
+  final bool visible;
+  final ChatMediaRecordingController controller;
+  final Color accentColor;
+  final bool glassEnabled;
+  final bool isLite;
+  final VoidCallback? onOpenSettings;
+  final Future<void> Function(String langCode)? onRequestDownloadPackForLang;
+
+  @override
+  State<VoiceLiveTranscriptStackAnimator> createState() =>
+      _VoiceLiveTranscriptStackAnimatorState();
+}
+
+class _VoiceLiveTranscriptStackAnimatorState
+    extends State<VoiceLiveTranscriptStackAnimator>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+  bool _reducedMotion = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 150),
+      value: widget.visible ? 1.0 : 0.0,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reducedMotion) {
+      _anim.value = widget.visible ? 1.0 : 0.0;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant VoiceLiveTranscriptStackAnimator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible != oldWidget.visible) {
+      if (_reducedMotion) {
+        _anim.value = widget.visible ? 1.0 : 0.0;
+      } else if (widget.visible) {
+        _anim.forward();
+      } else {
+        _anim.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, _) {
+        if (!widget.visible && _anim.isDismissed) {
+          return const SizedBox.shrink();
+        }
+        final double raw = _anim.value.clamp(0.0, 1.0);
+        final bool isReversing = _anim.status == AnimationStatus.reverse;
+        final double leadT;
+        final double supportT;
+        if (_reducedMotion) {
+          leadT = widget.visible ? 1.0 : 0.0;
+          supportT = leadT;
+        } else if (isReversing) {
+          // Simultaneous crisp exit
+          final t = Curves.easeInCubic.transform(raw);
+          leadT = t;
+          supportT = t;
+        } else {
+          // Asymmetric choreographed bloom: Lead transcript card + 35ms overlapped top pills
+          leadT = Curves.easeOutCubic.transform(raw);
+          final double supportRaw = ((raw - 0.14) / 0.86).clamp(0.0, 1.0);
+          supportT = Curves.easeOutCubic.transform(supportRaw);
+        }
+
+        return IgnorePointer(
+          ignoring: !widget.visible,
+          child: VoiceLiveTranscriptStack(
+            controller: widget.controller,
+            accentColor: widget.accentColor,
+            glassEnabled: widget.glassEnabled,
+            isLite: widget.isLite,
+            onOpenSettings: widget.onOpenSettings,
+            onRequestDownloadPackForLang: widget.onRequestDownloadPackForLang,
+            leadReveal: leadT,
+            supportReveal: supportT,
+          ),
+        );
+      },
     );
   }
 }
@@ -298,6 +502,8 @@ class VoiceLiveTranscriptStack extends StatefulWidget {
     required this.isLite,
     this.onOpenSettings,
     this.onRequestDownloadPackForLang,
+    this.leadReveal = 1.0,
+    this.supportReveal = 1.0,
   });
 
   final ChatMediaRecordingController controller;
@@ -306,11 +512,22 @@ class VoiceLiveTranscriptStack extends StatefulWidget {
   final bool isLite;
   final VoidCallback? onOpenSettings;
   final Future<void> Function(String langCode)? onRequestDownloadPackForLang;
+  final double leadReveal;
+  final double supportReveal;
 
   @override
   State<VoiceLiveTranscriptStack> createState() =>
       _VoiceLiveTranscriptStackState();
 }
+
+/// Uniform height of all Tier 1 control pills so no vertical micro-shifts occur.
+const double _kTopRowPillHeight = 38.0;
+
+/// Single-line height of the Tier 2 transcript capsule (matching the bottom input bar).
+const double _kTranscriptPillMinHeight = 50.0;
+
+/// Horizontal edge margin matching `LiquidGlassInputField`'s `_kInputHorizontalPadding = 8.0`.
+const double _kStackHorizontalInset = 8.0;
 
 class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
     with TickerProviderStateMixin, WidgetsBindingObserver {
@@ -319,10 +536,12 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _editController = TextEditingController();
   final FocusNode _editFocusNode = FocusNode();
+  final GlobalKey _langPillKey = GlobalKey();
 
   bool _appForeground = true;
   bool _reducedMotion = false;
   bool _syncingController = false;
+  bool _isLangMenuOpen = false;
   String _lastLiveScrolledText = '';
   String _lastSyncedPreviewText = '';
 
@@ -396,7 +615,9 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
         _editFocusNode.hasFocus) {
       return;
     }
-    if (force || targetText != _lastSyncedPreviewText || _editController.text != targetText) {
+    if (force ||
+        targetText != _lastSyncedPreviewText ||
+        _editController.text != targetText) {
       _lastSyncedPreviewText = targetText;
       _syncingController = true;
       _editController.value = TextEditingValue(
@@ -437,21 +658,69 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
     }
   }
 
-  Future<void> _openLanguagePicker() async {
+  Widget _buildLangPillInner(BuildContext context, String langLabel) {
+    final p = context.theav;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          iconoir.Globe(
+            width: 16,
+            height: 16,
+            color: p.textPrimary,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            langLabel,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(width: 4),
+          iconoir.NavArrowUp(
+            width: 14,
+            height: 14,
+            color: p.textSecondary,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openLanguagePicker(String langLabel) async {
+    if (_isLangMenuOpen) return;
     final c = widget.controller;
     final settings = SettingsService();
-    final uiLocale = Localizations.localeOf(context).languageCode;
+    final anchorCtx = _langPillKey.currentContext ?? context;
+    final uiLocale = Localizations.localeOf(anchorCtx).languageCode;
     final prefs = settings.effectiveDoNotTranslateLanguages(uiLocale).toList();
     final installed = OnDeviceSttModelManager.instance.installedPackIds;
 
-    final chosen = await showSttLanguagePickerSheet(
-      context,
-      currentLangCode: c.activeLiveLanguage,
-      includeAutoOption: !c.isPreview,
-      installedPackIds: installed,
-      preferredLangs: prefs,
-      isOnDeviceMode: settings.isOnDeviceSttEnabled,
-    );
+    HapticUtils.tap();
+    setState(() => _isLangMenuOpen = true);
+    String? chosen;
+    try {
+      chosen = await showSttLanguagePickerSheet(
+        anchorCtx,
+        currentLangCode: c.activeLiveLanguage,
+        includeAutoOption: !c.isPreview,
+        installedPackIds: installed,
+        preferredLangs: prefs,
+        isOnDeviceMode: settings.isOnDeviceSttEnabled,
+        collapsedBuilder: (ctx) => Center(
+          child: _buildLangPillInner(ctx, langLabel),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isLangMenuOpen = false);
+      }
+    }
     if (!mounted || chosen == null || chosen.isEmpty) return;
 
     final ok = await c.switchLiveLanguage(chosen);
@@ -467,25 +736,29 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
   Widget _buildGlassPill(
     BuildContext context, {
     required Widget child,
-    double cornerRadius = 18.0,
+    double cornerRadius = 19.0,
     double? width,
     double? height,
+    double lensOpacity = 1.0,
   }) {
     final p = context.theav;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final glassProvider = LiquidGlassProvider.maybeOf(context);
     final bool useGlass = widget.glassEnabled && glassProvider != null;
+    final double op = lensOpacity.clamp(0.0, 1.0);
 
     if (useGlass) {
-      final lens = LiquidGlassLens(
-        style: glassProvider.createStyle(
-          context: context,
-          cornerRadius: cornerRadius,
-          refractionIndex: widget.isLite ? 1.04 : 1.10,
-          refractionWidth: 18.0,
-          isLiteOverride: widget.isLite,
-        ),
-        child: child,
+      final baseStyle = glassProvider.createStyle(
+        context: context,
+        cornerRadius: cornerRadius,
+        refractionIndex: widget.isLite ? 1.06 : 1.10,
+        refractionWidth: 20.0,
+        isLiteOverride: widget.isLite,
+      );
+      final Widget lens = LiquidGlassLens(
+        opacity: op,
+        style: glassProvider.scaleStyleForLensOpacity(baseStyle, op),
+        child: op < 0.999 ? Opacity(opacity: op, child: child) : child,
       );
       if (width != null || height != null) {
         return SizedBox(width: width, height: height, child: lens);
@@ -499,21 +772,26 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
       baseBg,
       isDark: isDark,
       blurEnabled: blurEnabled,
+      darkAlpha: 0.56,
+      lightAlpha: 0.68,
     );
-    return ClipRRect(
+    final Widget surface = ClipRRect(
       borderRadius: BorderRadius.circular(cornerRadius),
       child: BackdropFilter.grouped(
-        filter: BlurUtils.createMaterialHudBlur(sigma: 14.0),
+        filter: BlurUtils.createMaterialHudBlur(sigma: 12.0),
         child: Container(
           width: width,
           height: height,
           decoration: BoxDecoration(
             color: pillBg,
             borderRadius: BorderRadius.circular(cornerRadius),
-            border: Border.all(color: p.borderSubtle, width: 0.55),
+            border: Border.all(
+              color: p.borderSubtle,
+              width: blurEnabled ? 0.6 : 0.5,
+            ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.10),
+                color: Colors.black.withValues(alpha: isDark ? 0.18 : 0.08),
                 blurRadius: 10,
                 offset: const Offset(0, 3),
               ),
@@ -523,6 +801,7 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
         ),
       ),
     );
+    return op < 0.999 ? Opacity(opacity: op, child: surface) : surface;
   }
 
   @override
@@ -541,13 +820,32 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
   Widget build(BuildContext context) {
     final p = context.theav;
     final l10n = AppLocalizations.of(context);
-    final isRu =
-        Localizations.localeOf(context).languageCode.toLowerCase().startsWith('ru');
+    final isRu = Localizations.localeOf(context)
+        .languageCode
+        .toLowerCase()
+        .startsWith('ru');
     final onAccent =
-        ThemeData.estimateBrightnessForColor(widget.accentColor) == Brightness.dark
+        ThemeData.estimateBrightnessForColor(widget.accentColor) ==
+                Brightness.dark
             ? Colors.white
             : Colors.black87;
     final reduced = MediaQuery.disableAnimationsOf(context);
+    final double leadT = widget.leadReveal.clamp(0.0, 1.0);
+    final double supportT = widget.supportReveal.clamp(0.0, 1.0);
+
+    // Unified typography + strut shared by Locked `Text.rich` and Preview `TextField`
+    // so the text baseline & pill height NEVER jump by even 0.5 px on Pause/Resume.
+    final TextStyle transcriptStyle = TextStyle(
+      fontSize: 15.5,
+      height: 1.35,
+      fontWeight: FontWeight.w500,
+      color: p.textPrimary,
+    );
+    const StrutStyle transcriptStrut = StrutStyle(
+      fontSize: 15.5,
+      height: 1.35,
+      forceStrutHeight: true,
+    );
 
     return ListenableBuilder(
       listenable: widget.controller,
@@ -575,9 +873,9 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
             isPreview && effectiveText.isNotEmpty && c.onSendVoiceAsText != null;
         final bool canResume = c.canResumeFromPreview;
 
-        final sendShortLabel =
-            l10n?.trOr('chat_voice_live_send_short', isRu ? 'Отправить' : 'Send') ??
-                (isRu ? 'Отправить' : 'Send');
+        final sendShortLabel = l10n?.trOr(
+                'chat_voice_live_send_short', isRu ? 'Отправить' : 'Send') ??
+            (isRu ? 'Отправить' : 'Send');
         final placeholder = l10n?.trOr(
                 'chat_voice_live_stt_placeholder',
                 isRu
@@ -588,265 +886,390 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                 : 'Speak — text will appear here...');
 
         // ---- Tier 1: Top mini-pills row (⚙ | 🌐 Русский ^ | 💬 Отправить ... ⏸/🎙️) ----
-        final Widget topRow = Padding(
-          padding: const EdgeInsetsDirectional.only(
-            start: 16,
-            end: 16,
-            bottom: 8,
-          ),
-          child: Row(
-            children: [
-              // Settings gear pill
-              if (widget.onOpenSettings != null) ...[
-                Semantics(
-                  button: true,
-                  label: isRu ? 'Настройки голоса и речи' : 'Voice & speech settings',
-                  child: GestureDetector(
-                    key: const ValueKey<String>('voice_live_settings_pill'),
-                    onTap: () {
-                      HapticUtils.selection();
-                      widget.onOpenSettings?.call();
-                    },
-                    behavior: HitTestBehavior.opaque,
-                    child: _buildGlassPill(
-                      context,
-                      width: 36,
-                      height: 36,
-                      cornerRadius: 18,
-                      child: Center(
-                        child: iconoir.Settings(
-                          width: 18,
-                          height: 18,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-              ],
-
-              // Language picker pill + conditional Locked "Send text" pill
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
+        // Fixed 38px height + exact 8px side margin aligned with bottom input capsule,
+        // and ⏸/🎙️ centered at end: 8 + 6 + 19 = 33px directly over the Send button center!
+        final Widget topRow = Transform.translate(
+          offset: Offset(0, reduced ? 0.0 : (1.0 - supportT) * 10.0),
+          child: Transform.scale(
+            scale: reduced ? 1.0 : (0.93 + 0.07 * supportT),
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(
+                start: _kStackHorizontalInset,
+                end: _kStackHorizontalInset,
+                bottom: 8,
+              ),
+              child: SizedBox(
+                height: _kTopRowPillHeight,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    // Settings gear pill (38x38)
+                    if (widget.onOpenSettings != null) ...[
                       Semantics(
                         button: true,
-                        label: '${isRu ? 'Язык' : 'Language'}: $langLabel',
+                        label: isRu
+                            ? 'Настройки голоса и речи'
+                            : 'Voice & speech settings',
                         child: GestureDetector(
-                          key: const ValueKey<String>('voice_live_lang_pill'),
-                          onTap: _openLanguagePicker,
+                          key: const ValueKey<String>(
+                            'voice_live_settings_pill',
+                          ),
+                          onTap: () {
+                            HapticUtils.selection();
+                            widget.onOpenSettings?.call();
+                          },
                           behavior: HitTestBehavior.opaque,
                           child: _buildGlassPill(
                             context,
-                            height: 36,
-                            cornerRadius: 18,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 11),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  iconoir.Globe(
-                                    width: 16,
-                                    height: 16,
-                                    color: p.textPrimary,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    langLabel,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: p.textPrimary,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  iconoir.NavArrowUp(
-                                    width: 14,
-                                    height: 14,
-                                    color: p.textSecondary,
-                                  ),
-                                ],
+                            width: _kTopRowPillHeight,
+                            height: _kTopRowPillHeight,
+                            cornerRadius: _kTopRowPillHeight / 2,
+                            lensOpacity: supportT,
+                            child: Center(
+                              child: iconoir.Settings(
+                                width: 18,
+                                height: 18,
+                                color: p.textPrimary,
                               ),
                             ),
                           ),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                    ],
 
-                      // Animated "💬 Отправить" pill (appears in Locked once text arrives)
-                      AnimatedSize(
-                        duration: reduced
-                            ? Duration.zero
-                            : const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        alignment: AlignmentDirectional.centerStart,
-                        child: showTopSendPill
-                            ? Padding(
-                                padding: const EdgeInsetsDirectional.only(start: 8),
-                                child: Semantics(
-                                  button: true,
-                                  label: sendShortLabel,
-                                  child: GestureDetector(
-                                    key: const ValueKey<String>(
-                                      'voice_live_stt_send_text_btn',
-                                    ),
-                                    onTap: () => c.sendTranscriptAsText(effectiveText),
-                                    behavior: HitTestBehavior.opaque,
-                                    child: _buildGlassPill(
+                    // Language picker pill + conditional Locked "Send text" pill
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        physics: const BouncingScrollPhysics(),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Semantics(
+                              button: true,
+                              label:
+                                  '${isRu ? 'Язык' : 'Language'}: $langLabel',
+                              child: Visibility(
+                                key: _langPillKey,
+                                visible: !_isLangMenuOpen,
+                                maintainSize: true,
+                                maintainAnimation: true,
+                                maintainState: true,
+                                child: GestureDetector(
+                                  key: const ValueKey<String>(
+                                    'voice_live_lang_pill',
+                                  ),
+                                  onTap: () => _openLanguagePicker(langLabel),
+                                  behavior: HitTestBehavior.opaque,
+                                  child: _buildGlassPill(
+                                    context,
+                                    height: _kTopRowPillHeight,
+                                    cornerRadius: _kTopRowPillHeight / 2,
+                                    lensOpacity: supportT,
+                                    child: _buildLangPillInner(
                                       context,
-                                      height: 36,
-                                      cornerRadius: 18,
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            iconoir.ChatBubble(
-                                              width: 15,
-                                              height: 15,
-                                              color: widget.accentColor,
-                                            ),
-                                            const SizedBox(width: 6),
-                                            Text(
-                                              sendShortLabel,
-                                              maxLines: 1,
-                                              softWrap: false,
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.w600,
-                                                color: p.textPrimary,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
+                                      langLabel,
                                     ),
                                   ),
                                 ),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+                              ),
+                            ),
 
-              // Pause (⏸) <-> Resume (🎙️) circular glass pill aligned over Send button
-              if (!isPreview || canResume) ...[
-                const SizedBox(width: 8),
-                Semantics(
-                  button: true,
-                  label: isPreview
-                      ? (isRu ? 'Продолжить запись' : 'Resume recording')
-                      : (isRu ? 'Пауза и предпросмотр' : 'Pause and preview'),
-                  child: GestureDetector(
-                    key: const ValueKey<String>('voice_live_pause_resume_pill'),
-                    onTap: () {
-                      HapticUtils.tap();
-                      if (isPreview) {
-                        unawaited(c.resumeFromPreview());
-                      } else {
-                        unawaited(c.pauseToPreview());
-                      }
-                    },
-                    behavior: HitTestBehavior.opaque,
-                    child: _buildGlassPill(
-                      context,
-                      width: 38,
-                      height: 38,
-                      cornerRadius: 19,
-                      child: Center(
-                        child: AnimatedSwitcher(
-                          duration: reduced
-                              ? Duration.zero
-                              : const Duration(milliseconds: 220),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          transitionBuilder: (child, anim) => ScaleTransition(
-                            scale: Tween<double>(begin: 0.72, end: 1.0).animate(anim),
-                            child: FadeTransition(opacity: anim, child: child),
-                          ),
-                          child: isPreview
-                              ? iconoir.Microphone(
-                                  key: const ValueKey<String>('pill_resume_mic'),
-                                  width: 19,
-                                  height: 19,
-                                  color: widget.accentColor,
-                                )
-                              : Icon(
-                                  Icons.pause_rounded,
-                                  key: const ValueKey<String>('pill_pause_icon'),
-                                  size: 21,
-                                  color: widget.accentColor,
-                                ),
+                            // Smoothly appearing "💬 Отправить" pill (Locked only;
+                            // sits to the right of 🌐 so left pills NEVER shift)
+                            AnimatedSize(
+                              duration: reduced
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 180),
+                              curve: Curves.easeOutCubic,
+                              alignment: AlignmentDirectional.centerStart,
+                              child: showTopSendPill
+                                  ? Padding(
+                                      padding: const EdgeInsetsDirectional.only(
+                                        start: 8,
+                                      ),
+                                      child: Semantics(
+                                        button: true,
+                                        label: sendShortLabel,
+                                        child: GestureDetector(
+                                          key: const ValueKey<String>(
+                                            'voice_live_stt_send_text_btn',
+                                          ),
+                                          onTap: () => c.sendTranscriptAsText(
+                                            effectiveText,
+                                          ),
+                                          behavior: HitTestBehavior.opaque,
+                                          child: _buildGlassPill(
+                                            context,
+                                            height: _kTopRowPillHeight,
+                                            cornerRadius:
+                                                _kTopRowPillHeight / 2,
+                                            lensOpacity: supportT,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 12,
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  iconoir.ChatBubble(
+                                                    width: 15,
+                                                    height: 15,
+                                                    color: widget.accentColor,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    sendShortLabel,
+                                                    maxLines: 1,
+                                                    softWrap: false,
+                                                    style: TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      color: p.textPrimary,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                  ),
+
+                    // Pause (⏸) <-> Resume (🎙️) circular glass pill aligned on exact
+                    // 33px vertical axis with the Send button below it (8 + 6 + 19 = 33).
+                    if (!isPreview || canResume) ...[
+                      const SizedBox(width: 8),
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 6),
+                        child: Semantics(
+                          button: true,
+                          label: isPreview
+                              ? (isRu
+                                  ? 'Продолжить запись'
+                                  : 'Resume recording')
+                              : (isRu
+                                  ? 'Пауза и предпросмотр'
+                                  : 'Pause and preview'),
+                          child: GestureDetector(
+                            key: const ValueKey<String>(
+                              'voice_live_pause_resume_pill',
+                            ),
+                            onTap: () {
+                              HapticUtils.tap();
+                              if (isPreview) {
+                                unawaited(c.resumeFromPreview());
+                              } else {
+                                unawaited(c.pauseToPreview());
+                              }
+                            },
+                            behavior: HitTestBehavior.opaque,
+                            child: _buildGlassPill(
+                              context,
+                              width: _kTopRowPillHeight,
+                              height: _kTopRowPillHeight,
+                              cornerRadius: _kTopRowPillHeight / 2,
+                              lensOpacity: supportT,
+                              child: Center(
+                                child: AnimatedSwitcher(
+                                  duration: reduced
+                                      ? Duration.zero
+                                      : const Duration(milliseconds: 180),
+                                  switchInCurve: Curves.easeOutCubic,
+                                  switchOutCurve: Curves.easeInCubic,
+                                  transitionBuilder: (child, anim) =>
+                                      ScaleTransition(
+                                    scale: Tween<double>(begin: 0.82, end: 1.0)
+                                        .animate(anim),
+                                    child: FadeTransition(
+                                      opacity: anim,
+                                      child: child,
+                                    ),
+                                  ),
+                                  child: isPreview
+                                      ? iconoir.Microphone(
+                                          key: const ValueKey<String>(
+                                            'pill_resume_mic',
+                                          ),
+                                          width: 19,
+                                          height: 19,
+                                          color: widget.accentColor,
+                                        )
+                                      : Icon(
+                                          Icons.pause_rounded,
+                                          key: const ValueKey<String>(
+                                            'pill_pause_icon',
+                                          ),
+                                          size: 21,
+                                          color: widget.accentColor,
+                                        ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-            ],
+              ),
+            ),
           ),
         );
 
         // ---- Tier 2: Middle live / editable transcript pill ----
-        final Widget transcriptBody;
-        if (isPreview) {
-          transcriptBody = Row(
+        // Fixed minHeight: 50.0, identical text padding (16, 14, 12, 14) & strut across
+        // Locked & Preview -> ZERO vertical/horizontal baseline jump AND 100% transparent
+        // editable TextField (overrides app_theme.dart inputDecorationTheme.filled = true!).
+        final Widget transcriptBody = ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: _kTranscriptPillMinHeight,
+          ),
+          child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 8, 8),
-                  child: TextField(
-                    key: const ValueKey<String>('voice_live_transcript_field'),
-                    controller: _editController,
-                    focusNode: _editFocusNode,
-                    minLines: 1,
-                    maxLines: 4,
-                    onChanged: (val) {
-                      if (_syncingController) return;
-                      _lastSyncedPreviewText = val;
-                      c.setManualTranscriptEdit(val);
-                    },
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      height: 1.35,
-                      fontWeight: FontWeight.w500,
-                      color: p.textPrimary,
-                    ),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      border: InputBorder.none,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                      hintText: placeholder,
-                      hintStyle: TextStyle(
-                        fontSize: 14.5,
-                        color: p.textSecondary.withValues(alpha: 0.72),
-                      ),
-                    ),
+                  padding: EdgeInsetsDirectional.fromSTEB(
+                    16,
+                    14,
+                    showInlineSendBtn ? 8 : 16,
+                    14,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 104.0),
+                    child: isPreview
+                        ? TextField(
+                            key: const ValueKey<String>(
+                              'voice_live_transcript_field',
+                            ),
+                            controller: _editController,
+                            focusNode: _editFocusNode,
+                            maxLines: null,
+                            strutStyle: transcriptStrut,
+                          onChanged: (val) {
+                            if (_syncingController) return;
+                            _lastSyncedPreviewText = val;
+                            c.setManualTranscriptEdit(val);
+                          },
+                          style: transcriptStyle,
+                          decoration: InputDecoration(
+                            isCollapsed: true,
+                            filled: false,
+                            fillColor: Colors.transparent,
+                            hoverColor: Colors.transparent,
+                            focusColor: Colors.transparent,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            disabledBorder: InputBorder.none,
+                            errorBorder: InputBorder.none,
+                            focusedErrorBorder: InputBorder.none,
+                            contentPadding: EdgeInsets.zero,
+                            hintText: placeholder,
+                            hintMaxLines: 1,
+                            hintStyle: TextStyle(
+                              fontSize: 15.0,
+                              height: 1.35,
+                              color: p.textSecondary.withValues(alpha: 0.72),
+                            ),
+                          ),
+                        )
+                      : SingleChildScrollView(
+                          controller: _scrollController,
+                          physics: const BouncingScrollPhysics(),
+                          child: Text.rich(
+                            strutStyle: transcriptStrut,
+                            maxLines: effectiveText.isEmpty ? 1 : null,
+                            overflow: effectiveText.isEmpty
+                                ? TextOverflow.ellipsis
+                                : TextOverflow.visible,
+                            TextSpan(
+                              children: [
+                                if (effectiveText.isEmpty)
+                                  TextSpan(
+                                    text: placeholder,
+                                    style: TextStyle(
+                                      fontSize: 15.0,
+                                      height: 1.35,
+                                      color: p.textSecondary
+                                          .withValues(alpha: 0.76),
+                                    ),
+                                  )
+                                else ...[
+                                  if (displayFinal.isNotEmpty)
+                                    TextSpan(
+                                      text: displayFinal,
+                                      style: transcriptStyle,
+                                    ),
+                                  if (displayFinal.isNotEmpty &&
+                                      partialText.isNotEmpty &&
+                                      !displayFinal.endsWith('\n'))
+                                    const TextSpan(text: ' '),
+                                  if (partialText.isNotEmpty)
+                                    TextSpan(
+                                      text: partialText,
+                                      style: transcriptStyle.copyWith(
+                                        color: p.textSecondary
+                                            .withValues(alpha: 0.85),
+                                      ),
+                                    ),
+                                ],
+                                WidgetSpan(
+                                  alignment: PlaceholderAlignment.middle,
+                                  child: AnimatedBuilder(
+                                    animation: _caretController,
+                                    builder: (context, _) {
+                                      final alpha = _reducedMotion
+                                          ? 0.9
+                                          : (0.2 +
+                                              0.8 * _caretController.value);
+                                      return Container(
+                                        width: 2.0,
+                                        height: 18.0,
+                                        margin:
+                                            const EdgeInsetsDirectional.only(
+                                          start: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: widget.accentColor
+                                              .withValues(alpha: alpha),
+                                          borderRadius:
+                                              BorderRadius.circular(1),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                   ),
                 ),
               ),
               AnimatedSize(
                 duration: reduced
                     ? Duration.zero
-                    : const Duration(milliseconds: 220),
+                    : const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
+                alignment: AlignmentDirectional.centerEnd,
                 child: showInlineSendBtn
                     ? Padding(
                         padding: const EdgeInsetsDirectional.only(
                           end: 6,
-                          top: 5,
-                          bottom: 5,
+                          top: 6,
+                          bottom: 6,
                         ),
                         child: Semantics(
                           button: true,
@@ -872,7 +1295,8 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                                 shape: BoxShape.circle,
                                 boxShadow: [
                                   BoxShadow(
-                                    color: widget.accentColor.withValues(alpha: 0.28),
+                                    color: widget.accentColor
+                                        .withValues(alpha: 0.26),
                                     blurRadius: 8,
                                     offset: const Offset(0, 2),
                                   ),
@@ -889,110 +1313,40 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                           ),
                         ),
                       )
-                    : const SizedBox(width: 8),
+                    : const SizedBox.shrink(),
               ),
             ],
-          );
-        } else {
-          transcriptBody = Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 24, maxHeight: 112),
-              child: SingleChildScrollView(
-                controller: _scrollController,
-                physics: const BouncingScrollPhysics(),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: Text.rich(
-                        TextSpan(
-                          children: [
-                            if (effectiveText.isEmpty)
-                              TextSpan(
-                                text: placeholder,
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  height: 1.35,
-                                  color: p.textSecondary.withValues(alpha: 0.76),
-                                ),
-                              )
-                            else ...[
-                              if (displayFinal.isNotEmpty)
-                                TextSpan(
-                                  text: displayFinal,
-                                  style: TextStyle(
-                                    fontSize: 15.5,
-                                    height: 1.35,
-                                    fontWeight: FontWeight.w500,
-                                    color: p.textPrimary,
-                                  ),
-                                ),
-                              if (displayFinal.isNotEmpty &&
-                                  partialText.isNotEmpty &&
-                                  !displayFinal.endsWith('\n'))
-                                const TextSpan(text: ' '),
-                              if (partialText.isNotEmpty)
-                                TextSpan(
-                                  text: partialText,
-                                  style: TextStyle(
-                                    fontSize: 15.5,
-                                    height: 1.35,
-                                    fontWeight: FontWeight.w500,
-                                    color: p.textSecondary.withValues(alpha: 0.85),
-                                  ),
-                                ),
-                            ],
-                            WidgetSpan(
-                              alignment: PlaceholderAlignment.middle,
-                              child: AnimatedBuilder(
-                                animation: _caretController,
-                                builder: (context, _) {
-                                  final alpha = _reducedMotion
-                                      ? 0.9
-                                      : (0.2 + 0.8 * _caretController.value);
-                                  return Container(
-                                    width: 2.0,
-                                    height: 18.0,
-                                    margin: const EdgeInsetsDirectional.only(start: 3),
-                                    decoration: BoxDecoration(
-                                      color: widget.accentColor.withValues(alpha: alpha),
-                                      borderRadius: BorderRadius.circular(1),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-
-        final Widget transcriptPill = Padding(
-          padding: const EdgeInsetsDirectional.only(
-            start: 16,
-            end: 16,
-            bottom: 8,
           ),
-          child: KeyedSubtree(
-            key: const ValueKey<String>('voice_live_transcript_card'),
-            child: CustomPaint(
-              foregroundPainter: _TranscriptGlowBorderPainter(
-                glowProgress: _glowController,
-                accentColor: widget.accentColor,
-                subtleColor: p.borderSubtle,
-                cornerRadius: 24.0,
+        );
+
+        final Widget transcriptPill = Transform.translate(
+          offset: Offset(0, reduced ? 0.0 : (1.0 - leadT) * 14.0),
+          child: Transform.scale(
+            scale: reduced ? 1.0 : (0.94 + 0.06 * leadT),
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(
+                start: _kStackHorizontalInset,
+                end: _kStackHorizontalInset,
+                bottom: 8,
               ),
-              child: _buildGlassPill(
-                context,
-                cornerRadius: 24.0,
-                child: transcriptBody,
+              child: KeyedSubtree(
+                key: const ValueKey<String>('voice_live_transcript_card'),
+                child: CustomPaint(
+                  foregroundPainter: _TranscriptGlowBorderPainter(
+                    glowProgress: _glowController,
+                    revealOpacity: leadT,
+                    accentColor: widget.accentColor,
+                    subtleColor: p.borderSubtle,
+                    cornerRadius: 24.0,
+                  ),
+                  child: _buildGlassPill(
+                    context,
+                    cornerRadius: 24.0,
+                    lensOpacity: leadT,
+                    child: transcriptBody,
+                  ),
+                ),
               ),
             ),
           ),
@@ -1017,12 +1371,14 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
 class _TranscriptGlowBorderPainter extends CustomPainter {
   _TranscriptGlowBorderPainter({
     required this.glowProgress,
+    required this.revealOpacity,
     required this.accentColor,
     required this.subtleColor,
     required this.cornerRadius,
   }) : super(repaint: glowProgress);
 
   final Animation<double> glowProgress;
+  final double revealOpacity;
   final Color accentColor;
   final Color subtleColor;
   final double cornerRadius;
@@ -1034,7 +1390,8 @@ class _TranscriptGlowBorderPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.width <= 0 || size.height <= 0) return;
+    final op = revealOpacity.clamp(0.0, 1.0);
+    if (size.width <= 0 || size.height <= 0 || op <= 0.02) return;
     final t = glowProgress.value.clamp(0.0, 1.0);
     final rect = Offset.zero & size;
     final rrect = RRect.fromRectAndRadius(
@@ -1044,20 +1401,23 @@ class _TranscriptGlowBorderPainter extends CustomPainter {
 
     if (t > 0.02) {
       _haloPaint
-        ..color = accentColor.withValues(alpha: 0.28 * t)
+        ..color = accentColor.withValues(alpha: 0.28 * t * op)
         ..strokeWidth = 3.2;
       canvas.drawRRect(rrect, _haloPaint);
     }
 
+    final Color baseStroke =
+        Color.lerp(subtleColor, accentColor.withValues(alpha: 0.92), t)!;
     _strokePaint
-      ..color = Color.lerp(subtleColor, accentColor.withValues(alpha: 0.92), t)!
+      ..color = baseStroke.withValues(alpha: baseStroke.a * op)
       ..strokeWidth = ui.lerpDouble(0.6, 1.6, t)!;
     canvas.drawRRect(rrect, _strokePaint);
   }
 
   @override
   bool shouldRepaint(covariant _TranscriptGlowBorderPainter oldDelegate) {
-    return oldDelegate.accentColor != accentColor ||
+    return oldDelegate.revealOpacity != revealOpacity ||
+        oldDelegate.accentColor != accentColor ||
         oldDelegate.subtleColor != subtleColor ||
         oldDelegate.cornerRadius != cornerRadius;
   }

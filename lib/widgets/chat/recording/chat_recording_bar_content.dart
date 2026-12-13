@@ -135,27 +135,41 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
       builder: (context, _) {
         final c = widget.controller;
         final Widget body;
+        final String stateKey;
         if (c.isSending || c.isCancelling) {
+          stateKey = 'transition';
           body = _buildTransitionRow(context, c);
         } else if (c.isVoiceActive) {
           if (c.isPreview) {
+            stateKey = 'voice_preview';
             body = _buildVoicePreviewRow(context, c);
           } else if (c.isLocked) {
+            stateKey = c.hasLiveTranscript ? 'voice_locked_live' : 'voice_locked';
             body = _buildVoiceLockedRow(context, c);
           } else {
+            stateKey = 'voice_hold';
             body = _buildHoldRow(context, c, isVideo: false);
           }
         } else if (c.isVideoActive) {
           if (c.isPreview) {
+            stateKey = 'video_preview';
             body = _buildVideoPreviewRow(context, c);
           } else if (c.isLocked) {
+            stateKey = 'video_locked';
             body = _buildVideoLockedRow(context, c);
           } else {
+            stateKey = 'video_hold';
             body = _buildHoldRow(context, c, isVideo: true);
           }
         } else {
+          stateKey = 'idle';
           body = const SizedBox.shrink();
         }
+
+        final keyedBody = KeyedSubtree(
+          key: ValueKey<String>(stateKey),
+          child: body,
+        );
 
         return SizedBox(
           height: widget.minHeight,
@@ -164,7 +178,21 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
               start: 10,
               end: kUnifiedRecordingTrailingSlotWidth,
             ),
-            child: body,
+            child: _reducedMotion
+                ? keyedBody
+                : AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 160),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    layoutBuilder: (currentChild, previousChildren) => Stack(
+                      alignment: AlignmentDirectional.centerStart,
+                      children: [
+                        ...previousChildren,
+                        if (currentChild != null) currentChild,
+                      ],
+                    ),
+                    child: keyedBody,
+                  ),
           ),
         );
       },
@@ -210,15 +238,18 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
     return Semantics(
       liveRegion: true,
       label: formatRecordingDuration(duration),
-      child: Text(
-        label,
-        maxLines: 1,
-        softWrap: false,
-        style: TextStyle(
-          fontSize: fontSize,
-          fontWeight: FontWeight.w600,
-          color: widget.textColor,
-          fontFeatures: const [FontFeature.tabularFigures()],
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minWidth: withTenths ? 54.0 : 38.0),
+        child: Text(
+          label,
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w600,
+            color: widget.textColor,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ),
     );
@@ -343,15 +374,25 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
       final cancelLabel =
           l10n?.trOr('cancel', isRu ? 'Отмена' : 'Cancel') ??
               (isRu ? 'Отмена' : 'Cancel');
-      return Row(
+      return Stack(
+        alignment: Alignment.center,
         children: [
-          const SizedBox(width: 4),
-          _buildRecordingDot(paused: isPaused),
-          const SizedBox(width: 8),
-          _buildTimerText(c.elapsed, fontSize: 15, withTenths: true),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Center(
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(width: 4),
+                _buildRecordingDot(paused: isPaused),
+                const SizedBox(width: 8),
+                _buildTimerText(c.elapsed, fontSize: 15, withTenths: true),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 84, end: 8),
+            child: Align(
+              alignment: Alignment.center,
               child: Semantics(
                 button: true,
                 label: cancelLabel,
@@ -682,7 +723,7 @@ class FloatingRecordLockPill extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             iconoir.Lock(width: 18, height: 18, color: p.textSecondary),
-            if (arrowSize > 0.5) ...[
+            if (arrowSize > 0.05) ...[
               SizedBox(height: arrowGap),
               Opacity(
                 opacity: arrowProgress,
@@ -721,6 +762,8 @@ class FloatingRecordLockPill extends StatelessWidget {
         baseBg,
         isDark: isDark,
         blurEnabled: blurEnabled,
+        darkAlpha: 0.56,
+        lightAlpha: 0.68,
       );
       pill = ClipRRect(
         borderRadius: BorderRadius.circular(20),
