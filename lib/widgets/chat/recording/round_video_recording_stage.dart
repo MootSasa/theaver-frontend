@@ -133,6 +133,8 @@ class RoundVideoRecordingStage extends StatefulWidget {
 class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
     with TickerProviderStateMixin {
   static const double _kCircleDiameter = 240.0;
+  static const Curve _kStageEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
+  static const Curve _kStageSpringIn = Cubic(0.22, 1.10, 0.36, 1.0);
 
   late final AnimationController _fadeController;
   late final AnimationController _pulseController;
@@ -143,6 +145,7 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
   final GlobalKey _cameraPreviewBoundaryKey = GlobalKey();
   VoidCallback? _releaseBackdropIsolation;
   double _baseZoom = 1.0;
+  bool _zoomBadgePressed = false;
   int _lastFlipCounter = 0;
   int _flipSeq = 0;
   int _flipCaptureGen = 0;
@@ -197,6 +200,9 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
     super.didChangeDependencies();
     _releaseBackdropIsolation ??=
         StaticTileCacheBoundary.acquireLiveBackdropIsolation(context);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _fadeController.value = 1.0;
+    }
     _syncAnimations();
   }
 
@@ -493,63 +499,86 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
         final size = TileViewportScope.sizeOf(context);
         final diameter = math.min(size.width * 0.68, _kCircleDiameter);
 
-        return FadeTransition(
-          opacity: _fadeController,
-          child: SizedBox.expand(
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                // 1. Soft dimmed backdrop blur under ChatInputBar
-                Positioned.fill(
-                  child: ClipRect(
-                    child: BackdropFilter(
-                      filter:
-                          MessageContextMenu.buildOpaqueBackdropBlurFilter(16.0),
-                      child: Container(
-                        color: Colors.black.withValues(alpha: 0.44),
-                      ),
-                    ),
-                  ),
-                ),
+        final reduced = MediaQuery.disableAnimationsOf(context);
+        return AnimatedBuilder(
+          animation: _fadeController,
+          builder: (context, _) {
+            final double enterRaw =
+                reduced ? 1.0 : _fadeController.value.clamp(0.0, 1.0);
+            final double backdropOpacity =
+                reduced ? 1.0 : _kStageEaseOut.transform(enterRaw);
+            final double circleScale = (reduced || enterRaw >= 0.999)
+                ? 1.0
+                : (0.84 + 0.16 * _kStageSpringIn.transform(enterRaw));
 
-                // 2. Circular camera viewfinder (or fly-to-trash animation)
-                if (!c.isCancelling)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: size.height * 0.18,
-                    child: Center(
-                      child: Transform.translate(
-                        offset: Offset(c.dragOffsetX * 0.4, 0),
-                        child: _buildViewfinderColumn(context, c, diameter),
-                      ),
-                    ),
-                  )
-                else
-                  AnimatedBuilder(
-                    animation: _trashController,
-                    builder: (context, _) {
-                      final progress = _trashController.value;
-                      final scale = (1.0 - progress * 0.9).clamp(0.05, 1.0);
-                      final dx = -progress * (size.width * 0.35);
-                      final dy = progress * 60.0;
-
-                      return PositionedDirectional(
-                        bottom: math.max(0.0, size.height * 0.18 + 36.0 - dy),
-                        start: (size.width - diameter) / 2 + dx,
-                        child: Transform.scale(
-                          scale: scale,
-                          child: Opacity(
-                            opacity: (1.0 - progress).clamp(0.0, 1.0),
-                            child: _buildCameraCircle(context, c, diameter),
+            return SizedBox.expand(
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  // 1. Soft dimmed backdrop blur under ChatInputBar
+                  Positioned.fill(
+                    child: Opacity(
+                      opacity: backdropOpacity,
+                      child: ClipRect(
+                        child: BackdropFilter(
+                          filter:
+                              MessageContextMenu.buildOpaqueBackdropBlurFilter(
+                                  16.0),
+                          child: Container(
+                            color: Colors.black.withValues(alpha: 0.44),
                           ),
                         ),
-                      );
-                    },
+                      ),
+                    ),
                   ),
-              ],
-            ),
-          ),
+
+                  // 2. Circular camera viewfinder (spring bloom entrance or fly-to-trash)
+                  if (!c.isCancelling)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: size.height * 0.18,
+                      child: Center(
+                        child: Transform.translate(
+                          offset: Offset(c.dragOffsetX * 0.4, 0),
+                          child: Opacity(
+                            opacity: backdropOpacity,
+                            child: _buildViewfinderColumn(
+                              context,
+                              c,
+                              diameter,
+                              circleEnterScale: circleScale,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    AnimatedBuilder(
+                      animation: _trashController,
+                      builder: (context, _) {
+                        final progress = _trashController.value;
+                        final scale = (1.0 - progress * 0.9).clamp(0.05, 1.0);
+                        final dx = -progress * (size.width * 0.35);
+                        final dy = progress * 60.0;
+
+                        return PositionedDirectional(
+                          bottom: math.max(0.0, size.height * 0.18 + 36.0 - dy),
+                          start: (size.width - diameter) / 2 + dx,
+                          child: Transform.scale(
+                            scale: scale,
+                            child: Opacity(
+                              opacity: (1.0 - progress).clamp(0.0, 1.0),
+                              child: _buildCameraCircle(context, c, diameter),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            );
+          },
         );
       },
     );
@@ -558,53 +587,125 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
   Widget _buildViewfinderColumn(
     BuildContext context,
     ChatMediaRecordingController c,
-    double diameter,
-  ) {
+    double diameter, {
+    double circleEnterScale = 1.0,
+  }) {
+    final bool reduced = MediaQuery.disableAnimationsOf(context);
     final bool showTopTimerBadge = c.isLocked || c.isPreview;
+    final bool showZoomBadge = !c.isPreview && !c.isSending && !c.isCancelling;
+    final bool showLoadingVeil = c.isSending || c.isStoppingToPreview;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (showTopTimerBadge) ...[
-          _buildTopTimerBadge(c),
-          const SizedBox(height: 10),
-        ],
+        SizedBox(
+          height: 38,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: AnimatedSwitcher(
+              duration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 220),
+              reverseDuration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 140),
+              switchInCurve: _kStageSpringIn,
+              switchOutCurve: _kStageEaseOut.flipped,
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0.0, 0.25),
+                    end: Offset.zero,
+                  ).animate(anim),
+                  child: ScaleTransition(
+                    scale: Tween<double>(begin: 0.86, end: 1.0).animate(anim),
+                    child: child,
+                  ),
+                ),
+              ),
+              child: showTopTimerBadge
+                  ? _buildTopTimerBadge(c, reduced: reduced)
+                  : const SizedBox.shrink(
+                      key: ValueKey<String>('video_stage_top_timer_hidden'),
+                    ),
+            ),
+          ),
+        ),
         Stack(
           key: const ValueKey<String>('video_stage_circle'),
           alignment: Alignment.center,
           children: [
-            _buildCameraCircle(context, c, diameter),
-            if (c.isSending || c.isStoppingToPreview)
-              Container(
-                width: diameter,
-                height: diameter,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.black45,
-                ),
-                child: const Center(
-                  child: CircularProgressIndicator(
-                    strokeWidth: 3,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
+            Transform.scale(
+              key: const ValueKey<String>('video_stage_circle_enter_scale'),
+              scale: circleEnterScale,
+              alignment: Alignment.center,
+              child: _buildCameraCircle(context, c, diameter),
+            ),
+            AnimatedSwitcher(
+              duration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 160),
+              switchInCurve: _kStageEaseOut,
+              switchOutCurve: _kStageEaseOut.flipped,
+              child: showLoadingVeil
+                  ? Container(
+                      key: const ValueKey<String>('video_stage_loading_veil'),
+                      width: diameter,
+                      height: diameter,
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.black45,
+                      ),
+                      child: const Center(
+                        child: CircularProgressIndicator(
+                          strokeWidth: 3,
+                          color: Colors.white,
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(
+                      key: ValueKey<String>('video_stage_loading_none'),
+                    ),
+            ),
           ],
         ),
         SizedBox(
           height: 36,
-          child: !c.isPreview && !c.isSending && !c.isCancelling
-              ? Align(
-                  alignment: Alignment.bottomCenter,
-                  child: _buildZoomBadge(c),
-                )
-              : null,
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: AnimatedSwitcher(
+              duration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              reverseDuration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 130),
+              switchInCurve: _kStageEaseOut,
+              switchOutCurve: _kStageEaseOut.flipped,
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.86, end: 1.0).animate(anim),
+                  child: child,
+                ),
+              ),
+              child: showZoomBadge
+                  ? _buildZoomBadge(c, reduced: reduced)
+                  : const SizedBox.shrink(
+                      key: ValueKey<String>('video_stage_zoom_hidden'),
+                    ),
+            ),
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildTopTimerBadge(ChatMediaRecordingController c) {
+  Widget _buildTopTimerBadge(
+    ChatMediaRecordingController c, {
+    required bool reduced,
+  }) {
     if (c.isPreview) {
       final pos = c.videoPreviewPosition;
       final total = c.videoPreviewDuration > Duration.zero
@@ -620,12 +721,24 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              c.isVideoPreviewPlaying
-                  ? Icons.play_arrow_rounded
-                  : Icons.pause_rounded,
-              color: const Color(0xFF2EA6FF),
-              size: 16,
+            AnimatedSwitcher(
+              duration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 150),
+              switchInCurve: _kStageEaseOut,
+              switchOutCurve: _kStageEaseOut.flipped,
+              transitionBuilder: (child, anim) => ScaleTransition(
+                scale: Tween<double>(begin: 0.84, end: 1.0).animate(anim),
+                child: FadeTransition(opacity: anim, child: child),
+              ),
+              child: Icon(
+                c.isVideoPreviewPlaying
+                    ? Icons.play_arrow_rounded
+                    : Icons.pause_rounded,
+                key: ValueKey<bool>(c.isVideoPreviewPlaying),
+                color: const Color(0xFF2EA6FF),
+                size: 16,
+              ),
             ),
             const SizedBox(width: 5),
             Text(
@@ -643,10 +756,13 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
     }
 
     return AnimatedBuilder(
+      key: const ValueKey<String>('video_stage_top_timer'),
       animation: _pulseController,
       builder: (context, _) {
+        final double dotAlpha = c.isPaused
+            ? 0.85
+            : (reduced ? 1.0 : (0.4 + _pulseController.value * 0.6));
         return Container(
-          key: const ValueKey<String>('video_stage_top_timer'),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
           decoration: BoxDecoration(
             color: Colors.black.withValues(alpha: 0.65),
@@ -655,15 +771,17 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Opacity(
-                opacity: c.isPaused ? 0.4 : (0.4 + _pulseController.value * 0.6),
-                child: Container(
-                  width: 9,
-                  height: 9,
-                  decoration: const BoxDecoration(
-                    color: Colors.redAccent,
-                    shape: BoxShape.circle,
-                  ),
+              AnimatedContainer(
+                duration: reduced
+                    ? Duration.zero
+                    : const Duration(milliseconds: 180),
+                curve: _kStageEaseOut,
+                width: 9,
+                height: 9,
+                decoration: BoxDecoration(
+                  color: (c.isPaused ? Colors.grey : Colors.redAccent)
+                      .withValues(alpha: dotAlpha),
+                  shape: BoxShape.circle,
                 ),
               ),
               const SizedBox(width: 7),
@@ -683,27 +801,51 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
     );
   }
 
-  Widget _buildZoomBadge(ChatMediaRecordingController c) {
+  Widget _buildZoomBadge(
+    ChatMediaRecordingController c, {
+    required bool reduced,
+  }) {
     final label = '${c.videoZoom.toStringAsFixed(1)}x';
     final isZoomed = (c.videoZoom - 1.0).abs() > 0.05;
 
     return GestureDetector(
+      key: const ValueKey<String>('video_stage_zoom_badge'),
+      onTapDown: (_) {
+        if (!_zoomBadgePressed) {
+          setState(() => _zoomBadgePressed = true);
+        }
+      },
+      onTapUp: (_) {
+        if (_zoomBadgePressed) {
+          setState(() => _zoomBadgePressed = false);
+        }
+      },
+      onTapCancel: () {
+        if (_zoomBadgePressed) {
+          setState(() => _zoomBadgePressed = false);
+        }
+      },
       onTap: c.cycleVideoZoom,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.60),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isZoomed ? const Color(0xFF2EA6FF) : Colors.white,
-            fontSize: 12,
-            fontWeight: FontWeight.bold,
-            letterSpacing: 0.2,
+      child: AnimatedScale(
+        scale: (!reduced && _zoomBadgePressed) ? 0.92 : 1.0,
+        duration: reduced ? Duration.zero : const Duration(milliseconds: 100),
+        curve: _kStageEaseOut,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: _kStageEaseOut,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.60),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: isZoomed ? const Color(0xFF2EA6FF) : Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.2,
+            ),
           ),
         ),
       ),
@@ -747,20 +889,40 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
                           );
                         },
                       ),
-                      if (!previewCtrl.value.isPlaying)
-                        Container(
-                          width: 52,
-                          height: 52,
-                          decoration: const BoxDecoration(
-                            color: Colors.black54,
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.play_arrow_rounded,
-                            color: Colors.white,
-                            size: 32,
-                          ),
+                      AnimatedSwitcher(
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 170),
+                        switchInCurve: _kStageEaseOut,
+                        switchOutCurve: _kStageEaseOut.flipped,
+                        transitionBuilder: (child, anim) => ScaleTransition(
+                          scale: Tween<double>(begin: 0.82, end: 1.0)
+                              .animate(anim),
+                          child: FadeTransition(opacity: anim, child: child),
                         ),
+                        child: !previewCtrl.value.isPlaying
+                            ? Container(
+                                key: const ValueKey<String>(
+                                  'video_preview_play_overlay',
+                                ),
+                                width: 52,
+                                height: 52,
+                                decoration: const BoxDecoration(
+                                  color: Colors.black54,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.play_arrow_rounded,
+                                  color: Colors.white,
+                                  size: 32,
+                                ),
+                              )
+                            : const SizedBox.shrink(
+                                key: ValueKey<String>(
+                                  'video_preview_playing_empty',
+                                ),
+                              ),
+                      ),
                     ],
                   )
                 : Container(

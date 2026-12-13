@@ -854,20 +854,19 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
             ),
           ),
         ),
-        if (rec.isActive && isHolding && lockDismissFactor > 0.02)
-          PositionedDirectional(
-            key: const ValueKey<String>('input_lock_pill_slot'),
-            end: 5,
-            bottom: (barHeight + 50.0) / 2.0 + lockBaseGap + lockLiftOffset,
-            child: IgnorePointer(
-              child: FloatingRecordLockPill(
-                dismissFactor: lockDismissFactor,
-                swipeProgress: lockSwipeProgress,
-                glassEnabled: widget.enabled,
-                isLite: widget.isLite,
-              ),
-            ),
+        PositionedDirectional(
+          key: const ValueKey<String>('input_lock_pill_slot'),
+          end: 5,
+          bottom: (barHeight + 50.0) / 2.0 + lockBaseGap + lockLiftOffset,
+          child: FloatingRecordLockPillAnimator(
+            visible: rec.isActive && isHolding && lockDismissFactor > 0.02,
+            isLockedExit: rec.isLocked,
+            dismissFactor: lockDismissFactor,
+            swipeProgress: lockSwipeProgress,
+            glassEnabled: widget.enabled,
+            isLite: widget.isLite,
           ),
+        ),
       ],
     );
   }

@@ -435,6 +435,7 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
   bool _syncingController = false;
   bool _isLangMenuOpening = false;
   bool _isLangMenuOpen = false;
+  bool _inlineSendPressed = false;
   String _lastLiveScrolledText = '';
   String _lastSyncedPreviewText = '';
 
@@ -939,86 +940,78 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                               ),
                             ),
 
-                            // Smoothly appearing "💬 Отправить" pill (Locked only;
+                            // Clip-free springy "💬 Отправить" pill (Locked only;
                             // sits to the right of 🌐 so left pills NEVER shift)
-                            AnimatedSize(
-                              duration: reduced
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 180),
-                              curve: Curves.easeOutCubic,
+                            _SpringInlineRevealSlot(
+                              visible: showTopSendPill,
                               alignment: AlignmentDirectional.centerStart,
-                              child: showTopSendPill
-                                  ? Padding(
-                                      padding: const EdgeInsetsDirectional.only(
-                                        start: 8,
-                                      ),
-                                      child: Semantics(
-                                        button: true,
-                                        label: sendShortLabel,
-                                        child: GestureDetector(
-                                          key: const ValueKey<String>(
+                              builder: (ctx, revealT) => Padding(
+                                padding: const EdgeInsetsDirectional.only(
+                                  start: 8,
+                                ),
+                                child: Semantics(
+                                  button: true,
+                                  label: sendShortLabel,
+                                  child: GestureDetector(
+                                    key: showTopSendPill
+                                        ? const ValueKey<String>(
                                             'voice_live_stt_send_text_btn',
-                                          ),
-                                          onTap: () {
-                                            final snow =
-                                                ChatSnowShelfScope.maybeOf(
-                                                    context);
-                                            snow?.triggerImpulse(
-                                              'voice_live_send_text_pill',
-                                              intensity: 0.80,
-                                            );
-                                            snow?.triggerImpulse(
-                                              'voice_live_transcript_pill',
-                                              intensity: 0.72,
-                                            );
-                                            c.sendTranscriptAsText(
-                                              effectiveText,
-                                            );
-                                          },
-                                          behavior: HitTestBehavior.opaque,
-                                          child: _buildGlassPill(
-                                            context,
-                                            height: _kTopRowPillHeight,
-                                            cornerRadius:
-                                                _kTopRowPillHeight / 2,
-                                            lensOpacity: supportT,
-                                            touch: _kCapsulePillTouch,
-                                            snowShelfId:
-                                                'voice_live_send_text_pill',
-                                            snowEnabled: showTopSendPill,
-                                            child: Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 12,
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  iconoir.ChatBubble(
-                                                    width: 15,
-                                                    height: 15,
-                                                    color: widget.accentColor,
-                                                  ),
-                                                  const SizedBox(width: 6),
-                                                  Text(
-                                                    sendShortLabel,
-                                                    maxLines: 1,
-                                                    softWrap: false,
-                                                    style: TextStyle(
-                                                      fontSize: 13,
-                                                      fontWeight:
-                                                          FontWeight.w600,
-                                                      color: p.textPrimary,
-                                                    ),
-                                                  ),
-                                                ],
+                                          )
+                                        : null,
+                                    onTap: () {
+                                      final snow =
+                                          ChatSnowShelfScope.maybeOf(context);
+                                      snow?.triggerImpulse(
+                                        'voice_live_send_text_pill',
+                                        intensity: 0.80,
+                                      );
+                                      snow?.triggerImpulse(
+                                        'voice_live_transcript_pill',
+                                        intensity: 0.72,
+                                      );
+                                      c.sendTranscriptAsText(
+                                        effectiveText,
+                                      );
+                                    },
+                                    behavior: HitTestBehavior.opaque,
+                                    child: _buildGlassPill(
+                                      context,
+                                      height: _kTopRowPillHeight,
+                                      cornerRadius: _kTopRowPillHeight / 2,
+                                      lensOpacity: supportT * revealT,
+                                      touch: _kCapsulePillTouch,
+                                      snowShelfId: 'voice_live_send_text_pill',
+                                      snowEnabled: showTopSendPill,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            iconoir.ChatBubble(
+                                              width: 15,
+                                              height: 15,
+                                              color: widget.accentColor,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              sendShortLabel,
+                                              maxLines: 1,
+                                              softWrap: false,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                                color: p.textPrimary,
                                               ),
                                             ),
-                                          ),
+                                          ],
                                         ),
                                       ),
-                                    )
-                                  : const SizedBox.shrink(),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ),
                           ],
                         ),
@@ -1075,11 +1068,12 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                                   duration: reduced
                                       ? Duration.zero
                                       : const Duration(milliseconds: 180),
-                                  switchInCurve: Curves.easeOutCubic,
-                                  switchOutCurve: Curves.easeInCubic,
+                                  switchInCurve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                                  switchOutCurve:
+                                      const Cubic(0.23, 1.0, 0.32, 1.0).flipped,
                                   transitionBuilder: (child, anim) =>
                                       ScaleTransition(
-                                    scale: Tween<double>(begin: 0.82, end: 1.0)
+                                    scale: Tween<double>(begin: 0.84, end: 1.0)
                                         .animate(anim),
                                     child: FadeTransition(
                                       opacity: anim,
@@ -1252,71 +1246,91 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                   ),
                 ),
               ),
-              AnimatedSize(
-                duration: reduced
-                    ? Duration.zero
-                    : const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
+              _SpringInlineRevealSlot(
+                visible: showInlineSendBtn,
                 alignment: AlignmentDirectional.centerEnd,
-                child: showInlineSendBtn
-                    ? Padding(
-                        padding: const EdgeInsetsDirectional.only(
-                          end: 6,
-                          top: 6,
-                          bottom: 6,
-                        ),
-                        child: Semantics(
-                          button: true,
-                          label: sendShortLabel,
-                          child: GestureDetector(
-                            key: const ValueKey<String>(
+                applyChildOpacity: true,
+                builder: (ctx, _) => Padding(
+                  padding: const EdgeInsetsDirectional.only(
+                    end: 6,
+                    top: 6,
+                    bottom: 6,
+                  ),
+                  child: Semantics(
+                    button: true,
+                    label: sendShortLabel,
+                    child: GestureDetector(
+                      key: showInlineSendBtn
+                          ? const ValueKey<String>(
                               'voice_live_stt_send_text_btn',
-                            ),
-                            onTap: () {
-                              final txt = _editController.text.trim().isNotEmpty
-                                  ? _editController.text.trim()
-                                  : effectiveText;
-                              if (txt.isNotEmpty) {
-                                final snow = ChatSnowShelfScope.maybeOf(context);
-                                snow?.triggerImpulse(
-                                  'voice_live_transcript_pill',
-                                  intensity: 0.85,
-                                );
-                                snow?.triggerImpulse(
-                                  'chat_input_pill',
-                                  intensity: 0.65,
-                                );
-                                c.sendTranscriptAsText(txt);
-                              }
-                            },
-                            behavior: HitTestBehavior.opaque,
-                            child: Container(
-                              width: 38,
-                              height: 38,
-                              decoration: BoxDecoration(
-                                color: widget.accentColor,
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: widget.accentColor
-                                        .withValues(alpha: 0.26),
-                                    blurRadius: 8,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ],
+                            )
+                          : null,
+                      onTapDown: (_) {
+                        if (!_inlineSendPressed) {
+                          setState(() => _inlineSendPressed = true);
+                        }
+                      },
+                      onTapUp: (_) {
+                        if (_inlineSendPressed) {
+                          setState(() => _inlineSendPressed = false);
+                        }
+                      },
+                      onTapCancel: () {
+                        if (_inlineSendPressed) {
+                          setState(() => _inlineSendPressed = false);
+                        }
+                      },
+                      onTap: () {
+                        final txt = _editController.text.trim().isNotEmpty
+                            ? _editController.text.trim()
+                            : effectiveText;
+                        if (txt.isNotEmpty) {
+                          final snow = ChatSnowShelfScope.maybeOf(context);
+                          snow?.triggerImpulse(
+                            'voice_live_transcript_pill',
+                            intensity: 0.85,
+                          );
+                          snow?.triggerImpulse(
+                            'chat_input_pill',
+                            intensity: 0.65,
+                          );
+                          c.sendTranscriptAsText(txt);
+                        }
+                      },
+                      behavior: HitTestBehavior.opaque,
+                      child: AnimatedScale(
+                        scale: (!reduced && _inlineSendPressed) ? 0.90 : 1.0,
+                        duration: reduced
+                            ? Duration.zero
+                            : const Duration(milliseconds: 100),
+                        curve: const Cubic(0.23, 1.0, 0.32, 1.0),
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: widget.accentColor,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: widget.accentColor
+                                    .withValues(alpha: 0.26),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
                               ),
-                              child: Center(
-                                child: iconoir.SendSolid(
-                                  width: 19,
-                                  height: 19,
-                                  color: onAccent,
-                                ),
-                              ),
+                            ],
+                          ),
+                          child: Center(
+                            child: iconoir.SendSolid(
+                              width: 19,
+                              height: 19,
+                              color: onAccent,
                             ),
                           ),
                         ),
-                      )
-                    : const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
@@ -1424,5 +1438,126 @@ class _TranscriptGlowBorderPainter extends CustomPainter {
         oldDelegate.accentColor != accentColor ||
         oldDelegate.subtleColor != subtleColor ||
         oldDelegate.cornerRadius != cornerRadius;
+  }
+}
+
+/// Clip-free spring reveal slot for inline action pills (e.g. top `💬 Отправить`
+/// glass pill and inline circular send button inside the transcript card).
+///
+/// Allocates horizontal space smoothly via `Align(widthFactor: ...)` without
+/// `Clip.hardEdge` slicing, keeps the child mounted during the fast exit
+/// collapse, and exposes [revealT] so `LiquidGlassLens` fades glass-safely via
+/// `lensOpacity` instead of an `Opacity` layer.
+class _SpringInlineRevealSlot extends StatefulWidget {
+  const _SpringInlineRevealSlot({
+    required this.visible,
+    required this.alignment,
+    required this.builder,
+    this.applyChildOpacity = false,
+  });
+
+  final bool visible;
+  final AlignmentGeometry alignment;
+  final Widget Function(BuildContext context, double revealT) builder;
+  final bool applyChildOpacity;
+
+  @override
+  State<_SpringInlineRevealSlot> createState() =>
+      _SpringInlineRevealSlotState();
+}
+
+class _SpringInlineRevealSlotState extends State<_SpringInlineRevealSlot>
+    with SingleTickerProviderStateMixin {
+  static const Curve _kSpringIn = Cubic(0.22, 1.12, 0.36, 1.0);
+  static const Curve _kEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
+
+  late final AnimationController _anim;
+  bool _reducedMotion = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+      reverseDuration: const Duration(milliseconds: 140),
+      value: widget.visible ? 1.0 : 0.0,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reducedMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reducedMotion) {
+      _anim.value = widget.visible ? 1.0 : 0.0;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _SpringInlineRevealSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible != oldWidget.visible) {
+      if (_reducedMotion) {
+        _anim.value = widget.visible ? 1.0 : 0.0;
+      } else if (widget.visible) {
+        _anim.forward();
+      } else {
+        _anim.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, _) {
+        if (!widget.visible && _anim.isDismissed) {
+          return const SizedBox.shrink();
+        }
+        if (_reducedMotion) {
+          return widget.visible
+              ? widget.builder(context, 1.0)
+              : const SizedBox.shrink();
+        }
+        final double raw = _anim.value.clamp(0.0, 1.0);
+        if (raw >= 0.999 && widget.visible) {
+          return widget.builder(context, 1.0);
+        }
+        final bool isReversing = _anim.status == AnimationStatus.reverse;
+        final double exitT = _kEaseOut.flipped.transform(raw);
+        final double t = isReversing ? exitT : _kSpringIn.transform(raw);
+        final double opacity = isReversing
+            ? exitT.clamp(0.0, 1.0)
+            : (raw / 0.55).clamp(0.0, 1.0);
+        final double scale = (0.84 + 0.16 * t).clamp(0.82, 1.05);
+        final double widthFactor =
+            (isReversing ? exitT : _kEaseOut.transform(raw)).clamp(0.0, 1.0);
+
+        Widget built = widget.builder(context, opacity);
+        if (widget.applyChildOpacity) {
+          built = Opacity(opacity: opacity, child: built);
+        }
+        return IgnorePointer(
+          ignoring: !widget.visible,
+          child: Align(
+            alignment: widget.alignment,
+            widthFactor: widthFactor,
+            child: Transform.scale(
+              scale: scale,
+              alignment: Alignment.center,
+              child: built,
+            ),
+          ),
+        );
+      },
+    );
   }
 }

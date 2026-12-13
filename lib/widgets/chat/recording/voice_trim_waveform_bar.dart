@@ -164,9 +164,22 @@ class VoiceTrimWaveformBar extends StatefulWidget {
   State<VoiceTrimWaveformBar> createState() => _VoiceTrimWaveformBarState();
 }
 
+/// Strong ease-out curve for crisp tactile transitions (Emil Kowalski standard).
+const Curve _kTrimEaseOut = Cubic(0.23, 1.0, 0.32, 1.0);
+
+/// Subtle spring overshoot curve (~4% bloom) for the trim bar capsule & play pill.
+const Curve _kTrimSpringIn = Cubic(0.22, 1.15, 0.36, 1.0);
+
+/// Subtle spring curve for waveform bars cascading outward from center.
+const Curve _kTrimBarSpring = Cubic(0.24, 1.18, 0.36, 1.0);
+
 class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _particleTicker;
+  late final AnimationController _entranceController;
+  late final AnimationController _handleFeedbackController;
+  late final AnimationController _limitBounceController;
+  late final Listenable _painterRepaint;
   final List<_TrimDustParticle> _pool = List<_TrimDustParticle>.generate(
     kMaxTrimDustParticles,
     (_) => _TrimDustParticle(),
@@ -178,9 +191,13 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
   int _lastTickMicros = 0;
 
   _TrimDragTarget _dragTarget = _TrimDragTarget.none;
+  _TrimDragTarget _activeVisualHandle = _TrimDragTarget.none;
+  double _limitBounceDir = 1.0;
   bool _hitMinSpanLimit = false;
+  bool _playPillPressed = false;
   bool _appForeground = true;
   bool _reducedMotion = false;
+  bool _entranceStarted = false;
   double _lastHeight = 36.0;
 
   @visibleForTesting
@@ -188,6 +205,9 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
 
   @visibleForTesting
   int get aliveParticleCount => _aliveCount;
+
+  @visibleForTesting
+  double get debugEntranceProgress => _entranceController.value;
 
   @override
   void initState() {
@@ -197,6 +217,24 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
       vsync: this,
       duration: const Duration(seconds: 1),
     )..addListener(_stepParticles);
+    _entranceController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 320),
+    );
+    _handleFeedbackController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 120),
+    );
+    _limitBounceController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 160),
+    );
+    _painterRepaint = Listenable.merge(<Listenable>[
+      _particleTicker,
+      _entranceController,
+      _handleFeedbackController,
+      _limitBounceController,
+    ]);
   }
 
   @override
@@ -205,6 +243,13 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
     _reducedMotion = MediaQuery.disableAnimationsOf(context);
     if (_reducedMotion) {
       _clearParticlesAndStop();
+      _entranceController.value = 1.0;
+      _handleFeedbackController.value = 0.0;
+      _limitBounceController.value = 0.0;
+      _entranceStarted = true;
+    } else if (!_entranceStarted) {
+      _entranceStarted = true;
+      _entranceController.forward(from: 0.0);
     }
   }
 
@@ -320,7 +365,17 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
     if (_dragTarget == _TrimDragTarget.leftHandle ||
         _dragTarget == _TrimDragTarget.rightHandle) {
       HapticUtils.selection();
+      _activeVisualHandle = _dragTarget;
+      if (!_reducedMotion) {
+        _handleFeedbackController.animateTo(1.0, curve: _kTrimEaseOut);
+      }
     }
+  }
+
+  void _triggerMinSpanBounce({required bool pushingRight}) {
+    if (_reducedMotion) return;
+    _limitBounceDir = pushingRight ? 1.0 : -1.0;
+    _limitBounceController.forward(from: 0.0);
   }
 
   void _handleDragUpdate(DragUpdateDetails details, VoiceTrimCanvasTransform xform) {
@@ -335,6 +390,7 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
       if (hitLimit && !_hitMinSpanLimit) {
         _hitMinSpanLimit = true;
         HapticUtils.selection();
+        _triggerMinSpanBounce(pushingRight: true);
       } else if (!hitLimit) {
         _hitMinSpanLimit = false;
       }
@@ -355,6 +411,7 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
       if (hitLimit && !_hitMinSpanLimit) {
         _hitMinSpanLimit = true;
         HapticUtils.selection();
+        _triggerMinSpanBounce(pushingRight: false);
       } else if (!hitLimit) {
         _hitMinSpanLimit = false;
       }
@@ -374,9 +431,23 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
     }
   }
 
-  void _handleDragEnd(DragEndDetails _) {
+  void _releaseHandleFeedback() {
     _dragTarget = _TrimDragTarget.none;
     _hitMinSpanLimit = false;
+    if (_handleFeedbackController.value > 0.001) {
+      if (_reducedMotion) {
+        _handleFeedbackController.value = 0.0;
+        _activeVisualHandle = _TrimDragTarget.none;
+      } else {
+        _handleFeedbackController.animateTo(0.0, curve: _kTrimEaseOut);
+      }
+    } else {
+      _activeVisualHandle = _TrimDragTarget.none;
+    }
+  }
+
+  void _handleDragEnd(DragEndDetails _) {
+    _releaseHandleFeedback();
   }
 
   void _handleTapDown(TapDownDetails details, VoiceTrimCanvasTransform xform) {
@@ -394,6 +465,9 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
     WidgetsBinding.instance.removeObserver(this);
     _particleTicker.removeListener(_stepParticles);
     _particleTicker.dispose();
+    _entranceController.dispose();
+    _handleFeedbackController.dispose();
+    _limitBounceController.dispose();
     super.dispose();
   }
 
@@ -441,49 +515,73 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
         _lastHeight = h;
         final xform = VoiceTrimCanvasTransform(width: w, height: h);
 
-        return Semantics(
-          label: 'Аудиодорожка $durationText, обрезка '
-              '${(widget.trimStartFrac * 100).round()}–${(widget.trimEndFrac * 100).round()}%',
-          child: SizedBox(
-            height: h,
-            width: w,
-            child: Stack(
-              alignment: Alignment.center,
-              clipBehavior: Clip.none,
-              children: [
-                Positioned.fill(
-                  child: GestureDetector(
-                    key: const ValueKey<String>('voice_trim_gesture_area'),
-                    behavior: HitTestBehavior.opaque,
-                    dragStartBehavior: DragStartBehavior.down,
-                    onTapDown: (d) => _handleTapDown(d, xform),
-                    onHorizontalDragStart: (d) => _handleDragStart(d, xform),
-                    onHorizontalDragUpdate: (d) => _handleDragUpdate(d, xform),
-                    onHorizontalDragEnd: _handleDragEnd,
-                    child: ExcludeSemantics(
-                      child: RepaintBoundary(
-                        child: CustomPaint(
-                          size: Size(w, h),
-                          painter: _VoiceTrimWaveformPainter(
-                            scene: scene,
-                            transform: xform,
-                            particles: _pool,
-                            particleColor: widget.accentColor,
-                            particleRepaint: _particleTicker,
-                          ),
+        final Widget barStack = SizedBox(
+          height: h,
+          width: w,
+          child: Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  key: const ValueKey<String>('voice_trim_gesture_area'),
+                  behavior: HitTestBehavior.opaque,
+                  dragStartBehavior: DragStartBehavior.down,
+                  onTapDown: (d) => _handleTapDown(d, xform),
+                  onHorizontalDragStart: (d) => _handleDragStart(d, xform),
+                  onHorizontalDragUpdate: (d) => _handleDragUpdate(d, xform),
+                  onHorizontalDragEnd: _handleDragEnd,
+                  onHorizontalDragCancel: _releaseHandleFeedback,
+                  child: ExcludeSemantics(
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        size: Size(w, h),
+                        painter: _VoiceTrimWaveformPainter(
+                          scene: scene,
+                          transform: xform,
+                          particles: _pool,
+                          particleColor: widget.accentColor,
+                          repaintListenable: _painterRepaint,
+                          entranceAnimation: _entranceController,
+                          handleFeedbackAnimation: _handleFeedbackController,
+                          limitBounceAnimation: _limitBounceController,
+                          activeHandleGetter: () => _activeVisualHandle,
+                          limitBounceDirGetter: () => _limitBounceDir,
                         ),
                       ),
                     ),
                   ),
                 ),
-                // Play/Pause + Trimmed Duration pill centered dynamically within
-                // the active trimmed selection segment (clamped safely inside track).
-                Align(
-                  alignment: Alignment(
-                    (((widget.trimStartFrac + widget.trimEndFrac) - 1.0))
-                        .clamp(-0.90, 0.90),
-                    0.0,
-                  ),
+              ),
+              // Play/Pause + Trimmed Duration pill centered dynamically within
+              // the active trimmed selection segment (clamped safely inside track).
+              Align(
+                alignment: Alignment(
+                  (((widget.trimStartFrac + widget.trimEndFrac) - 1.0))
+                      .clamp(-0.90, 0.90),
+                  0.0,
+                ),
+                child: AnimatedBuilder(
+                  animation: _entranceController,
+                  builder: (context, child) {
+                    if (_reducedMotion || _entranceController.value >= 0.999) {
+                      return child!;
+                    }
+                    final double pillLocal =
+                        ((_entranceController.value - 0.14) / 0.86)
+                            .clamp(0.0, 1.0);
+                    final double pillScale =
+                        0.78 + 0.22 * _kTrimSpringIn.transform(pillLocal);
+                    final double pillOpacity =
+                        (pillLocal / 0.45).clamp(0.0, 1.0);
+                    return Opacity(
+                      opacity: pillOpacity,
+                      child: Transform.scale(
+                        scale: pillScale,
+                        child: child,
+                      ),
+                    );
+                  },
                   child: Semantics(
                     button: true,
                     label: widget.isPlaying
@@ -491,78 +589,127 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
                         : 'Воспроизвести $durationText',
                     child: GestureDetector(
                       key: const ValueKey<String>('voice_trim_play_pill'),
+                      onTapDown: (_) {
+                        if (!_playPillPressed) {
+                          setState(() => _playPillPressed = true);
+                        }
+                      },
+                      onTapUp: (_) {
+                        if (_playPillPressed) {
+                          setState(() => _playPillPressed = false);
+                        }
+                      },
+                      onTapCancel: () {
+                        if (_playPillPressed) {
+                          setState(() => _playPillPressed = false);
+                        }
+                      },
                       onTap: widget.onTogglePlayPause,
                       behavior: HitTestBehavior.opaque,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Color.lerp(
-                            widget.accentColor,
-                            isDark ? Colors.black : Colors.black87,
-                            0.22,
-                          )!
-                              .withValues(alpha: 0.90),
-                          borderRadius: BorderRadius.circular(14),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.14),
-                              blurRadius: 6,
-                              offset: const Offset(0, 1),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            AnimatedSwitcher(
-                              duration: _reducedMotion
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 140),
-                              switchInCurve: Curves.easeOutCubic,
-                              switchOutCurve: Curves.easeInCubic,
-                              transitionBuilder: (child, anim) =>
-                                  ScaleTransition(
-                                scale: Tween<double>(begin: 0.82, end: 1.0)
-                                    .animate(anim),
-                                child: FadeTransition(
-                                  opacity: anim,
-                                  child: child,
+                      child: AnimatedScale(
+                        scale: (!_reducedMotion && _playPillPressed) ? 0.93 : 1.0,
+                        duration: _reducedMotion
+                            ? Duration.zero
+                            : const Duration(milliseconds: 100),
+                        curve: _kTrimEaseOut,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Color.lerp(
+                              widget.accentColor,
+                              isDark ? Colors.black : Colors.black87,
+                              0.22,
+                            )!
+                                .withValues(alpha: 0.90),
+                            borderRadius: BorderRadius.circular(14),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.14),
+                                blurRadius: 6,
+                                offset: const Offset(0, 1),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              AnimatedSwitcher(
+                                duration: _reducedMotion
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 140),
+                                switchInCurve: _kTrimEaseOut,
+                                switchOutCurve: _kTrimEaseOut.flipped,
+                                transitionBuilder: (child, anim) =>
+                                    ScaleTransition(
+                                  scale: Tween<double>(begin: 0.84, end: 1.0)
+                                      .animate(anim),
+                                  child: FadeTransition(
+                                    opacity: anim,
+                                    child: child,
+                                  ),
+                                ),
+                                child: Icon(
+                                  widget.isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  key: ValueKey<bool>(widget.isPlaying),
+                                  size: 16,
+                                  color: onAccent,
                                 ),
                               ),
-                              child: Icon(
-                                widget.isPlaying
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                key: ValueKey<bool>(widget.isPlaying),
-                                size: 16,
-                                color: onAccent,
+                              const SizedBox(width: 3),
+                              Text(
+                                durationText,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: onAccent,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 3),
-                            Text(
-                              durationText,
-                              maxLines: 1,
-                              softWrap: false,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: onAccent,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
+        );
+
+        return Semantics(
+          label: 'Аудиодорожка $durationText, обрезка '
+              '${(widget.trimStartFrac * 100).round()}–${(widget.trimEndFrac * 100).round()}%',
+          child: AnimatedBuilder(
+            animation: _entranceController,
+            builder: (context, child) {
+              if (_reducedMotion || _entranceController.value >= 0.999) {
+                return child!;
+              }
+              final double raw = _entranceController.value.clamp(0.0, 1.0);
+              final double springT = _kTrimSpringIn.transform(raw);
+              final double sx = 0.88 + 0.12 * springT;
+              final double sy = 0.84 + 0.16 * springT;
+              final double op = (raw / 0.38).clamp(0.0, 1.0);
+              return Opacity(
+                opacity: op,
+                child: Transform(
+                  alignment: Alignment.center,
+                  transform: Matrix4.diagonal3Values(sx, sy, 1.0),
+                  child: child,
+                ),
+              );
+            },
+            child: barStack,
           ),
         );
       },
@@ -576,13 +723,23 @@ class _VoiceTrimWaveformPainter extends CustomPainter {
     required this.transform,
     required this.particles,
     required this.particleColor,
-    required Listenable particleRepaint,
-  }) : super(repaint: particleRepaint);
+    required Listenable repaintListenable,
+    required this.entranceAnimation,
+    required this.handleFeedbackAnimation,
+    required this.limitBounceAnimation,
+    required this.activeHandleGetter,
+    required this.limitBounceDirGetter,
+  }) : super(repaint: repaintListenable);
 
   final VoiceTrimScene scene;
   final VoiceTrimCanvasTransform transform;
   final List<_TrimDustParticle> particles;
   final Color particleColor;
+  final Animation<double> entranceAnimation;
+  final Animation<double> handleFeedbackAnimation;
+  final Animation<double> limitBounceAnimation;
+  final _TrimDragTarget Function() activeHandleGetter;
+  final double Function() limitBounceDirGetter;
 
   // Pre-allocated Paints: ZERO allocations inside `paint()`.
   final Paint _trackBgPaint = Paint()..style = PaintingStyle.fill;
@@ -601,6 +758,19 @@ class _VoiceTrimWaveformPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
 
+    final double enterRaw = entranceAnimation.value.clamp(0.0, 1.0);
+    final double handleGrabT = handleFeedbackAnimation.value.clamp(0.0, 1.0);
+    final _TrimDragTarget activeHandle = activeHandleGetter();
+
+    // Damped horizontal micro-nudge when user hits the 1.0s min-span stop.
+    final double bounceRaw = limitBounceAnimation.value.clamp(0.0, 1.0);
+    final double bounceDx = (bounceRaw > 0.001 && bounceRaw < 0.999)
+        ? math.sin(bounceRaw * math.pi * 2.0) *
+            (1.0 - bounceRaw) *
+            2.6 *
+            limitBounceDirGetter()
+        : 0.0;
+
     final rOuter = RRect.fromRectAndRadius(
       Offset.zero & size,
       const Radius.circular(16),
@@ -609,9 +779,13 @@ class _VoiceTrimWaveformPainter extends CustomPainter {
     canvas.drawRRect(rOuter, _trackBgPaint);
 
     // Selection capsule covering [leftHandleOuter .. rightHandleOuter]
-    final double selLeft = (transform.toCanvasX(scene.trimStartFrac) - transform.handleWidth)
+    final double selLeft = (transform.toCanvasX(scene.trimStartFrac) -
+            transform.handleWidth +
+            bounceDx)
         .clamp(0.0, size.width);
-    final double selRight = (transform.toCanvasX(scene.trimEndFrac) + transform.handleWidth)
+    final double selRight = (transform.toCanvasX(scene.trimEndFrac) +
+            transform.handleWidth +
+            bounceDx)
         .clamp(selLeft + 4.0, size.width);
     final selRect = Rect.fromLTRB(selLeft, 1.0, selRight, size.height - 1.0);
     final rSel = RRect.fromRectAndRadius(selRect, const Radius.circular(14));
@@ -619,8 +793,7 @@ class _VoiceTrimWaveformPainter extends CustomPainter {
     _selectionFillPaint.color = scene.accentColor.withValues(alpha: 0.92);
     canvas.drawRRect(rSel, _selectionFillPaint);
 
-    // Draw adaptive-density waveform bars resampled smoothly to trackWidth so
-    // narrow mobile and wide desktop screens keep uniform ~4.2px rhythm.
+    // Draw adaptive-density waveform bars with center-outward spring wave on mount.
     final bars = scene.waveform;
     if (bars.isNotEmpty) {
       final int barCount = computeAdaptiveTrimWaveformBarCount(transform.trackWidth);
@@ -644,7 +817,18 @@ class _VoiceTrimWaveformPainter extends CustomPainter {
           sample = bars[idx0] * (1.0 - t) + bars[idx1] * t;
         }
         final double norm = sample.clamp(2.0, 31.0) / 31.0;
-        final double barH = math.max(3.0, norm * (size.height - 12.0));
+        final double fullBarH = math.max(3.0, norm * (size.height - 12.0));
+        final double barH;
+        if (enterRaw >= 0.999) {
+          barH = fullBarH;
+        } else {
+          final double distFromCenter = ((frac - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+          final double delay = distFromCenter * 0.24;
+          final double local = ((enterRaw - delay) / 0.76).clamp(0.0, 1.0);
+          final double waveScale =
+              _kTrimBarSpring.transform(local).clamp(0.0, 1.15);
+          barH = math.max(2.0, 2.0 + (fullBarH - 2.0) * waveScale);
+        }
         final bool inRange =
             frac >= scene.trimStartFrac - 0.001 && frac <= scene.trimEndFrac + 0.001;
         if (inRange) {
@@ -661,24 +845,43 @@ class _VoiceTrimWaveformPainter extends CustomPainter {
       }
     }
 
-    // Crisp left & right vertical `|` trim handle bars inside the accent caps
-    _handleBarPaint.color = scene.onAccentColor.withValues(alpha: 0.92);
-    const double handleBarW = 2.4;
-    const double handleBarH = 14.0;
-    final double handleTop = (size.height - handleBarH) * 0.5;
-    final double leftBarX = selLeft + (transform.handleWidth - handleBarW) * 0.5;
-    final double rightBarX = selRight - (transform.handleWidth + handleBarW) * 0.5;
+    // Crisp left & right vertical `|` trim handle bars with spring slide-in and
+    // tactile thicken/brighten feedback while actively dragged.
+    final double handleEnterLocal = ((enterRaw - 0.10) / 0.90).clamp(0.0, 1.0);
+    final double handleEnterT = _kTrimEaseOut.transform(handleEnterLocal);
+    final double handleSlide = (1.0 - handleEnterT) * 5.0;
+
+    final double leftGrab =
+        activeHandle == _TrimDragTarget.leftHandle ? handleGrabT : 0.0;
+    final double rightGrab =
+        activeHandle == _TrimDragTarget.rightHandle ? handleGrabT : 0.0;
+
+    final double leftW = 2.4 + leftGrab * 1.0;
+    final double leftH = 14.0 + leftGrab * 4.0;
+    final double leftTop = (size.height - leftH) * 0.5;
+    final double leftBarX =
+        selLeft + (transform.handleWidth - leftW) * 0.5 + handleSlide;
+    _handleBarPaint.color = scene.onAccentColor
+        .withValues(alpha: (0.92 + leftGrab * 0.08) * handleEnterT);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(leftBarX, handleTop, handleBarW, handleBarH),
-        const Radius.circular(1.5),
+        Rect.fromLTWH(leftBarX, leftTop, leftW, leftH),
+        const Radius.circular(1.7),
       ),
       _handleBarPaint,
     );
+
+    final double rightW = 2.4 + rightGrab * 1.0;
+    final double rightH = 14.0 + rightGrab * 4.0;
+    final double rightTop = (size.height - rightH) * 0.5;
+    final double rightBarX =
+        selRight - (transform.handleWidth + rightW) * 0.5 - handleSlide;
+    _handleBarPaint.color = scene.onAccentColor
+        .withValues(alpha: (0.92 + rightGrab * 0.08) * handleEnterT);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(rightBarX, handleTop, handleBarW, handleBarH),
-        const Radius.circular(1.5),
+        Rect.fromLTWH(rightBarX, rightTop, rightW, rightH),
+        const Radius.circular(1.7),
       ),
       _handleBarPaint,
     );

@@ -25,6 +25,7 @@ import 'package:theaver/widgets/chat/chat_input_bar.dart';
 import 'package:theaver/widgets/chat/chat_scaffold.dart';
 import 'package:theaver/widgets/chat/chat_snow_shelf.dart';
 import 'package:theaver/widgets/chat/recording/chat_media_recording_controller.dart';
+import 'package:theaver/widgets/chat/recording/chat_recording_bar_content.dart';
 import 'package:theaver/widgets/chat/recording/round_video_recording_stage.dart';
 import 'package:theaver/widgets/chat/recording/voice_live_transcript_stack.dart';
 import 'package:theaver/widgets/chat/recording/voice_mono_ring.dart';
@@ -2436,6 +2437,180 @@ void main() {
             'voice_live_transcript_pill',
           ]),
         );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'VoiceTrimWaveformBar spring entrance, FloatingRecordLockPillAnimator, and video flip rotation animate smoothly and respect reduced motion',
+      (WidgetTester tester) async {
+        // 1. VoiceTrimWaveformBar spring entrance progresses 0 -> 1 cleanly
+        double trimStart = 0.0;
+        double trimEnd = 1.0;
+        bool toggledPlay = false;
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 340,
+            child: VoiceTrimWaveformBar(
+              waveform: const <int>[8, 16, 28, 22, 12, 24, 18, 10],
+              totalDuration: const Duration(seconds: 8),
+              playbackPosition: Duration.zero,
+              isPlaying: false,
+              trimStartFrac: trimStart,
+              trimEndFrac: trimEnd,
+              accentColor: Colors.amber,
+              textColor: Colors.white,
+              onTogglePlayPause: () => toggledPlay = true,
+              onSeek: (_) {},
+              onTrimChanged: (s, e) {
+                trimStart = s;
+                trimEnd = e;
+              },
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(find.byKey(const ValueKey<String>('voice_trim_play_pill')),
+            findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 240));
+
+        // Tap play pill (press acknowledgment + commit)
+        await tester.tap(
+          find.byKey(const ValueKey<String>('voice_trim_play_pill')),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(toggledPlay, isTrue);
+
+        // 2. Reduced motion skips entrance immediately with zero exceptions
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 340,
+            disableAnimations: true,
+            child: VoiceTrimWaveformBar(
+              waveform: const <int>[10, 20, 15, 25],
+              totalDuration: const Duration(seconds: 6),
+              playbackPosition: Duration.zero,
+              isPlaying: false,
+              trimStartFrac: 0.0,
+              trimEndFrac: 1.0,
+              accentColor: Colors.amber,
+              textColor: Colors.white,
+              onTogglePlayPause: () {},
+              onSeek: (_) {},
+              onTrimChanged: (_, __) {},
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byKey(const ValueKey<String>('voice_trim_play_pill')),
+            findsOneWidget);
+
+        // 3. FloatingRecordLockPillAnimator enters with spring and keeps child mounted mid-exit
+        bool lockVisible = false;
+        late StateSetter setLockState;
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 340,
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                setLockState = setState;
+                return FloatingRecordLockPillAnimator(
+                  visible: lockVisible,
+                  isLockedExit: true,
+                  dismissFactor: 1.0,
+                  swipeProgress: 0.0,
+                  glassEnabled: false,
+                  isLite: false,
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(FloatingRecordLockPill), findsNothing);
+
+        setLockState(() => lockVisible = true);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byType(FloatingRecordLockPill), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 200));
+
+        // Collapse on lock -> remains mounted mid-reverse, then unmounts cleanly
+        setLockState(() => lockVisible = false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(find.byType(FloatingRecordLockPill), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(find.byType(FloatingRecordLockPill), findsNothing);
+
+        // 4. RoundVideoRecordingStage circle entrance blooms 0.84 -> 1.0 & flip button rotates 180°
+        final fakeVoice = _MockVoiceRecorder();
+        final fakeVideo = _MockVideoRecorder();
+        final rec = ChatMediaRecordingController(
+          voiceRecorder: fakeVoice,
+          videoRecorder: fakeVideo,
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() {
+          rec.dispose();
+          fakeVoice.dispose();
+          fakeVideo.dispose();
+        });
+        fakeVideo.startMock(elapsed: const Duration(seconds: 3));
+        rec.beginVideoHolding();
+        rec.lock();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 390,
+            child: Stack(
+              children: [
+                SizedBox(
+                  height: 680,
+                  child: RoundVideoRecordingStage(controller: rec),
+                ),
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: ChatRecordingBarContent(
+                    controller: rec,
+                    accentColor: Colors.blue,
+                    iconColor: Colors.white70,
+                    textColor: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pump();
+        final startMatrix = tester
+            .widget<Transform>(
+              find.byKey(
+                const ValueKey<String>('video_stage_circle_enter_scale'),
+              ),
+            )
+            .transform;
+        expect(startMatrix.entry(0, 0), closeTo(0.84, 0.05));
+        expect(startMatrix.entry(3, 2), closeTo(0.0, 1e-6));
+
+        await tester.pump(const Duration(milliseconds: 260));
+        final endMatrix = tester
+            .widget<Transform>(
+              find.byKey(
+                const ValueKey<String>('video_stage_circle_enter_scale'),
+              ),
+            )
+            .transform;
+        expect(endMatrix.entry(0, 0), closeTo(1.0, 0.01));
+
+        // Flip camera rotates Refresh icon by 0.5 turns (180°)
+        final flipRotFinder =
+            find.byKey(const ValueKey<String>('video_locked_flip_rotation'));
+        expect(tester.widget<AnimatedRotation>(flipRotFinder).turns, equals(0.0));
+        await rec.flipCamera();
+        await tester.pump();
+        expect(tester.widget<AnimatedRotation>(flipRotFinder).turns, equals(0.5));
+        await tester.pump(const Duration(milliseconds: 300));
         expect(tester.takeException(), isNull);
       },
     );
