@@ -12,6 +12,18 @@ const double kMinVoiceTrimDurationSec = 1.0;
 /// Maximum pre-allocated particle pool for spoiler-style dissolving trim dust.
 const int kMaxTrimDustParticles = 48;
 
+/// Target horizontal pitch (bar + gap) for adaptive waveform bar density across
+/// narrow mobile and wide desktop viewports.
+const double kVoiceTrimWaveformBarPitch = 4.2;
+
+/// Computes the adaptive number of waveform bars for a given [trackWidth] so
+/// narrow and wide screens maintain identical crisp bar density.
+@visibleForTesting
+int computeAdaptiveTrimWaveformBarCount(double trackWidth) {
+  if (trackWidth <= 0) return 10;
+  return (trackWidth / kVoiceTrimWaveformBarPitch).floor().clamp(10, 220);
+}
+
 enum _TrimDragTarget { none, leftHandle, rightHandle, scrub }
 
 /// Shared affine transform between logical `[0.0, 1.0]` time fractions and
@@ -607,19 +619,31 @@ class _VoiceTrimWaveformPainter extends CustomPainter {
     _selectionFillPaint.color = scene.accentColor.withValues(alpha: 0.92);
     canvas.drawRRect(rSel, _selectionFillPaint);
 
-    // Draw waveform bars across full track width
+    // Draw adaptive-density waveform bars resampled smoothly to trackWidth so
+    // narrow mobile and wide desktop screens keep uniform ~4.2px rhythm.
     final bars = scene.waveform;
     if (bars.isNotEmpty) {
-      final int count = bars.length;
-      final double spacing = transform.trackWidth / count;
-      final double strokeW = (spacing * 0.54).clamp(1.6, 2.8);
+      final int barCount = computeAdaptiveTrimWaveformBarCount(transform.trackWidth);
+      final double gap = transform.trackWidth / barCount;
+      final double strokeW = (gap * 0.52).clamp(1.8, 2.4);
       final double centerY = size.height * 0.5;
       _wavePaint.strokeWidth = strokeW;
 
-      for (int i = 0; i < count; i++) {
-        final double frac = (i + 0.5) / count;
+      for (int i = 0; i < barCount; i++) {
+        final double frac = (i + 0.5) / barCount;
         final double x = transform.toCanvasX(frac);
-        final double norm = bars[i].clamp(2, 31) / 31.0;
+        final double sample;
+        if (bars.length == 1) {
+          sample = bars[0].toDouble();
+        } else {
+          final double srcPos =
+              (i / math.max(1, barCount - 1)) * (bars.length - 1);
+          final int idx0 = srcPos.floor().clamp(0, bars.length - 1);
+          final int idx1 = srcPos.ceil().clamp(0, bars.length - 1);
+          final double t = srcPos - idx0;
+          sample = bars[idx0] * (1.0 - t) + bars[idx1] * t;
+        }
+        final double norm = sample.clamp(2.0, 31.0) / 31.0;
         final double barH = math.max(3.0, norm * (size.height - 12.0));
         final bool inRange =
             frac >= scene.trimStartFrac - 0.001 && frac <= scene.trimEndFrac + 0.001;

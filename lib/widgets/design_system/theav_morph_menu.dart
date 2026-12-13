@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:motor/motor.dart';
@@ -27,6 +28,7 @@ Future<T?> openTheavMorphPopover<T>({
   required double menuHeight,
   required TheavMorphMenuBuilder<T> menuBuilder,
   Widget Function(BuildContext context)? collapsedBuilder,
+  VoidCallback? onSeeded,
   double cornerRadius = 22.0,
   double screenMargin = 12.0,
 }) {
@@ -64,6 +66,7 @@ Future<T?> openTheavMorphPopover<T>({
         screenMargin: screenMargin,
         collapsedBuilder: collapsedBuilder,
         menuBuilder: menuBuilder,
+        onSeeded: onSeeded,
         onDisposed: ([T? result]) {
           if (entry.mounted) {
             entry.remove();
@@ -135,9 +138,6 @@ class _TheavMorphMenuButtonState<T> extends State<TheavMorphMenuButton<T>> {
     if (!widget.enabled || _opening) return;
     _opening = true;
     HapticUtils.tap();
-    if (mounted) {
-      setState(() => _isOpen = true);
-    }
     try {
       final anchorCtx = _anchorKey.currentContext ?? context;
       final res = await openTheavMorphPopover<T>(
@@ -147,6 +147,11 @@ class _TheavMorphMenuButtonState<T> extends State<TheavMorphMenuButton<T>> {
         cornerRadius: widget.cornerRadius,
         collapsedBuilder: widget.collapsedBuilder ?? _buildInner,
         menuBuilder: widget.menuBuilder,
+        onSeeded: () {
+          if (mounted) {
+            setState(() => _isOpen = true);
+          }
+        },
       );
       if (mounted) {
         widget.onResult?.call(res);
@@ -202,6 +207,7 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
   final double screenMargin;
   final Widget Function(BuildContext context)? collapsedBuilder;
   final TheavMorphMenuBuilder<T> menuBuilder;
+  final VoidCallback? onSeeded;
   final void Function([T? result]) onDisposed;
 
   const _TheavMorphPopoverOverlay({
@@ -212,6 +218,7 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
     required this.screenMargin,
     this.collapsedBuilder,
     required this.menuBuilder,
+    this.onSeeded,
     required this.onDisposed,
   });
 
@@ -224,15 +231,34 @@ class _TheavMorphPopoverOverlayState<T>
     extends State<_TheavMorphPopoverOverlay<T>> {
   bool _expanded = false;
   bool _closing = false;
+  bool _disposedNotified = false;
+  T? _pendingResult;
   Timer? _closeTimer;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_closing) {
+    // Two-frame handshake matching GlassToastService:
+    // - Frame 0 mounts collapsed at anchorRect so LiquidGlassMorph's
+    //   _RenderMorphMeasure measures & seeds `_seeded = true` at collapsed size.
+    // - Frame 0 post-frame notifies `onSeeded` (seamless 1:1 handoff hiding the
+    //   underlying trigger on Frame 1 with zero blank blink) and schedules Frame 1.
+    // - Frame 1 paints the warmed collapsed glass pill; its post-frame callback
+    //   then expands `_expanded = true` so Frame 2 begins the spring cleanly with
+    //   zero swallowed frames.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _closing) return;
+      widget.onSeeded?.call();
+      final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      if (disableAnim) {
         setState(() => _expanded = true);
+        return;
       }
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _closing || _expanded) return;
+        setState(() => _expanded = true);
+      });
+      SchedulerBinding.instance.scheduleFrame();
     });
   }
 
@@ -242,18 +268,27 @@ class _TheavMorphPopoverOverlayState<T>
     super.dispose();
   }
 
+  void _finishDispose([T? result]) {
+    if (_disposedNotified) return;
+    _disposedNotified = true;
+    _closeTimer?.cancel();
+    widget.onDisposed(result);
+  }
+
   void _close([T? result]) {
     if (_closing) return;
     _closing = true;
+    _pendingResult = result;
     final disableAnim = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     if (disableAnim || !_expanded) {
-      widget.onDisposed(result);
+      _finishDispose(result);
       return;
     }
     setState(() => _expanded = false);
     _closeTimer?.cancel();
-    _closeTimer = Timer(const Duration(milliseconds: 185), () {
-      widget.onDisposed(result);
+    // Safety cap in case onEnd doesn't fire; LiquidGlassMorph.onEnd resolves earlier.
+    _closeTimer = Timer(const Duration(milliseconds: 360), () {
+      _finishDispose(_pendingResult);
     });
   }
 
@@ -313,30 +348,33 @@ class _TheavMorphPopoverOverlayState<T>
 
     final Alignment morphAlignment = Alignment(alignX, openUpward ? 1.0 : -1.0);
     final surfaceStyle = TheavSurfaceStyle.of(context);
-    final palette = surfaceStyle.palette;
     final double collapsedRadius =
         math.min(widget.anchorRect.width, widget.anchorRect.height) / 2;
 
+    final double collapsedW = math.min(widget.anchorRect.width, boxW);
+    final double collapsedH = math.min(widget.anchorRect.height, boxH);
     final Widget collapsedChild = SizedBox(
-      width: math.min(widget.anchorRect.width, boxW),
-      height: math.min(widget.anchorRect.height, boxH),
+      width: collapsedW,
+      height: collapsedH,
       child: widget.collapsedBuilder != null
           ? widget.collapsedBuilder!(context)
           : const SizedBox.shrink(),
     );
 
-    final Widget expandedContent = SizedBox(
-      width: menuW,
-      height: menuH,
-      child: OverflowBox(
-        alignment: morphAlignment,
-        minWidth: menuW,
-        maxWidth: menuW,
-        minHeight: menuH,
-        maxHeight: menuH,
-        child: Material(
-          type: MaterialType.transparency,
-          child: widget.menuBuilder(context, _close),
+    final Widget expandedContent = RepaintBoundary(
+      child: SizedBox(
+        width: menuW,
+        height: menuH,
+        child: OverflowBox(
+          alignment: morphAlignment,
+          minWidth: menuW,
+          maxWidth: menuW,
+          minHeight: menuH,
+          maxHeight: menuH,
+          child: Material(
+            type: MaterialType.transparency,
+            child: widget.menuBuilder(context, _close),
+          ),
         ),
       ),
     );
@@ -345,27 +383,20 @@ class _TheavMorphPopoverOverlayState<T>
 
     Widget morphBody;
     if (surfaceStyle.isGlass && surfaceStyle.glassProvider != null) {
-      final Color expandedTint = surfaceStyle.isDark
-          ? Color.alphaBlend(
-              const Color(0x8A18181C),
-              palette.surface.withValues(alpha: 0.68),
-            )
-          : Color.alphaBlend(
-              const Color(0xB2FFFFFF),
-              palette.surface.withValues(alpha: 0.82),
-            );
+      // Constant glass style matching FloatingGlassAppBar's three-dots morph:
+      // never changes tint/radius mid-morph, preventing shader cache invalidation
+      // and frame-2 stutters.
       final glassStyle = surfaceStyle.glassProvider!.createStyle(
         context: context,
-        cornerRadius: _expanded ? widget.cornerRadius : collapsedRadius,
-        refractionIndex: 1.12,
-        refractionWidth: 22.0,
-        color: _expanded ? expandedTint : null,
+        cornerRadius: widget.cornerRadius,
+        refractionIndex: 1.1,
+        refractionWidth: 24.0,
       );
 
       morphBody = SizedBox(
         width: boxW,
         height: boxH,
-        child: LiquidGlassBatch(
+        child: LiquidGlassBatch.exclude(
           child: disableAnim
               ? Align(
                   alignment: morphAlignment,
@@ -375,10 +406,17 @@ class _TheavMorphPopoverOverlayState<T>
                   ),
                 )
               : LiquidGlassMorph(
+                  width: _expanded ? menuW : collapsedW,
+                  height: _expanded ? menuH : collapsedH,
                   alignment: morphAlignment,
                   motion: LiquidGlassMorphMotion.fluid,
                   smoothness: 28,
                   style: glassStyle,
+                  onEnd: () {
+                    if (_closing && !_expanded) {
+                      _finishDispose(_pendingResult);
+                    }
+                  },
                   child: _expanded
                       ? KeyedSubtree(
                           key: const ValueKey<String>('morph_expanded'),
@@ -417,6 +455,13 @@ class _TheavMorphPopoverOverlayState<T>
               : SingleMotionBuilder(
                   value: _expanded ? 1.0 : 0.0,
                   motion: const Motion.snappySpring(snapToEnd: true),
+                  onAnimationStatusChanged: (status) {
+                    if (_closing &&
+                        !_expanded &&
+                        status == AnimationStatus.completed) {
+                      _finishDispose(_pendingResult);
+                    }
+                  },
                   builder: (ctx, rawT, _) {
                     final t = rawT.clamp(0.0, 1.0);
                     final curW = startW + (menuW - startW) * t;

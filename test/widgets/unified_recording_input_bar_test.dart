@@ -1985,16 +1985,28 @@ void main() {
           expect(lockedCardRect.left, closeTo(lockedCapsuleRect.left, 0.5));
           expect(lockedCardRect.right, closeTo(lockedCapsuleRect.right, 0.5));
 
-          // Tap language pill -> opens morphing glass/spring popover anchored to pill
-          // while keeping neighboring pills at their exact coordinates (zero shift).
+          // Tap language pill -> opens compact morphing glass/spring language list
+          // (no search field, no header) anchored to pill while keeping neighboring
+          // pills at their exact coordinates (zero shift).
           await tester.tap(find.byKey(const ValueKey<String>('voice_live_lang_pill')));
-          for (int i = 0; i < 12; i++) {
+          for (int i = 0; i < 14; i++) {
             await tester.pump(const Duration(milliseconds: 50));
           }
+          final langListFinder =
+              find.byKey(const ValueKey<String>('stt_lang_popover_list'));
+          expect(langListFinder, findsOneWidget);
           expect(
-            find.byKey(const ValueKey<String>('stt_lang_popover_search')),
-            findsOneWidget,
+            tester.getRect(langListFinder).width,
+            lessThanOrEqualTo(220.0),
           );
+          expect(
+            find.descendant(
+              of: langListFinder,
+              matching: find.byType(TextField),
+            ),
+            findsNothing,
+          );
+          expect(find.text('Язык расшифровки'), findsNothing);
           expect(
             tester.getRect(find.byKey(const ValueKey<String>('voice_live_settings_pill'))),
             equals(settingsRect),
@@ -2003,14 +2015,11 @@ void main() {
             tester.getRect(find.byKey(const ValueKey<String>('voice_live_pause_resume_pill'))),
             equals(pauseRect),
           );
-          await tester.tap(find.text('EN').first);
-          for (int i = 0; i < 8; i++) {
+          await tester.tap(find.byKey(const ValueKey<String>('stt_lang_row_en')));
+          for (int i = 0; i < 10; i++) {
             await tester.pump(const Duration(milliseconds: 50));
           }
-          expect(
-            find.byKey(const ValueKey<String>('stt_lang_popover_search')),
-            findsNothing,
-          );
+          expect(langListFinder, findsNothing);
           expect(tester.takeException(), isNull);
 
           // 3. PAUSE -> PREVIEW + TRIM: transparent editable TextField (filled == false),
@@ -2174,23 +2183,46 @@ void main() {
         expect(find.text('RU'), findsOneWidget);
 
         await tester.tap(chip);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 50));
-        await tester.pump(const Duration(milliseconds: 350));
+        for (int i = 0; i < 14; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
 
-        // Morphing popover opens with searchable language input & rows.
+        // Compact morphing popover opens with narrow language list (no search/header).
+        final langListFinder =
+            find.byKey(const ValueKey<String>('stt_lang_popover_list'));
+        expect(langListFinder, findsOneWidget);
+        expect(tester.getRect(langListFinder).width, lessThanOrEqualTo(220.0));
         expect(
-          find.byKey(const ValueKey<String>('stt_lang_popover_search')),
-          findsOneWidget,
+          find.descendant(
+            of: langListFinder,
+            matching: find.byType(TextField),
+          ),
+          findsNothing,
         );
-        final enTile = find.text('EN');
-        expect(enTile, findsWidgets);
-        await tester.tap(enTile.first);
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
+        final enRow = find.byKey(const ValueKey<String>('stt_lang_row_en'));
+        expect(enRow, findsOneWidget);
+        await tester.tap(enRow);
+        for (int i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
 
         expect(chosenLang, equals('en'));
+        expect(langListFinder, findsNothing);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    test(
+      'computeAdaptiveTrimWaveformBarCount scales density proportionally from narrow to wide screens',
+      () {
+        final int narrow = computeAdaptiveTrimWaveformBarCount(160);
+        final int medium = computeAdaptiveTrimWaveformBarCount(320);
+        final int wide = computeAdaptiveTrimWaveformBarCount(640);
+        expect(narrow, greaterThanOrEqualTo(10));
+        expect(medium, greaterThan(narrow));
+        expect(wide, greaterThan(medium));
+        expect(computeAdaptiveTrimWaveformBarCount(0), equals(10));
+        expect(computeAdaptiveTrimWaveformBarCount(5000), equals(220));
       },
     );
   });

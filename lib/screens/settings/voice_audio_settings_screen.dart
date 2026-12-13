@@ -1106,6 +1106,16 @@ class _VoiceAudioSettingsScreenState extends State<VoiceAudioSettingsScreen> {
   }
 }
 
+/// Computes the adaptive segment count for the microphone level meter so narrow
+/// mobile screens and wide desktop settings panels render uniform crisp bars.
+@visibleForTesting
+int computeAdaptiveMicMeterSegmentCount(double width) {
+  if (width <= 0) return 12;
+  const double barW = 4.0;
+  const double gap = 3.0;
+  return ((width + gap) / (barW + gap)).floor().clamp(12, 120);
+}
+
 class _MicLevelMeterBar extends StatelessWidget {
   final double level;
   final bool active;
@@ -1118,12 +1128,9 @@ class _MicLevelMeterBar extends StatelessWidget {
     required this.trackColor,
   });
 
-  static const int _segmentCount = 24;
-
   @override
   Widget build(BuildContext context) {
     final double clamped = level.clamp(0.0, 1.0);
-    final int litCount = active ? (clamped * _segmentCount).round() : 0;
 
     return Semantics(
       label: active
@@ -1131,32 +1138,73 @@ class _MicLevelMeterBar extends StatelessWidget {
           : 'Проверка микрофона не активна',
       child: SizedBox(
         height: 14,
-        child: Row(
-          children: List<Widget>.generate(_segmentCount, (index) {
-            final bool isLit = index < litCount;
-            final double ratio = (index + 1) / _segmentCount;
-            final Color activeColor = ratio > 0.85
-                ? const Color(0xFFEF4444)
-                : (ratio > 0.65
-                    ? const Color(0xFFF59E0B)
-                    : const Color(0xFF22C55E));
-            return Expanded(
-              child: Padding(
-                padding: EdgeInsets.only(
-                  right: index == _segmentCount - 1 ? 0 : 3,
-                ),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: isLit ? activeColor : trackColor,
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                  child: const SizedBox.expand(),
-                ),
+        width: double.infinity,
+        child: ExcludeSemantics(
+          child: RepaintBoundary(
+            child: CustomPaint(
+              painter: _MicLevelMeterPainter(
+                level: clamped,
+                active: active,
+                trackColor: trackColor,
               ),
-            );
-          }),
+            ),
+          ),
         ),
       ),
     );
+  }
+}
+
+class _MicLevelMeterPainter extends CustomPainter {
+  _MicLevelMeterPainter({
+    required this.level,
+    required this.active,
+    required this.trackColor,
+  });
+
+  final double level;
+  final bool active;
+  final Color trackColor;
+
+  final Paint _barPaint = Paint()..style = PaintingStyle.fill;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    const double gap = 3.0;
+    final int segmentCount = computeAdaptiveMicMeterSegmentCount(size.width);
+    final double barW =
+        ((size.width - (segmentCount - 1) * gap) / segmentCount).clamp(2.0, 6.0);
+    final int litCount = active ? (level * segmentCount).round() : 0;
+    final Radius radius = Radius.circular((barW * 0.5).clamp(1.5, 3.0));
+
+    for (int i = 0; i < segmentCount; i++) {
+      final bool isLit = i < litCount;
+      if (isLit) {
+        final double ratio = (i + 1) / segmentCount;
+        _barPaint.color = ratio > 0.85
+            ? const Color(0xFFEF4444)
+            : (ratio > 0.65
+                ? const Color(0xFFF59E0B)
+                : const Color(0xFF22C55E));
+      } else {
+        _barPaint.color = trackColor;
+      }
+      final double x = i * (barW + gap);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, 0, barW, size.height),
+          radius,
+        ),
+        _barPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MicLevelMeterPainter oldDelegate) {
+    return oldDelegate.level != level ||
+        oldDelegate.active != active ||
+        oldDelegate.trackColor != trackColor;
   }
 }

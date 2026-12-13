@@ -16,12 +16,12 @@ import '../../../utils/haptic_utils.dart';
 import '../../design_system/theav_morph_menu.dart';
 import 'chat_media_recording_controller.dart';
 
-/// Opens a compact morphing Liquid Glass / spring-eased language selector
+/// Opens a compact morphing Liquid Glass / spring-eased language list
 /// expanding fluidly from the trigger widget's [Rect] (matching the chat
 /// three-dots menu in `FloatingGlassAppBar` via [openTheavMorphPopover]).
 ///
-/// Shared by both the live recording `🌐 Русский ^` pill AND the chat
-/// voice/video-note `RU ▾` re-transcribe chip.
+/// Intentionally minimal — just a narrow, clean scrollable list of languages
+/// (no header, no search field) so the morph opens instantaneously with zero jank.
 Future<String?> showSttLanguagePickerSheet(
   BuildContext anchorContext, {
   String? currentLangCode,
@@ -30,17 +30,22 @@ Future<String?> showSttLanguagePickerSheet(
   List<String> preferredLangs = const <String>[],
   bool isOnDeviceMode = false,
   Widget Function(BuildContext context)? collapsedBuilder,
+  VoidCallback? onSeeded,
 }) {
   final screenSize = MediaQuery.sizeOf(anchorContext);
-  final double menuW = (screenSize.width - 24.0).clamp(220.0, 276.0);
-  final double menuH = (screenSize.height * 0.46).clamp(240.0, 344.0);
+  final double textScale =
+      MediaQuery.textScalerOf(anchorContext).scale(14.0) / 14.0;
+  final double menuW =
+      (176.0 * textScale.clamp(1.0, 1.2)).clamp(160.0, screenSize.width - 24.0);
+  final double menuH = (screenSize.height * 0.40).clamp(210.0, 296.0);
 
   return openTheavMorphPopover<String>(
     anchorContext: anchorContext,
     menuWidth: menuW,
     menuHeight: menuH,
-    cornerRadius: 22.0,
+    cornerRadius: 20.0,
     collapsedBuilder: collapsedBuilder,
+    onSeeded: onSeeded,
     menuBuilder: (menuCtx, close) => _SttLanguageMorphMenuBody(
       currentLangCode: currentLangCode,
       includeAutoOption: includeAutoOption,
@@ -52,7 +57,7 @@ Future<String?> showSttLanguagePickerSheet(
   );
 }
 
-class _SttLanguageMorphMenuBody extends StatefulWidget {
+class _SttLanguageMorphMenuBody extends StatelessWidget {
   const _SttLanguageMorphMenuBody({
     this.currentLangCode,
     required this.includeAutoOption,
@@ -70,30 +75,14 @@ class _SttLanguageMorphMenuBody extends StatefulWidget {
   final ValueChanged<String> onSelected;
 
   @override
-  State<_SttLanguageMorphMenuBody> createState() =>
-      _SttLanguageMorphMenuBodyState();
-}
-
-class _SttLanguageMorphMenuBodyState extends State<_SttLanguageMorphMenuBody> {
-  final TextEditingController _searchCtrl = TextEditingController();
-  String _query = '';
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final p = context.theav;
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final isRu = Localizations.localeOf(context)
         .languageCode
         .toLowerCase()
         .startsWith('ru');
-    final normCurrent = normalizeSttLangCode(widget.currentLangCode ?? '');
+    final normCurrent = normalizeSttLangCode(currentLangCode ?? '');
     final catalog = OnDeviceSttModelManager.instance.catalog;
 
     final ordered = <String>[];
@@ -107,11 +96,11 @@ class _SttLanguageMorphMenuBodyState extends State<_SttLanguageMorphMenuBody> {
     }
 
     if (normCurrent.isNotEmpty) addUnique(normCurrent);
-    for (final pref in widget.preferredLangs) {
+    for (final pref in preferredLangs) {
       addUnique(pref);
     }
     for (final pack in catalog.languagePacks) {
-      if (widget.installedPackIds.contains(pack.id)) {
+      if (installedPackIds.contains(pack.id)) {
         for (final lang in pack.languages) {
           addUnique(lang);
         }
@@ -121,238 +110,116 @@ class _SttLanguageMorphMenuBodyState extends State<_SttLanguageMorphMenuBody> {
       addUnique(lang);
     }
 
-    final q = _query.trim().toLowerCase();
-    final filtered = ordered.where((code) {
-      if (q.isEmpty) return true;
-      final ru = sttLanguageDisplayName(code, isRu: true).toLowerCase();
-      final en = sttLanguageDisplayName(code, isRu: false).toLowerCase();
-      return code.contains(q) || ru.contains(q) || en.contains(q);
-    }).toList(growable: false);
+    final int itemCount = ordered.length + (includeAutoOption ? 1 : 0);
 
-    final bool showAutoRow = widget.includeAutoOption && q.isEmpty;
-    final int itemCount = filtered.length + (showAutoRow ? 1 : 0);
-
-    return Column(
-      mainAxisSize: MainAxisSize.max,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-          child: Row(
-            children: [
-              iconoir.Globe(
-                width: 16,
-                height: 16,
-                color: theme.colorScheme.primary,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  isRu ? 'Язык расшифровки' : 'Transcription language',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: p.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-          child: Container(
-            height: 34,
-            decoration: BoxDecoration(
-              color: (isDark ? Colors.white : Colors.black)
-                  .withValues(alpha: isDark ? 0.08 : 0.05),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.search_rounded,
-                  size: 16,
-                  color: p.textSecondary.withValues(alpha: 0.8),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: TextField(
-                    key: const ValueKey<String>('stt_lang_popover_search'),
-                    controller: _searchCtrl,
-                    onChanged: (v) => setState(() => _query = v),
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: p.textPrimary,
-                    ),
-                    decoration: InputDecoration(
-                      isCollapsed: true,
-                      filled: false,
-                      fillColor: Colors.transparent,
-                      hoverColor: Colors.transparent,
-                      focusColor: Colors.transparent,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      hintText: isRu ? 'Поиск языка...' : 'Search language...',
-                      hintStyle: TextStyle(
-                        fontSize: 13,
-                        color: p.textSecondary.withValues(alpha: 0.7),
-                      ),
-                    ),
-                  ),
-                ),
-                if (_query.isNotEmpty)
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      _searchCtrl.clear();
-                      setState(() => _query = '');
-                    },
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 15,
-                      color: p.textSecondary,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        Divider(height: 0.5, thickness: 0.5, color: p.divider),
-        Expanded(
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            itemCount: itemCount,
-            separatorBuilder: (_, __) => Divider(
-              height: 0.5,
-              thickness: 0.5,
-              indent: 46,
-              endIndent: 12,
-              color: p.divider.withValues(alpha: 0.5),
-            ),
-            itemBuilder: (ctx, index) {
-              if (showAutoRow && index == 0) {
-                final selected = normCurrent.isEmpty;
-                return _LanguagePopoverRow(
-                  codeBadge: 'AUTO',
-                  title: isRu ? 'Автоопределение' : 'Auto-detect',
-                  selected: selected,
-                  showDownloadIcon: false,
-                  accentColor: theme.colorScheme.primary,
-                  onTap: () {
-                    HapticUtils.selection();
-                    widget.onSelected('auto');
-                  },
-                );
-              }
-              final code = filtered[index - (showAutoRow ? 1 : 0)];
-              final selected = code == normCurrent;
-              final display = sttLanguageDisplayName(code, isRu: isRu);
-              final isInstalled = !widget.isOnDeviceMode ||
-                  catalog.findInstalledPackForLanguage(
-                        code,
-                        widget.installedPackIds,
-                      ) !=
-                      null;
-              return _LanguagePopoverRow(
-                codeBadge: code.toUpperCase(),
-                title: display,
-                selected: selected,
-                showDownloadIcon: widget.isOnDeviceMode && !isInstalled,
-                accentColor: theme.colorScheme.primary,
-                onTap: () {
-                  HapticUtils.selection();
-                  widget.onSelected(code);
-                },
-              );
+    return ListView.builder(
+      key: const ValueKey<String>('stt_lang_popover_list'),
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+      physics: const ClampingScrollPhysics(),
+      itemExtent: 38.0,
+      itemCount: itemCount,
+      itemBuilder: (ctx, index) {
+        if (includeAutoOption && index == 0) {
+          final selected = normCurrent.isEmpty;
+          return _LanguagePopoverRow(
+            key: const ValueKey<String>('stt_lang_row_auto'),
+            title: isRu ? 'Авто' : 'Auto',
+            selected: selected,
+            showDownloadIcon: false,
+            accentColor: theme.colorScheme.primary,
+            textPrimary: p.textPrimary,
+            textSecondary: p.textSecondary,
+            onTap: () {
+              HapticUtils.selection();
+              onSelected('auto');
             },
-          ),
-        ),
-      ],
+          );
+        }
+        final code = ordered[index - (includeAutoOption ? 1 : 0)];
+        final selected = code == normCurrent;
+        final display = sttLanguageDisplayName(code, isRu: isRu);
+        final isInstalled = !isOnDeviceMode ||
+            catalog.findInstalledPackForLanguage(
+                  code,
+                  installedPackIds,
+                ) !=
+                null;
+        return _LanguagePopoverRow(
+          key: ValueKey<String>('stt_lang_row_$code'),
+          title: display,
+          selected: selected,
+          showDownloadIcon: isOnDeviceMode && !isInstalled,
+          accentColor: theme.colorScheme.primary,
+          textPrimary: p.textPrimary,
+          textSecondary: p.textSecondary,
+          onTap: () {
+            HapticUtils.selection();
+            onSelected(code);
+          },
+        );
+      },
     );
   }
 }
 
 class _LanguagePopoverRow extends StatelessWidget {
   const _LanguagePopoverRow({
-    required this.codeBadge,
+    super.key,
     required this.title,
     required this.selected,
     required this.showDownloadIcon,
     required this.accentColor,
+    required this.textPrimary,
+    required this.textSecondary,
     required this.onTap,
   });
 
-  final String codeBadge;
   final String title;
   final bool selected;
   final bool showDownloadIcon;
   final Color accentColor;
+  final Color textPrimary;
+  final Color textSecondary;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.theav;
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(12),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
           children: [
-            Container(
-              width: 30,
-              height: 22,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: selected
-                    ? accentColor.withValues(alpha: 0.16)
-                    : p.textSecondary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(7),
-              ),
-              child: Text(
-                codeBadge,
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
-                  fontSize: codeBadge.length > 3 ? 8.5 : 10,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.2,
-                  color: selected ? accentColor : p.textSecondary,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
             Expanded(
               child: Text(
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? accentColor : p.textPrimary,
+                  fontSize: 14,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? accentColor : textPrimary,
                 ),
               ),
             ),
             if (showDownloadIcon)
               Padding(
-                padding: const EdgeInsetsDirectional.only(end: 6),
+                padding: const EdgeInsetsDirectional.only(start: 6),
                 child: iconoir.CloudDownload(
-                  width: 15,
-                  height: 15,
-                  color: p.textSecondary.withValues(alpha: 0.75),
+                  width: 14,
+                  height: 14,
+                  color: textSecondary.withValues(alpha: 0.72),
                 ),
               ),
             if (selected)
-              Icon(
-                Icons.check_rounded,
-                color: accentColor,
-                size: 17,
+              Padding(
+                padding: const EdgeInsetsDirectional.only(start: 6),
+                child: Icon(
+                  Icons.check_rounded,
+                  color: accentColor,
+                  size: 16,
+                ),
               ),
           ],
         ),
@@ -541,6 +408,7 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
   bool _appForeground = true;
   bool _reducedMotion = false;
   bool _syncingController = false;
+  bool _isLangMenuOpening = false;
   bool _isLangMenuOpen = false;
   String _lastLiveScrolledText = '';
   String _lastSyncedPreviewText = '';
@@ -693,7 +561,8 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
   }
 
   Future<void> _openLanguagePicker(String langLabel) async {
-    if (_isLangMenuOpen) return;
+    if (_isLangMenuOpening || _isLangMenuOpen) return;
+    _isLangMenuOpening = true;
     final c = widget.controller;
     final settings = SettingsService();
     final anchorCtx = _langPillKey.currentContext ?? context;
@@ -702,7 +571,6 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
     final installed = OnDeviceSttModelManager.instance.installedPackIds;
 
     HapticUtils.tap();
-    setState(() => _isLangMenuOpen = true);
     String? chosen;
     try {
       chosen = await showSttLanguagePickerSheet(
@@ -715,8 +583,14 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
         collapsedBuilder: (ctx) => Center(
           child: _buildLangPillInner(ctx, langLabel),
         ),
+        onSeeded: () {
+          if (mounted) {
+            setState(() => _isLangMenuOpen = true);
+          }
+        },
       );
     } finally {
+      _isLangMenuOpening = false;
       if (mounted) {
         setState(() => _isLangMenuOpen = false);
       }

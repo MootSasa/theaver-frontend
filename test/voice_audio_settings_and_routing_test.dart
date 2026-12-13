@@ -370,5 +370,17 @@ void main() {
       expect(ruMatch, isNotEmpty);
       expect(enMatch, isNotEmpty);
     });
+
+    test(
+      'computeAdaptiveMicMeterSegmentCount scales proportionally for narrow and wide layouts',
+      () {
+        final int narrow = computeAdaptiveMicMeterSegmentCount(200);
+        final int wide = computeAdaptiveMicMeterSegmentCount(640);
+        expect(narrow, greaterThanOrEqualTo(12));
+        expect(wide, greaterThan(narrow * 2));
+        expect(computeAdaptiveMicMeterSegmentCount(0), equals(12));
+        expect(computeAdaptiveMicMeterSegmentCount(5000), equals(120));
+      },
+    );
   });
 }
