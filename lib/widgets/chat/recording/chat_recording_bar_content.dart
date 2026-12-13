@@ -10,6 +10,7 @@ import '../../../models/theav_theme.dart';
 import '../../../services/liquid_glass_provider.dart';
 import '../../../services/voice_note_recorder_service.dart';
 import '../../../utils/blur_utils.dart';
+import '../chat_snow_shelf.dart';
 import 'chat_media_recording_controller.dart';
 import 'voice_trim_waveform_bar.dart';
 
@@ -398,7 +399,13 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
                 label: cancelLabel,
                 child: GestureDetector(
                   key: const ValueKey<String>('voice_locked_cancel_btn'),
-                  onTap: () => c.cancel(),
+                  onTap: () {
+                    ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+                      'chat_input_pill',
+                      intensity: 0.65,
+                    );
+                    c.cancel();
+                  },
                   behavior: HitTestBehavior.opaque,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
@@ -485,7 +492,13 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
       children: [
         _CompactBarActionButton(
           semanticsLabel: 'Удалить',
-          onTap: () => c.cancel(),
+          onTap: () {
+            ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+              'chat_input_pill',
+              intensity: 0.70,
+            );
+            c.cancel();
+          },
           size: 34,
           child: const iconoir.Trash(
             width: 20,
@@ -504,9 +517,21 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
             trimEndFrac: c.trimEndFrac,
             accentColor: widget.accentColor,
             textColor: widget.textColor,
-            onTogglePlayPause: c.toggleVoicePreviewPlayPause,
+            onTogglePlayPause: () {
+              ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+                'chat_input_pill',
+                intensity: 0.35,
+              );
+              c.toggleVoicePreviewPlayPause();
+            },
             onSeek: c.seekVoicePreview,
-            onTrimChanged: c.updateTrimRange,
+            onTrimChanged: (start, end) {
+              ChatSnowShelfScope.maybeOf(context)?.notifyWarmth(
+                'chat_input_pill',
+                amount: 0.22,
+              );
+              c.updateTrimRange(start, end);
+            },
           ),
         ),
         const SizedBox(width: 6),
@@ -793,9 +818,14 @@ class FloatingRecordLockPill extends StatelessWidget {
       );
     }
 
+    final double baseScale = (0.75 + 0.25 * dismissFactor).clamp(0.75, 1.0);
+    final double stretchX = baseScale * (1.0 - swipe * 0.06);
+    final double stretchY = baseScale * (1.0 + swipe * 0.10);
+
     return IgnorePointer(
-      child: Transform.scale(
-        scale: (0.75 + 0.25 * dismissFactor).clamp(0.75, 1.0),
+      child: Transform(
+        alignment: Alignment.bottomCenter,
+        transform: Matrix4.diagonal3Values(stretchX, stretchY, 1.0),
         child: pill,
       ),
     );
@@ -1048,6 +1078,8 @@ class _VoiceLiveTranscriptCardState extends State<VoiceLiveTranscriptCard>
     );
 
     final rightPad = widget.reserveRightForLockPill ? 68.0 : 16.0;
+    final bool disableAnim =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final Widget surface;
     if (useGlass) {
       surface = LiquidGlassLens(
@@ -1058,6 +1090,16 @@ class _VoiceLiveTranscriptCardState extends State<VoiceLiveTranscriptCard>
           refractionWidth: 20.0,
           isLiteOverride: widget.isLite,
         ),
+        touch: disableAnim
+            ? null
+            : const LiquidGlassTouch.flexing(
+                LiquidGlassFlex(
+                  stretch: 4,
+                  squeeze: 0.75,
+                  lean: 0.2,
+                  grip: 0.5,
+                ),
+              ),
         child: cardInner,
       );
     } else {
@@ -1100,7 +1142,12 @@ class _VoiceLiveTranscriptCardState extends State<VoiceLiveTranscriptCard>
       padding: EdgeInsetsDirectional.only(start: 16, end: rightPad, bottom: 6),
       child: KeyedSubtree(
         key: const ValueKey<String>('voice_live_transcript_card'),
-        child: surface,
+        child: ChatSnowShelf(
+          shelfId: 'voice_live_transcript_pill',
+          cornerRadius: 16.0,
+          zIndex: 10,
+          child: surface,
+        ),
       ),
     );
   }

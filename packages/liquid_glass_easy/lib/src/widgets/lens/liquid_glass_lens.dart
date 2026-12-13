@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:meta/meta.dart';
 
 import '../components/liquid_glass_adaptive_area.dart';
@@ -476,42 +477,75 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
           context, blenderScope, LiquidGlassFlexDeform.none, Size.zero);
     }
 
-    // The lens takes its size from layout, so the rest size has to come
-    // from the incoming constraints — that is what the deformation is
-    // measured against, and what the child is laid out at.
+    // The lens takes its size from layout: tight lenses use their exact box
+    // directly; loose/unbounded lenses (e.g. dynamic pills in a Row/ScrollView
+    // or variable-height cards in a Column) measure their child's natural rest
+    // size synchronously via `_LiquidGlassLooseFlexBox` and deform around it
+    // without shifting neighboring layout.
     return LayoutBuilder(
       builder: (context, constraints) {
-        final Size rest = constraints.biggest;
-        if (!rest.width.isFinite || !rest.height.isFinite || rest.isEmpty) {
-          // Unbounded or degenerate: nothing to deform against.
-          return _buildInner(
-              context, blenderScope, LiquidGlassFlexDeform.none, Size.zero);
+        if (constraints.isTight) {
+          final Size rest = constraints.biggest;
+          if (rest.isEmpty) {
+            return _buildInner(
+                context, blenderScope, LiquidGlassFlexDeform.none, Size.zero);
+          }
+
+          final driver = _ensureFlexDriver(flex)..restSize = rest;
+
+          return Listener(
+            // Translucent, never opaque: the press must not start swallowing
+            // taps that reached the content (or the UI behind) before.
+            behavior: HitTestBehavior.translucent,
+            // The pointer id goes with every event: a Listener reports all of
+            // them, and the driver holds one finger's worth of state.
+            onPointerDown: (event) =>
+                driver.down(event.localPosition, rest, pointer: event.pointer),
+            // Accumulate deltas, not positions — the box is deforming under
+            // the finger, so a lens-local position would feed back on itself.
+            onPointerMove: (event) =>
+                driver.move(event.delta, pointer: event.pointer),
+            onPointerUp: (event) => driver.up(pointer: event.pointer),
+            onPointerCancel: (event) => driver.up(pointer: event.pointer),
+            child: SizedBox.fromSize(
+              size: rest,
+              child: ValueListenableBuilder<LiquidGlassFlexDeform>(
+                valueListenable: driver,
+                builder: (context, deform, _) => liquidGlassFlexBox(
+                  deform: deform,
+                  restSize: rest,
+                  child: _buildInner(context, blenderScope, deform, rest),
+                ),
+              ),
+            ),
+          );
         }
 
-        final driver = _ensureFlexDriver(flex)..restSize = rest;
+        final driver = _ensureFlexDriver(flex);
 
         return Listener(
-          // Translucent, never opaque: the press must not start swallowing
-          // taps that reached the content (or the UI behind) before.
           behavior: HitTestBehavior.translucent,
-          // The pointer id goes with every event: a Listener reports all of
-          // them, and the driver holds one finger's worth of state.
-          onPointerDown: (event) =>
-              driver.down(event.localPosition, rest, pointer: event.pointer),
-          // Accumulate deltas, not positions — the box is deforming under
-          // the finger, so a lens-local position would feed back on itself.
+          onPointerDown: (event) {
+            final Size rest = driver.restSize;
+            if (!rest.isEmpty) {
+              driver.down(event.localPosition, rest, pointer: event.pointer);
+            }
+          },
           onPointerMove: (event) =>
               driver.move(event.delta, pointer: event.pointer),
           onPointerUp: (event) => driver.up(pointer: event.pointer),
           onPointerCancel: (event) => driver.up(pointer: event.pointer),
-          child: SizedBox.fromSize(
-            size: rest,
-            child: ValueListenableBuilder<LiquidGlassFlexDeform>(
-              valueListenable: driver,
-              builder: (context, deform, _) => liquidGlassFlexBox(
-                deform: deform,
-                restSize: rest,
-                child: _buildInner(context, blenderScope, deform, rest),
+          child: ValueListenableBuilder<LiquidGlassFlexDeform>(
+            valueListenable: driver,
+            builder: (context, deform, _) => _LiquidGlassLooseFlexBox(
+              deform: deform,
+              driver: driver,
+              child: _buildInner(
+                context,
+                blenderScope,
+                deform,
+                driver.restSize,
+                looseFlex: true,
               ),
             ),
           ),
@@ -542,8 +576,9 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
     BuildContext context,
     LiquidGlassBlenderScope? blenderScope,
     LiquidGlassFlexDeform deform,
-    Size restSize,
-  ) {
+    Size restSize, {
+    bool looseFlex = false,
+  }) {
     // A blender that cannot paint (Skia / web with no LiquidGlassView) must
     // not take this lens's glass with it: hand nothing over, and render solo
     // below with the GROUP's material so the tint still lands.
@@ -553,6 +588,7 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
         deform,
         restSize,
         style: blenderScope.soloStyleFor(widget.style),
+        looseFlex: looseFlex,
       );
     }
 
@@ -582,11 +618,12 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
             : liquidGlassFlexChild(
                 deform: deform,
                 restSize: restSize,
+                loose: looseFlex,
                 child: content,
               ),
       );
     }
-    return _buildGlass(context, deform, restSize);
+    return _buildGlass(context, deform, restSize, looseFlex: looseFlex);
   }
 
   /// Builds the lens proper. [deform] is [LiquidGlassFlexDeform.none] and
@@ -600,6 +637,7 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
     LiquidGlassFlexDeform deform,
     Size restSize, {
     LiquidGlassStyle? style,
+    bool looseFlex = false,
   }) {
     final bool deformed = !deform.isRest && !restSize.isEmpty;
 
@@ -679,6 +717,7 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
               : liquidGlassFlexChild(
                   deform: deform,
                   restSize: restSize,
+                  loose: looseFlex,
                   child: content,
                 ),
         ),
@@ -728,6 +767,7 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
             child: liquidGlassFlexChild(
               deform: deform,
               restSize: restSize,
+              loose: looseFlex,
               child: content,
             ),
           );
@@ -956,5 +996,91 @@ class _LiteGlassFallback extends StatelessWidget {
         child: child,
       ),
     );
+  }
+}
+
+/// Self-measuring flex host for [LiquidGlassLens] under loose or unbounded
+/// constraints (such as shrink-wrapped pills in a [Row]/[SingleChildScrollView]
+/// or variable-height cards in a [Column]).
+///
+/// At rest (`deform.isRest`), lays out its child naturally under incoming
+/// constraints and updates [driver.restSize] synchronously. While deforming,
+/// keeps its own layout size pinned to the rest box (zero layout shift on
+/// siblings) while laying out and painting the deformed glass at
+/// `deform.originShift` with no clipping.
+class _LiquidGlassLooseFlexBox extends SingleChildRenderObjectWidget {
+  const _LiquidGlassLooseFlexBox({
+    required this.deform,
+    required this.driver,
+    required Widget super.child,
+  });
+
+  final LiquidGlassFlexDeform deform;
+  final LiquidGlassFlexDriver driver;
+
+  @override
+  _RenderLiquidGlassLooseFlexBox createRenderObject(BuildContext context) =>
+      _RenderLiquidGlassLooseFlexBox(deform: deform, driver: driver);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderLiquidGlassLooseFlexBox renderObject,
+  ) {
+    renderObject
+      ..deform = deform
+      ..driver = driver;
+  }
+}
+
+class _RenderLiquidGlassLooseFlexBox extends RenderShiftedBox {
+  _RenderLiquidGlassLooseFlexBox({
+    required LiquidGlassFlexDeform deform,
+    required LiquidGlassFlexDriver driver,
+  })  : _deform = deform,
+        _driver = driver,
+        super(null);
+
+  LiquidGlassFlexDeform _deform;
+  set deform(LiquidGlassFlexDeform value) {
+    if (value == _deform) return;
+    _deform = value;
+    markNeedsLayout();
+  }
+
+  LiquidGlassFlexDriver _driver;
+  set driver(LiquidGlassFlexDriver value) {
+    _driver = value;
+  }
+
+  Size _restSize = Size.zero;
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final RenderBox? c = child;
+    if (c == null) return constraints.smallest;
+    return c.getDryLayout(constraints);
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? c = child;
+    if (c == null) {
+      size = constraints.smallest;
+      return;
+    }
+    if (_deform.isRest || _restSize.isEmpty) {
+      c.layout(constraints, parentUsesSize: true);
+      size = c.size;
+      _restSize = size;
+      _driver.restSize = size;
+      (c.parentData! as BoxParentData).offset = Offset.zero;
+    } else {
+      final Size clampedRest = constraints.constrain(_restSize);
+      final Size deformed = _deform.sizeFrom(clampedRest);
+      c.layout(BoxConstraints.tight(deformed), parentUsesSize: true);
+      size = clampedRest;
+      (c.parentData! as BoxParentData).offset = _deform.originShift;
+    }
   }
 }

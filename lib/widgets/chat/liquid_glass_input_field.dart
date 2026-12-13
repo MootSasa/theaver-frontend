@@ -697,6 +697,8 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       isLiteOverride: widget.isLite,
     );
 
+    final bool disableAnim =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final Widget shelf = ChatSnowShelf(
       shelfId: 'chat_input_pill',
       cornerRadius: _kInputFillBorderRadius,
@@ -704,6 +706,16 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       shakeOnPointerDown: false,
       child: LiquidGlassLens(
         style: style,
+        touch: disableAnim
+            ? null
+            : const LiquidGlassTouch.flexing(
+                LiquidGlassFlex(
+                  stretch: 4,
+                  squeeze: 0.78,
+                  lean: 0.16,
+                  grip: 0.45,
+                ),
+              ),
         child: RepaintBoundary(
           child: _buildCapsuleBody(context),
         ),

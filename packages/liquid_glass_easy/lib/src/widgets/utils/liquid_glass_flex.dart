@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -1025,7 +1026,23 @@ Widget liquidGlassFlexChild({
   required Widget child,
   required LiquidGlassFlexDeform deform,
   required Size restSize,
+  bool loose = false,
 }) {
+  if (loose) {
+    final bool pinRest = !deform.isRest && !restSize.isEmpty;
+    return OverflowBox(
+      alignment: Alignment.topLeft,
+      fit: OverflowBoxFit.deferToChild,
+      minWidth: pinRest ? restSize.width : null,
+      maxWidth: pinRest ? restSize.width : null,
+      minHeight: pinRest ? restSize.height : null,
+      maxHeight: pinRest ? restSize.height : null,
+      child: Transform(
+        transform: deform.childTransform,
+        child: child,
+      ),
+    );
+  }
   if (restSize.isEmpty) return child;
   return OverflowBox(
     alignment: Alignment.topLeft,

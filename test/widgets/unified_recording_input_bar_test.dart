@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
+import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:theaver/l10n/app_localizations.dart';
@@ -2225,6 +2226,120 @@ void main() {
         expect(wide, greaterThan(medium));
         expect(computeAdaptiveTrimWaveformBarCount(0), equals(10));
         expect(computeAdaptiveTrimWaveformBarCount(5000), equals(220));
+      },
+    );
+
+    testWidgets(
+      'VoiceLiveTranscriptStack exposes ChatSnowShelf widgets for all pills and loose LiquidGlassLens flexes without expanding layout',
+      (WidgetTester tester) async {
+        // 1. Verify loose-constraint LiquidGlassLens(touch: flexing) preserves natural child size
+        //    and emits live LiquidGlassFlexDeform to LiquidGlassDeformObserver on press/drag.
+        LiquidGlassFlexDeform? observedDeform;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    clipBehavior: Clip.none,
+                    child: LiquidGlassDeformObserver(
+                      onDeform: (d, _) => observedDeform = d,
+                      child: const LiquidGlassLens(
+                        key: ValueKey<String>('loose_flex_lens'),
+                        style: LiquidGlassStyle(
+                          liteGlass: true,
+                          shape: LiquidGlassShape(cornerRadius: 19),
+                        ),
+                        touch: LiquidGlassTouch.flexing(
+                          LiquidGlassFlex(
+                            stretch: 5,
+                            squeeze: 0.70,
+                            lean: 0.25,
+                            grip: 0.45,
+                          ),
+                        ),
+                        child: SizedBox(width: 96, height: 38),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final Rect restRect =
+            tester.getRect(find.byKey(const ValueKey<String>('loose_flex_lens')));
+        expect(restRect.width, closeTo(96.0, 0.5));
+        expect(restRect.height, closeTo(38.0, 0.5));
+
+        final TestGesture gesture = await tester.startGesture(restRect.center);
+        await tester.pump(const Duration(milliseconds: 40));
+        await gesture.moveBy(const Offset(18, -8));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(observedDeform, isNotNull);
+        expect(observedDeform!.isRest, isFalse);
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        // 2. Verify all 5 VoiceLiveTranscriptStack pills wrap with ChatSnowShelf (zIndex 10).
+        final fakeVoice = _MockVoiceRecorder()
+          ..mockLiveActive = true
+          ..mockLiveFinal = 'Привет!'
+          ..mockLiveLang = 'ru';
+        final fakeVideo = _MockVideoRecorder();
+        final controller = ChatMediaRecordingController(
+          voiceRecorder: fakeVoice,
+          videoRecorder: fakeVideo,
+          onSendVoice: (_) async {},
+          onSendVoiceAsText: (_) async {},
+          onSendVideo: (_) async {},
+        );
+        addTearDown(() {
+          controller.dispose();
+          fakeVoice.dispose();
+          fakeVideo.dispose();
+        });
+        fakeVoice.startMock(elapsed: const Duration(milliseconds: 3000));
+        controller.beginVoiceHolding();
+        controller.lock();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 390,
+            child: ChatSnowShelfScope(
+              surface: 'chat',
+              enabled: true,
+              child: VoiceLiveTranscriptStack(
+                controller: controller,
+                accentColor: Colors.blue,
+                glassEnabled: false,
+                isLite: false,
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 260));
+
+        final shelfIds = tester
+            .widgetList<ChatSnowShelf>(find.byType(ChatSnowShelf))
+            .map((s) => s.shelfId)
+            .toSet();
+        expect(
+          shelfIds,
+          containsAll(<String>[
+            'voice_live_settings_pill',
+            'voice_live_lang_pill',
+            'voice_live_send_text_pill',
+            'voice_live_pause_resume_pill',
+            'voice_live_transcript_pill',
+          ]),
+        );
+        expect(tester.takeException(), isNull);
       },
     );
   });

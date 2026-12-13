@@ -8,6 +8,7 @@ import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:motor/motor.dart';
 
 import '../../utils/haptic_utils.dart';
+import '../chat/chat_snow_shelf.dart';
 import 'theav_design_system.dart';
 
 typedef TheavMorphMenuBuilder<T> = Widget Function(
@@ -36,6 +37,7 @@ Future<T?> openTheavMorphPopover<T>({
   final renderObj = anchorContext.findRenderObject();
   final overlayState = Overlay.of(anchorContext, rootOverlay: false);
   final overlayBox = overlayState.context.findRenderObject() as RenderBox?;
+  final snowController = ChatSnowShelfScope.maybeOf(anchorContext);
 
   Rect anchorRect;
   if (renderObj is RenderBox &&
@@ -69,6 +71,8 @@ Future<T?> openTheavMorphPopover<T>({
         menuBuilder: menuBuilder,
         onSeeded: onSeeded,
         onWillClose: onWillClose,
+        snowController: snowController,
+        overlayBox: overlayBox,
         onDisposed: ([T? result]) {
           if (entry.mounted) {
             entry.remove();
@@ -211,6 +215,8 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
   final TheavMorphMenuBuilder<T> menuBuilder;
   final VoidCallback? onSeeded;
   final ValueChanged<T?>? onWillClose;
+  final ChatSnowShelfController? snowController;
+  final RenderBox? overlayBox;
   final void Function([T? result]) onDisposed;
 
   const _TheavMorphPopoverOverlay({
@@ -223,6 +229,8 @@ class _TheavMorphPopoverOverlay<T> extends StatefulWidget {
     required this.menuBuilder,
     this.onSeeded,
     this.onWillClose,
+    this.snowController,
+    this.overlayBox,
     required this.onDisposed,
   });
 
@@ -251,6 +259,11 @@ final LiquidGlassMorphMotion _kPopoverCloseMotion =
   ),
 );
 
+/// Subtle tactile liquid-glass stretch on expanded morph popovers.
+const LiquidGlassTouch _kPopoverExpandedTouch = LiquidGlassTouch.flexing(
+  LiquidGlassFlex(stretch: 4, squeeze: 0.78, lean: 0.18, grip: 0.45),
+);
+
 class _TheavMorphPopoverOverlayState<T>
     extends State<_TheavMorphPopoverOverlay<T>> {
   bool _expanded = false;
@@ -258,6 +271,38 @@ class _TheavMorphPopoverOverlayState<T>
   bool _disposedNotified = false;
   T? _pendingResult;
   Timer? _closeTimer;
+  late final String _snowOccluderId =
+      'theav_morph_popover_${identityHashCode(this)}';
+
+  void _syncSnowOccluder({
+    required RRect primary,
+    RRect? secondary,
+    required double clampedLeft,
+    required double clampedTop,
+  }) {
+    final snow = widget.snowController;
+    if (snow == null || !snow.activeListenable.value) return;
+    final scopeBox = snow.scopeRenderBox;
+    final overlayBox = widget.overlayBox;
+    if (scopeBox == null ||
+        !scopeBox.attached ||
+        !scopeBox.hasSize ||
+        overlayBox == null ||
+        !overlayBox.attached) {
+      return;
+    }
+    final Offset overlayOriginInScope =
+        scopeBox.globalToLocal(overlayBox.localToGlobal(Offset.zero));
+    final Offset shift = overlayOriginInScope + Offset(clampedLeft, clampedTop);
+    snow.updateOccluder(
+      _snowOccluderId,
+      rrect: primary.shift(shift),
+      secondaryRRect: secondary?.shift(shift),
+      zIndex: 20,
+      plowSnow: true,
+      softBevel: true,
+    );
+  }
 
   @override
   void initState() {
@@ -289,6 +334,7 @@ class _TheavMorphPopoverOverlayState<T>
   @override
   void dispose() {
     _closeTimer?.cancel();
+    widget.snowController?.deactivateOccluder(_snowOccluderId);
     super.dispose();
   }
 
@@ -296,6 +342,7 @@ class _TheavMorphPopoverOverlayState<T>
     if (_disposedNotified) return;
     _disposedNotified = true;
     _closeTimer?.cancel();
+    widget.snowController?.deactivateOccluder(_snowOccluderId);
     widget.onDisposed(result);
   }
 
@@ -445,6 +492,15 @@ class _TheavMorphPopoverOverlayState<T>
                       : LiquidGlassMorphMotion.fluid,
                   smoothness: _closing ? 18 : 28,
                   style: glassStyle,
+                  touch: (_expanded && !_closing) ? _kPopoverExpandedTouch : null,
+                  onMorphFrame: (primary, secondary, _) {
+                    _syncSnowOccluder(
+                      primary: primary,
+                      secondary: secondary,
+                      clampedLeft: clampedLeft,
+                      clampedTop: clampedTop,
+                    );
+                  },
                   onEnd: () {
                     if (_closing && !_expanded) {
                       _finishDispose(_pendingResult);
@@ -504,6 +560,18 @@ class _TheavMorphPopoverOverlayState<T>
                     final double curRadius = widget.cornerRadius +
                         ((math.min(startW, startH) / 2 - widget.cornerRadius) *
                             (1.0 - t));
+                    final Rect alignedRect = morphAlignment.inscribe(
+                      Size(curW, curH),
+                      Offset.zero & Size(boxW, boxH),
+                    );
+                    _syncSnowOccluder(
+                      primary: RRect.fromRectAndRadius(
+                        alignedRect,
+                        Radius.circular(curRadius),
+                      ),
+                      clampedLeft: clampedLeft,
+                      clampedTop: clampedTop,
+                    );
                     final double collapsedOp = (1.0 - (t / 0.28)).clamp(0.0, 1.0);
                     final double expandedOp = ((t - 0.14) / 0.45).clamp(0.0, 1.0);
                     return SizedBox(

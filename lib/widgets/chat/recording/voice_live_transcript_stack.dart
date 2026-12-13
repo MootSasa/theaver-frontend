@@ -14,6 +14,7 @@ import '../../../services/settings_service.dart';
 import '../../../utils/blur_utils.dart';
 import '../../../utils/haptic_utils.dart';
 import '../../design_system/theav_morph_menu.dart';
+import '../chat_snow_shelf.dart';
 import 'chat_media_recording_controller.dart';
 
 /// Opens a compact morphing Liquid Glass / spring-eased language list
@@ -398,6 +399,17 @@ const double _kTranscriptPillMinHeight = 50.0;
 /// Horizontal edge margin matching `LiquidGlassInputField`'s `_kInputHorizontalPadding = 8.0`.
 const double _kStackHorizontalInset = 8.0;
 
+/// Liquid glass touch-stretch presets matching `FloatingGlassAppBar` & `PinnedMessageBanner`.
+const LiquidGlassTouch _kCirclePillTouch = LiquidGlassTouch.flexing(
+  LiquidGlassFlex(stretch: 6, squeeze: 0.65, lean: 0.3, grip: 0.5),
+);
+const LiquidGlassTouch _kCapsulePillTouch = LiquidGlassTouch.flexing(
+  LiquidGlassFlex(stretch: 5, squeeze: 0.70, lean: 0.25, grip: 0.45),
+);
+const LiquidGlassTouch _kWideCardTouch = LiquidGlassTouch.flexing(
+  LiquidGlassFlex(stretch: 4, squeeze: 0.75, lean: 0.2, grip: 0.5),
+);
+
 class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _caretController;
@@ -464,6 +476,10 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
       final liveText = widget.controller.effectiveLiveTranscript;
       if (liveText != _lastLiveScrolledText) {
         _lastLiveScrolledText = liveText;
+        ChatSnowShelfScope.maybeOf(context)?.notifyWarmth(
+          'voice_live_transcript_pill',
+          amount: 0.26,
+        );
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || !_scrollController.hasClients) return;
           _scrollController.animateTo(
@@ -635,13 +651,22 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
     double? width,
     double? height,
     double lensOpacity = 1.0,
+    LiquidGlassTouch? touch,
+    String? snowShelfId,
+    bool snowEnabled = true,
+    bool shakeOnPointerDown = true,
+    CustomPainter? foregroundPainter,
   }) {
     final p = context.theav;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final glassProvider = LiquidGlassProvider.maybeOf(context);
     final bool useGlass = widget.glassEnabled && glassProvider != null;
     final double op = lensOpacity.clamp(0.0, 1.0);
+    final Widget innerChild = foregroundPainter != null
+        ? CustomPaint(foregroundPainter: foregroundPainter, child: child)
+        : child;
 
+    Widget surface;
     if (useGlass) {
       final baseStyle = glassProvider.createStyle(
         context: context,
@@ -653,50 +678,62 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
       final Widget lens = LiquidGlassLens(
         opacity: op,
         style: glassProvider.scaleStyleForLensOpacity(baseStyle, op),
-        child: op < 0.999 ? Opacity(opacity: op, child: child) : child,
+        touch: (!_reducedMotion && op > 0.85) ? touch : null,
+        child: op < 0.999 ? Opacity(opacity: op, child: innerChild) : innerChild,
       );
-      if (width != null || height != null) {
-        return SizedBox(width: width, height: height, child: lens);
-      }
-      return lens;
+      surface = (width != null || height != null)
+          ? SizedBox(width: width, height: height, child: lens)
+          : lens;
+    } else {
+      final blurEnabled = BlurUtils.shouldBlurMaterialHud(context);
+      final baseBg = Theme.of(context).colorScheme.surface;
+      final pillBg = BlurUtils.resolveMaterialHudColor(
+        baseBg,
+        isDark: isDark,
+        blurEnabled: blurEnabled,
+        darkAlpha: 0.56,
+        lightAlpha: 0.68,
+      );
+      final Widget matSurface = ClipRRect(
+        borderRadius: BorderRadius.circular(cornerRadius),
+        child: BackdropFilter.grouped(
+          filter: BlurUtils.createMaterialHudBlur(sigma: 12.0),
+          child: Container(
+            width: width,
+            height: height,
+            decoration: BoxDecoration(
+              color: pillBg,
+              borderRadius: BorderRadius.circular(cornerRadius),
+              border: Border.all(
+                color: p.borderSubtle,
+                width: blurEnabled ? 0.6 : 0.5,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.18 : 0.08),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            child: innerChild,
+          ),
+        ),
+      );
+      surface = op < 0.999 ? Opacity(opacity: op, child: matSurface) : matSurface;
     }
 
-    final blurEnabled = BlurUtils.shouldBlurMaterialHud(context);
-    final baseBg = Theme.of(context).colorScheme.surface;
-    final pillBg = BlurUtils.resolveMaterialHudColor(
-      baseBg,
-      isDark: isDark,
-      blurEnabled: blurEnabled,
-      darkAlpha: 0.56,
-      lightAlpha: 0.68,
-    );
-    final Widget surface = ClipRRect(
-      borderRadius: BorderRadius.circular(cornerRadius),
-      child: BackdropFilter.grouped(
-        filter: BlurUtils.createMaterialHudBlur(sigma: 12.0),
-        child: Container(
-          width: width,
-          height: height,
-          decoration: BoxDecoration(
-            color: pillBg,
-            borderRadius: BorderRadius.circular(cornerRadius),
-            border: Border.all(
-              color: p.borderSubtle,
-              width: blurEnabled ? 0.6 : 0.5,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.18 : 0.08),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
-          ),
-          child: child,
-        ),
-      ),
-    );
-    return op < 0.999 ? Opacity(opacity: op, child: surface) : surface;
+    if (snowShelfId != null) {
+      return ChatSnowShelf(
+        shelfId: snowShelfId,
+        cornerRadius: cornerRadius,
+        zIndex: 10,
+        enabled: snowEnabled && op > 0.55,
+        shakeOnPointerDown: shakeOnPointerDown,
+        child: surface,
+      );
+    }
+    return surface;
   }
 
   @override
@@ -812,6 +849,10 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                           ),
                           onTap: () {
                             HapticUtils.selection();
+                            ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+                              'voice_live_settings_pill',
+                              intensity: 0.45,
+                            );
                             widget.onOpenSettings?.call();
                           },
                           behavior: HitTestBehavior.opaque,
@@ -821,6 +862,8 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                             height: _kTopRowPillHeight,
                             cornerRadius: _kTopRowPillHeight / 2,
                             lensOpacity: supportT,
+                            touch: _kCirclePillTouch,
+                            snowShelfId: 'voice_live_settings_pill',
                             child: Center(
                               child: iconoir.Settings(
                                 width: 18,
@@ -838,6 +881,7 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                     Expanded(
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
+                        clipBehavior: Clip.none,
                         physics: const BouncingScrollPhysics(),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -856,13 +900,25 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                                   key: const ValueKey<String>(
                                     'voice_live_lang_pill',
                                   ),
-                                  onTap: () => _openLanguagePicker(langLabel),
+                                  onTap: () {
+                                    ChatSnowShelfScope.maybeOf(context)
+                                        ?.triggerImpulse(
+                                      'voice_live_lang_pill',
+                                      intensity: 0.50,
+                                    );
+                                    _openLanguagePicker(langLabel);
+                                  },
                                   behavior: HitTestBehavior.opaque,
                                   child: _buildGlassPill(
                                     context,
                                     height: _kTopRowPillHeight,
                                     cornerRadius: _kTopRowPillHeight / 2,
                                     lensOpacity: supportT,
+                                    touch: _isLangMenuOpen
+                                        ? null
+                                        : _kCapsulePillTouch,
+                                    snowShelfId: 'voice_live_lang_pill',
+                                    snowEnabled: !_isLangMenuOpen,
                                     child: _buildLangPillInner(
                                       context,
                                       langLabel,
@@ -892,9 +948,22 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                                           key: const ValueKey<String>(
                                             'voice_live_stt_send_text_btn',
                                           ),
-                                          onTap: () => c.sendTranscriptAsText(
-                                            effectiveText,
-                                          ),
+                                          onTap: () {
+                                            final snow =
+                                                ChatSnowShelfScope.maybeOf(
+                                                    context);
+                                            snow?.triggerImpulse(
+                                              'voice_live_send_text_pill',
+                                              intensity: 0.80,
+                                            );
+                                            snow?.triggerImpulse(
+                                              'voice_live_transcript_pill',
+                                              intensity: 0.72,
+                                            );
+                                            c.sendTranscriptAsText(
+                                              effectiveText,
+                                            );
+                                          },
                                           behavior: HitTestBehavior.opaque,
                                           child: _buildGlassPill(
                                             context,
@@ -902,6 +971,10 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                                             cornerRadius:
                                                 _kTopRowPillHeight / 2,
                                             lensOpacity: supportT,
+                                            touch: _kCapsulePillTouch,
+                                            snowShelfId:
+                                                'voice_live_send_text_pill',
+                                            snowEnabled: showTopSendPill,
                                             child: Padding(
                                               padding:
                                                   const EdgeInsets.symmetric(
@@ -962,6 +1035,15 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                             ),
                             onTap: () {
                               HapticUtils.tap();
+                              final snow = ChatSnowShelfScope.maybeOf(context);
+                              snow?.triggerImpulse(
+                                'voice_live_pause_resume_pill',
+                                intensity: 0.55,
+                              );
+                              snow?.triggerImpulse(
+                                'voice_live_transcript_pill',
+                                intensity: 0.35,
+                              );
                               if (isPreview) {
                                 unawaited(c.resumeFromPreview());
                               } else {
@@ -975,6 +1057,8 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                               height: _kTopRowPillHeight,
                               cornerRadius: _kTopRowPillHeight / 2,
                               lensOpacity: supportT,
+                              touch: _kCirclePillTouch,
+                              snowShelfId: 'voice_live_pause_resume_pill',
                               child: Center(
                                 child: AnimatedSwitcher(
                                   duration: reduced
@@ -1055,6 +1139,10 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                           onChanged: (val) {
                             if (_syncingController) return;
                             _lastSyncedPreviewText = val;
+                            ChatSnowShelfScope.maybeOf(context)?.notifyWarmth(
+                              'voice_live_transcript_pill',
+                              amount: 0.28,
+                            );
                             c.setManualTranscriptEdit(val);
                           },
                           style: transcriptStyle,
@@ -1178,6 +1266,15 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                                   ? _editController.text.trim()
                                   : effectiveText;
                               if (txt.isNotEmpty) {
+                                final snow = ChatSnowShelfScope.maybeOf(context);
+                                snow?.triggerImpulse(
+                                  'voice_live_transcript_pill',
+                                  intensity: 0.85,
+                                );
+                                snow?.triggerImpulse(
+                                  'chat_input_pill',
+                                  intensity: 0.65,
+                                );
                                 c.sendTranscriptAsText(txt);
                               }
                             },
@@ -1227,7 +1324,13 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
               ),
               child: KeyedSubtree(
                 key: const ValueKey<String>('voice_live_transcript_card'),
-                child: CustomPaint(
+                child: _buildGlassPill(
+                  context,
+                  cornerRadius: 24.0,
+                  lensOpacity: leadT,
+                  touch: _kWideCardTouch,
+                  snowShelfId: 'voice_live_transcript_pill',
+                  shakeOnPointerDown: !isPreview,
                   foregroundPainter: _TranscriptGlowBorderPainter(
                     glowProgress: _glowController,
                     revealOpacity: leadT,
@@ -1235,12 +1338,7 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                     subtleColor: p.borderSubtle,
                     cornerRadius: 24.0,
                   ),
-                  child: _buildGlassPill(
-                    context,
-                    cornerRadius: 24.0,
-                    lensOpacity: leadT,
-                    child: transcriptBody,
-                  ),
+                  child: transcriptBody,
                 ),
               ),
             ),

@@ -527,6 +527,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
           refractionWidth: 24,
           isLiteOverride: isLite,
         );
+        final bool disableAnim =
+            MediaQuery.maybeDisableAnimationsOf(context) ?? false;
         return Container(
           margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
           child: ChatSnowShelf(
@@ -535,6 +537,16 @@ class _ChatInputBarState extends State<ChatInputBar> {
             zIndex: 10,
             child: LiquidGlassLens(
               style: style,
+              touch: disableAnim
+                  ? null
+                  : const LiquidGlassTouch.flexing(
+                      LiquidGlassFlex(
+                        stretch: 4,
+                        squeeze: 0.75,
+                        lean: 0.2,
+                        grip: 0.5,
+                      ),
+                    ),
               child: child,
             ),
           ),
