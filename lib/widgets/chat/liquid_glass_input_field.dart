@@ -171,21 +171,11 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
   bool _isVideoMode = false;
 
   final LayerLink _actionSlotLink = LayerLink();
-  final LiquidGlassFlexController _capsuleFlexController =
-      LiquidGlassFlexController();
-  int? _forwardedFlexPointer;
   final Object _foregroundOverlayToken = Object();
   ChatForegroundOverlayController? _foregroundOverlay;
   ChatMediaRecordingController? _registeredRecController;
   final ValueNotifier<int> _foregroundSyncVersion = ValueNotifier<int>(0);
   bool _foregroundSyncScheduled = false;
-
-  void _releaseForwardedFlexPointer() {
-    final ptr = _forwardedFlexPointer;
-    if (ptr == null) return;
-    _forwardedFlexPointer = null;
-    _capsuleFlexController.handlePointerUp(pointer: ptr);
-  }
 
   FocusNode get _effectiveFocusNode => widget.focusNode ?? _internalFocusNode;
 
@@ -390,7 +380,6 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
 
   @override
   void dispose() {
-    _releaseForwardedFlexPointer();
     _foregroundOverlay?.removeEntry(_foregroundOverlayToken);
     _foregroundOverlay = null;
     _registeredRecController = null;
@@ -711,8 +700,6 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       isLiteOverride: widget.isLite,
     );
 
-    final bool disableAnim =
-        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final Widget shelf = ChatSnowShelf(
       shelfId: 'chat_input_pill',
       cornerRadius: _kInputFillBorderRadius,
@@ -720,17 +707,6 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       shakeOnPointerDown: false,
       child: LiquidGlassLens(
         style: style,
-        flexController: disableAnim ? null : _capsuleFlexController,
-        touch: disableAnim
-            ? null
-            : const LiquidGlassTouch.flexing(
-                LiquidGlassFlex(
-                  stretch: 4,
-                  squeeze: 0.78,
-                  lean: 0.16,
-                  grip: 0.45,
-                ),
-              ),
         child: RepaintBoundary(
           child: _buildCapsuleBody(context),
         ),
@@ -1672,7 +1648,6 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
             },
             onLongPressStart: (details) {
               rec?.setPressingRecord(false);
-              _releaseForwardedFlexPointer();
               if (isRecActive || widget.isSending) return;
               if (canSend) {
                 if (widget.onSendLongPress != null) {
@@ -1815,48 +1790,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
           ),
         );
 
-        if (rec == null) {
-          return actionGesture;
-        }
-
-        // Forward pointer events into the capsule's LiquidGlassFlexController so
-        // touching the Send/Mic button flexes the glass capsule just like any
-        // interior control, while releasing flex the moment Hold starts.
-        return Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: (event) {
-            if (!rec.isHolding) {
-              _forwardedFlexPointer = event.pointer;
-              _capsuleFlexController.handleGlobalPointerDown(
-                event.position,
-                pointer: event.pointer,
-              );
-            }
-          },
-          onPointerMove: (event) {
-            if (_forwardedFlexPointer == event.pointer) {
-              if (rec.isHolding) {
-                _releaseForwardedFlexPointer();
-              } else {
-                _capsuleFlexController.handlePointerMove(
-                  event.delta,
-                  pointer: event.pointer,
-                );
-              }
-            }
-          },
-          onPointerUp: (event) {
-            if (_forwardedFlexPointer == event.pointer) {
-              _releaseForwardedFlexPointer();
-            }
-          },
-          onPointerCancel: (event) {
-            if (_forwardedFlexPointer == event.pointer) {
-              _releaseForwardedFlexPointer();
-            }
-          },
-          child: actionGesture,
-        );
+        return actionGesture;
       },
     );
   }

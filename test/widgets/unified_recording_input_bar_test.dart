@@ -2622,7 +2622,7 @@ void main() {
     );
 
     testWidgets(
-      'Send button anchor lives inside LiquidGlassLens and flexes capsule on press',
+      'Send button anchor lives inside LiquidGlassLens and text input/editing fields disable stretch effect',
       (WidgetTester tester) async {
         final voice = _MockVoiceRecorder();
         final video = _MockVideoRecorder();
@@ -2673,9 +2673,10 @@ void main() {
         await tester.pump();
 
         // Anchor must be a true descendant of LiquidGlassLens (not an outer sibling)
+        final inputLensFinder = find.byType(LiquidGlassLens);
         expect(
           find.descendant(
-            of: find.byType(LiquidGlassLens),
+            of: inputLensFinder,
             matching: find.byKey(
               const ValueKey<String>('input_unified_action_slot'),
             ),
@@ -2683,7 +2684,12 @@ void main() {
           findsOneWidget,
         );
 
-        final capsuleRect = tester.getRect(find.byType(LiquidGlassLens));
+        // Text input capsule must NOT have touch stretch enabled
+        final inputLens = tester.widget<LiquidGlassLens>(inputLensFinder);
+        expect(inputLens.touch, isNull);
+        expect(inputLens.flexController, isNull);
+
+        final capsuleRect = tester.getRect(inputLensFinder);
         final sendBtnFinder = find.byKey(
           const ValueKey<String>('input_unified_action_button'),
         );
@@ -2691,14 +2697,44 @@ void main() {
         expect(sendCenter.dx, closeTo(capsuleRect.right - 25.0, 1.5));
         expect(sendCenter.dy, closeTo(capsuleRect.bottom - 25.0, 1.5));
 
-        // Pressing & pulling on the Send button flexes the capsule via LiquidGlassFlexController
-        final gesture = await tester.startGesture(sendCenter);
+        // Dragging on the text input capsule or Send button produces zero stretch deform
+        final inputGesture = await tester.startGesture(capsuleRect.center);
         await tester.pump(const Duration(milliseconds: 32));
-        await gesture.moveBy(const Offset(18, 0));
+        await inputGesture.moveBy(const Offset(18, 0));
         await tester.pump(const Duration(milliseconds: 48));
-        await gesture.up();
-        await tester.pump(const Duration(milliseconds: 220));
-        expect(deformEvents, isNotEmpty);
+        await inputGesture.up();
+        await tester.pump(const Duration(milliseconds: 120));
+
+        final sendGesture = await tester.startGesture(sendCenter);
+        await tester.pump(const Duration(milliseconds: 32));
+        await sendGesture.moveBy(const Offset(18, 0));
+        await tester.pump(const Duration(milliseconds: 48));
+        await sendGesture.up();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(deformEvents, isEmpty);
+
+        // Editable voice transcript card must also disable stretch (touch == null)
+        voice.mockLiveActive = true;
+        voice.mockLiveFinal = 'Текст для редактирования';
+        voice.startMock(elapsed: const Duration(seconds: 4));
+        rec.debugEnterMode(
+          mode: ChatRecordingMode.voice,
+          phase: ChatRecordingPhase.preview,
+        );
+        await tester.pump(const Duration(milliseconds: 320));
+
+        expect(
+          find.byKey(const ValueKey<String>('voice_live_transcript_field')),
+          findsOneWidget,
+        );
+        final transcriptCardLensFinder = find.descendant(
+          of: find.byKey(const ValueKey<String>('voice_live_transcript_card')),
+          matching: find.byType(LiquidGlassLens),
+        );
+        expect(transcriptCardLensFinder, findsOneWidget);
+        final transcriptLens =
+            tester.widget<LiquidGlassLens>(transcriptCardLensFinder);
+        expect(transcriptLens.touch, isNull);
         expect(tester.takeException(), isNull);
       },
     );

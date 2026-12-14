@@ -1272,8 +1272,6 @@ class _VoiceLiveTranscriptCardState extends State<VoiceLiveTranscriptCard>
     );
 
     final rightPad = widget.reserveRightForLockPill ? 68.0 : 16.0;
-    final bool disableAnim =
-        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final Widget surface;
     if (useGlass) {
       surface = LiquidGlassLens(
@@ -1284,16 +1282,6 @@ class _VoiceLiveTranscriptCardState extends State<VoiceLiveTranscriptCard>
           refractionWidth: 20.0,
           isLiteOverride: widget.isLite,
         ),
-        touch: disableAnim
-            ? null
-            : const LiquidGlassTouch.flexing(
-                LiquidGlassFlex(
-                  stretch: 4,
-                  squeeze: 0.75,
-                  lean: 0.2,
-                  grip: 0.5,
-                ),
-              ),
         child: cardInner,
       );
     } else {

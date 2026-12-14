@@ -410,15 +410,12 @@ const double _kTranscriptPillMinHeight = 50.0;
 /// Horizontal edge margin matching `LiquidGlassInputField`'s `_kInputHorizontalPadding = 8.0`.
 const double _kStackHorizontalInset = 8.0;
 
-/// Liquid glass touch-stretch presets matching `FloatingGlassAppBar` & `PinnedMessageBanner`.
+/// Liquid glass touch-stretch presets for action pills (never applied to text editing fields).
 const LiquidGlassTouch _kCirclePillTouch = LiquidGlassTouch.flexing(
   LiquidGlassFlex(stretch: 6, squeeze: 0.65, lean: 0.3, grip: 0.5),
 );
 const LiquidGlassTouch _kCapsulePillTouch = LiquidGlassTouch.flexing(
   LiquidGlassFlex(stretch: 5, squeeze: 0.70, lean: 0.25, grip: 0.45),
-);
-const LiquidGlassTouch _kWideCardTouch = LiquidGlassTouch.flexing(
-  LiquidGlassFlex(stretch: 4, squeeze: 0.75, lean: 0.2, grip: 0.5),
 );
 
 class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
@@ -1353,7 +1350,6 @@ class _VoiceLiveTranscriptStackState extends State<VoiceLiveTranscriptStack>
                   context,
                   cornerRadius: 24.0,
                   lensOpacity: leadT,
-                  touch: _kWideCardTouch,
                   snowShelfId: 'voice_live_transcript_pill',
                   shakeOnPointerDown: !isPreview,
                   foregroundPainter: _TranscriptGlowBorderPainter(
