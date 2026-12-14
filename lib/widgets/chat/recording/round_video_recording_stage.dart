@@ -707,10 +707,18 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
     required bool reduced,
   }) {
     if (c.isPreview) {
-      final pos = c.videoPreviewPosition;
       final total = c.videoPreviewDuration > Duration.zero
           ? c.videoPreviewDuration
           : c.elapsed;
+      final totalMs = total.inMilliseconds;
+      final startMs = (totalMs * c.trimStartFrac).round();
+      final trimmedMs =
+          (totalMs * (c.trimEndFrac - c.trimStartFrac).clamp(0.0, 1.0)).round();
+      final pos = Duration(
+        milliseconds:
+            (c.videoPreviewPosition.inMilliseconds - startMs).clamp(0, trimmedMs),
+      );
+      final trimmedTotal = Duration(milliseconds: trimmedMs);
       return Container(
         key: const ValueKey<String>('video_stage_top_timer'),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
@@ -742,7 +750,7 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
             ),
             const SizedBox(width: 5),
             Text(
-              '${formatRecordingDuration(pos)} / ${formatRecordingDuration(total)}',
+              '${formatRecordingDuration(pos)} / ${formatRecordingDuration(trimmedTotal)}',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 13,
@@ -865,29 +873,38 @@ class _RoundVideoRecordingStageState extends State<RoundVideoRecordingStage>
           width: diameter,
           height: diameter,
           child: ClipOval(
+            clipBehavior: Clip.antiAlias,
             child: previewCtrl != null && previewCtrl.value.isInitialized
                 ? Stack(
                     alignment: Alignment.center,
                     children: [
-                      Builder(
-                        builder: (context) {
-                          final rawW = previewCtrl.value.size.width > 0
-                              ? previewCtrl.value.size.width
-                              : diameter;
-                          final rawH = previewCtrl.value.size.height > 0
-                              ? previewCtrl.value.size.height
-                              : diameter;
-                          final rot = previewCtrl.value.rotationCorrection.abs();
-                          final bool swapDims = (rot % 180 != 0) && rawW > rawH;
-                          return FittedBox(
-                            fit: BoxFit.cover,
-                            child: SizedBox(
-                              width: swapDims ? rawH : rawW,
-                              height: swapDims ? rawW : rawH,
-                              child: VideoPlayer(previewCtrl),
-                            ),
-                          );
-                        },
+                      Positioned.fill(
+                        child: Builder(
+                          builder: (context) {
+                            final rawW = previewCtrl.value.size.width > 0
+                                ? previewCtrl.value.size.width
+                                : diameter;
+                            final rawH = previewCtrl.value.size.height > 0
+                                ? previewCtrl.value.size.height
+                                : diameter;
+                            final rot =
+                                previewCtrl.value.rotationCorrection.abs();
+                            final bool swapDims =
+                                (rot % 180 != 0) && rawW > rawH;
+                            return FittedBox(
+                              key: const ValueKey<String>(
+                                'video_preview_cover_box',
+                              ),
+                              fit: BoxFit.cover,
+                              clipBehavior: Clip.hardEdge,
+                              child: SizedBox(
+                                width: swapDims ? rawH : rawW,
+                                height: swapDims ? rawW : rawH,
+                                child: VideoPlayer(previewCtrl),
+                              ),
+                            );
+                          },
+                        ),
                       ),
                       AnimatedSwitcher(
                         duration: MediaQuery.disableAnimationsOf(context)

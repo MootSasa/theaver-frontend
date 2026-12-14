@@ -105,6 +105,7 @@ export 'package:liquid_glass_easy/src/widgets/utils/liquid_glass_touch.dart';
 export 'package:liquid_glass_easy/src/widgets/utils/liquid_glass_flex.dart'
     show
         LiquidGlassFlex,
+        LiquidGlassFlexController,
         LiquidGlassFlexDeform,
         LiquidGlassFlexAdvanced,
         LiquidGlassDeformCallback,

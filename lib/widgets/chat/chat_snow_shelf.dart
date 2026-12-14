@@ -1555,11 +1555,13 @@ class _ChatSnowShelfState extends State<ChatSnowShelf> {
       return widget.child;
     }
 
+    final parentObserver = LiquidGlassDeformObserver.maybeOf(context)?.onDeform;
     Widget observedChild = LiquidGlassDeformObserver(
-      onDeform: (deform, _) {
+      onDeform: (deform, restSize) {
         if (widget.enabled) {
           ctrl.updateShelfDeform(widget.shelfId, deform);
         }
+        parentObserver?.call(deform, restSize);
       },
       child: widget.child,
     );

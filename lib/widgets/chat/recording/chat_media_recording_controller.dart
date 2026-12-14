@@ -97,6 +97,9 @@ class ChatMediaRecordingController extends ChangeNotifier
   bool _isVideoPreviewPlaying = false;
   Duration _videoPreviewPosition = Duration.zero;
   Duration _videoPreviewDuration = Duration.zero;
+  DateTime _lastVideoTrimSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Duration? _pendingVideoTrimSeekTarget;
+  DateTime _lastVideoLoopSeekAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   ChatRecordingMode get mode => _mode;
   ChatRecordingPhase get phase => _phase;
@@ -255,34 +258,85 @@ class ChatMediaRecordingController extends ChangeNotifier
     _trimStartFrac = 0.0;
     _trimEndFrac = 1.0;
     _manualTranscriptEdit = null;
+    _pendingVideoTrimSeekTarget = null;
   }
 
-  /// Updates the active audio trim bounds `[startFrac, endFrac]` in Paused/Preview
-  /// mode, immediately updating live sliced transcript text and clamping playback.
+  /// Updates the active audio or video trim bounds `[startFrac, endFrac]` in
+  /// Paused/Preview mode, immediately updating live sliced transcript text (voice)
+  /// or scrubbing the circular preview frame live (video) and clamping playback.
   void updateTrimRange(double startFrac, double endFrac) {
-    if (!isVoiceActive || !isPreview) return;
+    if (!isActive || !isPreview) return;
     final clampedStart = startFrac.clamp(0.0, 0.99);
     final clampedEnd = endFrac.clamp(clampedStart, 1.0);
-    if ((clampedStart - _trimStartFrac).abs() < 0.0005 &&
-        (clampedEnd - _trimEndFrac).abs() < 0.0005) {
+    final bool leftChanged = (clampedStart - _trimStartFrac).abs() > 0.0005;
+    final bool rightChanged = (clampedEnd - _trimEndFrac).abs() > 0.0005;
+    if (!leftChanged && !rightChanged) {
       return;
     }
     _trimStartFrac = clampedStart;
     _trimEndFrac = clampedEnd;
     _manualTranscriptEdit = null;
 
-    final durMs = _voicePreviewDuration.inMilliseconds;
-    if (durMs > 0) {
-      final startMs = (durMs * _trimStartFrac).round();
-      final endMs = (durMs * _trimEndFrac).round();
-      final curMs = _voicePreviewPosition.inMilliseconds;
-      if (curMs < startMs || curMs > endMs) {
-        final target = Duration(milliseconds: startMs);
-        _voicePreviewPosition = target;
-        _voicePreviewPlayer?.seek(target);
+    if (isVoiceActive) {
+      final durMs = _voicePreviewDuration.inMilliseconds;
+      if (durMs > 0) {
+        final startMs = (durMs * _trimStartFrac).round();
+        final endMs = (durMs * _trimEndFrac).round();
+        final curMs = _voicePreviewPosition.inMilliseconds;
+        if (curMs < startMs || curMs > endMs) {
+          final target = Duration(milliseconds: startMs);
+          _voicePreviewPosition = target;
+          _voicePreviewPlayer?.seek(target);
+        }
+      }
+    } else if (isVideoActive) {
+      final durMs = _videoPreviewDuration.inMilliseconds > 0
+          ? _videoPreviewDuration.inMilliseconds
+          : videoRecorder.elapsed.inMilliseconds;
+      if (durMs > 0) {
+        final startMs = (durMs * _trimStartFrac).round();
+        final endMs = (durMs * _trimEndFrac).round();
+        final Duration target;
+        if (leftChanged) {
+          target = Duration(milliseconds: startMs);
+        } else if (rightChanged) {
+          target = Duration(milliseconds: endMs);
+        } else {
+          final curMs = _videoPreviewPosition.inMilliseconds.clamp(startMs, endMs);
+          target = Duration(milliseconds: curMs);
+        }
+        _videoPreviewPosition = target;
+        final ctrl = _previewVideoController;
+        if (ctrl != null && ctrl.value.isInitialized) {
+          if (ctrl.value.isPlaying) {
+            _isVideoPreviewPlaying = false;
+            unawaited(ctrl.pause());
+          }
+          final now = DateTime.now();
+          if (now.difference(_lastVideoTrimSeekAt).inMilliseconds >= 55) {
+            _lastVideoTrimSeekAt = now;
+            _pendingVideoTrimSeekTarget = null;
+            unawaited(ctrl.seekTo(target));
+          } else {
+            _pendingVideoTrimSeekTarget = target;
+          }
+        }
       }
     }
     _safeNotify();
+  }
+
+  /// Flushes any throttled live-trim video frame seek once the user lifts their
+  /// finger off a trim handle so the circular preview rests on the exact cut frame.
+  void flushPendingVideoTrimSeek() {
+    final target = _pendingVideoTrimSeekTarget;
+    _pendingVideoTrimSeekTarget = null;
+    if (target == null) return;
+    final ctrl = _previewVideoController;
+    if (ctrl != null && ctrl.value.isInitialized) {
+      _lastVideoTrimSeekAt = DateTime.now();
+      unawaited(ctrl.seekTo(target));
+    }
   }
 
   void setManualTranscriptEdit(String text) {
@@ -291,14 +345,19 @@ class ChatMediaRecordingController extends ChangeNotifier
     _safeNotify();
   }
 
-  /// Unified Telegram-style Pause = Preview: pauses capture, switches into the
-  /// interactive trim/preview bar, while preserving seamless resume into the same WAV.
+  /// Unified Telegram-style Pause = Preview/Edit: pauses capture and enters the
+  /// interactive trim/preview bar for both voice and round-video recordings.
   Future<void> pauseToPreview() async {
-    if (!isVoiceActive ||
+    if (!isActive ||
         _phase != ChatRecordingPhase.locked ||
         _isStoppingToPreview) {
       return;
     }
+    if (isVideoActive) {
+      await stopToPreview();
+      return;
+    }
+    if (!isVoiceActive) return;
     final int gen = _sessionGen;
     HapticFeedback.lightImpact();
     _isStoppingToPreview = true;
@@ -369,6 +428,7 @@ class ChatMediaRecordingController extends ChangeNotifier
   void beginVideoHolding() {
     _sessionGen++;
     unawaited(_disposePreviewPlayers());
+    _resetTrimAndEditState();
     MediaPlaybackCoordinator.instance.stopAll();
     _isPressingRecord = false;
     _mode = ChatRecordingMode.video;
@@ -401,6 +461,11 @@ class ChatMediaRecordingController extends ChangeNotifier
         voiceRecorder.previewResult != null) {
       _voicePreviewDuration = voiceRecorder.previewResult!.duration;
       _voicePreviewPosition = Duration.zero;
+    } else if (mode == ChatRecordingMode.video &&
+        phase == ChatRecordingPhase.preview) {
+      _resetTrimAndEditState();
+      _videoPreviewDuration = videoRecorder.elapsed;
+      _videoPreviewPosition = Duration.zero;
     }
     _safeNotify();
   }
@@ -675,6 +740,9 @@ class ChatMediaRecordingController extends ChangeNotifier
       await _deliverVideoFile(file);
       return;
     }
+    _resetTrimAndEditState();
+    _videoPreviewDuration = videoRecorder.elapsed;
+    _videoPreviewPosition = Duration.zero;
     _phase = ChatRecordingPhase.preview;
     _safeNotify();
     await _initVideoPreviewPlayer(file, gen);
@@ -773,7 +841,9 @@ class ChatMediaRecordingController extends ChangeNotifier
       ctrl.addListener(_onVideoPreviewControllerChanged);
       await ctrl.setLooping(true);
       await ctrl.setVolume(1.0);
-      await ctrl.play();
+      // Pause cleanly on the opening frame (identical to voice pause-to-preview)
+      // so the user can inspect or trim immediately without sudden audio echo.
+      await ctrl.seekTo(Duration.zero);
       if (_disposed || gen != _sessionGen || !identical(_previewVideoController, ctrl)) {
         return;
       }
@@ -787,14 +857,33 @@ class ChatMediaRecordingController extends ChangeNotifier
     final ctrl = _previewVideoController;
     if (_disposed || ctrl == null) return;
     _syncVideoPreviewSnapshot(ctrl);
+    final durMs = _videoPreviewDuration.inMilliseconds;
+    if (_isVideoPreviewPlaying && isTrimmed && durMs > 0) {
+      final startMs = (durMs * _trimStartFrac).round();
+      final endMs = (durMs * _trimEndFrac).round();
+      final posMs = _videoPreviewPosition.inMilliseconds;
+      if (posMs >= endMs - 30) {
+        final now = DateTime.now();
+        if (now.difference(_lastVideoLoopSeekAt).inMilliseconds >= 150) {
+          _lastVideoLoopSeekAt = now;
+          final startTarget = Duration(milliseconds: startMs);
+          _videoPreviewPosition = startTarget;
+          unawaited(ctrl.seekTo(startTarget));
+        }
+      }
+    }
     _safeNotify();
   }
 
   void _syncVideoPreviewSnapshot(VideoPlayerController ctrl) {
     if (!ctrl.value.isInitialized) return;
     _isVideoPreviewPlaying = ctrl.value.isPlaying;
-    _videoPreviewPosition = ctrl.value.position;
-    _videoPreviewDuration = ctrl.value.duration;
+    if (ctrl.value.duration > Duration.zero) {
+      _videoPreviewDuration = ctrl.value.duration;
+    }
+    if (_pendingVideoTrimSeekTarget == null) {
+      _videoPreviewPosition = ctrl.value.position;
+    }
   }
 
   Future<void> toggleVoicePreviewPlayPause() async {
@@ -838,6 +927,17 @@ class ChatMediaRecordingController extends ChangeNotifier
     if (ctrl.value.isPlaying) {
       await ctrl.pause();
     } else {
+      final durMs = ctrl.value.duration.inMilliseconds;
+      if (durMs > 0 && isTrimmed) {
+        final startMs = (durMs * _trimStartFrac).round();
+        final endMs = (durMs * _trimEndFrac).round();
+        final curMs = _videoPreviewPosition.inMilliseconds;
+        if (curMs < startMs || curMs >= endMs - 60) {
+          final startTarget = Duration(milliseconds: startMs);
+          _videoPreviewPosition = startTarget;
+          await ctrl.seekTo(startTarget);
+        }
+      }
       await ctrl.play();
     }
     _syncVideoPreviewSnapshot(ctrl);
@@ -846,14 +946,18 @@ class ChatMediaRecordingController extends ChangeNotifier
 
   void seekVideoPreview(double fraction) {
     final ctrl = _previewVideoController;
-    if (ctrl == null || !ctrl.value.isInitialized) return;
-    final durMs = ctrl.value.duration.inMilliseconds;
+    final durMs = (ctrl != null && ctrl.value.isInitialized
+            ? ctrl.value.duration.inMilliseconds
+            : _videoPreviewDuration.inMilliseconds);
     if (durMs <= 0) return;
-    final clamped = fraction.clamp(0.0, 1.0);
+    final clamped = fraction.clamp(_trimStartFrac, _trimEndFrac);
     final target = Duration(milliseconds: (clamped * durMs).round());
     _videoPreviewPosition = target;
+    _pendingVideoTrimSeekTarget = null;
     _safeNotify();
-    unawaited(ctrl.seekTo(target));
+    if (ctrl != null && ctrl.value.isInitialized) {
+      unawaited(ctrl.seekTo(target));
+    }
   }
 
   Future<void> _deliverVoiceResult(VoiceRecordResult result) async {
@@ -891,6 +995,12 @@ class ChatMediaRecordingController extends ChangeNotifier
   }
 
   Future<void> _deliverVideoFile(File file) async {
+    final double savedTrimStart = _trimStartFrac;
+    final double savedTrimEnd = _trimEndFrac;
+    final Duration savedVideoDur = _videoPreviewDuration > Duration.zero
+        ? _videoPreviewDuration
+        : videoRecorder.elapsed;
+    final bool hadVideoTrim = savedTrimStart > 0.005 || savedTrimEnd < 0.995;
     _sessionGen++;
     final int sendGen = _sessionGen;
     _phase = ChatRecordingPhase.sending;
@@ -900,7 +1010,15 @@ class ChatMediaRecordingController extends ChangeNotifier
       _deleteFileQuietly(file);
       return;
     }
-    final toSend = await videoRecorder.stopRecording() ?? file;
+    var toSend = await videoRecorder.stopRecording() ?? file;
+    if (hadVideoTrim && !_disposed && sendGen == _sessionGen) {
+      toSend = await videoRecorder.applyTrimToFile(
+        toSend,
+        totalDuration: savedVideoDur,
+        startFrac: savedTrimStart,
+        endFrac: savedTrimEnd,
+      );
+    }
     if (_disposed || sendGen != _sessionGen) {
       _deleteFileQuietly(toSend);
       return;
@@ -923,9 +1041,12 @@ class ChatMediaRecordingController extends ChangeNotifier
     }
     final double savedTrimStart = _trimStartFrac;
     final double savedTrimEnd = _trimEndFrac;
+    final Duration savedVideoDur = _videoPreviewDuration > Duration.zero
+        ? _videoPreviewDuration
+        : videoRecorder.elapsed;
     final String? savedManualEdit = _manualTranscriptEdit;
-    final bool hadTrimOrEdit =
-        savedTrimStart > 0.005 || savedTrimEnd < 0.995 || savedManualEdit != null;
+    final bool hadVideoTrim = savedTrimStart > 0.005 || savedTrimEnd < 0.995;
+    final bool hadTrimOrEdit = hadVideoTrim || savedManualEdit != null;
     _sessionGen++;
     final int gen = _sessionGen;
     final currentMode = _mode;
@@ -964,7 +1085,15 @@ class ChatMediaRecordingController extends ChangeNotifier
           await onSendVoice!(result);
         }
       } else if (currentMode == ChatRecordingMode.video) {
-        final file = await videoRecorder.stopRecording();
+        var file = await videoRecorder.stopRecording();
+        if (file != null && hadVideoTrim && !_disposed && gen == _sessionGen) {
+          file = await videoRecorder.applyTrimToFile(
+            file,
+            totalDuration: savedVideoDur,
+            startFrac: savedTrimStart,
+            endFrac: savedTrimEnd,
+          );
+        }
         if (_disposed || gen != _sessionGen) {
           _deleteFileQuietly(file);
           return;

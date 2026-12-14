@@ -14,16 +14,39 @@ import 'audio_input_config_service.dart';
 /// Uses [camera_windows] on Windows for native direct recording, and [flutter_webrtc] on other platforms.
 class VideoNoteRecorderService with ChangeNotifier {
   static final Map<String, List<String>> _multiSegmentsByPrimaryPath = {};
+  static final Map<String, ({int startMs, int endMs})> _pendingTrimRangeByPath =
+      {};
 
   /// Retrieves and removes any multi-segment file paths associated with a recorded primary video note file.
   static List<String>? takeRecordedSegments(String primaryPath) {
     return _multiSegmentsByPrimaryPath.remove(primaryPath);
   }
 
+  /// Retrieves and removes any pending server-side trim range attached to [path]
+  /// when local client trimming was unavailable (e.g. Web, multi-segment, or Hot Restart).
+  static ({int startMs, int endMs})? takePendingTrimRange(String path) {
+    return _pendingTrimRangeByPath.remove(path);
+  }
+
+  /// Peeks at any pending server-side trim range attached to [path].
+  static ({int startMs, int endMs})? peekPendingTrimRange(String path) {
+    return _pendingTrimRangeByPath[path];
+  }
+
+  /// Transfers a pending server-side trim range when a recorded video file is
+  /// staged into an outbox path.
+  static bool remapPendingTrimRange(String oldPath, String newPath) {
+    final range = _pendingTrimRangeByPath.remove(oldPath);
+    if (range == null) return false;
+    _pendingTrimRangeByPath[newPath] = range;
+    return true;
+  }
+
   /// Deletes a primary recorded video file along with any multi-segment files
   /// registered for it. Safe to call repeatedly or from any lifecycle cleanup.
   static void deleteRecordedFileWithSegments(File? file) {
     if (file == null || kIsWeb) return;
+    _pendingTrimRangeByPath.remove(file.path);
     final segments = takeRecordedSegments(file.path);
     if (segments != null) {
       for (final segPath in segments) {
@@ -1101,6 +1124,116 @@ class VideoNoteRecorderService with ChangeNotifier {
     return _stopRecordingInternal();
   }
 
+  /// Trims [source] to `[startFrac, endFrac]` of [totalDuration].
+  ///
+  /// On Android, iOS, and macOS this uses the native lossless `media_muxer`
+  /// `trimVideo` channel (<50 ms) so the local optimistic preview is already
+  /// trimmed. On Windows/Linux it falls back to `ffmpeg` if available in `PATH`.
+  /// When client-side trimming is unavailable (Web, multi-segment recordings,
+  /// missing desktop `ffmpeg`, or Hot Restart before native rebuild), it attaches
+  /// the exact millisecond range via [_pendingTrimRangeByPath] so the server's
+  /// FFmpeg pipeline trims the video cleanly during upload normalization.
+  Future<File> applyTrimToFile(
+    File source, {
+    required Duration totalDuration,
+    required double startFrac,
+    required double endFrac,
+  }) async {
+    final bool needsTrim = startFrac > 0.005 || endFrac < 0.995;
+    if (!needsTrim) return source;
+
+    final int totalMs = totalDuration.inMilliseconds > 0
+        ? totalDuration.inMilliseconds
+        : _elapsed.inMilliseconds;
+    if (totalMs <= 0) return source;
+
+    final int startMs = (totalMs * startFrac.clamp(0.0, 0.99)).round();
+    final int minEnd = math.min(totalMs, startMs + 500);
+    final int endMs = (totalMs * endFrac.clamp(0.01, 1.0))
+        .round()
+        .clamp(minEnd, totalMs);
+    if (endMs <= startMs) return source;
+
+    _elapsed = Duration(milliseconds: endMs - startMs);
+
+    final bool isMultiSegment = peekRecordedSegments(source.path) != null;
+    if (!kIsWeb && !isMultiSegment && source.existsSync()) {
+      try {
+        final String parentDir = source.parent.path;
+        final trimmedPath =
+            '$parentDir/video_note_${DateTime.now().millisecondsSinceEpoch}_trim.mp4';
+        bool trimmedLocally = false;
+
+        if (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.macOS) {
+          try {
+            const muxChannel = MethodChannel('com.example.app/media_muxer');
+            final ok = await muxChannel
+                .invokeMethod<bool>('trimVideo', {
+                  'inputPath': source.path,
+                  'outputPath': trimmedPath,
+                  'startMs': startMs,
+                  'endMs': endMs,
+                })
+                .timeout(const Duration(seconds: 30));
+            trimmedLocally = ok == true;
+          } catch (e) {
+            debugPrint(
+              'VideoNoteRecorderService: native trimVideo unavailable, falling back to server trim: $e',
+            );
+          }
+        } else if (defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.linux) {
+          try {
+            final startSec = (startMs / 1000.0).toStringAsFixed(3);
+            final durSec = ((endMs - startMs) / 1000.0).toStringAsFixed(3);
+            final proc = await Process.run('ffmpeg', [
+              '-y',
+              '-ss',
+              startSec,
+              '-i',
+              source.path,
+              '-t',
+              durSec,
+              '-c',
+              'copy',
+              '-movflags',
+              '+faststart',
+              trimmedPath,
+            ]).timeout(const Duration(seconds: 30));
+            trimmedLocally = proc.exitCode == 0;
+          } catch (e) {
+            debugPrint(
+              'VideoNoteRecorderService: desktop ffmpeg trim unavailable, falling back to server trim: $e',
+            );
+          }
+        }
+
+        if (trimmedLocally) {
+          final trimmedFile = File(trimmedPath);
+          if (trimmedFile.existsSync() && trimmedFile.lengthSync() > 0) {
+            _pendingTrimRangeByPath.remove(source.path);
+            try {
+              if (source.path != trimmedFile.path && source.existsSync()) {
+                source.deleteSync();
+              }
+            } catch (_) {}
+            return trimmedFile;
+          }
+          try {
+            if (trimmedFile.existsSync()) trimmedFile.deleteSync();
+          } catch (_) {}
+        }
+      } catch (e) {
+        debugPrint('VideoNoteRecorderService: applyTrimToFile error: $e');
+      }
+    }
+
+    _pendingTrimRangeByPath[source.path] = (startMs: startMs, endMs: endMs);
+    return source;
+  }
+
   Future<File?> _stopRecordingInternal() async {
     if (!_isRecording) return null;
 
@@ -1389,6 +1522,7 @@ class VideoNoteRecorderService with ChangeNotifier {
   void _deleteTempArtifactsSync() {
     if (_previewFile != null) {
       final prevPath = _previewFile!.path;
+      _pendingTrimRangeByPath.remove(prevPath);
       final extraSegs = _multiSegmentsByPrimaryPath.remove(prevPath);
       if (extraSegs != null) {
         for (final seg in extraSegs) {

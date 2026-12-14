@@ -146,6 +146,8 @@ class VoiceTrimWaveformBar extends StatefulWidget {
     required this.onTogglePlayPause,
     required this.onSeek,
     required this.onTrimChanged,
+    this.onTrimDragEnd,
+    this.semanticsPrefix = 'Аудиодорожка',
   });
 
   final List<int> waveform;
@@ -159,6 +161,8 @@ class VoiceTrimWaveformBar extends StatefulWidget {
   final VoidCallback onTogglePlayPause;
   final ValueChanged<double> onSeek;
   final void Function(double startFrac, double endFrac) onTrimChanged;
+  final VoidCallback? onTrimDragEnd;
+  final String semanticsPrefix;
 
   @override
   State<VoiceTrimWaveformBar> createState() => _VoiceTrimWaveformBarState();
@@ -432,8 +436,13 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
   }
 
   void _releaseHandleFeedback() {
+    final bool wasTrimming = _dragTarget == _TrimDragTarget.leftHandle ||
+        _dragTarget == _TrimDragTarget.rightHandle;
     _dragTarget = _TrimDragTarget.none;
     _hitMinSpanLimit = false;
+    if (wasTrimming) {
+      widget.onTrimDragEnd?.call();
+    }
     if (_handleFeedbackController.value > 0.001) {
       if (_reducedMotion) {
         _handleFeedbackController.value = 0.0;
@@ -687,7 +696,7 @@ class _VoiceTrimWaveformBarState extends State<VoiceTrimWaveformBar>
         );
 
         return Semantics(
-          label: 'Аудиодорожка $durationText, обрезка '
+          label: '${widget.semanticsPrefix} $durationText, обрезка '
               '${(widget.trimStartFrac * 100).round()}–${(widget.trimEndFrac * 100).round()}%',
           child: AnimatedBuilder(
             animation: _entranceController,

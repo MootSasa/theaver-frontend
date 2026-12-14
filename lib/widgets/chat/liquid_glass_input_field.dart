@@ -171,11 +171,21 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
   bool _isVideoMode = false;
 
   final LayerLink _actionSlotLink = LayerLink();
+  final LiquidGlassFlexController _capsuleFlexController =
+      LiquidGlassFlexController();
+  int? _forwardedFlexPointer;
   final Object _foregroundOverlayToken = Object();
   ChatForegroundOverlayController? _foregroundOverlay;
   ChatMediaRecordingController? _registeredRecController;
   final ValueNotifier<int> _foregroundSyncVersion = ValueNotifier<int>(0);
   bool _foregroundSyncScheduled = false;
+
+  void _releaseForwardedFlexPointer() {
+    final ptr = _forwardedFlexPointer;
+    if (ptr == null) return;
+    _forwardedFlexPointer = null;
+    _capsuleFlexController.handlePointerUp(pointer: ptr);
+  }
 
   FocusNode get _effectiveFocusNode => widget.focusNode ?? _internalFocusNode;
 
@@ -380,6 +390,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
 
   @override
   void dispose() {
+    _releaseForwardedFlexPointer();
     _foregroundOverlay?.removeEntry(_foregroundOverlayToken);
     _foregroundOverlay = null;
     _registeredRecController = null;
@@ -656,6 +667,9 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       decoration: BoxDecoration(
         color: inputBg,
         borderRadius: BorderRadius.circular(_kInputFillBorderRadius),
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(_kInputFillBorderRadius),
         border: Border.all(
           color: isDark ? Colors.white12 : Colors.black12,
           width: blurEnabled ? 0.6 : 0.5,
@@ -706,6 +720,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
       shakeOnPointerDown: false,
       child: LiquidGlassLens(
         style: style,
+        flexController: disableAnim ? null : _capsuleFlexController,
         touch: disableAnim
             ? null
             : const LiquidGlassTouch.flexing(
@@ -757,37 +772,58 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         final bool isRecActive = rec.isActive;
         final bool reduced = MediaQuery.disableAnimationsOf(context);
         final double barHeight = _resolveSingleLineBarHeight(context);
+        final double slotBottomOffset =
+            isRecActive ? (barHeight - 50.0) / 2.0 : 0.0;
 
-        return AnimatedCrossFade(
-          duration: reduced
-              ? Duration.zero
-              : const Duration(milliseconds: 180),
-          firstCurve: Curves.easeOutCubic,
-          secondCurve: Curves.easeOutCubic,
-          sizeCurve: Curves.easeOutCubic,
-          alignment: Alignment.bottomCenter,
-          crossFadeState: isRecActive
-              ? CrossFadeState.showSecond
-              : CrossFadeState.showFirst,
-          firstChild: IgnorePointer(
-            ignoring: isRecActive,
-            child: ExcludeFocus(
-              excluding: isRecActive,
-              child: _buildInputRow(context),
-            ),
-          ),
-          secondChild: isRecActive
-              ? ChatRecordingBarContent(
-                  controller: rec,
-                  accentColor: accentColor,
-                  iconColor: iconColor,
-                  textColor: textColor,
-                  minHeight: barHeight,
-                )
-              : SizedBox(
-                  width: double.infinity,
-                  height: barHeight,
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            AnimatedCrossFade(
+              duration: reduced
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              firstCurve: Curves.easeOutCubic,
+              secondCurve: Curves.easeOutCubic,
+              sizeCurve: Curves.easeOutCubic,
+              alignment: Alignment.bottomCenter,
+              crossFadeState: isRecActive
+                  ? CrossFadeState.showSecond
+                  : CrossFadeState.showFirst,
+              firstChild: IgnorePointer(
+                ignoring: isRecActive,
+                child: ExcludeFocus(
+                  excluding: isRecActive,
+                  child: _buildInputRow(context),
                 ),
+              ),
+              secondChild: isRecActive
+                  ? ChatRecordingBarContent(
+                      controller: rec,
+                      accentColor: accentColor,
+                      iconColor: iconColor,
+                      textColor: textColor,
+                      minHeight: barHeight,
+                    )
+                  : SizedBox(
+                      width: double.infinity,
+                      height: barHeight,
+                    ),
+            ),
+            // Anchor lives INSIDE LiquidGlassLens so the foreground send/record
+            // button inherits the capsule's exact flex deformation transform
+            // (stretch, squeeze, lean) while remaining unclipped by ClipRRect.
+            PositionedDirectional(
+              key: const ValueKey<String>('input_unified_action_slot'),
+              end: 0,
+              bottom: slotBottomOffset,
+              width: 50,
+              height: 50,
+              child: CompositedTransformTarget(
+                link: _actionSlotLink,
+                child: const SizedBox(width: 50, height: 50),
+              ),
+            ),
+          ],
         );
       },
     );
@@ -890,36 +926,40 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
         horizontal: _kInputHorizontalPadding,
         vertical: _kInputVerticalPadding,
       ),
-      child: ListenableBuilder(
-        listenable: rec,
-        builder: (context, _) {
-          final double barHeight = _resolveSingleLineBarHeight(context);
-          final double slotBottomOffset = (barHeight - 50.0) / 2.0;
-
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              KeyedSubtree(
-                key: const ValueKey<String>('input_capsule_slot'),
-                child: capsule,
-              ),
-              PositionedDirectional(
-                key: const ValueKey<String>('input_unified_action_slot'),
-                end: 0,
-                bottom: slotBottomOffset,
-                width: 50,
-                height: 50,
-                child: hasForegroundOverlay
-                    ? CompositedTransformTarget(
-                        link: _actionSlotLink,
-                        child: const SizedBox(width: 50, height: 50),
-                      )
-                    : _buildRecordingActionCluster(context, rec: rec),
-              ),
-            ],
-          );
-        },
-      ),
+      child: hasForegroundOverlay
+          ? KeyedSubtree(
+              key: const ValueKey<String>('input_capsule_slot'),
+              child: capsule,
+            )
+          : Stack(
+              clipBehavior: Clip.none,
+              children: [
+                KeyedSubtree(
+                  key: const ValueKey<String>('input_capsule_slot'),
+                  child: capsule,
+                ),
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  width: 50,
+                  height: 50,
+                  child: CompositedTransformFollower(
+                    link: _actionSlotLink,
+                    showWhenUnlinked: false,
+                    targetAnchor: Alignment.topLeft,
+                    followerAnchor: Alignment.topLeft,
+                    child: ListenableBuilder(
+                      listenable: rec,
+                      builder: (followerContext, _) =>
+                          _buildRecordingActionCluster(
+                        followerContext,
+                        rec: rec,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 
@@ -1600,7 +1640,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
           );
         }
 
-        return TextFieldTapRegion(
+        final Widget actionGesture = TextFieldTapRegion(
           child: GestureDetector(
             key: const ValueKey<String>('input_unified_action_button'),
             behavior: HitTestBehavior.opaque,
@@ -1632,6 +1672,7 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
             },
             onLongPressStart: (details) {
               rec?.setPressingRecord(false);
+              _releaseForwardedFlexPointer();
               if (isRecActive || widget.isSending) return;
               if (canSend) {
                 if (widget.onSendLongPress != null) {
@@ -1772,6 +1813,49 @@ class _LiquidGlassInputFieldState extends State<LiquidGlassInputField>
               ),
             ),
           ),
+        );
+
+        if (rec == null) {
+          return actionGesture;
+        }
+
+        // Forward pointer events into the capsule's LiquidGlassFlexController so
+        // touching the Send/Mic button flexes the glass capsule just like any
+        // interior control, while releasing flex the moment Hold starts.
+        return Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (event) {
+            if (!rec.isHolding) {
+              _forwardedFlexPointer = event.pointer;
+              _capsuleFlexController.handleGlobalPointerDown(
+                event.position,
+                pointer: event.pointer,
+              );
+            }
+          },
+          onPointerMove: (event) {
+            if (_forwardedFlexPointer == event.pointer) {
+              if (rec.isHolding) {
+                _releaseForwardedFlexPointer();
+              } else {
+                _capsuleFlexController.handlePointerMove(
+                  event.delta,
+                  pointer: event.pointer,
+                );
+              }
+            }
+          },
+          onPointerUp: (event) {
+            if (_forwardedFlexPointer == event.pointer) {
+              _releaseForwardedFlexPointer();
+            }
+          },
+          onPointerCancel: (event) {
+            if (_forwardedFlexPointer == event.pointer) {
+              _releaseForwardedFlexPointer();
+            }
+          },
+          child: actionGesture,
         );
       },
     );

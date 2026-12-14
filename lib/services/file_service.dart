@@ -168,10 +168,47 @@ class FileService {
     bool asDocument = false,
     String? mediaKind,
     String? overrideFileName,
+  }) {
+    return _uploadFileInternal(
+      file,
+      onProgress: onProgress,
+      onSendBytes: onSendBytes,
+      cancelToken: cancelToken,
+      seedCache: seedCache,
+      allowDeleteTempSource: allowDeleteTempSource,
+      compressImage: compressImage,
+      asDocument: asDocument,
+      mediaKind: mediaKind,
+      overrideFileName: overrideFileName,
+    );
+  }
+
+  Future<UploadResult> _uploadFileInternal(
+    File file, {
+    void Function(double progress)? onProgress,
+    void Function(int sentBytes, int totalBytes)? onSendBytes,
+    CancelToken? cancelToken,
+    bool seedCache = true,
+    bool allowDeleteTempSource = false,
+    bool compressImage = true,
+    bool asDocument = false,
+    String? mediaKind,
+    String? overrideFileName,
+    int? trimStartMs,
+    int? trimEndMs,
   }) async {
     if (cancelToken?.isCancelled == true) {
       throw const FileUploadCancelledException();
     }
+
+    final pendingTrim = (trimStartMs == null && trimEndMs == null)
+        ? VideoNoteRecorderService.takePendingTrimRange(file.path)
+        : null;
+    final int? effTrimStartMs = trimStartMs ?? pendingTrim?.startMs;
+    final int? effTrimEndMs = trimEndMs ?? pendingTrim?.endMs;
+    final bool hasServerTrim =
+        effTrimEndMs != null && effTrimEndMs > (effTrimStartMs ?? 0);
+    final bool effectiveSeedCache = seedCache && !hasServerTrim;
 
     final multiSegments = VideoNoteRecorderService.takeRecordedSegments(file.path);
     if (multiSegments != null && multiSegments.length > 1) {
@@ -180,6 +217,8 @@ class FileService {
         onProgress: onProgress,
         onSendBytes: onSendBytes,
         cancelToken: cancelToken,
+        trimStartMs: effTrimStartMs,
+        trimEndMs: effTrimEndMs,
       );
     }
 
@@ -205,11 +244,13 @@ class FileService {
           onProgress: onProgress,
           onSendBytes: onSendBytes,
           cancelToken: cancelToken,
-          seedCache: seedCache,
+          seedCache: effectiveSeedCache,
           allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
           asDocument: asDocument,
           mediaKind: mediaKind,
           overrideFileName: fileName,
+          trimStartMs: effTrimStartMs,
+          trimEndMs: effTrimEndMs,
         );
       } finally {
         if (prepared.isTemp && await uploadSource.exists()) {
@@ -233,6 +274,8 @@ class FileService {
       if (asDocument) 'as_document': 'true',
       if (mediaKind != null && mediaKind.trim().isNotEmpty)
         'media_kind': mediaKind.trim(),
+      if (hasServerTrim) 'trim_start_ms': (effTrimStartMs ?? 0).toString(),
+      if (hasServerTrim) 'trim_end_ms': effTrimEndMs.toString(),
     });
 
     try {
@@ -266,7 +309,7 @@ class FileService {
           mediaCategory: CacheService.categorizeFile(uploadSource.path),
           sentBytes: fileLength,
         );
-        if (seedCache) {
+        if (effectiveSeedCache) {
           await MediaCacheManager.instance.seedCacheFromFile(
             result.url,
             uploadSource,
@@ -317,6 +360,13 @@ class FileService {
       throw const FileUploadCancelledException();
     }
 
+    final pendingTrim = VideoNoteRecorderService.takePendingTrimRange(file.path);
+    final int? effTrimStartMs = pendingTrim?.startMs;
+    final int? effTrimEndMs = pendingTrim?.endMs;
+    final bool hasServerTrim =
+        effTrimEndMs != null && effTrimEndMs > (effTrimStartMs ?? 0);
+    final bool effectiveSeedCache = seedCache && !hasServerTrim;
+
     final multiSegments = VideoNoteRecorderService.takeRecordedSegments(file.path);
     if (multiSegments != null && multiSegments.length > 1) {
       return _uploadAndConcatVideoSegments(
@@ -324,6 +374,8 @@ class FileService {
         onProgress: onProgress,
         onSendBytes: onSendBytes,
         cancelToken: cancelToken,
+        trimStartMs: effTrimStartMs,
+        trimEndMs: effTrimEndMs,
       );
     }
 
@@ -342,17 +394,19 @@ class FileService {
     try {
       final rawSize = await uploadSource.length();
       if (rawSize <= 8 * 1024 * 1024) {
-        return await uploadFile(
+        return await _uploadFileInternal(
           uploadSource,
           onProgress: onProgress,
           onSendBytes: onSendBytes,
           cancelToken: cancelToken,
-          seedCache: seedCache,
+          seedCache: effectiveSeedCache,
           allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
           compressImage: false,
           asDocument: asDocument,
           mediaKind: mediaKind,
           overrideFileName: effectiveFileName,
+          trimStartMs: effTrimStartMs,
+          trimEndMs: effTrimEndMs,
         );
       }
 
@@ -362,11 +416,13 @@ class FileService {
         onSendBytes: onSendBytes,
         cancelToken: cancelToken,
         chunkSize: chunkSize,
-        seedCache: seedCache,
+        seedCache: effectiveSeedCache,
         allowDeleteTempSource: allowDeleteTempSource || prepared.isTemp,
         asDocument: asDocument,
         mediaKind: mediaKind,
         overrideFileName: effectiveFileName,
+        trimStartMs: effTrimStartMs,
+        trimEndMs: effTrimEndMs,
       );
     } finally {
       if (prepared.isTemp && await uploadSource.exists()) {
@@ -382,6 +438,8 @@ class FileService {
     void Function(double progress)? onProgress,
     void Function(int sentBytes, int totalBytes)? onSendBytes,
     CancelToken? cancelToken,
+    int? trimStartMs,
+    int? trimEndMs,
   }) async {
     final List<String> objectNames = [];
     final int segCount = segmentPaths.length;
@@ -433,6 +491,10 @@ class FileService {
         data: {
           'object_names': objectNames,
           'file_name': 'video_note_${DateTime.now().millisecondsSinceEpoch}.mp4',
+          if (trimEndMs != null && trimEndMs > (trimStartMs ?? 0)) ...{
+            'trim_start_ms': trimStartMs ?? 0,
+            'trim_end_ms': trimEndMs,
+          },
         },
         cancelToken: cancelToken,
         options: Options(
@@ -495,6 +557,8 @@ class FileService {
     bool asDocument = false,
     String? mediaKind,
     String? overrideFileName,
+    int? trimStartMs,
+    int? trimEndMs,
   }) async {
     final fileName =
         (overrideFileName != null && overrideFileName.trim().isNotEmpty)
@@ -528,6 +592,10 @@ class FileService {
           if (asDocument) 'as_document': true,
           if (mediaKind != null && mediaKind.trim().isNotEmpty)
             'media_kind': mediaKind.trim(),
+          if (trimEndMs != null && trimEndMs > (trimStartMs ?? 0)) ...{
+            'trim_start_ms': trimStartMs ?? 0,
+            'trim_end_ms': trimEndMs,
+          },
         },
         cancelToken: cancelToken,
         options: Options(headers: headers),

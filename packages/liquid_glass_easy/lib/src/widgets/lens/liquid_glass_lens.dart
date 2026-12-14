@@ -131,6 +131,11 @@ class LiquidGlassLens extends StatefulWidget {
   /// a merged member has no refraction band of its own to deepen.
   final LiquidGlassTouch? touch;
 
+  /// Optional controller letting external overlay controls (e.g. a
+  /// `CompositedTransformFollower` button riding this lens) forward pointer
+  /// events into this lens's [touch] flex driver.
+  final LiquidGlassFlexController? flexController;
+
   /// Content rendered on top of the glass, clipped to the lens shape.
   final Widget? child;
 
@@ -179,6 +184,7 @@ class LiquidGlassLens extends StatefulWidget {
     this.opacity = 1,
     this.useImpellerBackdrop,
     this.touch,
+    this.flexController,
     this.deform,
     this.restSize,
     this.honorBackdropAlpha = false,
@@ -267,6 +273,7 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
   @override
   void initState() {
     super.initState();
+    _attachFlexController(widget.flexController);
     if (!LiquidGlassShaders.isLoaded) {
       LiquidGlassShaders.ensureLensLoaded().then((_) {
         if (mounted) setState(() {});
@@ -275,6 +282,45 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
         // the lens simply stays on the frosted fallback.
       });
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant LiquidGlassLens oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.flexController, widget.flexController)) {
+      oldWidget.flexController?.detach(_handleExternalFlexDown);
+      _attachFlexController(widget.flexController);
+    }
+  }
+
+  void _attachFlexController(LiquidGlassFlexController? controller) {
+    controller?.attach(
+      onDown: _handleExternalFlexDown,
+      onMove: _handleExternalFlexMove,
+      onUp: _handleExternalFlexUp,
+    );
+  }
+
+  void _handleExternalFlexDown(Offset globalPosition, int pointer) {
+    if (!mounted) return;
+    final LiquidGlassFlexDriver? driver = _flexDriver;
+    if (driver == null) return;
+    final Size rest = driver.restSize;
+    if (rest.isEmpty) return;
+    final RenderObject? ro = context.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return;
+    final Offset localPos = ro.globalToLocal(globalPosition);
+    driver.down(localPos, rest, pointer: pointer);
+  }
+
+  void _handleExternalFlexMove(Offset delta, int pointer) {
+    if (!mounted) return;
+    _flexDriver?.move(delta, pointer: pointer);
+  }
+
+  void _handleExternalFlexUp(int pointer) {
+    if (!mounted) return;
+    _flexDriver?.up(pointer: pointer);
   }
 
   void _warnFrostedOnce(String reason) {
@@ -325,6 +371,7 @@ class _LiquidGlassLensState extends State<LiquidGlassLens>
 
   @override
   void dispose() {
+    widget.flexController?.detach(_handleExternalFlexDown);
     _reportDeform(LiquidGlassFlexDeform.none, Size.zero);
     _deformCallback = null;
     _adaptUnregister?.call(this);

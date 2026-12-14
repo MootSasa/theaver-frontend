@@ -1026,6 +1026,19 @@ private final class WebViewPullToRefreshHandler: NSObject {
         self.extractVideoThumbnail(videoPath: videoPath, maxSize: maxSize) { payload in
           result(payload)
         }
+      } else if call.method == "trimVideo" {
+        guard let args = call.arguments as? [String: Any],
+              let inputPath = args["inputPath"] as? String,
+              let outputPath = args["outputPath"] as? String,
+              let startMs = (args["startMs"] as? NSNumber)?.int64Value,
+              let endMs = (args["endMs"] as? NSNumber)?.int64Value,
+              endMs > startMs else {
+          result(false)
+          return
+        }
+        self.trimVideo(inputPath: inputPath, outputPath: outputPath, startMs: startMs, endMs: endMs) { success in
+          result(success)
+        }
       } else {
         result(FlutterMethodNotImplemented)
       }
@@ -1122,6 +1135,30 @@ private final class WebViewPullToRefreshHandler: NSObject {
       }
     } catch {
       completion(false, error)
+    }
+  }
+
+  private func trimVideo(inputPath: String, outputPath: String, startMs: Int64, endMs: Int64, completion: @escaping (Bool) -> Void) {
+    let inputURL = URL(fileURLWithPath: inputPath)
+    let outputURL = URL(fileURLWithPath: outputPath)
+    let asset = AVURLAsset(url: inputURL)
+    if FileManager.default.fileExists(atPath: outputPath) {
+      try? FileManager.default.removeItem(at: outputURL)
+    }
+    guard let exportSession = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+      completion(false)
+      return
+    }
+    let startTime = CMTime(value: max(0, startMs), timescale: 1000)
+    let duration = CMTime(value: max(1, endMs - max(0, startMs)), timescale: 1000)
+    exportSession.timeRange = CMTimeRange(start: startTime, duration: duration)
+    exportSession.outputURL = outputURL
+    exportSession.outputFileType = .mp4
+    exportSession.shouldOptimizeForNetworkUse = true
+    exportSession.exportAsynchronously {
+      DispatchQueue.main.async {
+        completion(exportSession.status == .completed)
+      }
     }
   }
 

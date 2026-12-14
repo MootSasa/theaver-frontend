@@ -573,7 +573,16 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
     );
   }
 
-  /// Video Locked: Trash + Flip Camera + Pause/Resume + Stop-to-Preview
+  /// Balanced visual timeline bar heights for round-video trim editing so the
+  /// bottom trim capsule shares the exact aesthetic craft of voice trimming.
+  static const List<int> _kVideoTimelineWaveform = <int>[
+    10, 14, 18, 13, 21, 16, 12, 24, 19, 15,
+    22, 27, 18, 14, 20, 25, 17, 13, 23, 28,
+    21, 16, 24, 19, 14, 26, 20, 15, 22, 18,
+    13, 25, 21, 16, 19, 23, 15, 17, 14, 11,
+  ];
+
+  /// Video Locked: Trash + Flip Camera + Pause-to-Edit/Preview
   /// (timer badge sits cleanly above the circular viewfinder).
   Widget _buildVideoLockedRow(
     BuildContext context,
@@ -612,26 +621,17 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
           ),
         ),
         _CompactBarActionButton(
-          semanticsLabel: isPaused ? 'Продолжить видео' : 'Пауза',
-          onTap: () => c.togglePause(),
+          semanticsLabel:
+              isPaused ? 'Продолжить видео' : 'Пауза и редактирование',
+          onTap: () => isPaused ? c.togglePause() : c.pauseToPreview(),
           size: 36,
           child: _buildIconSwitch(
             child: Icon(
               isPaused ? Icons.fiber_manual_record_rounded : Icons.pause_rounded,
               key: ValueKey<bool>(isPaused),
               size: 22,
-              color: isPaused ? Colors.redAccent : widget.textColor,
+              color: isPaused ? Colors.redAccent : widget.accentColor,
             ),
-          ),
-        ),
-        _CompactBarActionButton(
-          semanticsLabel: 'Предпросмотр видео',
-          onTap: () => c.stopToPreview(),
-          size: 36,
-          child: const Icon(
-            Icons.stop_circle_outlined,
-            size: 22,
-            color: Colors.redAccent,
           ),
         ),
         const SizedBox(width: 4),
@@ -639,93 +639,66 @@ class _ChatRecordingBarContentState extends State<ChatRecordingBarContent>
     );
   }
 
-  /// Video Preview: Trash + Play/Pause + Interactive Progress Scrubber.
+  /// Video Paused/Preview: Trash + Interactive Trimmable Timeline Bar
+  /// (identical Telegram-style trim capsule to voice preview).
   Widget _buildVideoPreviewRow(
     BuildContext context,
     ChatMediaRecordingController c,
   ) {
-    final totalMs = c.videoPreviewDuration.inMilliseconds;
-    final progress = totalMs > 0
-        ? (c.videoPreviewPosition.inMilliseconds / totalMs).clamp(0.0, 1.0)
-        : 0.0;
+    final dur = c.videoPreviewDuration > Duration.zero
+        ? c.videoPreviewDuration
+        : c.elapsed;
 
     return Row(
       children: [
         _CompactBarActionButton(
           semanticsLabel: 'Удалить видео',
-          onTap: () => c.cancel(animateVideoFlyToTrash: false),
-          size: 36,
+          onTap: () {
+            ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+              'chat_input_pill',
+              intensity: 0.70,
+            );
+            c.cancel(animateVideoFlyToTrash: false);
+          },
+          size: 34,
           child: const iconoir.Trash(
-            width: 21,
-            height: 21,
+            width: 20,
+            height: 20,
             color: Colors.redAccent,
           ),
         ),
         const SizedBox(width: 6),
-        _CompactBarActionButton(
-          semanticsLabel: c.isVideoPreviewPlaying ? 'Пауза' : 'Воспроизвести',
-          onTap: c.toggleVideoPreviewPlayback,
-          size: 34,
-          child: SizedBox(
-            width: 34,
-            height: 34,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: widget.accentColor.withValues(alpha: 0.16),
-                shape: BoxShape.circle,
-              ),
-              child: Center(
-                child: _buildIconSwitch(
-                  child: Icon(
-                    c.isVideoPreviewPlaying
-                        ? Icons.pause_rounded
-                        : Icons.play_arrow_rounded,
-                    key: ValueKey<bool>(c.isVideoPreviewPlaying),
-                    size: 21,
-                    color: widget.accentColor,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(width: 10),
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (d) {
-                  if (constraints.maxWidth > 0) {
-                    c.seekVideoPreview(d.localPosition.dx / constraints.maxWidth);
-                  }
-                },
-                onHorizontalDragUpdate: (d) {
-                  if (constraints.maxWidth > 0) {
-                    c.seekVideoPreview(d.localPosition.dx / constraints.maxWidth);
-                  }
-                },
-                child: SizedBox(
-                  height: 28,
-                  child: Center(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 5,
-                        backgroundColor:
-                            widget.accentColor.withValues(alpha: 0.22),
-                        valueColor:
-                            AlwaysStoppedAnimation<Color>(widget.accentColor),
-                      ),
-                    ),
-                  ),
-                ),
+          child: VoiceTrimWaveformBar(
+            key: const ValueKey<String>('video_trim_waveform_bar'),
+            waveform: _kVideoTimelineWaveform,
+            totalDuration: dur,
+            playbackPosition: c.videoPreviewPosition,
+            isPlaying: c.isVideoPreviewPlaying,
+            trimStartFrac: c.trimStartFrac,
+            trimEndFrac: c.trimEndFrac,
+            accentColor: widget.accentColor,
+            textColor: widget.textColor,
+            semanticsPrefix: 'Видеодорожка',
+            onTogglePlayPause: () {
+              ChatSnowShelfScope.maybeOf(context)?.triggerImpulse(
+                'chat_input_pill',
+                intensity: 0.35,
               );
+              c.toggleVideoPreviewPlayback();
             },
+            onSeek: c.seekVideoPreview,
+            onTrimChanged: (start, end) {
+              ChatSnowShelfScope.maybeOf(context)?.notifyWarmth(
+                'chat_input_pill',
+                amount: 0.22,
+              );
+              c.updateTrimRange(start, end);
+            },
+            onTrimDragEnd: c.flushPendingVideoTrimSeek,
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
       ],
     );
   }

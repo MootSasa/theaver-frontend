@@ -1199,6 +1199,55 @@ class LiquidGlassDeformObserver extends InheritedWidget {
   bool updateShouldNotify(LiquidGlassDeformObserver oldWidget) => false;
 }
 
+/// Optional controller allowing an overlay or follower widget rendered outside
+/// a [LiquidGlassLens] hit-test subtree (for example, a foreground action button
+/// linked via `CompositedTransformFollower`) to forward pointer events into the
+/// lens's own [LiquidGlassFlexDriver] so touching the overlaid control flexes
+/// the glass surface naturally.
+class LiquidGlassFlexController {
+  void Function(Offset globalPosition, int pointer)? _onDown;
+  void Function(Offset delta, int pointer)? _onMove;
+  void Function(int pointer)? _onUp;
+
+  /// Current attachment state (useful in tests).
+  bool get isAttached => _onDown != null;
+
+  /// Internal: binds this controller to a live lens state.
+  void attach({
+    required void Function(Offset globalPosition, int pointer) onDown,
+    required void Function(Offset delta, int pointer) onMove,
+    required void Function(int pointer) onUp,
+  }) {
+    _onDown = onDown;
+    _onMove = onMove;
+    _onUp = onUp;
+  }
+
+  /// Internal: detaches only if [onDown] still matches the active binding.
+  void detach(void Function(Offset globalPosition, int pointer) onDown) {
+    if (identical(_onDown, onDown)) {
+      _onDown = null;
+      _onMove = null;
+      _onUp = null;
+    }
+  }
+
+  /// Forwards a pointer-down at [globalPosition] to the attached lens.
+  void handleGlobalPointerDown(Offset globalPosition, {required int pointer}) {
+    _onDown?.call(globalPosition, pointer);
+  }
+
+  /// Forwards a pointer-move [delta] to the attached lens.
+  void handlePointerMove(Offset delta, {required int pointer}) {
+    _onMove?.call(delta, pointer);
+  }
+
+  /// Releases the tracked [pointer] on the attached lens so it springs to rest.
+  void handlePointerUp({required int pointer}) {
+    _onUp?.call(pointer);
+  }
+}
+
 /// Signed elongation for one axis: `+` stretches, `-` compresses.
 ///
 /// [u] is the saturated pull on this axis and [g] the grab point on it

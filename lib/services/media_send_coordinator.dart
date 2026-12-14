@@ -877,6 +877,19 @@ class MediaSendCoordinator {
       videoFile.path,
       staged.file.path,
     );
+    VideoNoteRecorderService.remapPendingTrimRange(
+      videoFile.path,
+      staged.file.path,
+    );
+    final pendingTrim = VideoNoteRecorderService.peekPendingTrimRange(
+      staged.file.path,
+    );
+    final int effectiveDurationSec = pendingTrim != null &&
+            pendingTrim.endMs > pendingTrim.startMs
+        ? ((pendingTrim.endMs - pendingTrim.startMs) / 1000.0)
+            .round()
+            .clamp(1, 3600)
+        : (staged.durationSeconds ?? durationSeconds);
     return _enqueueAudioOrRoundInternal(
       localId: localId,
       chatId: chatId,
@@ -886,7 +899,7 @@ class MediaSendCoordinator {
       messageType: 'video',
       isRound: true,
       isMultiSegment: isMultiSegment,
-      durationSeconds: staged.durationSeconds ?? durationSeconds,
+      durationSeconds: effectiveDurationSec,
       waveform: waveform,
       replyToMessageId: replyToMessageId,
       isQuote: isQuote,

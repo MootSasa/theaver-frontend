@@ -1,3 +1,4 @@
+// ignore_for_file: depend_on_referenced_packages
 import 'dart:async';
 import 'dart:io';
 
@@ -10,8 +11,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iconoir_flutter/iconoir_flutter.dart' as iconoir;
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:motor/motor.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:theaver/l10n/app_localizations.dart';
 import 'package:theaver/services/chat_service.dart';
 import 'package:theaver/services/liquid_glass_provider.dart';
@@ -716,7 +719,7 @@ void main() {
           closeTo(idleHeight, 1.5),
         );
 
-        // 7. Video Preview -> Trash, Play, Scrubber, Send in 1 row
+        // 7. Video Preview -> Trash + Telegram-style VoiceTrimWaveformBar + Send in 1 row
         await video.stopForPreview();
         controller.debugEnterMode(
           mode: ChatRecordingMode.video,
@@ -724,7 +727,10 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 220));
         expect(tester.takeException(), isNull);
-        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('video_trim_waveform_bar')),
+          findsOneWidget,
+        );
         expect(
           tester.getSize(find.byType(ChatInputBar)).height,
           closeTo(idleHeight, 1.5),
@@ -2614,5 +2620,282 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'Send button anchor lives inside LiquidGlassLens and flexes capsule on press',
+      (WidgetTester tester) async {
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        final textCtrl = TextEditingController(text: 'Привет');
+        final rec = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+        );
+        final glassProvider = LiquidGlassProvider();
+        await glassProvider.setMode(GlassMode.lite);
+        final deformEvents = <LiquidGlassFlexDeform>[];
+        addTearDown(() {
+          rec.dispose();
+          voice.dispose();
+          video.dispose();
+          textCtrl.dispose();
+          glassProvider.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 390,
+            child: ChangeNotifierProvider<LiquidGlassProvider>.value(
+              value: glassProvider,
+              child: SizedBox(
+                height: 600,
+                child: ChatScaffold(
+                  enableChatEffects: false,
+                  body: const SizedBox.expand(),
+                  floatingBottomOverlay: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: LiquidGlassDeformObserver(
+                      onDeform: (deform, _) {
+                        if (!deform.isRest) deformEvents.add(deform);
+                      },
+                      child: ChatInputBar(
+                        controller: textCtrl,
+                        recordingController: rec,
+                        onSend: () {},
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Anchor must be a true descendant of LiquidGlassLens (not an outer sibling)
+        expect(
+          find.descendant(
+            of: find.byType(LiquidGlassLens),
+            matching: find.byKey(
+              const ValueKey<String>('input_unified_action_slot'),
+            ),
+          ),
+          findsOneWidget,
+        );
+
+        final capsuleRect = tester.getRect(find.byType(LiquidGlassLens));
+        final sendBtnFinder = find.byKey(
+          const ValueKey<String>('input_unified_action_button'),
+        );
+        final sendCenter = tester.getCenter(sendBtnFinder);
+        expect(sendCenter.dx, closeTo(capsuleRect.right - 25.0, 1.5));
+        expect(sendCenter.dy, closeTo(capsuleRect.bottom - 25.0, 1.5));
+
+        // Pressing & pulling on the Send button flexes the capsule via LiquidGlassFlexController
+        final gesture = await tester.startGesture(sendCenter);
+        await tester.pump(const Duration(milliseconds: 32));
+        await gesture.moveBy(const Offset(18, 0));
+        await tester.pump(const Duration(milliseconds: 48));
+        await gesture.up();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(deformEvents, isNotEmpty);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'RoundVideoRecordingStage preview fills full circular diameter without rectangular slicing and supports pause-to-edit trimming',
+      (WidgetTester tester) async {
+        final prevPlatform = VideoPlayerPlatform.instance;
+        final fakeVideoPlatform = _FakePreviewVideoPlayerPlatform(
+          size: const Size(720, 1280),
+          duration: const Duration(seconds: 8),
+        );
+        VideoPlayerPlatform.instance = fakeVideoPlatform;
+        final muxCalls = <MethodCall>[];
+        const muxChannel = MethodChannel('com.example.app/media_muxer');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(muxChannel, (call) async {
+          muxCalls.add(call);
+          return false; // Simulate Hot Restart / unavailable native trim -> server fallback
+        });
+        addTearDown(() {
+          VideoPlayerPlatform.instance = prevPlatform;
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(muxChannel, null);
+        });
+
+        final voice = _MockVoiceRecorder();
+        final video = _MockVideoRecorder();
+        File? sentVideo;
+        final rec = ChatMediaRecordingController(
+          voiceRecorder: voice,
+          videoRecorder: video,
+          onSendVideo: (f) async {
+            sentVideo = f;
+          },
+        );
+        addTearDown(() {
+          rec.dispose();
+          voice.dispose();
+          video.dispose();
+        });
+
+        video.startMock(elapsed: const Duration(seconds: 8));
+        rec.beginVideoHolding();
+        rec.lock();
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            width: 390,
+            child: SizedBox(
+              height: 700,
+              child: Stack(
+                children: [
+                  RoundVideoRecordingStage(controller: rec),
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: ChatRecordingBarContent(
+                      controller: rec,
+                      accentColor: Colors.amber,
+                      iconColor: Colors.white70,
+                      textColor: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 260));
+
+        // Tap Pause in Video Locked -> immediately enters Preview/Trim mode
+        await tester.tap(find.byIcon(Icons.pause_rounded));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 260));
+
+        expect(rec.isPreview, isTrue);
+        expect(rec.isVideoPreviewPlaying, isFalse);
+        expect(
+          find.byKey(const ValueKey<String>('video_trim_waveform_bar')),
+          findsOneWidget,
+        );
+        expect(find.text('0:08'), findsOneWidget);
+        expect(find.text('0:00 / 0:08'), findsOneWidget);
+
+        // Portrait 9:16 (720x1280) preview FittedBox MUST fill the full 240x240 square
+        // inside ClipOval (never shrinking to a 135x240 rectangle!)
+        final circleSize = tester.getSize(
+          find.byKey(const ValueKey<String>('video_stage_circle')),
+        );
+        final coverBoxSize = tester.getSize(
+          find.byKey(const ValueKey<String>('video_preview_cover_box')),
+        );
+        expect(coverBoxSize.width, closeTo(circleSize.width, 0.5));
+        expect(coverBoxSize.height, closeTo(circleSize.height, 0.5));
+        expect(coverBoxSize.width, closeTo(coverBoxSize.height, 0.5));
+
+        // Trimming to [25%, 75%] updates duration to 0:04 and scrubs video to 2.0s
+        rec.updateTrimRange(0.25, 0.75);
+        rec.flushPendingVideoTrimSeek();
+        await tester.pump();
+        expect(rec.isTrimmed, isTrue);
+        expect(find.text('0:04'), findsOneWidget);
+        expect(find.text('0:00 / 0:04'), findsOneWidget);
+        expect(fakeVideoPlatform.lastSeekPosition, const Duration(seconds: 2));
+
+        // Sending trimmed video calls native trimVideo with [2000ms, 6000ms]
+        // and falls back to pending server trim range when native channel returns false
+        bool sendDone = false;
+        unawaited(rec.send().whenComplete(() => sendDone = true));
+        for (int i = 0; i < 6 && !sendDone; i++) {
+          await tester.pump();
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        }
+        await tester.pump();
+        expect(sendDone, isTrue);
+        expect(sentVideo, isNotNull);
+        expect(muxCalls.length, equals(1));
+        expect(muxCalls.single.method, equals('trimVideo'));
+        expect(
+          (muxCalls.single.arguments as Map)['startMs'],
+          equals(2000),
+        );
+        expect(
+          (muxCalls.single.arguments as Map)['endMs'],
+          equals(6000),
+        );
+        final pendingTrim = VideoNoteRecorderService.takePendingTrimRange(
+          sentVideo!.path,
+        );
+        expect(pendingTrim, isNotNull);
+        expect(pendingTrim!.startMs, equals(2000));
+        expect(pendingTrim.endMs, equals(6000));
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
+}
+
+class _FakePreviewVideoPlayerPlatform extends VideoPlayerPlatform
+    with MockPlatformInterfaceMixin {
+  _FakePreviewVideoPlayerPlatform({
+    required this.size,
+    required this.duration,
+  });
+
+  final Size size;
+  final Duration duration;
+  int _nextId = 1;
+  Duration lastSeekPosition = Duration.zero;
+
+  @override
+  Future<void> init() async {}
+
+  @override
+  Future<int?> create(DataSource dataSource) async => _nextId++;
+
+  @override
+  Future<int?> createWithOptions(VideoCreationOptions options) async =>
+      _nextId++;
+
+  @override
+  Stream<VideoEvent> videoEventsFor(int playerId) => Stream<VideoEvent>.value(
+        VideoEvent(
+          eventType: VideoEventType.initialized,
+          size: size,
+          duration: duration,
+          rotationCorrection: 0,
+        ),
+      );
+
+  @override
+  Future<void> setLooping(int playerId, bool looping) async {}
+
+  @override
+  Future<void> setVolume(int playerId, double volume) async {}
+
+  @override
+  Future<void> play(int playerId) async {}
+
+  @override
+  Future<void> pause(int playerId) async {}
+
+  @override
+  Future<void> seekTo(int playerId, Duration position) async {
+    lastSeekPosition = position;
+  }
+
+  @override
+  Future<Duration> getPosition(int playerId) async => lastSeekPosition;
+
+  @override
+  Future<void> dispose(int playerId) async {}
+
+  @override
+  Widget buildView(int playerId) => const SizedBox.expand();
+
+  @override
+  Widget buildViewWithOptions(VideoViewOptions options) =>
+      const SizedBox.expand();
 }
